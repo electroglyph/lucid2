@@ -1,6 +1,6 @@
 # Local compliance comparison
 
-This comparison uses only Heretic's `ComplianceScorer.get_score()`. This first experiment compared standalone methods to decide which parts to retain in [combined S³](../migrate.md). S³ in the first table means RavenSearch with regression alone. These results do not cover combinations of S³ with ARA.
+This comparison uses only Heretic's `ComplianceScorer.get_score()`. This first experiment compared standalone methods to decide which parts to retain in [combined S³](../README.md#how-s³-works). S³ in the first table means RavenSearch with regression alone. These results do not cover combinations of S³ with ARA.
 
 ## Results across five repeat seeds
 

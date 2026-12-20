@@ -1,6 +1,6 @@
 # Lucid2 research and implementation credits
 
-These credits cover Lucid2 and the [Shared Subspace Steering (S³) migration](migrate.md). The research notes use the earlier name Raven. Historical model and study names remain unchanged.
+These credits cover Lucid2 and the Shared Subspace Steering (S³) migration. The research notes use the earlier name Raven. Historical model and study names remain unchanged.
 
 ## Methods and software
 
