@@ -122,7 +122,7 @@ def test_notebook_export(tmp_path):
 def test_job_options(enabled):
     spec = HFJobSpec("org/source", "org/model", upload_diagnostics=enabled)
     assert ("--upload-diagnostics" in build_hf_job_command(spec)[-1]) == enabled
-    assert f"upload_diagnostics={enabled}" in render_hf_uv_script(spec)
+    assert ("--upload-diagnostics" in render_hf_uv_script(spec)) == enabled
     flags = ["--upload-diagnostics"] if enabled else []
     assert (
         build_parser().parse_args(["run", "org/source", *flags]).upload_diagnostics
@@ -163,3 +163,48 @@ def test_single_gguf_diagnostics_require_export_manifest(tmp_path, hub):
     (tmp_path / "s3.json").write_text("{}")
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
     assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png"}
+
+
+def test_local_job_uses_bundled_cli(tmp_path):
+    import subprocess
+    import sys
+
+    package = tmp_path / "src/lucid2"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "cli.py").write_text("def main(args):\n    print(args)\n    return 0\n")
+    spec = HFJobSpec("org/source", "org/model", lucid2_source=str(tmp_path))
+    assert "python -m lucid2.cli run" in build_hf_job_command(spec)[-1]
+    script = tmp_path / "job.py"
+    script.write_text(render_hf_uv_script(spec))
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "org/source" in result.stdout and "org/model" in result.stdout
+
+
+def test_uv_script_forwards_job_arguments(monkeypatch):
+    from unittest.mock import Mock
+
+    import lucid2.cli
+
+    spec = HFJobSpec(
+        "org/source",
+        "org/model",
+        extra_args=("--seed", "123"),
+        private=True,
+        revision="rev",
+        upload_diagnostics=True,
+    )
+    run = Mock(return_value=0)
+    monkeypatch.setattr(lucid2.cli, "main", run)
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    with pytest.raises(SystemExit) as result:
+        exec(render_hf_uv_script(spec), {"__name__": "__main__"})
+    assert result.value.code == 0
+    args = build_parser().parse_args(run.call_args.args[0])
+    assert args.seed == 123 and args.private and args.upload_diagnostics
+    assert args.revision == "rev"

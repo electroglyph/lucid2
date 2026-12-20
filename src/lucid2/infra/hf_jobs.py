@@ -111,11 +111,11 @@ def _resolved_job_backend(spec: HFJobSpec) -> str:
     return "hf_torch"
 
 
-def _lucid2_run_cli_args(spec: HFJobSpec) -> List[str]:
+def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
     args: List[str] = [
         "lucid2",
         "run",
-        "$LUCID2_SOURCE_MODEL",
+        "$LUCID2_SOURCE_MODEL" if use_env else spec.source_model,
         "-o",
         "/tmp/lucid2_out",
         "--work-dir",
@@ -123,7 +123,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec) -> List[str]:
         "--budget",
         spec.budget,
         "--push-to-hub",
-        "$LUCID2_DEST_REPO",
+        "$LUCID2_DEST_REPO" if use_env else spec.dest_repo,
     ]
     if spec.upload_diagnostics:
         args.append("--upload-diagnostics")
@@ -168,7 +168,7 @@ def _pack_local_lucid2_b64(root: Path) -> str:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:xz") as tf:
         for py_file in sorted((root / "src" / "lucid2").rglob("*.py")):
-            if "__pycache__" in py_file.parts:
+            if "__pycache__" in py_file.parts or py_file.is_symlink() or not py_file.is_file():
                 continue
             rel = py_file.relative_to(root).as_posix()
             tf.add(py_file, arcname=rel)
@@ -181,6 +181,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
         pkgs.append(spec.lucid2_source)
     pkgs.extend([
         "numpy>=1.24",
+        "tomli>=2; python_version < '3.11'",
         "jinja2>=3.1.6",
         "optuna~=5.0","filelock>=3.12","datasets>=3",
         "scipy>=1.11",
@@ -252,50 +253,37 @@ def format_hf_cli_command(spec: HFJobSpec) -> str:
 
 
 def render_hf_uv_script(spec: HFJobSpec) -> str:
-    """Render a self-contained PEP 723 UV script runnable via `hf jobs uv run`."""
-    deps = [
-        "torch>=2.2",
-        *_pip_install_packages(spec),
-    ]
-    deps_block = "\n".join(f'#   "{d}",' for d in deps)
-    kwargs_lines = [
-        f"    model={spec.source_model!r},",
-        '    output="/tmp/lucid2_out",',
-        '    work_dir="/tmp/lucid2_work",',
-        f"    budget={spec.budget!r},",
-        f"    settings=lucid2.S3Settings(batch_size={spec.batch_size or 8},startup=lucid2.BUDGET_PRESETS[{spec.budget!r}]['n_startup_trials']),",
-        f"    push_to_hub={spec.dest_repo!r},",
-        f"    hub_private={spec.private!r},",
-        f"    upload_diagnostics={spec.upload_diagnostics!r},",
-    ]
-    if spec.dataset:
-        kwargs_lines.append(f"    evaluation={spec.dataset!r},")
-    if spec.revision:
-        kwargs_lines.append(f"    hub_revision={spec.revision!r},")
+    """Render the same run arguments as the container job in a PEP 723 script."""
+    import json
+
+    local = _is_local_lucid2_dir(spec.lucid2_source)
+    deps = ["torch>=2.2", *_pip_install_packages(spec, include_lucid2=not local)]
+    deps_block = "\n".join(f"#   {json.dumps(dep)}," for dep in deps)
+    setup = ""
+    if local:
+        bundle = _pack_local_lucid2_b64(Path(spec.lucid2_source))
+        setup = (
+            "    import base64, io, sys, tarfile, tempfile\n"
+            "    source = tempfile.TemporaryDirectory()\n"
+            f"    raw = base64.b64decode({bundle!r})\n"
+            "    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:xz') as archive:\n"
+            "        archive.extractall(source.name)\n"
+            "    sys.path.insert(0, source.name + '/src')\n"
+        )
+    args = _lucid2_run_cli_args(spec, use_env=False)[1:]
     return (
         "# /// script\n"
         '# requires-python = ">=3.10"\n'
         "# dependencies = [\n"
         f"{deps_block}\n"
         "# ]\n"
-        "# ///\n"
-        "\n"
-        "import os\n"
-        "import lucid2\n"
-        "\n"
-        'os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")\n'
-        'os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")\n'
-        "\n"
-        "def main():\n"
-        "    res = lucid2.realign(\n"
-        + "\n".join("    " + line for line in kwargs_lines) + "\n"
-        "    )\n"
-        '    print(f"Backend:        {res.backend}")\n'
-        '    print(f"Selected trial: {res.selected_trial}")\n'
-        '    print(f"Pushed model:   {res.pushed_repo_url}")\n'
-        "\n"
+        "# ///\n\n"
         'if __name__ == "__main__":\n'
-        "    main()\n"
+        "    import os\n"
+        '    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")\n'
+        f"{setup}"
+        "    from lucid2.cli import main\n"
+        f"    raise SystemExit(main({args!r}))\n"
     )
 
 
