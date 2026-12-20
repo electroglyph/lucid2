@@ -66,6 +66,39 @@ For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, 
 
 `ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 
+### Joint projection and diagnostics
+
+The [OpenUncensored approach](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored#how-it-was-made) inspired a separate `joint` fit. Lucid2 measures the effect of suppressing each available output within its own block, then restores the clean block exit. It skips inactive paths. A routed output means the dense projection after the experts. Frozen expert tables remain untouched.
+
+Adaptive startup compares branch subsets on matched windows. Refinement uses observed scores and duplicate attempts to choose writer groups and windows. It can vary projection strength, rank, the source of the basis, weighting by measured effect and the share of reference variance to protect. A local basis uses each writer’s layer. A shared basis comes from one source layer. The protected rank follows the reference singular spectrum. Parallel streams retain their distinct contrasts. Additional reasoning settings contribute only when they produce distinct tokenized inputs. Screening keeps its original generation mode.
+
+Use these defaults in a TOML file with `lucid2 run ./stock --config settings.toml --out ./export`. The same fields are available on `lucid2.S3Settings`.
+
+```toml
+[modifier.shared_subspace_steering]
+joint_writers = true
+reasoning_calibration = true
+drift_tokens = 32
+capability_checks = true
+compact_edit = true
+```
+
+| CLI option | Effect |
+| --- | --- |
+| `--no-joint-writers` | Skip the branch probes and joint projection family. |
+| `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
+| `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
+| `--no-capability-checks` | Skip synthetic arithmetic and missing-information checks. |
+| `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |
+
+Use a fresh work directory when changing these settings. Inspect `ranking(work_dir)["convergence"]` for counts by fit and writer group. The journal records the requested settings and the deployed rank, protected dimensions and relative projection error per joint writer. Consolidated MXFP8 projections retain representable scales and expand overflowing blocks. A second rounding pass corrects columns only when the projected error decreases.
+
+After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. The two small exact-answer checks use strict formatting and serve as regression probes. Neither check changes the ranking or the first-token KLD cutoff.
+
+For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
+
+Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume, export, reload and exact reconstruction. Pack-of-Pups exercised multiple reasoning modes and parallel writers. Synthetic consolidated fixtures cover joint routing and MXFP8 rounding. These checks establish compatibility only.
+
 ### Held-out evaluation
 
 After selection, Lucid2 compares the stock model with the winning edit using the same generation seed. It uses a small bundled general capability panel by default. Supply your own JSONL or Hub dataset through `--holdout` or `realign("./model", holdout="heldout.jsonl")` with a `text` string and `keywords` list per row. The panel must be disjoint from calibration, screening and KL controls. Keep it unchanged when resuming. Results appear in `ranking(work_dir)["holdout"]` and the model card. These phrase matches never guide selection.

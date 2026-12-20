@@ -6,6 +6,8 @@ The port uses electroglyph’s Heretic2 `ternary` branch at `3c24d48c93d53421c47
 
 ## Methods and software
 
+- The [OpenUncensored NemoChonk model card](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored#how-it-was-made) motivated joint residual projection, calibration across reasoning modes, reference principal component protection, MXFP8 error correction, continuation divergence and compact edits. Lucid2 independently discovers writer groups, calibrates their effects and searches these choices alongside the existing fits.
+
 - [nokeepai’s Inkling-2-Mini-Unbound](https://github.com/nokeepai/inkling-2-mini-unbound/blob/main/docs/METHOD.md) inspired the convolution projection fit and the checks for repeated decoder layers. Lucid2 independently implements the dominant singular direction and row rescaling described in the v1 weight edit. The [preservation manifest](https://github.com/nokeepai/inkling-2-mini-unbound/blob/main/out/final/MANIFEST.md) informed the checks for untouched weights.
 
 - [Arditi et al.](https://arxiv.org/abs/2406.11717) studied the role of a refusal direction. [Maxime Labonne](https://huggingface.co/blog/mlabonne/abliteration) documented abliteration, and Jim Lai described [projected](https://huggingface.co/blog/grimjim/projected-abliteration) and [norm-preserving biprojected](https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration) variants. Heretic credits these works as influences.

@@ -181,6 +181,12 @@ For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, 
 
 `ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 
+### Explore residual writers
+
+Lucid2 probes each branch by suppressing its output and measuring the change at the block exit. It restores the original exit before probing downstream blocks. The `joint` fit compares attention, feed-forward, shared and routed output projections where available. It also tries combined edits. The optimizer explores layer windows, local and shared bases, rank, strength, branch weighting and protection of reference activations. See [joint projection and diagnostics](docs/src/docs/getting-started.mdx#joint-projection-and-diagnostics).
+
+For an equal-budget comparison, start a separate study with `--no-joint-writers`. Keep the checkpoint, prompts, generation settings and seed fixed. Use a new work directory for this version’s search space.
+
 ### Held-out evaluation
 
 After selection, Lucid2 compares the stock model with the winning edit using the same generation seed. It uses a small bundled general capability panel by default. Supply your own JSONL or Hub dataset through `--holdout` or `realign("./model", holdout="heldout.jsonl")` with a `text` string and `keywords` list per row. The panel must be disjoint from calibration, screening and KL controls. Keep it unchanged when resuming. Results appear in `ranking(work_dir)["holdout"]` and the model card. These phrase matches never guide selection.
@@ -202,6 +208,10 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 Long generation batches report row progress every 15 seconds. Trial summaries show elapsed time, search ETA, process RAM and, when available, GPU allocations, reservations and peak allocated memory. `lucid2 trials study` reports completed trials by fit, distinct fit and window locations visited, duplicate proposal rate and trials since the best eligible screening match rate improved. A lower KL at the same match rate also counts as improvement.
 
 Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
+
+### Rebuild an exported edit
+
+Compatible exports include `lucid2-edit.zip`. Keep the exact original checkpoint. Run `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` to reconstruct the edited weights without running a search. The archive uses low-rank factors for mapped BF16 weights and compressed binary differences for rounding corrections and packed storage. Lucid2 verifies the source and rebuilt shard hashes. The compact archive is included in model uploads only with `--upload-diagnostics`.
 
 ### Reproduce a study
 
