@@ -315,8 +315,8 @@ class FeedForward(nn.Module):
             from .mxfp4 import project, routing
 
             route = routing(ids, len(self.bias))
-            h = project(z, *self.experts[0], route, self.lut, top)
-            y = project(self.activate(h), *self.experts[1], route, self.lut, 1)
+            h = project(z, *self.experts[0], route, top)
+            y = project(self.activate(h), *self.experts[1], route, 1)
         else:
             y = z.new_empty(len(z) * top, z.size(-1))
             for e in ids.unique().tolist():

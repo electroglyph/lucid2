@@ -172,7 +172,7 @@ def test_packed_gpu_and_delta_state():
     w = torch.randint(256, (4, 64, 32), generator=rng, device="cuda", dtype=torch.uint8)
     s = torch.full((4, 64, 2), 123, device="cuda", dtype=torch.uint8)
     lut = tiny().model.layers[1].mlp.lut.cuda()
-    y = project(x, w, s, routing(ids, 4), lut, 2)
+    y = project(x, w, s, routing(ids, 4), 2)
     ref = torch.stack(
         [
             unpack(w[e], s[e], lut) @ x[i // 2].float()
@@ -531,3 +531,25 @@ def test_native_teardown_releases_packed_experts_with_retained_layers(tmp_path):
         with ExitStack() as stack:
             _load(tmp_path, Settings(batch_size=1), stack, False, True)
     assert all(ref() is None for ref in packed)
+
+
+@pytest.mark.parametrize("width", [128, 192])
+def test_mxfp4_all_byte_pairs_and_group_scales(width):
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("requires BF16 CUDA")
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import unpack
+    from lucid2.modifiers.shared_subspace_steering.mxfp4 import project, routing
+
+    # Identity inputs expose every nibble independently, including signed zeros.
+    x = torch.eye(width, device="cuda", dtype=torch.bfloat16)
+    ids = torch.tensor([[2, 0]], device="cuda").repeat(width, 1)
+    w = torch.arange(3 * 64 * width // 2, device="cuda").byte().view(3, 64, -1)
+    scales = torch.arange(3 * 64 * width // 32, device="cuda")
+    scales = (scales % 31 + 110).byte().view(3, 64, -1)
+    lut = tiny().model.layers[1].mlp.lut.cuda()
+    expected = unpack(w, scales, lut)[[2, 0]].permute(2, 0, 1).bfloat16()
+    route = routing(ids, 3)
+    for inputs, repeat in ((x, 2), (x.repeat_interleave(2, dim=0), 1)):
+        actual = project(inputs, w, scales, route, repeat)
+        assert torch.equal(actual.view_as(expected), expected)
