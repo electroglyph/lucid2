@@ -470,6 +470,10 @@ class Session:
             return self.local.save_native(stage, self.original)
         if self.codec is not None:
             return self.codec.export(stage, self.local.model, self.original)
+        from .dense_export import save_dense
+
+        if save_dense(self.local, self.original, stage):
+            return
         self.local.model.save_pretrained(stage)
         if not (stage / "pack.json").exists():
             self.local.tokenizer.save_pretrained(stage)

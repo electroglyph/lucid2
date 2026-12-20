@@ -120,6 +120,7 @@ class Local:
     ):
         self.temperature, self.top_p = temperature, top_p
         self.settings = settings
+        self.model_path = model_path
         self.model, self.tokenizer = loader(model_path)
         from .fast_decode import backends
 

@@ -187,3 +187,74 @@ def test_quantization_sidecars_checked_before_publish(tmp_path, name):
     with pytest.raises(ValueError, match="weight format"):
         push_model_to_hub(tmp_path, "org/repo", api=api)
     api.create_repo.assert_not_called()
+
+
+def test_dense_export_preserves_original_shards_and_untouched_precision(tmp_path):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    transformers = pytest.importorskip("transformers")
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.local import Local
+
+    source, stage = tmp_path / "stock", tmp_path / "export"
+    model = transformers.LlamaForCausalLM(
+        transformers.LlamaConfig(
+            num_hidden_layers=1,
+            hidden_size=16,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            intermediate_size=32,
+            vocab_size=32,
+            tie_word_embeddings=False,
+        )
+    ).bfloat16()
+    model.model.norm.weight.data = torch.full((16,), 1.0001, dtype=torch.float32)
+    model.save_pretrained(source, max_shard_size=2048)
+    index = "model.safetensors.index.json"
+    mapping = json.loads((source / index).read_text())["weight_map"]
+    tokenizer = SimpleNamespace(pad_token_id=0, save_pretrained=lambda path: None)
+    loaded = transformers.LlamaForCausalLM.from_pretrained(source, dtype=torch.bfloat16)
+    local = Local(
+        SimpleNamespace(batch_size=1),
+        model_path=source,
+        temperature=0.7,
+        top_p=0.95,
+        loader=lambda _: (loaded, tokenizer),
+    )
+    weight = loaded.model.layers[0].self_attn.o_proj.weight
+    session = SimpleNamespace(
+        local=local, codec=None, original={weight: weight.detach().clone()}
+    )
+    with torch.no_grad():
+        weight.add_(0.25)
+    Session.save(session, stage)
+    assert fingerprint(stage) == fingerprint(source)
+    key = "model.layers.0.self_attn.o_proj.weight"
+    for shard in set(mapping.values()):
+        before = st.load_file(source / shard)
+        after = st.load_file(stage / shard)
+        for name, tensor in before.items():
+            assert torch.equal(after[name], weight if name == key else tensor)
+    reloaded = transformers.LlamaForCausalLM.from_pretrained(
+        stage, dtype=torch.bfloat16
+    )
+    assert torch.equal(reloaded.model.layers[0].self_attn.o_proj.weight, weight)
+
+
+def test_dense_export_declines_transformed_writer(tmp_path):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    from lucid2.modifiers.shared_subspace_steering.dense_export import save_dense
+
+    model = torch.nn.Linear(2, 2, bias=False)
+    local = SimpleNamespace(model_path=tmp_path, model=model)
+    stage = tmp_path / "export"
+    snapshots = {model.weight: model.weight.detach().clone()}
+    for name in ("renamed", "weight"):
+        st.save_file({name: torch.ones(2, 2)}, tmp_path / "model.safetensors")
+        assert not save_dense(local, snapshots, stage)
+        assert not stage.exists()
