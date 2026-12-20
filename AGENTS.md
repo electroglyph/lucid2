@@ -44,6 +44,12 @@ When improving the scorer, collect concrete false positives and false negatives 
 - Bump the `lucid2-toolkit` package version whenever you change Lucid2 algorithms or runtime behavior, including search, scoring, calibration, editing, inference and export. Include the bump with the change.
 - Update `[project].version` in `pyproject.toml` and the matching editable package entry in `uv.lock`. Verify the lockfile and check that `lucid2.__version__` matches the installed distribution after reinstalling. Version incompatible study protocols separately to protect resume and replay.
 
+## PyPI release checks
+
+- Before handing off runtime, dependency, packaging or test changes, run the CPU-only test step in `.github/workflows/publish.yml` in a clean Python 3.12 environment. Install the CPU PyTorch wheel first, then `.[all,torch,dev]` and `mistral-common`. Verify that Triton is absent. Hiding a GPU leaves optional imports installed and can mask failures.
+- Keep dispatch tests runnable without accelerators. Mock every optional kernel import used by the dispatcher and cover successful selection, unavailable kernels and restoration. Skip only tests that require real hardware or optional implementations. Keep GPU tests separate.
+- For releases, run the workflow’s build, strict Twine checks and clean wheel smoke test outside the checkout. Report failed or unverified steps. A local build does not confirm publication. Check the actual PyPI version after a release.
+
 ## Engineering and verification
 
 - Every model upload must preserve the original checkpoint’s weight format, tensor dtypes, quantization metadata and shard layout. Verify staged weights against the source or its recorded layout before publishing. Stop if the original format cannot be verified.

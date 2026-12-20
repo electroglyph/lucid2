@@ -3,6 +3,8 @@ name: Publish lucid2-toolkit to PyPI
 # New versions publish on main. Manual runs on main retry an unpublished release.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -10,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pypi-publish
+  group: pypi-publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -46,19 +48,24 @@ jobs:
 
   build:
     needs: check
-    if: github.event_name == 'workflow_dispatch' || needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Run tests
+      - name: Run the CPU-only suite without Triton
         run: |
           python -m venv "$RUNNER_TEMP/publish-tests"
           source "$RUNNER_TEMP/publish-tests/bin/activate"
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e ".[all,torch,dev]" mistral-common
+          python - <<'PY'
+          import importlib.util
+          import torch
+          assert torch.version.cuda is None and getattr(torch.version, "hip", None) is None
+          assert importlib.util.find_spec("triton") is None
+          PY
           OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 USE_HUB_KERNELS=NO python -m pytest -q -rs
       - name: Build
         run: |
@@ -83,6 +90,7 @@ jobs:
           PY
           lucid2 run --help
       - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true'
         with:
           name: dist
           path: dist/
