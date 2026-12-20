@@ -17,7 +17,7 @@ export const examples = [
   },
   {
     tab: "Python",
-    note: "Publish the selected model privately and keep the trial report local.",
+    note: "Publish the selected model privately and keep the replay manifest local.",
     code: `import lucid2
 
 result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)`,
@@ -30,7 +30,7 @@ export const flags = [
   { flag: "--trial", what: "Replay a completed trial by number." },
   { flag: "--out", what: "Export the selected checkpoint to a fresh directory." },
   { flag: "--push-to-hub", what: "Upload the selected checkpoint to a model repository." },
-  { flag: "--upload-diagnostics", what: "Include the trial report and manifest on the Hub." },
+  { flag: "--upload-diagnostics", what: "Include the replay manifest on the Hub." },
 ] as const;
 
 export const COLLECTION_URL =

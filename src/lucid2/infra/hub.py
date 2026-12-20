@@ -109,23 +109,20 @@ def _stage(source, stage, diagnostics):
             shutil.copyfile(path, target)
     if not weights:
         raise ValueError(f"No model weights in {source}")
-    card = source / "README.md"
+    from lucid2.reporting.cards import upload_card
+
+    root = source.parent if single and source.name == "model.gguf" else source
+    card = root / "README.md"
+    manifest = root / "s3.json"
+    text = ""
     if (
-        diagnostics
-        and (stage / "s3.json").exists()
+        manifest.is_file()
+        and not manifest.is_symlink()
         and card.is_file()
         and not card.is_symlink()
     ):
-        shutil.copyfile(card, stage / "README.md")
-    else:
-        method = (
-            " using Shared Subspace Steering (S³)"
-            if (source / "s3.json").is_file()
-            else ""
-        )
-        (stage / "README.md").write_text(
-            f"# Lucid2 model\n\nRealigned with Lucid2{method}.\n"
-        )
+        text = card.read_text(encoding="utf-8")
+    (stage / "README.md").write_text(upload_card(text), encoding="utf-8")
 
 
 def push_model_to_hub(
@@ -138,7 +135,7 @@ def push_model_to_hub(
     api=None,
     upload_diagnostics=False,
 ) -> str:
-    """Publish an export or one GGUF. Opt in to include the local trial report and manifest."""
+    """Publish an export or one GGUF. Opt in to include the raw diagnostic files."""
     if api is None:
         from huggingface_hub import HfApi
 

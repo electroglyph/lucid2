@@ -67,7 +67,10 @@ def test_export_contents(tmp_path, hub, diagnostics):
     assert set(hub.files) == model | {"README.md"} | (
         {"s3.json"} if diagnostics else set()
     )
-    assert (b"Trial 10" in hub.files["README.md"]) == diagnostics
+    assert b"Trial 10" in hub.files["README.md"]
+    assert hub.files["README.md"].startswith(
+        b"[Created with Lucid2](https://github.com/electroglyph/lucid2)"
+    )
     assert card.read_text() == "Trial 10 scored 50%"
     assert not Path(hub.upload_folder.call_args.kwargs["folder_path"]).exists()
 
@@ -82,6 +85,7 @@ def test_single_file_and_private_destination(tmp_path, hub):
     hub.upload_folder.assert_not_called()
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
     assert set(hub.files) == {"model.gguf", "README.md"}
+    assert hub.files["README.md"].startswith(b"[Created with Lucid2]")
 
 
 def test_notebook_export(tmp_path):
@@ -124,3 +128,26 @@ def test_job_options(enabled):
         build_parser().parse_args(["run", "org/source", *flags]).upload_diagnostics
         == enabled
     )
+
+
+def test_trial_card_on_every_export_upload(tmp_path, hub):
+    from lucid2.reporting.cards import CREDIT, s3_card
+
+    trials = [
+        dict(trial=i, parameters={"fit": "regression"}, matches=i, score=i / 10)
+        for i in range(6)
+    ]
+    card = s3_card(dict(trials[-1], draws=10, baseline=0.1), trials)
+    (tmp_path / "README.md").write_text(card)
+    (tmp_path / "s3.json").write_text("{}")
+    model = tmp_path / "model.gguf"
+    model.touch()
+    for source in (tmp_path, model):
+        lucid2.push_model_to_hub(source, "org/model", api=hub)
+        text = hub.files["README.md"].decode()
+        assert text == card and text.count(CREDIT) == 1
+        assert text.split("\n---\n")[1].lstrip().startswith(CREDIT)
+        assert "Shared Subspace Steering" in text and "Stock scored 10.00%" in text
+        for i in range(6):
+            assert f"| {i} | regression | {i} | {i * 10}.00% |" in text
+        assert "s3.json" not in hub.files

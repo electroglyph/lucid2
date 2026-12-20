@@ -27,4 +27,4 @@ url = lucid2.push_model_to_hub("best", "your-account/steered", private=True)
 print(url)
 ```
 
-New repositories are public unless you request privacy. A private upload stops if the destination is already public. By default the Hub gets the model files and a short card. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include the trial table and `s3.json`. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
+New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json`. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.

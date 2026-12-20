@@ -645,7 +645,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive",action="store_true")
     sp.add_argument("--push-to-hub")
     sp.add_argument("--private",action="store_true")
-    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
+    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
     sp.add_argument("--revision")
     sp.set_defaults(func=_cmd_run)
 
@@ -669,7 +669,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
-    sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
+    sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
     sp_hfr.add_argument("--image", default=DEFAULT_HF_JOB_IMAGE, help="Docker image for the HF Job")
     sp_hfr.add_argument("--lucid2-source", help="Pip package or git+https URL to install Lucid2 from inside the job")
     sp_hfr.add_argument("--namespace", help="Optional Hugging Face organization/user namespace to bill the job to")
@@ -909,7 +909,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--libggml")
     sp.add_argument("--push-to-hub", help="Upload reproduced model to a Hugging Face repo ID")
     sp.add_argument("--private", action="store_true")
-    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
+    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
     sp.set_defaults(func=_cmd_reproduce)
 
     sp = sub.add_parser("plan-split", help="Plan byte-balanced multi-GPU layer split (-ts) for a GGUF")

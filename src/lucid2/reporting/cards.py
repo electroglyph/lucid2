@@ -132,23 +132,52 @@ def render_model_card(
     return "\n".join(lines).rstrip() + "\n"
 
 
+CREDIT = "[Created with Lucid2](https://github.com/electroglyph/lucid2)"
+METHOD = (
+    "Shared Subspace Steering (S³) compares reference and target activations, "
+    "then tests weight edits across layer groups. ComplianceScorer ranks trials "
+    "by the share of responses containing an expected phrase."
+)
+
+
+def upload_card(text):
+    """Keep Hub YAML first and attribution at the top of the rendered card."""
+    header = ""
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 3)
+        if end >= 0:
+            header, text = text[:end + 5], text[end + 5:]
+    body = text.lstrip()
+    if body.startswith(CREDIT):
+        return header + "\n" + body if header else body
+    # Update reports from exports made before the attribution was added.
+    if body.startswith("# Shared Subspace Steering\n"):
+        body = body.split("\nThe accompanying `s3.json`")[0].rstrip()
+        body = body.replace(
+            "ComplianceScorer checks for expected phrases. The same evaluation rows guided selection. "
+            "These scores cannot establish response quality or performance on unseen prompts.",
+            METHOD,
+        )
+    return (header + "\n" if header else "") + CREDIT + "\n\n" + body.rstrip() + "\n"
+
+
 def s3_card(row, trials):
     """Build the exported study summary from the authoritative journal."""
     from .charts import compliance_table
+
+    table = compliance_table(trials)
+    if len(trials) > 5:
+        table = f"<details><summary>All {len(trials)} trials</summary>\n\n{table}\n\n</details>"
     return f"""---
 tags:
 - shared-subspace-steering
 ---
 
-# Shared Subspace Steering
+{CREDIT}
 
-Trial {row['trial']} used {row['parameters']['fit']} and matched {row['matches']} of {row['draws']} prompts ({row['score']:.2%}). The stock model matched {row['baseline']:.2%}.
+{METHOD}
 
-ComplianceScorer checks for expected phrases. The same evaluation rows guided selection. These scores cannot establish response quality or performance on unseen prompts.
+**Trial {row['trial']}** ({row['parameters']['fit']}) matched {row['matches']}/{row['draws']} evaluation rows ({row['score']:.2%}). Stock scored {row['baseline']:.2%}.
 
-## Completed trials
-
-{compliance_table(trials)}
-
-The accompanying `s3.json` records the selected writer IDs, parameters, checkpoint fingerprint, generation settings and deployed weight digest. Keep the original checkpoint, input rows and study journal for replay.
+{table}
 """
