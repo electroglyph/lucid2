@@ -99,6 +99,28 @@ For compatible safetensors and single GGUF exports, reconstruct the checkpoint w
 
 Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume, export, reload and exact reconstruction. Pack-of-Pups exercised multiple reasoning modes and parallel writers. Synthetic consolidated fixtures cover joint routing and MXFP8 rounding. These checks establish compatibility only.
 
+#### Execution windows and strength
+
+Start a fresh study for 0.8. The joint fit can pool differences of means across a contiguous window of decoder visits (`depth`). The `agreement` variant keeps positive contrasts at or above the median similarity to the most representative direction. Local and single-source shared bases remain available. A late window can drive an edit to earlier layers. A repeated layer contributes once per visit during calibration and receives one weight update.
+
+The journal records `width` as a fraction of visits and `start` as a fraction of the remaining space. A width of 0.5 and start of 1 select the last half. Writer statistics use zero-based, half-open visit intervals. When additional modes are included, `mode_cosine` measures average directional agreement with the default mode over the window.
+
+The search divides strength by the execution count raised to a learned exponent between zero and one. The initial joint strength range is 0.1 to 2.0. When the best eligible joint observation reaches 80% of the current upper boundary, the sampler can propose up to twice that strength. The KLD ceiling still applies. For writers with an encoding step, the ratio of reconstruction error to intended weight change breaks ties between otherwise equally promising windows. These choices leave screening scores unchanged.
+
+#### Optional PEFT export
+
+Run `lucid2 run ./stock --work-dir ./study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. The adapter stays local during merged-model uploads. With PEFT installed, use the original loaded model as the base.
+
+```python
+from peft import PeftModel
+
+adapted = PeftModel.from_pretrained(base_model, "./export/lora")
+```
+
+Every changed weight must map to an independent floating-point linear module with verified factors. Frozen packed experts can remain in the base. Unsupported edits log the reason and retain the merged export. Floating-point rounding can change merged results. Use the compact archive when exact reconstruction matters.
+
+Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated execution, late-window replay and adapter export. LFM2.5-350M exercised resume, export, reload and reconstruction. A small synthetic Llama model verified PEFT loading and merging. These checks do not measure answer quality.
+
 ### Held-out evaluation
 
 After selection, Lucid2 compares the stock model with the winning edit using the same generation seed. It uses a small bundled general capability panel by default. Supply your own JSONL or Hub dataset through `--holdout` or `realign("./model", holdout="heldout.jsonl")` with a `text` string and `keywords` list per row. The panel must be disjoint from calibration, screening and KL controls. Keep it unchanged when resuming. Results appear in `ranking(work_dir)["holdout"]` and the model card. These phrase matches never guide selection.

@@ -185,6 +185,8 @@ For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, 
 
 Lucid2 probes each branch by suppressing its output and measuring the change at the block exit. It restores the original exit before probing downstream blocks. The `joint` fit compares attention, feed-forward, shared and routed output projections where available. It also tries combined edits. The optimizer explores layer windows, local and shared bases, rank, strength, branch weighting and protection of reference activations. See [joint projection and diagnostics](docs/src/docs/getting-started.mdx#joint-projection-and-diagnostics).
 
+Lucid2 0.8 searches extraction windows in execution order independently of the edited layers. Repeated writers can receive a smaller edit per pass. The journal tracks extraction methods under `ranking(work_dir)["convergence"]["by_joint_basis"]` when joint trials complete.
+
 For an equal-budget comparison, start a separate study with `--no-joint-writers`. Keep the checkpoint, prompts, generation settings and seed fixed. Use a new work directory for this version’s search space.
 
 ### Held-out evaluation
@@ -210,6 +212,8 @@ Long generation batches report row progress every 15 seconds. Trial summaries sh
 Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
 
 ### Rebuild an exported edit
+
+Add `--lora` to a run or replay with `--out ./export` to also write a local PEFT adapter in `./export/lora` for compatible linear edits. The adapter requires the original base model. Keep the full export or compact archive for exact weights.
 
 Compatible exports include `lucid2-edit.zip`. Keep the exact original checkpoint. Run `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` to reconstruct the edited weights without running a search. The archive uses low-rank factors for mapped BF16 weights and compressed binary differences for rounding corrections and packed storage. Lucid2 verifies the source and rebuilt shard hashes. The compact archive is included in model uploads only with `--upload-diagnostics`.
 
