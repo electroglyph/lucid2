@@ -21,6 +21,7 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://electroglyph.github.io/lucid2/docs/"
 Repository = "https://github.com/electroglyph/lucid2"
 Issues = "https://github.com/electroglyph/lucid2/issues"
 

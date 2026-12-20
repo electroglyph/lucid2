@@ -58,4 +58,4 @@ The two dense studies matched uninterrupted runs across 15 trials each. The four
 
 These checks use eight calibration examples per group, four evaluation draws, eight generated tokens and seed 888. They establish compatibility. They cannot establish quality, convergence or equivalence to historical model hashes. A quality comparison needs matched total budgets, repeated seeds and fresh evaluation prompts.
 
-Full-scale fractional Q4 expansion remains unverified. Consolidated hybrid and Qwen4 coverage uses fixtures. The Tekken boundary test substitutes a codec with known byte pieces. Real distributed jobs and Hub publication were not exercised.
+The [published full-model studies](../README.md#published-full-model-studies) include Muse Glimmer, NemoChonk and Qwen4. The current Lucid2 regression suite uses fixtures for these architectures. The Tekken boundary test substitutes a codec with known byte pieces. Real distributed jobs and Hub publication were not exercised.

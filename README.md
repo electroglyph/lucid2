@@ -1,5 +1,7 @@
 # Lucid2 · Shared Subspace Steering
 
+[Documentation](https://electroglyph.github.io/lucid2/docs/) · [Getting started](https://electroglyph.github.io/lucid2/docs/getting-started/)
+
 Lucid2 edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
 ## Design philosophy
@@ -30,8 +32,8 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Parallel residual streams | Measures how strongly each layer writes to each stream and uses those weights to distribute the edit. | Pack-of-Pups (four streams) |
 | Mixture of experts with grouped shared weights and ternary experts | Edits shared weights while preserving the packed expert files byte for byte. | Pack-of-Pups |
 | Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
-| Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4 MoE (small test configuration) |
-| Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-style hybrid decoder (synthetic tests) |
+| Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
+| Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
 
 ### Models tested end to end
 
@@ -50,16 +52,26 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
 - **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited BF16 projections and their affected block scales while preserving packed expert data.
 
-### Component tests and earlier research
+### Published full-model studies
 
-| Model or format | Coverage |
-| --- | --- |
-| NemoChonk-Nano-95B-A7B-Preview | A five-layer synthetic model exercises the consolidated layout, cache and export. A CUDA test compares MXFP4 routing and projection against explicitly unpacked weights. The full 95B model remains unverified. |
-| Muse-Glimmer-1.5-30B-INT4 | Synthetic fractional Q4 tests cover 256-weight groups, BF16 expansion and repacking across shards while preserving vision data. Full 30B search remains unverified. |
-| Qwen4-35B-A3B | Two-layer, randomly initialized Qwen4 MoE tests cover fused recurrent projections, cache updates and weight restoration in text and multimodal configurations. |
-| FP8, NVFP4 and MXFP8 | Synthetic tests cover applying edits to saved weights and converting them back to their storage formats. Full S³ search in these formats remains unverified. |
+These studies used earlier versions of the search. The links point to the published weights or study records. Trial counts come from the saved study summaries.
 
-Earlier research also ran searches on Spark-X2.6-4B, Trinity Nano Preview, MiniCPM5-15B-A2.5B and Qwen4-35B-A3B. These used an earlier search implementation and are separate from the Lucid2 runs above.
+| Model | Completed trials | Published artifacts |
+| --- | ---: | --- |
+| [Muse-Glimmer-1.5-30B-INT4](https://huggingface.co/electroglyph/Muse-Glimmer-1.5-30B-INT4-uncensored) | 600 | Merged model in the original fractional INT4 layout and study records |
+| [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/electroglyph/NemoChonk-Nano-95B-A7B-Preview-uncensored-experimental-v8/tree/main) | 544 | Study records for the hybrid decoder with MXFP4 experts |
+| [Qwen4-35B-A3B](https://huggingface.co/electroglyph/Qwen4-35B-A3B-uncensored5) | 1,900 | Model weights and study records |
+| [MiniCPM5-15B-A2.5B](https://huggingface.co/electroglyph/MiniCPM5-15B-A2.5B-experimental-Raven-v9) | 500 | Model weights and study records |
+| [Ternary-Bonsai-2.5-27B](https://huggingface.co/electroglyph/Ternary-Bonsai-2.5-27B-Raven-ARA-PreserveV24/tree/main) | 425 | Packed ternary study records |
+
+Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
+
+### Lucid2 component tests
+
+- **Muse Glimmer** tests cover BF16 expansion, repacking 256-weight groups across shards and preserving vision data.
+- **NemoChonk** tests use a five-layer hybrid decoder for cache and export checks. CUDA tests compare MXFP4 routing and projection with unpacked weights.
+- **Qwen4** tests cover fused recurrent projections, caches and weight restoration in two-layer text and multimodal models.
+- **FP8, NVFP4 and MXFP8** tests cover applying edits and converting weights back to their storage formats.
 
 See the [port coverage report](docs/port-coverage.md) for test mappings, verification commands and remaining limits.
 
