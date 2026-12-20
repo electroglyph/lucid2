@@ -470,7 +470,7 @@ def run_search(
 
     from .sampler import S3Sampler
 
-    if n_trials is None or n_trials < 1:
+    if type(n_trials) is not int or n_trials < 1:
         raise ValueError("Positive total trial budget required")
     if output and Path(output).expanduser().resolve().is_relative_to(path):
         raise ValueError("Keep exports outside the source model directory")

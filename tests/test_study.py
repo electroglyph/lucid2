@@ -367,3 +367,10 @@ def test_adaptive_ptq_and_measured_regression_have_distinct_protocols(tmp_path):
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, model, 2)
     assert run(tmp_path, model, None) is None
+
+
+@pytest.mark.parametrize("budget", [True, 1.5, float("nan"), 2.0])
+def test_invalid_budget_cannot_mutate_journal(tmp_path, budget):
+    with pytest.raises(ValueError, match="budget"):
+        run(tmp_path, Model(), budget)
+    assert not (tmp_path / "s3.journal").exists()

@@ -177,7 +177,7 @@ def run_study(
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
     from optuna.trial import TrialState
 
-    if (budget is not None and budget < 1) or not identity:
+    if (budget is not None and (type(budget) is not int or budget < 1)) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
 
     if early_stop_patience is not None and (
