@@ -35,6 +35,7 @@ def backends(model):
         from .delta_kernel import decode
         from .gated_delta import decode as fused
         from .gated_delta import prefill
+        from .sparse_mask import mask
         from .sparse_selection import select
     except (ImportError, OSError):
         return ()
@@ -70,6 +71,12 @@ def backends(model):
                 signature(select).parameters
             ):
                 targets[module, key] = fallback(original, select)
+                key = "build_attention_mask_from_topk"
+                original = getattr(module, key, None)
+                if callable(original) and list(signature(original).parameters) == list(
+                    signature(mask).parameters
+                ):
+                    targets[module, key] = fallback(original, mask)
         if not fused_delta_writer(layer):
             continue
         module = sys.modules.get(unwrap(layer.forward).__module__)

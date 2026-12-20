@@ -232,3 +232,24 @@ def test_grouped_offset_normalization():
     assert ops
     with accelerated(ops):
         torch.testing.assert_close(layer(x), expected, atol=0.002, rtol=0.012)
+
+
+@pytest.mark.parametrize("length", [1, 77, 1024])
+@torch.no_grad()
+def test_sparse_sdpa_mask(length):
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.sparse_mask import mask
+
+    cfg = SimpleNamespace(_attn_implementation="sdpa")
+    ids = torch.randint(-2, length + 3, (2, 3, 705), device="cuda", dtype=torch.int32)
+    ids[0, 0] = -1
+    ids[1, 1, :300] = 0
+    expected = torch.zeros(2, 1, 3, length + 1, device="cuda", dtype=torch.bool)
+    expected.scatter_(
+        -1, torch.where((ids >= 0) & (ids < length), ids, length).long()[:, None], True
+    )
+    actual = mask(cfg, ids, None, length)
+    assert torch.equal(actual, expected[..., :length])
+    cfg._attn_implementation = "eager"
+    assert mask(cfg, ids, None, length) is None
