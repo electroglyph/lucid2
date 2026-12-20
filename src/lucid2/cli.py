@@ -57,6 +57,8 @@ from lucid2.search.verify import verify_run
 
 def _cmd_run(args):
     from dataclasses import asdict
+    if args.upload_lora and args.lora is False:
+        raise ValueError("--upload-lora conflicts with --no-lora")
     settings=Settings.load(args.config,batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
         startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
         calibration=args.calibration,custom_code=args.custom_code,
@@ -73,7 +75,7 @@ def _cmd_run(args):
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
-        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,diagnostics_interval=args.diagnostics_interval,hub_revision=args.revision)
+        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora,diagnostics_interval=args.diagnostics_interval,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
     return 0 if result.artifact else 1
 
@@ -94,6 +96,8 @@ def _cmd_restore_study(args):
 
 def _cmd_upload(args):
     if args.archive:
+        if args.upload_lora:
+            raise ValueError("LoRA upload requires a merged model export")
         from lucid2.infra.reproduction import publish
 
         print(publish(Path(args.export), args.repo_id, private=args.private))
@@ -102,7 +106,7 @@ def _cmd_upload(args):
     from lucid2.infra.hub import push_model_to_hub
 
     print(push_model_to_hub(args.export, args.repo_id, private=args.private, source_model=args.source,
-                            upload_diagnostics=args.upload_diagnostics))
+                            upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora))
     return 0
 
 
@@ -135,7 +139,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         dataset=args.dataset,
         kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         revision=args.revision,
-        private=args.private,upload_diagnostics=args.upload_diagnostics,
+        private=args.private,upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora,
         diagnostics_interval=args.diagnostics_interval,
         image=args.image,
         lucid2_source=args.lucid2_source or os.environ.get("LUCID2_PACKAGE_SOURCE", "lucid2-toolkit"),
@@ -535,9 +539,11 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
         options={k:getattr(args,k) for k in ("good","bad","evaluation") if getattr(args,k)}
         result=replay_s3(manifest,model=args.model,work_dir=args.work_dir,output=args.out,
             custom_code=args.custom_code,system_prompt=args.system_prompt,push_to_hub=args.push_to_hub,
-            hub_private=args.private,upload_diagnostics=args.upload_diagnostics,**options)
+            hub_private=args.private,upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora,**options)
         print(json.dumps(result.artifact,indent=2))
         return 0
+    if args.upload_lora:
+        raise ValueError("LoRA upload requires an S³ export")
     llama_args = shlex.split(args.llama_args) if args.llama_args else None
     res = reproduce_from_manifest(
         args.manifest,
@@ -711,6 +717,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive",action="store_true")
     sp.add_argument("--push-to-hub")
     sp.add_argument("--private",action="store_true")
+    sp.add_argument("--upload-lora", action="store_true", help="Include the PEFT adapter under lora/ in the merged model repository")
     sp.add_argument("--upload-diagnostics", action="store_true", help="Publish trial progress and the final replay manifest")
     sp.add_argument("--diagnostics-interval", type=int, default=10, help="Completed trials per progress upload (0 for final diagnostics only)")
     sp.add_argument("--revision")
@@ -721,6 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("repo_id", help="Destination model repository")
     upload.add_argument("--source", help="Original local checkpoint for exports without a recorded weight format")
     upload.add_argument("--private", action="store_true", help="Require a private destination")
+    upload.add_argument("--upload-lora", action="store_true", help="Include the PEFT adapter under lora/ in the merged model repository")
     upload.add_argument("--upload-diagnostics", action="store_true", help="Include replay diagnostics")
     upload.add_argument("--archive", action="store_true", help="Retry a study ZIP upload to a dataset")
     upload.set_defaults(func=_cmd_upload)
@@ -766,6 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
+    sp_hfr.add_argument("--upload-lora", action="store_true", help="Include the PEFT adapter under lora/ in the merged model repository")
     sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Publish trial progress and the final replay manifest")
     sp_hfr.add_argument("--diagnostics-interval", type=int, default=10, help="Completed trials per progress upload (0 for final diagnostics only)")
     sp_hfr.add_argument("--image", default=DEFAULT_HF_JOB_IMAGE, help="Docker image for the HF Job")
@@ -1007,6 +1016,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--libggml")
     sp.add_argument("--push-to-hub", help="Upload reproduced model to a Hugging Face repo ID")
     sp.add_argument("--private", action="store_true")
+    sp.add_argument("--upload-lora", action="store_true", help="Include the PEFT adapter under lora/ in the merged model repository")
     sp.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
     sp.set_defaults(func=_cmd_reproduce)
 

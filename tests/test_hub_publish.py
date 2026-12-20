@@ -40,7 +40,8 @@ def record_format(root, model):
 
 
 @pytest.mark.parametrize("diagnostics", [False, True])
-def test_export_contents(tmp_path, hub, diagnostics):
+@pytest.mark.parametrize("adapter", [False, True])
+def test_export_contents(tmp_path, hub, diagnostics, adapter):
     model = {
         "model.safetensors",
         "config.json",
@@ -73,12 +74,20 @@ def test_export_contents(tmp_path, hub, diagnostics):
     record_format(tmp_path, tmp_path)
     card = tmp_path / "README.md"
     card.write_text("Trial 10 scored 50%")
-    opts = {"upload_diagnostics": True} if diagnostics else {}
+    lora = tmp_path / "lora"
+    lora.mkdir()
+    files = {"lora/adapter_config.json", "lora/adapter_model.safetensors"}
+    for name in files | {"lora/secret.txt", "lora/extra.safetensors"}:
+        (tmp_path / name).write_text(name)
+    opts = dict(upload_diagnostics=diagnostics, upload_lora=adapter)
+    if adapter:
+        model.update(files)
     url = lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, private=True, **opts)
     assert url == "https://huggingface.co/org/model"
     assert set(hub.files) == model | {"README.md"} | (
         {"s3.json"} if diagnostics else set()
     )
+    assert (b"LoRA adapter" in hub.files["README.md"]) == adapter
     assert b"Trial 10" in hub.files["README.md"]
     assert hub.files["README.md"].startswith(
         b"[Created with Lucid2](https://github.com/electroglyph/lucid2)"
@@ -124,6 +133,7 @@ def test_notebook_export(tmp_path):
             private=True,
             token=None,
             source_model=tmp_path,
+            upload_lora=False,
             upload_diagnostics=True,
         )
         again = lucid2.realign(
@@ -247,11 +257,21 @@ def test_recover_upload_without_model_load(tmp_path,hub,monkeypatch,capsys):
 
 
 def test_upload_failure_prints_recovery_command(tmp_path,capsys):
-    with patch("lucid2.auto.run_search",return_value=SimpleNamespace(output=tmp_path/"export dir")),patch("lucid2.auto.push_model_to_hub",side_effect=OSError("offline")):
+    with (
+        patch(
+            "lucid2.auto.run_search",
+            return_value=SimpleNamespace(output=tmp_path / "export dir"),
+        ),
+        patch("lucid2.auto.push_model_to_hub", side_effect=OSError("offline")),
+    ):
         with pytest.raises(OSError):
-            lucid2.realign(tmp_path, push_to_hub="org/model",hub_private=True,hub_token="secret")
-    output=capsys.readouterr().out
-    assert "lucid2 upload" in output and "--private" in output and "secret" not in output
+            lucid2.realign(
+                tmp_path, push_to_hub="org/model", hub_private=True, hub_token="secret"
+            )
+    output = capsys.readouterr().out
+    assert (
+        "lucid2 upload" in output and "--private" in output and "secret" not in output
+    )
 
 
 def test_readable_run_card_and_recovery(tmp_path, hub):
@@ -306,3 +326,39 @@ def test_readable_run_card_and_recovery(tmp_path, hub):
     assert "## Winning method" in uploaded and "| Trial | Fit |" in uploaded
     assert uploaded.count(CREDIT) == 1 and "**Trial 4** old" not in uploaded
     assert (tmp_path / "README.md").read_text() == old
+
+
+def test_upload_lora_enables_export(tmp_path):
+    with (
+        patch("lucid2.auto.run_search") as search,
+        patch("lucid2.auto.push_model_to_hub") as push,
+    ):
+        search.return_value.output = tmp_path
+        lucid2.realign(tmp_path, push_to_hub="org/model", upload_lora=True)
+        assert search.call_args.kwargs["settings"].lora
+        assert push.call_args.kwargs["upload_lora"]
+    assert (
+        "--upload-lora"
+        in build_hf_job_command(HFJobSpec("org/src", "org/model", upload_lora=True))[-1]
+    )
+    assert (
+        build_parser()
+        .parse_args(["upload", "export", "org/model", "--upload-lora"])
+        .upload_lora
+    )
+
+
+def test_missing_or_symlinked_lora_never_published(tmp_path, hub):
+    write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
+    adapter = tmp_path / "lora"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text("{}")
+    for symlink in (False, True):
+        if symlink:
+            (adapter / "adapter_model.safetensors").symlink_to(
+                tmp_path / "model.safetensors"
+            )
+        with pytest.raises(ValueError, match="unsafe adapter"):
+            lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, upload_lora=True)
+    hub.create_repo.assert_not_called()

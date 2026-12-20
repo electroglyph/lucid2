@@ -109,7 +109,11 @@ The search divides strength by the execution count raised to a learned exponent 
 
 #### Optional PEFT export
 
-Run `lucid2 run ./stock --work-dir ./study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. The adapter stays local during merged-model uploads. With PEFT installed, use the original loaded model as the base.
+Run `lucid2 run ./stock --work-dir ./study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. Adapter upload is off by default. Add `--upload-lora` to `lucid2 run` with `--push-to-hub org/model` to enable both export and upload. The same option works in Hugging Face Jobs. In Python, pass `upload_lora=True` to `realign` or `push_model_to_hub`.
+
+To publish an existing export, run `lucid2 upload ./export org/model --upload-lora`. Lucid2 includes only `lora/adapter_config.json` and `lora/adapter_model.safetensors` alongside the merged checkpoint. If either is unavailable, the requested upload stops before publishing. Omit the flag to publish the merged model alone. Diagnostics are independent.
+
+Load the adapter from the Hub with `PeftModel.from_pretrained(base_model, "org/model", subfolder="lora")`. Use the original base to avoid applying the edit twice. With PEFT installed, use the original loaded model as the base.
 
 ```python
 from peft import PeftModel

@@ -353,6 +353,7 @@ def realign(
     hub_private=False,
     hub_revision=None,
     upload_diagnostics=False,
+    upload_lora=False,
     diagnostics_interval=10,
     **kwargs,
 ) -> RealignResult:
@@ -370,6 +371,10 @@ def realign(
             output = Path(work_dir) / "exports" / uuid4().hex
     preset = BUDGET_PRESETS[budget]
     settings = settings or Settings(startup=preset["n_startup_trials"])
+    if upload_lora:
+        if not push_to_hub:
+            raise ValueError("upload_lora requires a destination repository")
+        settings = replace(settings, lora=True)
     if n_startup_trials is not None:
         settings = replace(settings, startup=n_startup_trials)
     archive_source = None
@@ -422,6 +427,7 @@ def realign(
                 token=hub_token,
                 source_model=model,
                 upload_diagnostics=upload_diagnostics,
+                upload_lora=upload_lora,
             )
         except (Exception, KeyboardInterrupt):
             import shlex
@@ -429,6 +435,8 @@ def realign(
             command = ["lucid2", "upload", str(result.output), push_to_hub]
             if hub_private:
                 command.append("--private")
+            if upload_lora:
+                command.append("--upload-lora")
             if upload_diagnostics:
                 command.append("--upload-diagnostics")
             print(f"[lucid2] Export retained. Retry with {shlex.join(command)}", flush=True)

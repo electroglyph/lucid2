@@ -37,6 +37,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <details><summary>Hugging Face upload</summary>
 <label>Destination repository<input name="push_to_hub" placeholder="org/model (optional)"></label>
 <label><input type="checkbox" name="private" value="true"> Require a private repository</label>
+<label><input type="checkbox" name="upload_lora" value="true"> Upload the LoRA adapter in the merged repository’s lora/ folder</label>
 <label><input type="checkbox" name="upload_diagnostics" value="true"> Upload trial progress and the final replay manifest</label>
 <label>Completed trials per upload (0 for final only)<input type="number" name="diagnostics_interval" min="0" value="10"></label>
 </details>

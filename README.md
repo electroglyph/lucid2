@@ -213,7 +213,7 @@ Early stopping is off by default. For example, use `--early-stop-patience 30 --m
 
 ### Rebuild an exported edit
 
-Add `--lora` to a run or replay with `--out ./export` to also write a local PEFT adapter in `./export/lora` for compatible linear edits. The adapter requires the original base model. Keep the full export or compact archive for exact weights.
+Add `--lora` to a run or replay with `--out ./export` to also write a local PEFT adapter in `./export/lora` for compatible linear edits. Use `--push-to-hub org/model --upload-lora` to export and publish the adapter in the merged repository’s `lora/` folder. Python callers can pass `upload_lora=True` to `realign` or `push_model_to_hub`. Upload is off by default, including when diagnostics are enabled. The adapter requires the original base model. Keep the full export or compact archive for exact weights.
 
 Compatible exports include `lucid2-edit.zip`. Keep the exact original checkpoint. Run `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` to reconstruct the edited weights without running a search. The archive uses low-rank factors for mapped BF16 weights and compressed binary differences for rounding corrections and packed storage. Lucid2 verifies the source and rebuilt shard hashes. The compact archive is included in model uploads only with `--upload-diagnostics`.
 

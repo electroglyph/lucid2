@@ -144,6 +144,7 @@ def push_model_to_hub(
     commit_message=None,
     api=None,
     upload_diagnostics=False,
+    upload_lora=False,
     source_model=None,
 ) -> str:
     """Publish an export or one GGUF. Opt in to include the raw diagnostic files."""
@@ -158,6 +159,19 @@ def push_model_to_hub(
     with TemporaryDirectory(dir=source.parent) as tmp:
         _stage(source, Path(tmp), upload_diagnostics)
         verify_staged(source, Path(tmp), source_model)
+        if upload_lora:
+            adapter = source / "lora"
+            if adapter.is_symlink() or not adapter.is_dir():
+                raise ValueError("Expected a local lora/ adapter directory")
+            dest = Path(tmp) / "lora"
+            dest.mkdir()
+            for name in ("adapter_config.json", "adapter_model.safetensors"):
+                path = adapter / name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(f"Missing or unsafe adapter file: lora/{name}")
+                shutil.copyfile(path, dest / name)
+            with (Path(tmp) / "README.md").open("a", encoding="utf-8") as card:
+                card.write("\n\n## LoRA adapter\n\nLoad the [PEFT adapter](./lora) on the original base model. The model at the repository root already includes the edit.\n")
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True
         )
