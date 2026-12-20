@@ -62,6 +62,8 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
         if projections:
             space["projection"] = CategoricalDistribution(projections)
+    elif fit == "convolution":
+        space["strength"] = FloatDistribution(0.1, 4.0, log=True)
     else:
         space.update(preserve=FloatDistribution(0.001, 100.0, log=True))
         if fit == "redirection":

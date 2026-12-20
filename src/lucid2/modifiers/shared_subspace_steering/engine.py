@@ -86,12 +86,14 @@ def inventory(layers):
 
 
 @torch.no_grad()
-def capture(local, writers, rows, *, guards=None):
+def capture(local, writers, rows, *, guards=None, visits=None):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
     connections = attention_streams(local, writers)
     injection = defaultdict(list)
     lengths = {}
+    counts = {}
+    repeated = defaultdict(list)
 
     def inject(i, slot):
         def record(m, args, out):
@@ -128,7 +130,7 @@ def capture(local, writers, rows, *, guards=None):
             x = x.reshape(len(batch), x.shape[1], -1, writers[key][0].out_features)
         elif x.ndim != 3 or len(x) != len(batch):
             raise ValueError("Unsupported residual stream")
-        bucket[key].append(x[:, -1].detach().cpu().clone())
+        current[id(bucket), key].append(x[:, -1].detach().cpu().clone())
 
     def hook(key):
         def record(m, args, out):
@@ -166,7 +168,24 @@ def capture(local, writers, rows, *, guards=None):
                 valid_guard = (
                     mask is not None and mask.shape[1] >= 8 and bool(mask[:, -8].all())
                 )
+            current = defaultdict(list)
             local.get_logits(batch)
+            # Keep one final residual per row. A shared writer must fit every
+            # invocation, in prompt-major order, without editing it twice.
+            for bucket in planes, inputs, outputs:
+                for (group, key), values in current.items():
+                    if group != id(bucket):
+                        continue
+                    layer = key if bucket is planes else key[0]
+                    if counts.setdefault(layer, len(values)) != len(values) or (
+                        connections and len(values) > 1
+                    ):
+                        raise ValueError("Inconsistent writer execution")
+                    bucket[key].append(values[-1])
+                    if bucket is inputs and len(values) > 1 and visits is not None:
+                        repeated[key].append(torch.stack(values, 1))
+    if visits is not None:
+        visits.update({k: torch.cat(v) for k, v in repeated.items()})
 
     def join(group):
         data = {k: torch.cat(v) for k, v in group.items()}
@@ -224,8 +243,9 @@ class Session:
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
         guard_rows = defaultdict(list)
+        self.visits = {}
         planes, self.x, y, self.injection = capture(
-            local, self.writers, rows, guards=guard_rows
+            local, self.writers, rows, guards=guard_rows, visits=self.visits
         )
         self.measured_regression = self.codec is None
         self.retention = stream_retention(layers, self.injection)
@@ -264,6 +284,11 @@ class Session:
             for i, ws in self.specs.items()
             for j, s in ws.items()
             if s.get("leaky") and (i, j) in self.x
+        }
+        self.convolutions = {
+            site
+            for site in self.eligible
+            if self.specs[site[0]][site[1]]["kind"] == "depthwise_conv"
         }
         self.discover()
 
@@ -446,7 +471,7 @@ class Session:
             raise RuntimeError("Restore stock weights before editing")
         self.writer_stats = {}
         fit = p["fit"]
-        if fit not in {"regression", "suppression", "redirection"}:
+        if fit not in {"regression", "suppression", "redirection", "convolution"}:
             raise ValueError("Unknown S³ fit")
         sites = [tuple(site) for site in p["writers"]]
         if not sites or len(sites) != len(set(sites)):
@@ -458,7 +483,14 @@ class Session:
         if fit != "regression":
             if not self.eligible.issuperset(sites):
                 raise ValueError("Unmeasured ridge writer")
-            if (fit == "suppression") != (p["gamma"] == 0):
+            if fit == "convolution":
+                if (
+                    not self.convolutions.issuperset(sites)
+                    or not 0 < p["strength"]
+                    or not 0 <= p["source"] < len(self.d) - 1
+                ):
+                    raise ValueError("Invalid convolution projection")
+            elif (fit == "suppression") != (p["gamma"] == 0):
                 raise ValueError("Inconsistent ridge fit and gamma")
             if "parent" in p:
                 raise ValueError("Memory refinement requires a regression fit")
@@ -521,6 +553,19 @@ class Session:
         )
         guard = self.guards[i, 0].to(x) if stream_fit and p.get("guard") else None
         target = targets_.to(x.device)
+        visits = getattr(self, "visits", {}).get((i, 0))
+
+        def align(request):
+            return (
+                request
+                if visits is None
+                else request.repeat_interleave(visits.size(1), 0)
+            )
+
+        if visits is not None:
+            x = visits.flatten(0, 1).to(x)
+            n *= visits.size(1)
+            target = align(target)
 
         def solve(a, b, size, rows):
             if stream_fit:
@@ -537,7 +582,7 @@ class Session:
             return basis, coeff, None
         if p.get("local_fraction"):
             axis, local_request = local_displacement(self.g[i], self.b[i])
-            local = regression_coefficients(x, local_request.to(x.device), n, p)
+            local = regression_coefficients(x, align(local_request.to(x.device)), n, p)
             basis, coeff = mix_local(
                 basis, coeff, axis.to(x.device), local, p["local_fraction"]
             )
@@ -560,8 +605,16 @@ class Session:
             w = self.writers[i][j].weight
             direction = self.d[i + 1].to(w.device)
             span = build_leak_span(direction, [self.specs[i][j]])
-            x = self.x[i, j].to(w.device).float()
+            x = (
+                getattr(self, "visits", {})
+                .get((i, j), self.x[i, j])
+                .to(w.device)
+                .float()
+            )
             n = len(self.good)
+            if x.ndim == 3:
+                n *= x.size(1)
+                x = x.flatten(0, 1)
             self.ridge_cache[key] = prepare_s_ridge(
                 w,
                 span,
@@ -645,6 +698,16 @@ class Session:
                     coeff,
                     alpha=amount,
                 )
+            elif p["fit"] == "convolution":
+                from .ridge import dominant_projection
+
+                updated = dominant_projection(
+                    w, self.d[p["source"] + 1], self.specs[i][j], p["strength"]
+                )
+                self.writer_stats[f"{i}.{j}"] = {
+                    "preserve_row_norms": True,
+                    "strength": p["strength"],
+                }
             else:
                 stats = self.ridge_stats(i, j, p)
                 updated, details = apply_prepared_ridge(

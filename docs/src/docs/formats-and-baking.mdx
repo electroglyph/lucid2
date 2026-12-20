@@ -60,6 +60,16 @@ The loader handles 16-value E2M1 blocks with E4M3 scales, compressed-tensors inv
 
 Real checkpoint checks used Gemma-4-E2B-it-NVFP4 on a GPU without native FP4. Both BF16 and packed modes reproduced screening generations after reload. ModelOpt, stacked expert decoding and native dispatch were tested with fixtures. Native FP4 hardware remains unverified.
 
+### Repeated layers and mixed expert precision
+
+Lucid2 uses the final visit to each decoder layer for the residual contrast. Regression and ridge fits include every recorded input to a shared writer. The edit applies once to its physical weight and takes effect on every visit.
+
+When a depthwise convolution measurably reintroduces a projected direction, the scheduler also tries a `convolution` fit. It forms a matrix from the source direction and its product with each channel-wise convolution tap. The leading left singular vector defines the projection. Strength 1 removes the component along this vector. Larger values reverse it. Lucid2 then restores each row’s original norm before rounding the edited weight. The optimizer selects the window, source and strength under the same scoring rules as other fits. See [nokeepai’s v1 method](https://github.com/nokeepai/inkling-2-mini-unbound/blob/main/docs/METHOD.md).
+
+On Inkling-2-Mini, a local text-only check with synthetic prompts exercised 24 physical attention writers, including 12 visited three times. Cached decoding agreed on the next token. Regression, suppression, redirection and convolution edits replayed successfully. The convolution export preserved all bytes outside the selected writers, and reload reproduced the edited logits and seeded replies. This check measures compatibility. It does not establish an improvement in compliance.
+
+For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that includes the checkpoint architecture and its conversion rules. Lucid2 checks a sample of each bank against the installed converter. It keeps experts packed independently of the dense linear execution mode. Compatible GPUs use Triton for grouped projections and input gradients. The fallback decodes one selected expert at a time. Export patches the mapped floating-point writers in the original shards and retains auxiliary prediction weights and tokenizer files.
+
 ### How packed weights are handled
 
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.

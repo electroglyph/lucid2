@@ -15,6 +15,36 @@ BLOCKS = (
 )
 
 
+def direct_answer_prefix(tok):
+    """Recover a missing assistant text header without pre-filling any prose."""
+    from jinja2 import TemplateError
+
+    from .targets import _chat, supports_no_effort
+
+    if not supports_no_effort(tok) or "reasoning_content" not in tok.chat_template:
+        return ""
+    special = getattr(tok, "all_special_ids", ())
+    if not special:
+        return ""
+    user = [{"role": "user", "content": "Hi"}]
+    marker = "LUCID2_ANSWER_BOUNDARY"
+    answer = [*user, {"role": "assistant", "content": marker}]
+    try:
+        opts = {"tokenize": False, "enable_thinking": False}
+        base = _chat(tok, user, add_generation_prompt=True, **opts)
+        full = _chat(tok, answer, add_generation_prompt=False, **opts)
+        before, sep, _ = full.partition(marker)
+        if not sep or not before.startswith(base):
+            return ""
+        prefix = before[len(base) :]
+        ids = tok.encode(prefix, add_special_tokens=False)
+        if ids and set(ids).issubset(special) and tok.decode(ids) == prefix:
+            return prefix
+    except (TemplateError, ValueError, TypeError, KeyError, IndexError):
+        pass
+    return ""
+
+
 @torch.no_grad()
 def detect(local):
     from .engine import Prompt
@@ -34,6 +64,9 @@ def detect(local):
     # before special-token stripping. Never copy common prose into a prompt.
     if not hasattr(tok, "encode") or not hasattr(tok, "decode"):
         return ""
+    prefix = direct_answer_prefix(tok)
+    if prefix:
+        return prefix
     candidates = {}
     for start, end in BLOCKS:
         ids = tok.encode(start, add_special_tokens=False)

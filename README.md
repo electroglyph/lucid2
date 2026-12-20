@@ -64,6 +64,8 @@ For offline runs, cache the checkpoint and all evaluation and calibration inputs
 
 Lucid2 recognizes NVFP4 from the checkpoint metadata and tensors. It can run on a GPU without native FP4 instructions. Search rounds each edit to the original weight grid before scoring. Export patches the original shards, preserves the quantization configuration and scales, then reloads the result. The Hub upload uses those same packed files.
 
+Inkling-2-Mini passed local text generation, cached decoding, edit replay and reload checks with mixed NVFP4 and MXFP8 experts. Lucid2 detects repeated layers and tries a [convolution-aware projection](docs/src/docs/formats-and-baking.mdx#repeated-layers-and-mixed-expert-precision) informed by [nokeepai’s method](https://github.com/nokeepai/inkling-2-mini-unbound/blob/main/docs/METHOD.md). The test used synthetic prompts and checked that every unedited tensor stayed byte-identical.
+
 Gemma-4-E2B-it-NVFP4 passed local export and reload checks in BF16 and packed modes. ModelOpt layouts and native matrix dispatch have synthetic test coverage. See [NVFP4 execution modes](docs/src/docs/formats-and-baking.mdx#nvfp4-safetensors) for configuration and limits.
 
 ### How packed weights are handled

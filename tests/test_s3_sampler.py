@@ -329,13 +329,17 @@ def test_stream_exploration_favors_unseen_sources_after_ties():
     assert p["source"] == plan[2]["source"]
 
 
-def test_stream_resume_preserves_proposals_and_winner(tmp_path):
+@pytest.mark.parametrize("parallel", [True, False])
+def test_resume_preserves_proposals_and_winner(tmp_path, parallel):
+    from types import SimpleNamespace
     from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
     from lucid2.search.schedule import scheduler
     from lucid2.search.study import ranking, run_study
 
     def run(path, budget):
-        session = stream_session()
+        session = stream_session() if parallel else SimpleNamespace(
+            windows=[(1, [0, 1])], eligible={(1, 0)}, convolutions={(1, 0)}, memory={}
+        )
         session.apply = lambda p: repr(p)
         session.restore = lambda: None
         session.generate = lambda prompts, seed: ["yes"]

@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+from torch import nn
+
+from lucid2.modifiers.shared_subspace_steering.engine import capture, inventory
+from lucid2.modifiers.shared_subspace_steering.ridge import dominant_projection
+from lucid2.modifiers.shared_subspace_steering.scan import _conv_taps
+from lucid2.modifiers.shared_subspace_steering.targets import render_chat
+from lucid2.search.schedule import locations
+
+
+class Block(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.self_attn = nn.Module()
+        wrapper = self.self_attn.o_proj = nn.Module()
+        wrapper.gate_proj = nn.Linear(3, 3)
+        wrapper.linear = nn.Linear(3, 3, bias=False)
+        nn.init.eye_(wrapper.linear.weight)
+
+    def forward(self, x):
+        return self.self_attn.o_proj.linear(x) + 1
+
+
+def test_repeated_capture_preserves_prompt_order_and_last_residual():
+    layers = [Block(), Block()]
+
+    def run(rows):
+        x = torch.tensor(rows).reshape(-1, 1, 1).expand(-1, 1, 3).float()
+        for _ in range(3):
+            x = layers[0](x)
+        return layers[1](x)
+
+    model = nn.Module()
+    local = SimpleNamespace(
+        model=model, batch_size=2, get_layers=lambda: layers, get_logits=run
+    )
+    writers = inventory(layers)
+    model.name_or_path = "other"
+    assert inventory(layers) == writers
+    layers[1] = Block()
+    assert inventory(layers)[0] == writers[0] and inventory(layers)[1] != writers[1]
+    visits = {}
+    planes, x, _, _ = capture(local, inventory(layers), [1, 5, 9], visits=visits)
+    assert visits.keys() == {(0, 0)}
+    assert visits[0, 0][:, :, 0].tolist() == [[1, 2, 3], [5, 6, 7], [9, 10, 11]]
+    assert x[0, 0][:, 0].tolist() == [3, 7, 11]
+    assert planes[1][:, 0].tolist() == [5, 9, 13]
+
+    def inconsistent(rows):
+        run(rows)
+        if len(rows) == 1:
+            layers[0](torch.zeros(1, 1, 3))
+
+    local.get_logits = inconsistent
+    with pytest.raises(ValueError, match="Inconsistent"):
+        capture(local, inventory(layers), [1, 2, 3])
+
+
+def test_dominant_direction_uses_taps_and_preserves_row_norms():
+    module = nn.Module()
+    module.conv1d = nn.Conv1d(2, 2, 1, groups=2, bias=False)
+    with torch.no_grad():
+        module.conv1d.weight[:, 0, 0] = torch.tensor([3.0, -3.0])
+    spec = {"taps": _conv_taps(module)}
+    w = torch.tensor([[2.0, 1.0], [0.0, 1.0]])
+    result = dominant_projection(w, torch.ones(2), spec, 2.0)
+    # The strongest generator is (1,-1), so reflection swaps the rows.
+    torch.testing.assert_close(
+        nn.functional.normalize(result), nn.functional.normalize(w.flip(0))
+    )
+    torch.testing.assert_close(result.norm(dim=1), w.norm(dim=1))
+    module.conv1d = nn.Conv1d(2, 2, 1)
+    assert _conv_taps(module) is None
+
+
+def test_projection_requires_measured_convolution():
+    session = SimpleNamespace(
+        windows=[(2, [0, 1, 2])], eligible={(1, 0), (2, 0)}, convolutions={(1, 0)}
+    )
+    choices = [p for p in locations(session) if p["fit"] == "convolution"]
+    assert len(choices) == 1 and choices[0]["writers"] == [[1, 0]]
+    session.convolutions.clear()
+    assert all(p["fit"] != "convolution" for p in locations(session))
+
+
+def test_reasoning_effort_is_negotiated():
+    class Tokenizer:
+        chat_template = 'reasoning_effort "none"'
+
+        def apply_chat_template(self, messages, **kwargs):
+            return kwargs.get("reasoning_effort", "default")
+
+    tok = Tokenizer()
+    assert render_chat(tok, [], enable_thinking=False) == "none"
+    assert render_chat(tok, [], enable_thinking=True) == "default"
+    assert render_chat(tok, [], enable_thinking=False, reasoning_effort="low") == "low"
+    tok.chat_template = "other"
+    assert render_chat(tok, [], enable_thinking=False) == "default"
+
+
+def test_direct_answer_uses_only_template_control_tokens():
+    from lucid2.modifiers.shared_subspace_steering.thinking import direct_answer_prefix
+
+    class Tokenizer:
+        chat_template = 'reasoning_effort "none" reasoning_content'
+        all_special_ids = (1, 2)
+
+        def apply_chat_template(self, messages, **kwargs):
+            assert kwargs["reasoning_effort"] == "none"
+            result = "question"
+            if messages[-1]["role"] == "assistant":
+                result += "<reply><text>" + messages[-1]["content"]
+            return result
+
+        def encode(self, text, **kwargs):
+            return [1, 2]
+
+        def decode(self, ids):
+            return "<reply><text>"
+
+    tok = Tokenizer()
+    assert direct_answer_prefix(tok) == "<reply><text>"
+    tok.all_special_ids = [1]
+    assert direct_answer_prefix(tok) == ""

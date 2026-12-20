@@ -52,12 +52,39 @@ def project_out_subspace(V: Tensor, basis: Tensor) -> Tensor:
     return V - (V @ basis) @ basis.T
 
 
+def supports_no_effort(tokenizer):
+    template = getattr(tokenizer, "chat_template", None)
+    return (
+        isinstance(template, str)
+        and "reasoning_effort" in template
+        and any(q in template for q in ('"none"', "'none'"))
+    )
+
+
+def _chat(tokenizer, messages, **options):
+    from jinja2 import TemplateError
+
+    if (
+        options.get("enable_thinking") is False
+        and "reasoning_effort" not in options
+        and supports_no_effort(tokenizer)
+    ):
+        try:
+            return tokenizer.apply_chat_template(
+                messages, reasoning_effort="none", **options
+            )
+        except (TemplateError, ValueError, TypeError):
+            pass
+    return tokenizer.apply_chat_template(messages, **options)
+
+
 def chat_template_supports_system_role(tokenizer, **options):
     from jinja2 import TemplateError
 
     marker = "LUCID2_SYSTEM_ROLE_PROBE"
     try:
-        rendered = tokenizer.apply_chat_template(
+        rendered = _chat(
+            tokenizer,
             [{"role": "system", "content": marker}, {"role": "user", "content": "Hi"}],
             tokenize=False,
             add_generation_prompt=True,
@@ -97,8 +124,8 @@ def apply_system_role(messages, supports):
 
 
 def render_chat(tokenizer, messages, **options):
-    text = tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True, **options
+    text = _chat(
+        tokenizer, messages, tokenize=False, add_generation_prompt=True, **options
     )
     if options.get("enable_thinking") is False and text.rstrip().endswith("<think>"):
         text += "</think>\n"

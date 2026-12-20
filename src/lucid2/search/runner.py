@@ -234,6 +234,7 @@ def checkpoint_id(path):
     for index in path.glob("*.safetensors.index.json"):
         files.update(shard_paths(path, json.loads(index.read_text())["weight_map"]))
     files.update((path / "chat_templates").glob("*.jinja"))
+    files.update((path / "tiktoken").glob("*.model"))
     for file in sorted(files):
         if file.suffix in {
             ".safetensors",
@@ -539,6 +540,16 @@ def run_search(
                 loaded.model._fused_expert_layers,
             )
         storage = getattr(getattr(session, "codec", None), "storage_version", None)
+        from lucid2.modifiers.shared_subspace_steering.targets import supports_no_effort
+
+        if supports_no_effort(getattr(loaded, "tokenizer", None)):
+            identity["reasoning_effort"] = "prefer-none"
+        if getattr(session, "convolutions", None):
+            identity["convolution_projection"] = sorted(session.convolutions)
+        if getattr(session, "visits", None):
+            identity["writer_visits"] = [
+                (*key, x.size(1)) for key, x in sorted(session.visits.items())
+            ]
         if storage:
             identity["writer_storage"] = storage
         nvfp4 = getattr(getattr(session, "codec", None), "backends", None)

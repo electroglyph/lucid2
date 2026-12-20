@@ -46,6 +46,7 @@ def stream_locations(session):
 
 
 def _locations(session):
+    conv_sites = set()
     ridge_sites = set()
     for source, window in session.windows:
         yield {
@@ -61,6 +62,20 @@ def _locations(session):
             "edge": 1.0,
         }
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
+        conv = [
+            site
+            for site in sites
+            if tuple(site) in getattr(session, "convolutions", ())
+        ]
+        conv_key = source, tuple(map(tuple, conv))
+        if conv and conv_key not in conv_sites:
+            conv_sites.add(conv_key)
+            yield {
+                "source": source,
+                "fit": "convolution",
+                "writers": conv,
+                "strength": 1.0,
+            }
         # Ridge uses the local direction, independent of the regression source.
         key = tuple(map(tuple, sites))
         if sites and key not in ridge_sites:

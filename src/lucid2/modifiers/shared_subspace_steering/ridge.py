@@ -136,3 +136,18 @@ def apply_prepared_ridge(
         W.mul_(stats.norms / length.clamp_min(1e-30))
         W = torch.where(length > 0, W, base)
     return W, {"redirect_atoms": k, "span_rank": stats.span.shape[1]}
+
+
+def dominant_projection(weight, direction, spec, strength):
+    """Suppress or reflect the dominant direction after depthwise mixing."""
+    w = weight.float()
+    u = build_leak_span(direction.to(w.device), [spec])[:, :1]
+    if not u.numel():
+        raise ValueError("Empty convolution span")
+    candidate = torch.addmm(w, u, u.T @ w, alpha=-strength)
+    norm = candidate.norm(dim=1, keepdim=True)
+    return torch.where(
+        norm > 1e-12,
+        candidate * (w.norm(dim=1, keepdim=True) / norm.clamp_min(1e-12)),
+        w,
+    )

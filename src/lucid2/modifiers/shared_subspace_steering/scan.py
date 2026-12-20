@@ -13,6 +13,10 @@ LEAK_TOL = 0.05  # probe ratio above this means a real post-op leak
 
 def _conv_taps(mod: nn.Module) -> list[Tensor] | None:
     """Per-tap channel vectors for depthwise convs, else None."""
+    if isinstance(getattr(mod, "conv1d", None), nn.Conv1d) and list(mod.children()) == [
+        mod.conv1d
+    ]:
+        mod = mod.conv1d
     if isinstance(mod, (nn.Conv1d, nn.Conv2d)):
         w = mod.weight.detach().float().cpu()
         if mod.groups == w.shape[0] and w.shape[1] == 1:
@@ -57,7 +61,7 @@ def _is_conv_like(mod: nn.Module) -> bool:
     if isinstance(mod, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
         return True
     n = type(mod).__name__.lower()
-    return "conv" in n and not isinstance(mod, nn.Linear)
+    return _conv_taps(mod) is not None or "conv" in n and not isinstance(mod, nn.Linear)
 
 
 def scan_post_ops(
@@ -177,7 +181,7 @@ def scan_post_ops(
                     spec = {
                         "kind": "depthwise_conv",
                         "taps": [t.tolist() for t in taps],
-                        "has_bias": m.bias is not None,
+                        "has_bias": getattr(m, "conv1d", m).bias is not None,
                     }
                     post_mods[(li, wi)] = m
                     break
