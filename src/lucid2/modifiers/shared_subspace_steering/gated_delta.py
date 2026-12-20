@@ -92,3 +92,78 @@ def decode(q, k, v, g, b, s):
             v.size(2) // q.size(2),
         )
         return y, new
+
+
+@triton.jit
+def _prefill(
+    Q,
+    K,
+    V,
+    G,
+    B,
+    S,
+    Y,
+    Next,
+    T,
+    H: tl.constexpr,
+    D: tl.constexpr,
+    F: tl.constexpr,
+    R: tl.constexpr,
+    CHUNK: tl.constexpr,
+):
+    # One program owns independent value columns across all token chunks.
+    bh = tl.program_id(0)
+    cols = tl.program_id(1) * 16 + tl.arange(0, 16)
+    offset = (bh * D + tl.arange(0, D)[:, None]) * F + cols[None, :]
+    state = tl.full((D, 16), 0.0, tl.float32)
+    if S is not None:
+        state = tl.load(S + offset)
+    for start in range(0, T, CHUNK):
+        for t in range(start, tl.minimum(start + CHUNK, T)):
+            i = (bh // H * T + t) * H + bh % H
+            state = _advance(Q, K, V, G, B, Y, state, i, cols, D, F, R)
+    if Next is not None:
+        tl.store(Next + offset, state)
+
+
+def prefill(
+    query,
+    key,
+    value,
+    g,
+    beta,
+    chunk_size=64,
+    initial_state=None,
+    output_final_state=False,
+    use_qk_l2norm_in_kernel=False,
+    **kwargs,
+):
+    if (
+        not use_qk_l2norm_in_kernel
+        or chunk_size != 64
+        or any(v is not None and k != "output_router_logits" for k, v in kwargs.items())
+        or not supported(query, key, value, g, beta, initial_state)
+    ):
+        return None
+    batch, t, h, f = value.shape
+    d = query.size(-1)
+    with torch.cuda.device(query.device):
+        y = torch.empty_like(value, memory_format=torch.contiguous_format)
+        new = (
+            g.new_empty((batch, h, d, f), dtype=torch.float32)
+            if output_final_state
+            else None
+        )
+        _prefill[(batch * h, f // 16)](
+            *(x.contiguous() for x in (query, key, value, g, beta)),
+            initial_state,
+            y,
+            new,
+            t,
+            h,
+            d,
+            f,
+            h // query.size(2),
+            chunk_size,
+        )
+        return y, new

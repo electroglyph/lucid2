@@ -59,3 +59,31 @@ def test_grouped_delta(width, values):
         expected = (ref * (q[..., None] * width**-0.5)).sum(-2)
         torch.testing.assert_close(ref, state, atol=2e-6, rtol=1e-5)
         torch.testing.assert_close(y[:, 0].float(), expected, atol=0.001, rtol=0.005)
+
+
+@torch.no_grad()
+def test_chunk_boundary_and_continuation():
+    from lucid2.modifiers.shared_subspace_steering.gated_delta import prefill
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    torch.manual_seed(888)
+    q, k = torch.randn(2, 2, 71, 2, 64, device="cuda", dtype=torch.bfloat16)
+    v = torch.randn(2, 71, 4, 64, device="cuda", dtype=q.dtype)
+    g = -torch.rand(2, 71, 4, device="cuda")
+    b = torch.rand_like(g)
+    args = (q, k, v, g, b)
+    opts = {
+        "output_final_state": True,
+        "use_qk_l2norm_in_kernel": True,
+        "output_router_logits": False,
+    }
+    y, state = prefill(*args, **opts)
+    ref, expected = hf.torch_chunk_gated_delta_rule(*args, **opts)
+    torch.testing.assert_close(y, ref, atol=0.001, rtol=0.01)
+    torch.testing.assert_close(state, expected, atol=2e-6, rtol=1e-5)
+    a, s = prefill(*(x[:, :65] for x in args), **opts)
+    z, last = prefill(*(x[:, 65:] for x in args), initial_state=s, **opts)
+    torch.testing.assert_close(y, torch.cat((a, z), 1), atol=0.001, rtol=0.01)
+    torch.testing.assert_close(last, state, atol=2e-6, rtol=1e-5)
+    assert prefill(*args, cu_seqlens=torch.ones(1), **opts) is None
+    assert prefill(*args, use_qk_l2norm_in_kernel=True)[1] is None

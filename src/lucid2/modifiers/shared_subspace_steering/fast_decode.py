@@ -32,6 +32,7 @@ def backends(model):
         from .conv_step import step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
+        from .gated_delta import prefill
     except (ImportError, OSError):
         return ()
 
@@ -53,6 +54,9 @@ def backends(model):
             and callable(getattr(module, key, None))
         ):
             targets[module, key] = dispatch(getattr(module, key), cached)
+        key = "torch_chunk_gated_delta_rule"
+        if callable(getattr(module, key, None)):
+            targets[module, key] = fallback(getattr(module, key), prefill)
         key = "causal_conv1d_update"
         if callable(getattr(module, key, None)):
             targets[module, key] = fallback(getattr(module, key), step)
@@ -83,7 +87,7 @@ def dispatch(original, decode):
         if (
             use_qk_l2norm_in_kernel
             and output_final_state
-            and all(v is None for v in kwargs.values())
+            and all(v is None or k == "output_router_logits" for k, v in kwargs.items())
         ):
             result = decode(query, key, value, g, beta, initial_state)
             if result is not None:
