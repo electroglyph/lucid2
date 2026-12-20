@@ -59,7 +59,12 @@ def check(source, scratch, trials, startup, custom_code):
         assert {key for key in before if before[key] != after[key]} == {
             "shared.safetensors"
         }
-    assert run("reload", 1, model=exported).selected_trial == 0
+    reloaded = run("reload", 1, model=exported)
+    assert reloaded.selected_trial == 0
+    # The baseline is measured before applying any further edit to the export.
+    assert ranking(reloaded.work_dir)["baseline"] == rows[0]["score"], (
+        "Reloaded model did not reproduce the selected trial's compliance score"
+    )
     print(f"Verified {source.name} with {trials} trials, resume, replay and reload")
 
 
