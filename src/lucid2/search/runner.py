@@ -22,6 +22,7 @@ from .study import (
     ranking,
     run_study,
     validate_max_kld,
+    collect_responses,
     response_digest,
 )
 
@@ -304,7 +305,7 @@ def stage_export(session, source, stage, row, scorer):
             raise ValueError("Trial replay mismatch")
         settings = session.local.settings
         if "response_digest" not in row:
-            responses = list(session.generate(scorer.prompts, settings.seed))
+            responses = collect_responses(session.generate(scorer.prompts, settings.seed))
             if list(scorer.get_score(responses).hit_indices) != row["hit_indices"]:
                 raise ValueError("Screening generation mismatch")
             row["response_digest"] = response_digest(responses)
@@ -325,7 +326,7 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate):
         loaded = _load(
             stage / "model.gguf" if ptq else stage, settings, stack, ptq, native
         )
-        responses = list(generate(loaded, scorer.prompts, settings.seed))
+        responses = collect_responses(generate(loaded, scorer.prompts, settings.seed))
         score = scorer.get_score(responses)
         if (
             response_digest(responses) != row["response_digest"]

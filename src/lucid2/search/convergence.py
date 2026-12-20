@@ -53,9 +53,9 @@ def plateau(rows, limit, patience, delta, startup):
     prior = best(rows[:-patience])
     if prior is None:
         return False
-    recent = best(rows[-patience:])
-    if recent is None:
-        return True
-    return not (
-        recent[0] > prior[0] + delta or (recent[0] == prior[0] and recent[1] > prior[1])
+    return not any(
+        row["score"] > prior[0] + delta
+        or (row["score"] == prior[0] and -row.get("mean_kl", 0) > prior[1])
+        for row in rows[-patience:]
+        if limit is None or row["mean_kl"] < limit
     )

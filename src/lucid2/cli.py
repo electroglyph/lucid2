@@ -487,7 +487,6 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         args.edited_model,
         backend=args.backend,
         budget=args.budget,
-        n_trials=args.trials, n_startup_trials=args.startup,
         task=args.task,
         include_cn=args.include_cn,
         prompts_dir=args.prompts,

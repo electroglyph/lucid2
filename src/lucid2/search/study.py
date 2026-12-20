@@ -93,6 +93,12 @@ def _leader(completed, limit):
     )
 
 
+def collect_responses(responses):
+    if isinstance(responses, (str, bytes)):
+        raise TypeError("Expected one response per prompt")
+    return list(responses)
+
+
 def response_digest(responses):
     return hashlib.sha256(json.dumps(responses).encode()).hexdigest()
 
@@ -182,7 +188,7 @@ def run_study(
             trial.set_user_attr("parameters", parameters)
             if not applied:
                 session.apply(parameters)
-            responses = list(session.generate(scorer.prompts, seed))
+            responses = collect_responses(session.generate(scorer.prompts, seed))
             score = scorer.get_score(responses)
             trial.set_user_attr("response_digest", response_digest(responses))
             trial.set_user_attr("matches", score.matches)
@@ -335,16 +341,18 @@ def run_study(
                 attempts += 1
                 if t.state == TrialState.COMPLETE:
                     screening.append(dict(score=t.values[0], **t.user_attrs))
-                    if stopped():
+                    stop_now = started + attempts < budget and stopped()
+                    if stop_now:
                         study.stop()
                 if t.state == TrialState.COMPLETE and applied:
                     now = monotonic()
                     elapsed = now - start
                     used = started + attempts
-                    eta = elapsed / attempts * (budget - used)
+                    eta = 0 if stop_now else elapsed / attempts * (budget - used)
                     history.append(t)
                     stats = summary(screening, limit, metadata or {})
-                    leader = _leader(history, limit)
+                    since = stats["since_improvement"]
+                    leader = history[-1 - since] if since is not None else None
                     fields = {
                         **memory(),
                         **stats,

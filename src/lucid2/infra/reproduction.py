@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import subprocess
 import tempfile
 from importlib import metadata
 from pathlib import Path
@@ -70,7 +71,15 @@ def build(work, manifest, config, inputs, *, token=None):
         files[f"{name}.jsonl"] = b"".join(encode(row) + b"\n" for row in rows)
     # Keep exact algorithm sources for unpublished versions. No notebook or environment files.
     root = Path(__file__).resolve().parents[1]
-    for path in sorted([*root.rglob("*.py"), root / "search" / "controls.txt"]):
+    if root.parent.name == "src" and (root.parents[1] / ".git").exists():
+        # Keep local changes to tracked sources, excluding private scratch files.
+        names = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "*.py", "search/controls.txt"], cwd=root
+        )
+        sources = [root / os.fsdecode(name) for name in names.split(b"\0") if name]
+    else:
+        sources = [*root.rglob("*.py"), root / "search" / "controls.txt"]
+    for path in sorted(sources):
         if (
             path.is_file()
             and not path.is_symlink()

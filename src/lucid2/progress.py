@@ -54,9 +54,14 @@ def memory():
     fields = {}
     try:
         import psutil
-
-        fields["rss_bytes"] = psutil.Process().memory_info().rss
-    except (ImportError, OSError):
+    except ImportError:
+        pass
+    else:
+        try:
+            fields["rss_bytes"] = psutil.Process().memory_info().rss
+        except (psutil.Error, OSError):
+            pass
+    if "rss_bytes" not in fields:
         try:
             import os
 

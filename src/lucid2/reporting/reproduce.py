@@ -393,7 +393,8 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     from lucid2.search.runner import Settings
     from lucid2.search.study import ranking
 
-    if work_dir and (Path(work_dir)/"run.json").is_file():
+    archive_files = ("run.json", "s3.json", "evaluation.jsonl", "good.jsonl", "bad.jsonl")
+    if work_dir and all((Path(work_dir) / name).is_file() for name in archive_files):
         root=Path(work_dir)
         archive=json.loads((root/"run.json").read_text())
         if archive.get("format")==1:
@@ -422,6 +423,20 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     if selection is not None or "final" in manifest:
         if selection != report["selection"] or manifest.get("final") != recorded.get("final"):
             raise ValueError("Finalist manifest does not match the journal")
+    if "holdout" in manifest and (
+        manifest["holdout"] != report["holdout"]
+        or (report["holdout"] or {}).get("trial") != recorded["trial"]
+    ):
+        raise ValueError("Holdout manifest does not match the journal")
+    digest = manifest.get("response_digest")
+    if "response_digest" in recorded and digest != recorded["response_digest"]:
+        raise ValueError("Generation manifest does not match the journal")
+    if "verification" in manifest and manifest["verification"] != dict(
+        rows=report["metadata"]["draws"],
+        seed=report["metadata"]["settings"]["seed"],
+        response_digest=digest,
+    ):
+        raise ValueError("Export verification manifest does not match the journal")
     settings=dict(manifest["settings"])
     if settings.pop("custom_code",False) and not custom_code:
         raise ValueError("Replay requires explicit opt-in to model Python")

@@ -46,3 +46,20 @@ def test_credential_rejected(tmp_path):
             {},
             {"good": [{"text": "hf_" + "x" * 36}]},
         )
+
+
+def test_checkout_archive_excludes_untracked_python(tmp_path, monkeypatch):
+    import subprocess
+    from lucid2.infra import reproduction
+
+    root = tmp_path / "src" / "lucid2"
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (root / "module.py").write_text("public = True")
+    subprocess.run(["git", "add", "module.py"], cwd=root, check=True)
+    (root / "notes.py").write_text("private = True")
+    monkeypatch.setattr(reproduction, "__file__", str(root / "infra" / "reproduction.py"))
+    (tmp_path / "s3.journal").write_text("journal")
+    with ZipFile(reproduction.build(tmp_path, {}, {}, {})) as archive:
+        assert "source/lucid2/module.py" in archive.namelist()
+        assert "source/lucid2/notes.py" not in archive.namelist()

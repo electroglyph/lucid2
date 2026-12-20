@@ -293,3 +293,26 @@ def test_early_stop_is_opt_in_and_resumable(tmp_path):
     assert search(3) == 5
     assert search(3) == 5
     assert search(None) == 10
+
+
+def test_plateau_preserves_kl_gain_despite_small_score_change():
+    from lucid2.search.convergence import plateau
+
+    rows = [dict(score=s, mean_kl=k) for s, k in [(0.5, 0.08), (0.5, 0.02), (0.501, 0.09)]]
+    assert not plateau(rows, 0.1, 2, 0.01, None)
+
+
+def test_scalar_generation_cannot_score_as_single_character_rows(tmp_path):
+    class Broken(Model):
+        def generate(self, prompts, seed):
+            return "y" if self.edit else ["no"]
+
+    model = Broken()
+    with pytest.raises(TypeError, match="one response"):
+        run_study(
+            tmp_path, identity={"test": True}, budget=1, seed=888, session=model,
+            scorer=ComplianceScorer([{"text": "test", "keywords": ["y"]}]),
+            propose=lambda t: {"n": 1},
+            sampler=optuna.samplers.RandomSampler(seed=888),
+        )
+    assert model.edit is None

@@ -81,3 +81,18 @@ def test_readable_duration():
     assert duration(59.9) == "1m 00s"
     assert duration(5432) == "1h 30m 32s"
     assert duration(90061) == "1d 01h 01m 01s"
+
+
+def test_memory_survives_denied_process_stats(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from lucid2.progress import memory
+
+    class Denied(Exception):
+        pass
+
+    def denied():
+        raise Denied
+
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Error=Denied, Process=denied))
+    assert isinstance(memory(), dict)

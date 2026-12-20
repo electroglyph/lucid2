@@ -234,10 +234,14 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert len(ranking(work)["trials"]) == 2
     from lucid2.reporting.reproduce import replay_s3
 
+    (work / "run.json").write_text('{"format": 1}')
     original = replay_s3(first.artifact, model=path, **kwargs)
     assert original.artifact["selection"] == first.artifact["selection"]
     with pytest.raises(ValueError, match="manifest"):
         replay_s3(dict(first.artifact, final={}), model=path, **kwargs)
+    for key in ("holdout", "response_digest", "verification"):
+        with pytest.raises(ValueError, match="manifest"):
+            replay_s3(dict(first.artifact, **{key: "invalid"}), model=path, **kwargs)
     for m in models:
         assert all(torch.equal(a, b) for a, b in zip(m.stock, m.parameters()))
         assert all(not layer._forward_hooks for layer in m.modules())
@@ -394,3 +398,13 @@ def test_explicit_startup_overrides_only_startup(tmp_path, monkeypatch):
     assert result["n_trials"] == 500
     assert realign(tmp_path, budget="fast")["settings"].startup is None
     assert realign(tmp_path, n_startup_trials=0)["settings"].startup == 0
+
+
+def test_evaluate_cli_only_passes_evaluation_options():
+    from unittest.mock import patch
+    from lucid2.cli import main
+
+    with patch("lucid2.cli.evaluate_models", autospec=True) as evaluate:
+        evaluate.return_value.format_table.return_value = "ok"
+        assert main(["evaluate", "base", "edited"]) == 0
+        evaluate.assert_called_once()
