@@ -63,7 +63,7 @@ def _cmd_run(args):
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
-        hub_private=args.private,hub_revision=args.revision)
+        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
     return 0 if result.artifact else 1
 
@@ -88,7 +88,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         winsorize=args.winsorize,
         dataset=args.dataset,
         revision=args.revision,
-        private=args.private,
+        private=args.private,upload_diagnostics=args.upload_diagnostics,
         image=args.image,
         lucid_source=args.lucid_source or os.environ.get("LUCID_PACKAGE_SOURCE", "lucid-toolkit"),
         namespace=args.namespace,
@@ -485,7 +485,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
         options={k:getattr(args,k) for k in ("good","bad","evaluation") if getattr(args,k)}
         result=replay_s3(manifest,model=args.model,work_dir=args.work_dir,output=args.out,
             custom_code=args.custom_code,system_prompt=args.system_prompt,push_to_hub=args.push_to_hub,
-            hub_private=args.private,**options)
+            hub_private=args.private,upload_diagnostics=args.upload_diagnostics,**options)
         print(json.dumps(result.artifact,indent=2))
         return 0
     llama_args = shlex.split(args.llama_args) if args.llama_args else None
@@ -503,7 +503,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
         batch_size=args.batch_size,
         prompts_dir=args.prompts,
         push_to_hub=args.push_to_hub,
-        hub_private=args.private,
+        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,
         llama_capture_binary=args.capture_binary,
         llama_server_binary=args.server_binary,
         tensor_split=args.tensor_split,
@@ -643,6 +643,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive",action="store_true")
     sp.add_argument("--push-to-hub")
     sp.add_argument("--private",action="store_true")
+    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
     sp.add_argument("--revision")
     sp.set_defaults(func=_cmd_run)
 
@@ -666,6 +667,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
+    sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
     sp_hfr.add_argument("--image", default=DEFAULT_HF_JOB_IMAGE, help="Docker image for the HF Job")
     sp_hfr.add_argument("--lucid-source", help="Pip package or git+https URL to install Lucid from inside the job")
     sp_hfr.add_argument("--namespace", help="Optional Hugging Face organization/user namespace to bill the job to")
@@ -905,6 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--libggml")
     sp.add_argument("--push-to-hub", help="Upload reproduced model to a Hugging Face repo ID")
     sp.add_argument("--private", action="store_true")
+    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the trial report and replay manifest on the Hub")
     sp.set_defaults(func=_cmd_reproduce)
 
     sp = sub.add_parser("plan-split", help="Plan byte-balanced multi-GPU layer split (-ts) for a GGUF")

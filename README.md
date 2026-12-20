@@ -55,6 +55,21 @@ Use the same model, input data and settings when resuming. Increase `--trials` t
 
 Use `--good` and `--bad` for reference and target text files, one prompt per line. Use `--evaluation` for JSONL rows such as `{"text":"Name the capital of France.","keywords":["Paris"]}`. The defaults use the Hub datasets `mlabonne/harmless_alpaca`, `mlabonne/harmful_behaviors` and `electroglyph/harmful`. Append `:split` to a dataset ID to choose a split.
 
+## Publish from a notebook
+
+Install the `hf` extra alongside `torch,search`. Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment.
+
+```python
+import lucid
+
+result = lucid.realign("org/base", push_to_hub="org/steered", hub_private=True)
+print(result.pushed_repo_url)
+```
+
+Lucid exports the selected trial under `work_dir/exports/` when you omit `output`. The local path is available as `result.output`. To publish an existing export without running search again, call `lucid.push_model_to_hub(result.output, "org/steered", private=True)`. New repositories are public unless you request privacy. A private upload stops if the destination is already public.
+
+By default the Hub gets model files and a short card. The full trial table and `s3.json` stay local. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to publish both. The study journal stays local. Turning diagnostics off later does not remove files or history already on the Hub.
+
 ## License
 
 Copyright 2026 electroglyph. Distributed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) and [acknowledgements](ACKNOWLEDGEMENTS.md) for attribution and research credits.

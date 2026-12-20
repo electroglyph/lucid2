@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+
+"""Publish a selected Lucid export without exposing the study directory."""
+
+import json
+import os
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+_MODEL_FILES = {
+    "config.json",
+    "generation_config.json",
+    "params.json",
+    "tekken.json",
+    "pack.json",
+    "SHA256SUMS",
+    "packed_quant_config.json",
+    "qat_quantization_spec.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "tokenizer.json",
+    "vocab.json",
+    "vocab.txt",
+    "merges.txt",
+    "tokenizer.tiktoken",
+    "chat_template.json",
+    "USAGE_POLICY.md",
+    "NOTICE",
+    "NOTICE.md",
+}
+_WEIGHTS = (".safetensors", ".gguf", ".bin")
+_DIAGNOSTICS = {"s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
+
+
+def _model_file(relative):
+    name = relative.name
+    if any(part.startswith(".") for part in relative.parts):
+        return False
+    if len(relative.parts) > 1:
+        return relative.parts[0] == "chat_templates" and relative.suffix == ".jinja"
+    return (
+        name in _MODEL_FILES
+        or name.startswith("LICENSE")
+        or name.endswith(
+            (
+                *_WEIGHTS,
+                ".py",
+                ".model",
+                ".jinja",
+                "_config.json",
+                ".safetensors.index.json",
+                ".bin.index.json",
+            )
+        )
+    )
+
+
+def _stage(source, stage, diagnostics):
+    single = source.is_file()
+    # Nested shards are valid only when declared by the checkpoint itself.
+    files = {source} if single else set(source.iterdir())
+    declared = set()
+    if not single:
+        files.update((source / "chat_templates").glob("*.jinja"))
+        for index in source.glob("*.index.json"):
+            if not index.is_symlink() and _model_file(Path(index.name)):
+                declared.update(json.loads(index.read_text())["weight_map"].values())
+        pack = source / "pack.json"
+        if pack.is_file() and not pack.is_symlink():
+            meta = json.loads(pack.read_text())
+            declared.update(meta["files"])
+            declared.update(meta.get("lookup", {}).values())
+        for name in declared:
+            relative = Path(name)
+            if (
+                relative.is_absolute()
+                or any(p.startswith(".") for p in relative.parts)
+                or name in _DIAGNOSTICS
+                or name in {"README.md", "s3.journal"}
+                or relative.suffix not in _WEIGHTS
+                and relative.parts[0] != "lookup"
+            ):
+                raise ValueError(f"Invalid checkpoint shard: {name}")
+            path = source / relative
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            files.add(path)
+    weights = False
+    for path in files:
+        relative = Path(path.name) if single else path.relative_to(source)
+        if not (
+            relative.as_posix() in declared
+            or _model_file(relative)
+            or (diagnostics and str(relative) in _DIAGNOSTICS)
+        ):
+            continue
+        if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
+            raise ValueError(f"Refusing to publish a symlink: {relative}")
+        if not path.is_file():
+            continue
+        weights |= path.suffix in _WEIGHTS
+        target = stage / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(path, target)
+        except OSError:
+            shutil.copyfile(path, target)
+    if not weights:
+        raise ValueError(f"No model weights in {source}")
+    card = source / "README.md"
+    if (
+        diagnostics
+        and (stage / "s3.json").exists()
+        and card.is_file()
+        and not card.is_symlink()
+    ):
+        shutil.copyfile(card, stage / "README.md")
+    else:
+        method = (
+            " using Shared Subspace Steering (S³)"
+            if (source / "s3.json").is_file()
+            else ""
+        )
+        (stage / "README.md").write_text(
+            f"# Lucid model\n\nRealigned with Lucid{method}.\n"
+        )
+
+
+def push_model_to_hub(
+    local_dir: str | Path,
+    repo_id: str,
+    *,
+    private=False,
+    token=None,
+    commit_message=None,
+    api=None,
+    upload_diagnostics=False,
+) -> str:
+    """Publish an export or one GGUF. Opt in to include the local trial report and manifest."""
+    if api is None:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
+    source = Path(local_dir).expanduser().absolute()
+    if not source.exists():
+        raise FileNotFoundError(source)
+    # Stage beside the export so even large checkpoints can use hard links.
+    with TemporaryDirectory(dir=source.parent) as tmp:
+        _stage(source, Path(tmp), upload_diagnostics)
+        repo = api.create_repo(
+            repo_id=repo_id, repo_type="model", private=private, exist_ok=True
+        )
+        if private and not api.model_info(repo_id).private:
+            raise ValueError(f"Destination {repo_id} is public")
+        api.upload_folder(
+            folder_path=tmp,
+            repo_id=repo_id,
+            repo_type="model",
+            commit_message=commit_message or "Upload Lucid realigned model",
+        )
+    return str(repo or f"https://huggingface.co/{repo_id}")

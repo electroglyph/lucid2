@@ -142,6 +142,7 @@ def reproduce_from_manifest(
     hub_token: Optional[str] = None,
     push_to_hub: Optional[str] = None,
     hub_private: bool = False,
+    upload_diagnostics: bool = False,
     llama_capture_binary: str = "llama-ablate-capture",
     llama_server_binary: str = "llama-server",
     tensor_split: Optional[str] = None,
@@ -326,10 +327,12 @@ def reproduce_from_manifest(
     )
     edit.save(wdir / "edit.npz")
 
-    out_path: Optional[Path] = Path(output) if output is not None else (wdir / "baked" if push_to_hub else None)
+    src_p = Path(model_path)
+    out_path = Path(output) if output is not None else None
+    if push_to_hub and out_path is None:
+        out_path = wdir / ("baked.gguf" if src_p.is_file() else "baked")
     merged_lora_path: Optional[Path] = None
     peft_path: Optional[Path] = None
-    src_p = Path(model_path)
 
     if out_path is not None:
         if src_p.is_file() and src_p.suffix == ".gguf":
@@ -361,13 +364,13 @@ def reproduce_from_manifest(
         save_reproduce_manifest(manifest, peft_path / "reproduce.json")
 
     if push_to_hub and out_path is not None:
-        upload_dir = out_path if out_path.is_dir() else out_path.parent
         push_model_to_hub(
-            upload_dir,
+            out_path,
             push_to_hub,
             private=hub_private,
             token=hub_token,
-            commit_message=f"Lucid reproduced edit (trial={trial_num}, fp={edit.fingerprint()})",
+            upload_diagnostics=upload_diagnostics,
+            commit_message="Upload Lucid reproduced model",
         )
 
     fp = edit.fingerprint()

@@ -262,7 +262,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         if value:
             if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
             argv.extend(["--"+key.replace("_","-"),value])
-    for key in ("private","custom_code","load_in_4bit","include_cn"):
+    for key in ("private","upload_diagnostics","custom_code","load_in_4bit","include_cn"):
         if _bool(payload.get(key)):
             if key in ("load_in_4bit","include_cn"): raise ValueError("Unsupported S³ option")
             argv.append("--"+key.replace("_","-"))
@@ -304,6 +304,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
     ]
     if task!="refusal" or _bool(payload.get("load_in_4bit")) or _bool(payload.get("include_cn")):
         raise ValueError("Unsupported S³ job options")
+    if _bool(payload.get("upload_diagnostics")):
+        argv.append("--upload-diagnostics")
     if _bool(payload.get("private")):
         argv.append("--private")
 

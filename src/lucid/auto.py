@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from uuid import uuid4
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
 
+from lucid.infra.hub import push_model_to_hub
 from lucid.search.runner import RealignResult, Settings, run_search
 from lucid.config import (
     ModeConfig,
@@ -325,48 +327,46 @@ def _copy_checkpoint_for_bake(src_dir: Path, dst_dir: Path, touched_shards: Set[
                     shutil.copy2(real_src, dst_f)
 
 
-def push_model_to_hub(
-    local_dir: str | Path,
-    repo_id: str,
+def realign(
+    model,
     *,
-    private: bool = False,
-    token: Optional[str] = None,
-    commit_message: Optional[str] = None,
-    api: Optional[Any] = None,
-) -> str:
-    """Create (if needed) and upload a baked checkpoint directory to Hugging Face Hub."""
-    if api is None:
-        try:
-            from huggingface_hub import HfApi
-        except ImportError as exc:
-            raise ImportError(
-                "Pushing to Hugging Face Hub requires huggingface_hub: pip install 'lucid-toolkit[hf]'"
-            ) from exc
-        api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
-    api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
-    api.upload_folder(
-        folder_path=str(local_dir),
-        repo_id=repo_id,
-        repo_type="model",
-        commit_message=commit_message or "Upload Lucid realigned model",
-    )
-    return f"https://huggingface.co/{repo_id}"
-
-
-
-
-def realign(model, *, output=None, work_dir="lucid_work", budget="balanced",
-            n_trials=None, settings=None, push_to_hub=None, hub_token=None,
-            hub_private=False, hub_revision=None, **kwargs) -> RealignResult:
+    output=None,
+    work_dir="lucid_work",
+    budget="balanced",
+    n_trials=None,
+    settings=None,
+    push_to_hub=None,
+    hub_token=None,
+    hub_private=False,
+    hub_revision=None,
+    upload_diagnostics=False,
+    **kwargs,
+) -> RealignResult:
     """Run or replay a single S³ study."""
-    if push_to_hub and not output:
-        raise ValueError("Hub uploads require an export directory")
-    preset=BUDGET_PRESETS[budget]
+    if push_to_hub:
+        if str(model).strip().casefold() == push_to_hub.strip().casefold():
+            raise ValueError("Choose a destination different from the source model")
+        if not output:
+            output = Path(work_dir) / "exports" / uuid4().hex
+    preset = BUDGET_PRESETS[budget]
     if is_hf_repo_id(model):
-        model=resolve_hf_model_snapshot(str(model),token=hub_token,revision=hub_revision)
-    result=run_search(model,work_dir=work_dir,output=output,
+        model = resolve_hf_model_snapshot(
+            str(model), token=hub_token, revision=hub_revision
+        )
+    result = run_search(
+        model,
+        work_dir=work_dir,
+        output=output,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
-        settings=settings or Settings(startup=preset["n_startup_trials"]),**kwargs)
+        settings=settings or Settings(startup=preset["n_startup_trials"]),
+        **kwargs,
+    )
     if push_to_hub and result.output:
-        result.pushed_repo_url=push_model_to_hub(result.output,push_to_hub,private=hub_private,token=hub_token)
+        result.pushed_repo_url = push_model_to_hub(
+            result.output,
+            push_to_hub,
+            private=hub_private,
+            token=hub_token,
+            upload_diagnostics=upload_diagnostics,
+        )
     return result

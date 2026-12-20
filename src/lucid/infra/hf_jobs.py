@@ -85,6 +85,7 @@ class HFJobSpec:
     )
     namespace: Optional[str] = None
     extra_args: Tuple[str, ...] = ()
+    upload_diagnostics: bool = False
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
@@ -124,6 +125,8 @@ def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
         "--push-to-hub",
         "$LUCID_DEST_REPO",
     ]
+    if spec.upload_diagnostics:
+        args.append("--upload-diagnostics")
     if spec.private:
         args.append("--private")
     if spec.batch_size > 0:
@@ -263,6 +266,7 @@ def render_hf_uv_script(spec: HFJobSpec) -> str:
         f"    settings=lucid.S3Settings(batch_size={spec.batch_size or 8},startup=lucid.BUDGET_PRESETS[{spec.budget!r}]['n_startup_trials']),",
         f"    push_to_hub={spec.dest_repo!r},",
         f"    hub_private={spec.private!r},",
+        f"    upload_diagnostics={spec.upload_diagnostics!r},",
     ]
     if spec.dataset:
         kwargs_lines.append(f"    evaluation={spec.dataset!r},")
@@ -470,6 +474,7 @@ def run_hf_job(
     dataset: Optional[str] = None,
     revision: Optional[str] = None,
     private: bool = False,
+    upload_diagnostics: bool = False,
     image: str = DEFAULT_HF_JOB_IMAGE,
     lucid_source: Optional[str] = None,
     namespace: Optional[str] = None,
@@ -494,6 +499,7 @@ def run_hf_job(
         dataset=dataset,
         revision=revision,
         private=private,
+        upload_diagnostics=upload_diagnostics,
         image=image,
         lucid_source=lucid_source or os.environ.get("LUCID_PACKAGE_SOURCE", DEFAULT_LUCID_PACKAGE),
         namespace=namespace,

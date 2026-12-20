@@ -20,9 +20,14 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <form id="setup">
 <label>Checkpoint path or Hub ID<input name="model" required></label>
 <label>Study directory<input name="work_dir" value="lucid_work" required></label>
-<label>New export directory<input name="output" placeholder="Leave blank for search only"></label>
+<label>New export directory<input name="output" placeholder="Optional for Hub uploads"></label>
 <label>Total trials<input type="number" name="trials" value="45" min="1"></label>
 <label>Replay trial ID<input type="number" name="trial" min="0" placeholder="Leave blank to search"></label>
+<details><summary>Hugging Face upload</summary>
+<label>Destination repository<input name="push_to_hub" placeholder="org/model (optional)"></label>
+<label><input type="checkbox" name="private" value="true"> Require a private repository</label>
+<label><input type="checkbox" name="upload_diagnostics" value="true"> Include trial scores and replay manifest</label>
+</details>
 <details><summary>Calibration and generation</summary>
 <label>Reference prompts<input name="good" placeholder="mlabonne/harmless_alpaca"></label>
 <label>Target prompts<input name="bad" placeholder="mlabonne/harmful_behaviors"></label>

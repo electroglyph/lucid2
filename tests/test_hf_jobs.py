@@ -245,7 +245,7 @@ class TestHFJobs(unittest.TestCase):
             result.artifact={"trial":0}
             result.output=self.root/"out"
             realign(self.root,output=result.output,push_to_hub="org/model")
-            upload.assert_called_once_with(result.output,"org/model",private=False,token=None)
+            upload.assert_called_once_with(result.output,"org/model",private=False,token=None,upload_diagnostics=False)
 
 
 if __name__ == "__main__":
