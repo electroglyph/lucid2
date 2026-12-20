@@ -46,7 +46,7 @@ When improving the scorer, collect concrete false positives and false negatives 
 
 ## PyPI release checks
 
-- Before handing off runtime, dependency, packaging or test changes, run the CPU-only test step in `.github/workflows/publish.yml` in a clean Python 3.12 environment. Install the CPU PyTorch wheel first, then `.[all,torch,dev]` and `mistral-common`. Verify that Triton is absent. Hiding a GPU leaves optional imports installed and can mask failures.
+- When preparing a release or troubleshooting publication, run the CPU-only test step in `.github/workflows/publish.yml` in a clean Python 3.12 environment. Install the CPU PyTorch wheel first, then `.[all,torch,dev]` and `mistral-common`. Verify that Triton is absent. Hiding a GPU leaves optional imports installed and can mask failures.
 - Keep dispatch tests runnable without accelerators. Mock every optional kernel import used by the dispatcher and cover successful selection, unavailable kernels and restoration. Skip only tests that require real hardware or optional implementations. Keep GPU tests separate.
 - For releases, run the workflow’s build, strict Twine checks and clean wheel smoke test outside the checkout. Report failed or unverified steps. A local build does not confirm publication. Check the actual PyPI version after a release.
 
