@@ -146,4 +146,4 @@ New repositories are public unless you request privacy. A private upload stops i
 
 ## License
 
-Copyright 2026 electroglyph. Distributed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) and [acknowledgements](ACKNOWLEDGEMENTS.md) for attribution and research credits.
+Distributed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) and [acknowledgements](ACKNOWLEDGEMENTS.md) for attribution and research credits.
