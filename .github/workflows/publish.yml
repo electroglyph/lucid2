@@ -61,8 +61,9 @@ jobs:
           python-version: "3.12"
       - name: Run tests
         run: |
-          pip install -e ".[all,dev]"
-          pytest -q
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[all,torch,dev]"
+          OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 USE_HUB_KERNELS=NO python -m pytest -q -rs
       - name: Build
         run: |
           python -m pip install build twine
