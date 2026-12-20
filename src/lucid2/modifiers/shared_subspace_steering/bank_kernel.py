@@ -47,16 +47,30 @@ def _project(
             row = row % half * 2 + row // half
         offset = e * N * K + row * (N if Transpose else K) + column
         if A is not None:
-            raw = tl.load(W + offset // 2)
-            digit = (raw >> ((column % 2) * 4)) & 15
+            if Transpose:
+                raw = tl.load(W + offset // 2)
+                digit = (raw >> ((column % 2) * 4)) & 15
+            else:
+                base = (e * N + row) * K + step * 64
+                # Join the low and high nibbles in their original feature order.
+                raw = tl.load(W + base // 2 + tl.arange(0, 32)[None, :])
+                digit = tl.reshape(tl.join(raw & 15, raw >> 4), (64, 64))
             mag = digit & 7
             bits = (mag.to(tl.int32) + 252) << 22
             code = tl.where(
                 mag < 2, mag.to(tl.float32) * 0.5, bits.to(tl.float32, bitcast=True)
             )
             code = tl.where(digit >= 8, -code, code)
-            scale = tl.load(Lut + tl.load(S + offset // 16).to(tl.int32))
-            w = code * scale * tl.load(A + e)
+            if Transpose:
+                scale = tl.load(Lut + tl.load(S + offset // 16).to(tl.int32))
+                scaled = code * scale
+            else:
+                indices = tl.load(S + base // 16 + tl.arange(0, 4)[None, :])
+                scale = tl.load(Lut + indices.to(tl.int32))
+                scaled = tl.reshape(
+                    tl.reshape(code, (64, 4, 16)) * scale[:, :, None], (64, 64)
+                )
+            w = scaled * tl.load(A + e)
         else:
             code = tl.load(Lut + tl.load(W + offset).to(tl.int32))
             w = code * tl.exp2(tl.load(S + offset // 32).to(tl.float32) - 127.0)

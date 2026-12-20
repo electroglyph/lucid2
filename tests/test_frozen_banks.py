@@ -145,3 +145,19 @@ def test_mapped_writer_export_preserves_auxiliary_weights(tmp_path):
     assert torch.equal(Codec(stage).get(writer), original * 2)
     for name in ("mtp.safetensors", "tiktoken/tokenizer.model"):
         assert (stage / name).read_bytes() == (src / name).read_bytes()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU projection")
+@torch.no_grad()
+def test_packed_nibble_pairs_with_distinct_scales():
+    from lucid2.modifiers.shared_subspace_steering.bank_kernel import project
+    from lucid2.modifiers.shared_subspace_steering.mxfp4 import routing
+
+    codes = torch.arange(64 * 64).byte().view(1, 64, 64)
+    scales = torch.arange(1, 9).expand(1, 64, 8).to(torch.float8_e4m3fn)
+    bank = Bank(
+        codes, scales, torch.tensor([3.0]), torch.tensor(8), interleaved=True
+    ).cuda()
+    route = routing(torch.zeros(128, device="cuda", dtype=torch.long), 1)
+    x = torch.eye(128, device="cuda", dtype=torch.bfloat16)
+    assert project(x, bank, route, False).equal(bank[0].T)
