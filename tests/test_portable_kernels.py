@@ -182,3 +182,33 @@ def test_sparse_selection(length, budget, group):
         expected = hf.select_compression_indices(*args)
         actual = select(*args)
         assert actual.dtype == expected.dtype and torch.equal(actual, expected)
+
+
+@torch.no_grad()
+def test_routed_experts():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import (
+        accelerated,
+        backends,
+    )
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    cfg = hf.Qwen4MoeTextConfig(
+        hidden_size=256, num_experts=8, num_experts_per_tok=4, moe_intermediate_size=128
+    )
+    cfg._experts_implementation = "eager"
+    layer = hf.Qwen4MoeTextExperts(cfg).cuda().bfloat16().eval()
+    for w in layer.parameters():
+        w.normal_(0, 0.05)
+    ops = backends(layer)
+    assert ops
+    x = torch.randn(57, 256, device="cuda", dtype=torch.bfloat16)
+    ids = torch.rand(57, 8, device="cuda").topk(4).indices
+    ids[-1] = 8
+    weights = torch.rand(57, 4, device="cuda").softmax(-1).bfloat16()
+    ref = layer(x, ids, weights)
+    with accelerated(ops):
+        result = layer(x, ids, weights)
+    assert not result[-1].any()
+    torch.testing.assert_close(result, ref, atol=0.005, rtol=0.015)
+    layer.gate_up_proj = torch.nn.Parameter(layer.gate_up_proj.transpose(1, 2))
+    assert not backends(layer)
