@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in Triton dispatch scoped to generation on the calling thread."""
+"""Triton dispatch scoped to generation on the calling thread."""
 
 import os
+import sys
 from contextlib import ExitStack, contextmanager
 from inspect import unwrap
 from threading import RLock
@@ -16,18 +17,30 @@ def backends(model):
 
     from .properties import fused_delta_writer
 
-    if os.environ.get("LUCID2_TRITON_DECODE") != "1" or not torch.cuda.is_available():
+    if (
+        os.environ.get("LUCID2_TRITON_DECODE", "1") != "1"
+        or not torch.cuda.is_available()
+        or not callable(getattr(model, "modules", None))
+    ):
         return ()
-    import sys
 
     modules = {}
     for layer in model.modules():
         if fused_delta_writer(layer) and layer.head_k_dim == layer.head_v_dim == 128:
             module = unwrap(layer.forward).__module__
             if callable(
-                getattr(sys.modules[module], "torch_recurrent_gated_delta_rule", None)
+                getattr(
+                    sys.modules.get(module), "torch_recurrent_gated_delta_rule", None
+                )
             ):
-                from .delta_kernel import decode
+                try:
+                    from torch.utils._triton import has_triton
+
+                    if not has_triton():
+                        return ()
+                    from .delta_kernel import decode
+                except (ImportError, OSError):
+                    return ()
 
                 modules[module] = decode
     return tuple(modules.items())
@@ -71,7 +84,6 @@ def dispatch(original, decode):
 
 @contextmanager
 def accelerated(backends):
-    import sys
 
     if not backends:
         yield

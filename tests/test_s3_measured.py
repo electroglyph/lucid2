@@ -226,3 +226,37 @@ def test_streaming_loader_cleanup(tmp_path, monkeypatch):
         load_sharded(loader, tmp_path, {"fail": True})
     assert core.Concatenate.convert is original
     assert not list(tmp_path.rglob("*.partial"))
+
+
+def test_default_decode_dispatch(monkeypatch):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, properties
+
+    def forward():
+        pass
+
+    layer = SimpleNamespace(head_k_dim=128, head_v_dim=128, forward=forward)
+    model = SimpleNamespace(modules=lambda: [layer])
+    monkeypatch.setattr(properties, "fused_delta_writer", lambda layer: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.delenv("LUCID2_TRITON_DECODE", raising=False)
+    module = sys.modules[__name__]
+    key = "torch_recurrent_gated_delta_rule"
+    monkeypatch.setattr(module, key, lambda *a, **kw: "reference", raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        properties.__package__ + ".delta_kernel",
+        SimpleNamespace(decode=lambda *a: "kernel"),
+    )
+    import torch.utils._triton as support
+
+    monkeypatch.setattr(support, "has_triton", lambda: True)
+    assert not fast_decode.backends(SimpleNamespace())
+    with fast_decode.accelerated(fast_decode.backends(model)):
+        assert getattr(module, key)(1, 2, 3, 4, 5, 6, True, True) == "kernel"
+    assert getattr(module, key)() == "reference"
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
+    assert not fast_decode.backends(model)
+    monkeypatch.delenv("LUCID2_TRITON_DECODE")
+    monkeypatch.setattr(support, "has_triton", lambda: False)
+    assert not fast_decode.backends(model)

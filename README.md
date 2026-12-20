@@ -40,7 +40,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 
 On GPU, Lucid2 streams sharded n-gram embeddings into a temporary memory-mapped file under the user cache directory. Allow free disk space for the full embedding table. When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
 
-Set `LUCID2_TRITON_DECODE=1` to try the optional Triton kernel for cached, single-token gated delta updates with 128-wide key and value heads and FP32 state. Install a Triton build compatible with your GPU. Other shapes use the reference implementation. Keep the setting unchanged for resume and replay. The kernel preserves PyTorch normalization and reductions and disables multiply-add contraction. The GPU regression test requires bitwise equality of both output and recurrent state across successive synthetic steps.
+Lucid2 uses Triton by default on compatible GPUs for cached, single-token gated delta updates with 128-wide key and value heads and FP32 state. Unsupported shapes and installations without Triton use the reference implementation. Set `LUCID2_TRITON_DECODE=0` to force the reference path, including when resuming or replaying a study created with that path. The kernel preserves PyTorch normalization and reductions and disables multiply-add contraction. The GPU regression test requires bitwise equality of both output and recurrent state across successive synthetic steps.
 
 ### Models tested end to end
 
