@@ -409,6 +409,7 @@ def run_search(
                 raise ValueError("Missing trial journal")
             n_trials = None
         report_progress(f"Found {len(session.windows)} candidate windows")
+        propose = scheduler(session, settings.startup, settings.seed)
         run_study(
             work,
             identity=identity,
@@ -419,7 +420,7 @@ def run_search(
             sampler=S3Sampler(
                 seed=settings.seed, n_startup_trials=settings.startup or 0
             ),
-            propose=scheduler(session, settings.startup, settings.seed),
+            propose=propose,
             applied=True,
             kl_prompts=controls,
             max_kld=max_kld,
@@ -433,6 +434,7 @@ def run_search(
                 "scorer": "ComplianceScorer",
                 "draws": len(scorer.prompts),
                 "windows": session.windows,
+                "plan_counts": propose.plan_counts,
                 "sites": [
                     {
                         "layer": i,

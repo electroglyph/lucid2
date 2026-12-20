@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.progress import memory, memory_text
 from .balance import observations
+from .convergence import summary
 from .finalists import Finalists, select
 
 if TYPE_CHECKING:
@@ -283,6 +284,7 @@ def run_study(
             )
 
             history = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+            screening = [dict(score=t.values[0], **t.user_attrs) for t in history]
             start = previous = monotonic()
             attempts = 0
 
@@ -295,9 +297,12 @@ def run_study(
                     used = started + attempts
                     eta = elapsed / attempts * (budget - used)
                     history.append(t)
+                    screening.append(dict(score=t.values[0], **t.user_attrs))
+                    stats = summary(screening, limit, metadata or {})
                     leader = _leader(history, limit)
                     fields = {
                         **memory(),
+                        **stats,
                         "used": used,
                         "completed": len(history),
                         "trial_seconds": round(now - previous, 2),
@@ -334,6 +339,9 @@ def run_study(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
                         f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
                         f"({fields['score']:.2%}){kl} | screening best {best} | "
+                        f"since gain {stats['since_improvement'] if leader is not None else '-'} | "
+                        f"duplicates {stats['duplicate_rate']:.1%} | "
+                        f"locations {stats['locations_seen']}/{stats['locations_total'] or '?'} | "
                         f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}{memory_text(fields)}",
                         flush=True,
                     )
@@ -389,6 +397,7 @@ def ranking(directory, *, screened=None):
             row["final"] = finals[places[trial.number]]
         rows.append(row)
     return {
+        "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "selection": selection,
         "finalist_config": attrs.get("paired_v1"),
         "max_kld": limit,

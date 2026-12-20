@@ -36,3 +36,28 @@ def test_memory_reports_process_and_allocator_without_initializing_cuda(monkeypa
     assert fields["vram_bytes"] == 2**30
     assert "VRAM 1.00" in memory_text(fields)
     assert "RAM 1.00" in memory_text({"rss_bytes": 2**30})
+
+
+def test_convergence_uses_unique_locations_and_eligible_screening_scores():
+    from lucid2.search.convergence import summary
+
+    history = [
+        dict(
+            score=score,
+            mean_kl=kl,
+            parameters={"fit": fit, "location": 0},
+            duplicates=1,
+            proposal_attempts=2,
+        )
+        for score, kl, fit in [
+            (0.3, 0.01, "regression"),
+            (0.4, 0.02, "suppression"),
+            (0.9, 0.1, "regression"),
+            (0.4, 0.02, "suppression"),
+        ]
+    ]
+    result = summary(history, 0.1, {"plan_counts": {"regression": 3, "suppression": 1}})
+    assert result["since_improvement"] == 2
+    assert result["duplicate_rate"] == 0.5
+    assert result["locations_seen"] == 2 and result["locations_total"] == 4
+    assert result["by_fit"] == {"regression": 2, "suppression": 2}

@@ -285,11 +285,12 @@ def scheduler(session, startup, seed):
             signature(p) for t in done for p in t.user_attrs.get("rejected", ())
         )
         seen = {t.user_attrs["digest"] for t in done}
-        duplicates = 0
+        duplicates = attempts = 0
         rejected = []
         for attempt, p in enumerate(candidates):
             if disabled and p["fit"] == "redirection":
                 continue
+            attempts += 1
             key = signature(p)
             if key in tried:
                 duplicates += 1
@@ -331,6 +332,7 @@ def scheduler(session, startup, seed):
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)
+                trial.set_user_attr("proposal_attempts", attempts)
                 if rejected[:-1]:
                     trial.set_user_attr("rejected", rejected[:-1])
                 if getattr(session, "writer_stats", None):
@@ -342,4 +344,5 @@ def scheduler(session, startup, seed):
             session.restore()
         return None
 
+    propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     return propose

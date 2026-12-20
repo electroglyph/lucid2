@@ -58,7 +58,12 @@ def test_duplicate_startup_skips_to_next_window():
     p = ask(NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__))
     assert s.restored == 2 and p["writers"] == [[3, 0], [5, 0]]
     assert len(attrs.pop("rejected")) == 2
-    assert attrs == {"cursor": 4, "digest": "unique", "duplicates": 2}
+    assert attrs == {
+        "cursor": 4,
+        "digest": "unique",
+        "duplicates": 2,
+        "proposal_attempts": 3,
+    }
 
 
 def test_unavailable_redirect_keeps_next_regression_in_budget():
