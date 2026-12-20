@@ -448,3 +448,22 @@ def test_softcapped_gate():
     with fast_decode.accelerated(tuple(targets.items())):
         torch.testing.assert_close(layer(gate, up), expected)
         assert capped_gate.capped_gate(layer, gate.T, up.T) is None
+
+
+@pytest.mark.parametrize("k", [1, 3, 8, 16])
+@torch.no_grad()
+def test_weighted_expert_sum(k):
+    from lucid2.modifiers.shared_subspace_steering.bank_kernel import combine
+
+    ids = torch.randint(4, (40, k), device="cuda")
+    weights = torch.randn(40, k, device="cuda")
+    values = torch.randn(40 * k, 513, device="cuda", dtype=torch.bfloat16)
+    parts = values.view(40, k, -1) * weights[..., None]
+    order = ids.argsort(dim=1, stable=True)
+    expected = torch.zeros_like(parts[:, 0])
+    for part in parts.gather(1, order[..., None].expand_as(parts)).unbind(1):
+        expected.add_(part)
+    assert combine(values, weights, ids).equal(expected.bfloat16())
+    assert combine(values, weights.half(), ids) is None
+    with torch.enable_grad():
+        assert combine(values, weights, ids) is None

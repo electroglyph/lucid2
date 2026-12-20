@@ -135,6 +135,12 @@ class FrozenExperts(nn.Module):
         repeated = x.repeat_interleave(ids.size(1), dim=0)
         pair = _Projection.apply(repeated, self.gate, route)
         values = _Projection.apply(self.apply_gate(pair), self.down, route)
+        if not torch.is_grad_enabled():
+            from .bank_kernel import combine
+
+            result = combine(values, weights, ids)
+            if result is not None:
+                return result
         parts = values.view(*ids.shape, -1) * weights[..., None]
         # Eager execution accumulates in increasing expert order.
         order = ids.argsort(dim=1, stable=True)
