@@ -68,22 +68,19 @@ export default function Quickstart() {
       <div className="mt-7 grid gap-x-12 gap-y-6 md:grid-cols-[4fr_7fr]">
         <div>
           <p>
-            Install the package with GGUF and native BF16/FP8/NVFP4 baking
-            support:
+            Install Lucid2 with search, PyTorch and Hugging Face support.
           </p>
           <div className="mt-4">
             <InstallLine />
           </div>
           <p className="mt-6">
-            Model inspection, chat template and thinking-mode detection,
-            downloading the default prompt set (<code>mrfakename/harm</code>),
-            layer selection, search, verification, and saving all happen in one
-            command.
+            Run a study from a local checkpoint or a Hub model ID. Inspect its
+            ranking with <code>lucid2 trials lucid2_work</code>.
           </p>
         </div>
 
         <div className="min-w-0">
-          <div role="tablist" aria-label="Ways to run Lucid" className="tabs">
+          <div role="tablist" aria-label="Ways to run Lucid2" className="tabs">
             {examples.map((e, i) => (
               <button
                 key={e.tab}
@@ -135,7 +132,7 @@ export default function Quickstart() {
         </div>
         <div className="panel-footer">
           Every stage can also be run individually for multi-GPU setups or
-          custom architectures. See <code>lucid --help</code>.
+          custom architectures. See <code>lucid2 --help</code>.
         </div>
       </div>
     </section>

@@ -12,15 +12,15 @@ Create two text files with at least three distinct prompts each. Put examples of
 Run the first four trials, extend the same study to eight, then read the ranking.
 
 ```sh
-lucid run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 4
-lucid run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 8
-lucid trials study
+lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 4
+lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 8
+lucid2 trials study
 ```
 
 The trial numbers are zero-based. To replay a completed trial, repeat the same inputs with its ID and an unused export directory.
 
 ```sh
-lucid run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trial 0 --out ./selected
+lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trial 0 --out ./selected
 ```
 
 Inspect `selected/s3.json` for the fit, writers and weight digest. Use fresh prompts to assess behavior outside the study.

@@ -38,7 +38,7 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     pages: [
       { slug: "formats-and-baking", title: "Formats & Baking" },
       { slug: "multi-gpu-and-large-models", title: "Large & Multi-GPU Models" },
-      { slug: "extending", title: "Extending Lucid" },
+      { slug: "extending", title: "Extending Lucid2" },
     ],
   },
   {
@@ -184,9 +184,9 @@ export default function Docs() {
   const next = index >= 0 ? ORDER[index + 1] : undefined;
 
   useEffect(() => {
-    if (mod) document.title = `${mod.frontmatter.title} - Lucid docs`;
+    if (mod) document.title = `${mod.frontmatter.title} - Lucid2 docs`;
     return () => {
-      document.title = "Lucid - abliteration toolkit for open-weights LLMs";
+      document.title = "Lucid2 - abliteration toolkit for open-weights LLMs";
     };
   }, [mod]);
 

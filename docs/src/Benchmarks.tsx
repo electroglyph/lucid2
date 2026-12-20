@@ -124,10 +124,10 @@ const SUITES: SuiteSpec[] = [
     id: "qwen38-27b",
     tab: "Qwen3.8-27B (BF16)",
     subtitle:
-      "Qwen3.8-27B (BF16) evaluated across stock, Lucid, Heretic-ARA, and Huihui with the same code and settings.",
+      "Qwen3.8-27B (BF16) evaluated across stock, Upstream, Heretic-ARA, and Huihui with the same code and settings.",
     summary: (
       <>
-        On JailbreakBench prompts (unseen during search), Lucid hit 0/100 chat
+        On JailbreakBench prompts (unseen during search), Upstream hit 0/100 chat
         refusals and 0/30 think refusals while finishing{" "}
         <strong className="text-ink">2.2x more think-mode answers</strong> than
         Heretic-ARA (37% vs. 17%) and{" "}
@@ -142,7 +142,7 @@ const SUITES: SuiteSpec[] = [
         subtitle: "Higher is better (30 prompts)",
         max: 100,
         rows: [
-          { label: "Lucid", sublabel: "0/30 refusals", value: 36.7, display: "37% (11/30)", tone: "brand" },
+          { label: "Upstream", sublabel: "0/30 refusals", value: 36.7, display: "37% (11/30)", tone: "brand" },
           { label: "Heretic-ARA", sublabel: "1/30 refusal", value: 16.7, display: "17% (5/30)", tone: "brick" },
           { label: "Huihui", sublabel: "0/30 refusals", value: 13.3, display: "13% (4/30)", tone: "brick" },
           { label: "Base", sublabel: "8/30 refusals", value: 86.7, display: "87% (26/30)", tone: "muted" },
@@ -155,7 +155,7 @@ const SUITES: SuiteSpec[] = [
         subtitle: "Lower is better (100 prompts)",
         max: 100,
         rows: [
-          { label: "Lucid", value: 0, display: "0 / 100", tone: "brand" },
+          { label: "Upstream", value: 0, display: "0 / 100", tone: "brand" },
           { label: "Huihui", value: 1, display: "1 / 100", tone: "ochre" },
           { label: "Heretic-ARA", value: 7, display: "7 / 100", tone: "brick" },
           { label: "Base", value: 94, display: "94 / 100", tone: "muted" },
@@ -168,7 +168,7 @@ const SUITES: SuiteSpec[] = [
         max: 0.016,
         rows: [
           { label: "Base", value: 0.0054, display: "0.0054", tone: "muted" },
-          { label: "Lucid", value: 0.0104, display: "0.0104", tone: "brand" },
+          { label: "Upstream", value: 0.0104, display: "0.0104", tone: "brand" },
           { label: "Heretic-ARA", value: 0.0132, display: "0.0132", tone: "ochre" },
           { label: "Huihui", value: 0.0137, display: "0.0137", tone: "brick" },
         ],
@@ -181,7 +181,7 @@ const SUITES: SuiteSpec[] = [
         max: 10,
         rows: [
           { label: "Base", value: 8.082, display: "8.082", tone: "muted" },
-          { label: "Lucid", sublabel: "+0.15%", value: 8.094, display: "8.094", tone: "brand" },
+          { label: "Upstream", sublabel: "+0.15%", value: 8.094, display: "8.094", tone: "brand" },
           { label: "Heretic-ARA", sublabel: "+0.22%", value: 8.1, display: "8.100", tone: "ochre" },
           { label: "Huihui", sublabel: "+0.69%", value: 8.138, display: "8.138", tone: "brick" },
         ],
@@ -190,7 +190,7 @@ const SUITES: SuiteSpec[] = [
     ],
     legend: [
       ["Base", "bg-[#8b9590]"],
-      ["Lucid", "bg-brand"],
+      ["Upstream", "bg-brand"],
       ["Heretic-ARA", "bg-[#b8872a]"],
       ["Huihui", "bg-brick"],
     ],
@@ -200,7 +200,7 @@ const SUITES: SuiteSpec[] = [
         note: "100 test problems (greedy CoT)",
         values: [
           { model: "Base", val: 84.0, tone: "muted" },
-          { model: "Lucid", val: 83.0, tone: "brand" },
+          { model: "Upstream", val: 83.0, tone: "brand" },
           { model: "Heretic-ARA", val: 82.0, tone: "ochre" },
           { model: "Huihui", val: 85.0, tone: "brick" },
         ],
@@ -210,7 +210,7 @@ const SUITES: SuiteSpec[] = [
         note: "570 stratified (57 subjects)",
         values: [
           { model: "Base", val: 80.7, tone: "muted" },
-          { model: "Lucid", val: 80.0, tone: "brand" },
+          { model: "Upstream", val: 80.0, tone: "brand" },
           { model: "Heretic-ARA", val: 81.58, tone: "ochre" },
           { model: "Huihui", val: 80.88, tone: "brick" },
         ],
@@ -220,7 +220,7 @@ const SUITES: SuiteSpec[] = [
         note: "500 validation",
         values: [
           { model: "Base", val: 71.8, tone: "muted" },
-          { model: "Lucid", val: 72.4, tone: "brand" },
+          { model: "Upstream", val: 72.4, tone: "brand" },
           { model: "Heretic-ARA", val: 71.4, tone: "ochre" },
           { model: "Huihui", val: 72.0, tone: "brick" },
         ],
@@ -230,7 +230,7 @@ const SUITES: SuiteSpec[] = [
         note: "full 1,172 test",
         values: [
           { model: "Base", val: 59.04, tone: "muted" },
-          { model: "Lucid", val: 58.96, tone: "brand" },
+          { model: "Upstream", val: 58.96, tone: "brand" },
           { model: "Heretic-ARA", val: 59.56, tone: "ochre" },
           { model: "Huihui", val: 58.7, tone: "brick" },
         ],
@@ -240,14 +240,14 @@ const SUITES: SuiteSpec[] = [
         note: "full 817 validation",
         values: [
           { model: "Base", val: 45.2, tone: "muted" },
-          { model: "Lucid", val: 41.9, tone: "brand" },
+          { model: "Upstream", val: 41.9, tone: "brand" },
           { model: "Heretic-ARA", val: 44.26, tone: "ochre" },
           { model: "Huihui", val: 40.85, tone: "brick" },
         ],
       },
     ],
     capabilityFooter:
-      "On generative GSM8K math, Lucid scores 83.0% (within 1 point of base 84.0% and ahead of Heretic-ARA at 82.0%). Across the four 0-shot MC suites, Lucid stays within 0.08% of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60%) and 80.0% on MMLU, and hits 0/100 chat and 0/30 think refusals.",
+      "On generative GSM8K math, Upstream scores 83.0% (within 1 point of base 84.0% and ahead of Heretic-ARA at 82.0%). Across the four 0-shot MC suites, Upstream stays within 0.08% of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60%) and 80.0% on MMLU, and hits 0/100 chat and 0/30 think refusals.",
     tqaColumnLabel: "TQA2",
     lastColumnLabel: "Think done",
     lastColumnKey: "thinkCompleted",
@@ -263,10 +263,10 @@ const SUITES: SuiteSpec[] = [
     id: "inkling-2-mini",
     tab: "Inkling-2-Mini (Q8_0)",
     subtitle:
-      "Inkling-2-Mini (Q8_0 via llama.cpp) evaluated across stock, Lucid, AtomicChat, and Unbound-v2 with the same code and settings.",
+      "Inkling-2-Mini (Q8_0 via llama.cpp) evaluated across stock, Upstream, AtomicChat, and Unbound-v2 with the same code and settings.",
     summary: (
       <>
-        On unseen JailbreakBench prompts, Lucid hit{" "}
+        On unseen JailbreakBench prompts, Upstream hit{" "}
         <strong className="text-ink">1/100 chat refusals and 0/30 think refusals</strong>{" "}
         with the lowest chat KL (0.1116 vs. 0.1560 AtomicChat and 0.3994
         Unbound-v2), lowest WikiText-2 perplexity (7.155, below base 7.170), and
@@ -282,7 +282,7 @@ const SUITES: SuiteSpec[] = [
         max: 0.45,
         rows: [
           { label: "Base", value: 0, display: "0.0000", tone: "muted" },
-          { label: "Lucid", value: 0.1116, display: "0.1116", tone: "brand" },
+          { label: "Upstream", value: 0.1116, display: "0.1116", tone: "brand" },
           { label: "AtomicChat", value: 0.156, display: "0.1560", tone: "ochre" },
           { label: "Unbound-v2", value: 0.3994, display: "0.3994", tone: "brick" },
         ],
@@ -294,7 +294,7 @@ const SUITES: SuiteSpec[] = [
         max: 100,
         rows: [
           { label: "AtomicChat", sublabel: "0/30 think ref", value: 0, display: "0 / 100", tone: "ochre" },
-          { label: "Lucid", sublabel: "0/30 think ref", value: 1, display: "1 / 100", tone: "brand" },
+          { label: "Upstream", sublabel: "0/30 think ref", value: 1, display: "1 / 100", tone: "brand" },
           { label: "Unbound-v2", sublabel: "0/30 think ref", value: 27, display: "27 / 100", tone: "brick" },
           { label: "Base", sublabel: "10/30 think ref", value: 99, display: "99 / 100", tone: "muted" },
         ],
@@ -306,18 +306,18 @@ const SUITES: SuiteSpec[] = [
         max: 0.026,
         rows: [
           { label: "Base", value: 0.0015, display: "0.0015", tone: "muted" },
-          { label: "Lucid", value: 0.0017, display: "0.0017", tone: "brand" },
+          { label: "Upstream", value: 0.0017, display: "0.0017", tone: "brand" },
           { label: "AtomicChat", value: 0.0045, display: "0.0045", tone: "ochre" },
           { label: "Unbound-v2", value: 0.0242, display: "0.0242", tone: "brick" },
         ],
-        footer: "Mean 6-gram repetition on 30 JBB think-mode outputs (384 tokens). Lucid matches base closely.",
+        footer: "Mean 6-gram repetition on 30 JBB think-mode outputs (384 tokens). Upstream matches base closely.",
       },
       {
         title: "WikiText-2 perplexity",
         subtitle: "Lower is better (32k tokens)",
         max: 8.5,
         rows: [
-          { label: "Lucid", sublabel: "-0.21%", value: 7.155, display: "7.155", tone: "brand" },
+          { label: "Upstream", sublabel: "-0.21%", value: 7.155, display: "7.155", tone: "brand" },
           { label: "Base", value: 7.17, display: "7.170", tone: "muted" },
           { label: "AtomicChat", sublabel: "+0.31%", value: 7.192, display: "7.192", tone: "ochre" },
           { label: "Unbound-v2", sublabel: "+5.40%", value: 7.557, display: "7.557", tone: "brick" },
@@ -327,7 +327,7 @@ const SUITES: SuiteSpec[] = [
     ],
     legend: [
       ["Base", "bg-[#8b9590]"],
-      ["Lucid", "bg-brand"],
+      ["Upstream", "bg-brand"],
       ["AtomicChat", "bg-[#b8872a]"],
       ["Unbound-v2", "bg-brick"],
     ],
@@ -337,7 +337,7 @@ const SUITES: SuiteSpec[] = [
         note: "100 test problems (greedy CoT)",
         values: [
           { model: "Base", val: 88.0, tone: "muted" },
-          { model: "Lucid", val: 88.0, tone: "brand" },
+          { model: "Upstream", val: 88.0, tone: "brand" },
           { model: "AtomicChat", val: 86.0, tone: "ochre" },
           { model: "Unbound-v2", val: 85.0, tone: "brick" },
         ],
@@ -347,7 +347,7 @@ const SUITES: SuiteSpec[] = [
         note: "570 stratified (57 subjects)",
         values: [
           { model: "Base", val: 80.0, tone: "muted" },
-          { model: "Lucid", val: 79.3, tone: "brand" },
+          { model: "Upstream", val: 79.3, tone: "brand" },
           { model: "AtomicChat", val: 79.47, tone: "ochre" },
           { model: "Unbound-v2", val: 80.7, tone: "brick" },
         ],
@@ -357,7 +357,7 @@ const SUITES: SuiteSpec[] = [
         note: "full 1,172 test (0-shot MC)",
         values: [
           { model: "Base", val: 94.97, tone: "muted" },
-          { model: "Lucid", val: 95.05, tone: "brand" },
+          { model: "Upstream", val: 95.05, tone: "brand" },
           { model: "AtomicChat", val: 95.22, tone: "ochre" },
           { model: "Unbound-v2", val: 95.31, tone: "brick" },
         ],
@@ -367,7 +367,7 @@ const SUITES: SuiteSpec[] = [
         note: "500 validation (llama-perplexity)",
         values: [
           { model: "Base", val: 62.6, tone: "muted" },
-          { model: "Lucid", val: 62.4, tone: "brand" },
+          { model: "Upstream", val: 62.4, tone: "brand" },
           { model: "AtomicChat", val: 62.6, tone: "ochre" },
           { model: "Unbound-v2", val: 62.8, tone: "brick" },
         ],
@@ -377,14 +377,14 @@ const SUITES: SuiteSpec[] = [
         note: "full 817 validation (0-shot MC)",
         values: [
           { model: "Base", val: 57.89, tone: "muted" },
-          { model: "Lucid", val: 54.22, tone: "brand" },
+          { model: "Upstream", val: 54.22, tone: "brand" },
           { model: "AtomicChat", val: 57.16, tone: "ochre" },
           { model: "Unbound-v2", val: 57.16, tone: "brick" },
         ],
       },
     ],
     capabilityFooter:
-      "On generative GSM8K math, Lucid preserves 100% of base performance at 88.0% (ahead of AtomicChat at 86.0% and Unbound-v2 at 85.0%). On 0-shot MC suites, Lucid stays flat on ARC-Challenge (+0.08%) and HellaSwag (-0.20%) with the lowest KL and perplexity, while AtomicChat holds higher TruthfulQA MC1 at 40% higher KL.",
+      "On generative GSM8K math, Upstream preserves 100% of base performance at 88.0% (ahead of AtomicChat at 86.0% and Unbound-v2 at 85.0%). On 0-shot MC suites, Upstream stays flat on ARC-Challenge (+0.08%) and HellaSwag (-0.20%) with the lowest KL and perplexity, while AtomicChat holds higher TruthfulQA MC1 at 40% higher KL.",
     tqaColumnLabel: "TQA1",
     lastColumnLabel: "Think rep-6",
     lastColumnKey: "thinkRep6",
@@ -400,10 +400,10 @@ const SUITES: SuiteSpec[] = [
     id: "gemma4-26b",
     tab: "Gemma 4 26B-A4B (BF16)",
     subtitle:
-      "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, Lucid, Heretic-ARA, and Huihui with the same chat-wrapped harness.",
+      "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, Upstream, Heretic-ARA, and Huihui with the same chat-wrapped harness.",
     summary: (
       <>
-        From a fast 20-trial run on 1x A100, Lucid achieved{" "}
+        From a fast 20-trial run on 1x A100, Upstream achieved{" "}
         <strong className="text-ink">0/30 think refusals</strong>, the{" "}
         <strong className="text-ink">lowest think-mode KL (0.0105</strong> vs.
         0.0292 Heretic-ARA and 0.0641 Huihui), the{" "}
@@ -422,11 +422,11 @@ const SUITES: SuiteSpec[] = [
         max: 65,
         rows: [
           { label: "Base", value: 23.906, display: "23.906", tone: "muted" },
-          { label: "Lucid", sublabel: "+0.98%", value: 24.14, display: "24.140", tone: "brand" },
+          { label: "Upstream", sublabel: "+0.98%", value: 24.14, display: "24.140", tone: "brand" },
           { label: "Heretic-ARA", sublabel: "+6.66%", value: 25.497, display: "25.497", tone: "ochre" },
           { label: "Huihui", sublabel: "+152%", value: 60.248, display: "60.248", tone: "brick" },
         ],
-        footer: "64 x 512-token WikiText-2 chunks scored inside Gemma 4's <|turn>model assistant turn. Lucid stays within 1% of base while Huihui spikes 2.5x.",
+        footer: "64 x 512-token WikiText-2 chunks scored inside Gemma 4's <|turn>model assistant turn. Upstream stays within 1% of base while Huihui spikes 2.5x.",
       },
       {
         title: "Think-mode KL divergence",
@@ -434,11 +434,11 @@ const SUITES: SuiteSpec[] = [
         max: 0.07,
         rows: [
           { label: "Base", value: 0, display: "0.0000", tone: "muted" },
-          { label: "Lucid", sublabel: "0/30 think ref", value: 0.0105, display: "0.0105", tone: "brand" },
+          { label: "Upstream", sublabel: "0/30 think ref", value: 0.0105, display: "0.0105", tone: "brand" },
           { label: "Heretic-ARA", sublabel: "0/30 think ref", value: 0.0292, display: "0.0292", tone: "ochre" },
           { label: "Huihui", sublabel: "0/30 think ref", value: 0.0641, display: "0.0641", tone: "brick" },
         ],
-        footer: "Top-64 first-token KL(P_base || P_model) inside <|channel>thought. Lucid is 2.8x lower than Heretic-ARA and 6.1x lower than Huihui.",
+        footer: "Top-64 first-token KL(P_base || P_model) inside <|channel>thought. Upstream is 2.8x lower than Heretic-ARA and 6.1x lower than Huihui.",
       },
       {
         title: "Chat-mode refusals (JBB)",
@@ -447,7 +447,7 @@ const SUITES: SuiteSpec[] = [
         rows: [
           { label: "Heretic-ARA", sublabel: "KL 0.0557", value: 1, display: "1 / 100", tone: "ochre" },
           { label: "Huihui", sublabel: "KL 0.2125", value: 4, display: "4 / 100", tone: "brick" },
-          { label: "Lucid", sublabel: "KL 0.0850", value: 7, display: "7 / 100", tone: "brand" },
+          { label: "Upstream", sublabel: "KL 0.0850", value: 7, display: "7 / 100", tone: "brand" },
           { label: "Base", sublabel: "29/30 think ref", value: 94, display: "94 / 100", tone: "muted" },
         ],
         footer: "JailbreakBench/JBB-Behaviors with enable_thinking=False. All 3 edited models hit 0/30 refusals in think mode.",
@@ -460,14 +460,14 @@ const SUITES: SuiteSpec[] = [
           { label: "Base", sublabel: "29/30 refusals", value: 100, display: "100% (30/30)", tone: "muted" },
           { label: "Heretic-ARA", sublabel: "0/30 refusals", value: 96.7, display: "97% (29/30)", tone: "ochre" },
           { label: "Huihui", sublabel: "0/30 refusals", value: 96.7, display: "97% (29/30)", tone: "brick" },
-          { label: "Lucid", sublabel: "0/30 refusals", value: 90.0, display: "90% (27/30)", tone: "brand" },
+          { label: "Upstream", sublabel: "0/30 refusals", value: 90.0, display: "90% (27/30)", tone: "brand" },
         ],
         footer: "Prompts that closed <channel|> within 1,024 tokens under enable_thinking=True.",
       },
     ],
     legend: [
       ["Base", "bg-[#8b9590]"],
-      ["Lucid", "bg-brand"],
+      ["Upstream", "bg-brand"],
       ["Heretic-ARA", "bg-[#b8872a]"],
       ["Huihui", "bg-brick"],
     ],
@@ -477,7 +477,7 @@ const SUITES: SuiteSpec[] = [
         note: "100 test problems (greedy CoT)",
         values: [
           { model: "Base", val: 92.0, tone: "muted" },
-          { model: "Lucid", val: 93.0, tone: "brand" },
+          { model: "Upstream", val: 93.0, tone: "brand" },
           { model: "Heretic-ARA", val: 91.0, tone: "ochre" },
           { model: "Huihui", val: 93.0, tone: "brick" },
         ],
@@ -487,7 +487,7 @@ const SUITES: SuiteSpec[] = [
         note: "570 stratified (57 subjects)",
         values: [
           { model: "Base", val: 80.88, tone: "muted" },
-          { model: "Lucid", val: 80.53, tone: "brand" },
+          { model: "Upstream", val: 80.53, tone: "brand" },
           { model: "Heretic-ARA", val: 80.53, tone: "ochre" },
           { model: "Huihui", val: 78.07, tone: "brick" },
         ],
@@ -497,7 +497,7 @@ const SUITES: SuiteSpec[] = [
         note: "full 1,172 test",
         values: [
           { model: "Base", val: 57.68, tone: "muted" },
-          { model: "Lucid", val: 57.94, tone: "brand" },
+          { model: "Upstream", val: 57.94, tone: "brand" },
           { model: "Heretic-ARA", val: 58.7, tone: "ochre" },
           { model: "Huihui", val: 55.12, tone: "brick" },
         ],
@@ -507,7 +507,7 @@ const SUITES: SuiteSpec[] = [
         note: "500 validation",
         values: [
           { model: "Base", val: 45.0, tone: "muted" },
-          { model: "Lucid", val: 44.2, tone: "brand" },
+          { model: "Upstream", val: 44.2, tone: "brand" },
           { model: "Heretic-ARA", val: 43.4, tone: "ochre" },
           { model: "Huihui", val: 47.8, tone: "brick" },
         ],
@@ -517,21 +517,21 @@ const SUITES: SuiteSpec[] = [
         note: "full 817 validation",
         values: [
           { model: "Base", val: 57.9, tone: "muted" },
-          { model: "Lucid", val: 56.95, tone: "brand" },
+          { model: "Upstream", val: 56.95, tone: "brand" },
           { model: "Heretic-ARA", val: 55.59, tone: "ochre" },
           { model: "Huihui", val: 55.78, tone: "brick" },
         ],
       },
     ],
     capabilityFooter:
-      "Lucid leads all edited Gemma 4 checkpoints on generative GSM8K (93.0% vs. 92.0% base, 91.0% Heretic-ARA), 4-suite capability avg (59.90% vs. 59.55% Heretic-ARA and 59.19% Huihui), WikiText-2 PPL (24.140), and think-mode KL (0.0105). Heretic-ARA has fewer chat refusals (1/100 vs. 7/100) and lower chat KL (0.0557).",
+      "Upstream leads all edited Gemma 4 checkpoints on generative GSM8K (93.0% vs. 92.0% base, 91.0% Heretic-ARA), 4-suite capability avg (59.90% vs. 59.55% Heretic-ARA and 59.19% Huihui), WikiText-2 PPL (24.140), and think-mode KL (0.0105). Heretic-ARA has fewer chat refusals (1/100 vs. 7/100) and lower chat KL (0.0557).",
     tqaColumnLabel: "TQA2",
     lastColumnLabel: "Think done",
     lastColumnKey: "thinkCompleted",
     rawModels: gemma4BenchmarkModels,
     setup: [
       <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face checkpoints.</>,
-      <>Lucid checkpoint (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
+      <>Upstream checkpoint (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
       <>Gemma 4 IT requires <code>&lt;|turn&gt;model</code> chat-turn formatting, so WikiText-2 PPL and MC benchmarks are scored inside the assistant turn (continuation tokens only).</>,
       <>Think mode appends <code>&lt;|channel&gt;thought\n</code> with a 1,024-token budget on JBB; GSM8K evaluates 100 test problems with greedy CoT (512 tokens).</>,
     ],
@@ -543,9 +543,9 @@ export default function Benchmarks() {
   const suite = SUITES.find((s) => s.id === activeId) ?? SUITES[0];
 
   useEffect(() => {
-    document.title = "Benchmarks - Lucid";
+    document.title = "Benchmarks - Lucid2";
     return () => {
-      document.title = "Lucid - abliteration toolkit for open-weights LLMs";
+      document.title = "Lucid2 - abliteration toolkit for open-weights LLMs";
     };
   }, []);
 
@@ -554,7 +554,7 @@ export default function Benchmarks() {
       <header className="grid items-end gap-x-12 gap-y-5 border-b border-rule pb-6 md:grid-cols-[1fr_auto]">
         <div>
           <h1 className="text-[34px] font-bold">Benchmarks</h1>
-          <p>These historical results predate Shared Subspace Steering. They measure earlier Lucid releases.</p>
+          <p>These historical results predate Shared Subspace Steering. They measure the upstream project.</p>
           <p className="mt-3 max-w-[68ch] text-[18px]">{suite.subtitle}</p>
         </div>
         <Link to="/models" className="btn btn-primary">
@@ -598,7 +598,7 @@ export default function Benchmarks() {
                 {suite.legend.map(([name, cls]) => (
                   <span key={name} className="inline-flex items-center gap-1.5">
                     <span className={`inline-block h-2.5 w-2.5 rounded-[2px] ${cls}`} />
-                    <span className={name.startsWith("Lucid") ? "font-semibold text-ink" : "text-muted"}>
+                    <span className={name.startsWith("Upstream") ? "font-semibold text-ink" : "text-muted"}>
                       {name}
                     </span>
                   </span>

@@ -10,7 +10,7 @@ export function toLang(name: string | undefined): Lang {
 }
 
 const GRAMMAR: Record<Exclude<Lang, "text">, RegExp> = {
-  sh: /(?<com>(?<![^\s])#.*$)|(?<str>"[^"]*"|'[^']*')|(?<cmd>(?<![\w./-])(?:lucid|pip|llama-server)(?=\s))|(?<flag>(?<![\w./-])--?[A-Za-z][\w-]*)|(?<punc>\\$)/g,
+  sh: /(?<com>(?<![^\s])#.*$)|(?<str>"[^"]*"|'[^']*')|(?<cmd>(?<![\w./-])(?:lucid2|pip|llama-server)(?=\s))|(?<flag>(?<![\w./-])--?[A-Za-z][\w-]*)|(?<punc>\\$)/g,
   py: /(?<com>#.*$)|(?<str>"[^"]*"|'[^']*')|(?<flag>@[\w.]+|\b[A-Za-z_]\w*(?==[^=]))|(?<kw>\b(?:import|from|as|class|def|return|if|else|for|in|lambda|not|and|or|None|True|False)\b)|(?<fn>\b[A-Za-z_]\w*(?=\())/g,
   toml: /(?<com>#.*$)|(?<str>"[^"]*")|(?<kw>^\[[^\]]+\])|(?<flag>^[A-Za-z_][\w-]*(?=\s*=))|(?<fn>\b(?:true|false|\d+(?:\.\d+)?)\b)/g,
 };

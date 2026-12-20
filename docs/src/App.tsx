@@ -36,7 +36,7 @@ function Navbar() {
           className="flex items-center gap-2.5 font-head text-[21px] font-bold tracking-tight text-white! no-underline!"
         >
           <LogoMark />
-          Lucid
+          Lucid2
         </Link>
         <ul className="flex items-center gap-1 text-[15.5px] font-semibold">
           {[
@@ -77,14 +77,11 @@ function Hero() {
       <div className="container grid items-center gap-10 py-14 md:grid-cols-[7fr_5fr] md:py-20">
         <div>
           <h1 className="max-w-[18ch] text-balance text-[38px] font-bold sm:text-[46px]">
-            Abliteration without lobotomizing the model
+            Shared Subspace Steering
           </h1>
           <p className="mt-5 max-w-[54ch] text-[19px]">
-            Lucid is an abliteration and behavioral realignment toolkit for
-            open-weights LLMs. Rather than pushing for 100% refusal removal at
-            the cost of quality or infinite thinking loops, it searches for the
-            balance between permissiveness and keeping normal outputs close to
-            the original model.
+            Lucid2 learns steering directions from paired groups of examples,
+            searches for layers to edit, and verifies the selected weights on export.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <a href="#quickstart" className="btn btn-primary">
@@ -103,10 +100,9 @@ function Hero() {
           <div className="panel-heading">Run end-to-end</div>
           <div>
             <CodeBlock
-              code={`pip install "lucid-toolkit[all]"
+              code={`pip install "lucid2-toolkit[torch,search,hf]"
 
-lucid run ./model-Q8_0.gguf \\
-  -o ./model-abliterated-Q8_0.gguf`}
+lucid2 run ./model --trials 12 --out ./export`}
             />
           </div>
           <div className="panel-footer">
@@ -124,11 +120,8 @@ function Why() {
   return (
     <section className="container pb-10 pt-12">
       <div className="well max-w-[820px] text-[18px]">
-        Most abliteration toolkits try to eliminate 100% of refusals, even if
-        it makes the model noticeably dumber, breaks tool calls, or traps it in
-        infinite thinking loops. Lucid aims for the sweet spot between
-        intelligence and permissiveness, removing nearly all refusals while
-        keeping normal behavior intact.
+        Lucid2 discovers how layers write to the residual stream. Models that
+        share those features can use the same implementation across architectures.
       </div>
     </section>
   );
@@ -140,19 +133,19 @@ function Footer() {
       <div className="container grid gap-x-12 gap-y-6 py-9 text-[15.5px] md:grid-cols-[7fr_4fr]">
         <div className="max-w-[62ch] space-y-3">
           <p>
-            Lucid is licensed under the{" "}
+            Lucid2 is licensed under the{" "}
             <a href={`${REPO_URL}/blob/main/LICENSE`}>Apache License 2.0</a>. We
             request that you link back to the repository if you publish models
-            abliterated with Lucid. This is not required by the license, but it
+            abliterated with Lucid2. This is not required by the license, but it
             is greatly appreciated.
           </p>
           <p className="text-muted">
-            While Lucid is an independent toolkit, it builds on directional
+            While Lucid2 is an independent toolkit, it builds on directional
             refusal ablation by Arditi et al. (2024). We also acknowledge{" "}
             <a href={HERETIC_URL}>Heretic</a> for pioneering Optuna +
             KL-divergence optimization for automated abliteration, and thank{" "}
             <a href="https://huggingface.co/">Hugging Face</a> for sponsoring
-            the compute used to develop Lucid and release public models.
+            compute for the upstream project.
           </p>
         </div>
         <ul className="space-y-1.5 md:justify-self-end md:text-right">

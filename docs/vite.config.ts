@@ -90,6 +90,7 @@ function remarkDisplayMath() {
 }
 
 export default defineConfig({
+  base: "/lucid2/",
   plugins: [
     {
       enforce: "pre",

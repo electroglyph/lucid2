@@ -5,9 +5,9 @@ import { COLLECTION_URL, architectures, models } from "./content.ts";
 
 export default function Models() {
   useEffect(() => {
-    document.title = "Models - Lucid";
+    document.title = "Models - Lucid2";
     return () => {
-      document.title = "Lucid - abliteration toolkit for open-weights LLMs";
+      document.title = "Lucid2 - abliteration toolkit for open-weights LLMs";
     };
   }, []);
 
@@ -17,7 +17,7 @@ export default function Models() {
         <div>
           <h1 className="text-[34px] font-bold">Models</h1>
           <p className="mt-3 max-w-[68ch] text-[18px]">
-            Publicly released models abliterated with Lucid. Each release has a
+            Historical models released by the upstream project. Each release has a
             native-precision checkpoint and a companion GGUF repository with
             quantized weights and a standalone LoRA adapter.
           </p>
@@ -110,7 +110,7 @@ export default function Models() {
             />
           </div>
           <p className="mt-4">
-            To run Lucid on another checkpoint, see the{" "}
+            To run Lucid2 on another checkpoint, see the{" "}
             <Link to="/docs/getting-started">getting started guide</Link>.
           </p>
         </section>

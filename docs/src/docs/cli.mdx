@@ -5,12 +5,12 @@ description: "Search, replay and inspect compliance trials"
 
 | Command | Action |
 | --- | --- |
-| `lucid run MODEL` or `lucid search MODEL` | Create or resume an S³ study |
-| `lucid trials DIR` | Read the journal and rank completed trials |
-| `lucid reproduce EXPORT/s3.json --model MODEL --work-dir DIR` | Verify the manifest against its journal and replay with the same input datasets |
-| `lucid run MODEL --interactive` | Select a completed trial by number |
-| `lucid run MODEL --trial N --out DIR` | Replay a recorded edit and verify its digest before export |
-| `lucid gui` | Start the local study interface |
-| `lucid hf-job SOURCE DEST --dry-run` | Preview a dense remote run without submitting it |
+| `lucid2 run MODEL` or `lucid2 search MODEL` | Create or resume an S³ study |
+| `lucid2 trials DIR` | Read the journal and rank completed trials |
+| `lucid2 reproduce EXPORT/s3.json --model MODEL --work-dir DIR` | Verify the manifest against its journal and replay with the same input datasets |
+| `lucid2 run MODEL --interactive` | Select a completed trial by number |
+| `lucid2 run MODEL --trial N --out DIR` | Replay a recorded edit and verify its digest before export |
+| `lucid2 gui` | Start the local study interface |
+| `lucid2 hf-job SOURCE DEST --dry-run` | Preview a dense remote run without submitting it |
 
-Run `lucid run --help` for the full options. Legacy adapter and EditSpec commands operate on earlier artifacts. They do not read S³ journals.
+Run `lucid2 run --help` for the full options. Legacy adapter and EditSpec commands operate on earlier artifacts. They do not read S³ journals.

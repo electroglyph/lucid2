@@ -1,85 +1,36 @@
-export const REPO_URL = "https://github.com/fakerybakery/lucid";
-export const DOCS_URL = "https://lucid-toolkit.org/docs";
+export const REPO_URL = "https://github.com/electroglyph/lucid2";
+export const DOCS_URL = "https://github.com/electroglyph/lucid2#readme";
 export const DISCORD_URL = "https://discord.gg/foss";
 export const HERETIC_URL = "https://github.com/p-e-w/heretic";
-export const INSTALL = 'pip install "lucid-toolkit[all]"';
-
-export const formats = [
-  { name: "BF16", how: "Baked in native precision with row-wise error diffusion." },
-  { name: "FP8", how: "Baked directly into float or UE8M0 block-scaled FP8 weights." },
-  { name: "NVFP4 / MXFP8", how: "Baked into ModelOpt FP4/FP8 blocks with error-diffusion rounding." },
-  { name: "GGUF", how: "Patched into existing GGUF quant blocks via codebook error diffusion." },
-  {
-    name: "LoRA GGUF",
-    how: "Exported as a standalone rank-k adapter you can attach to any stock quant.",
-  },
-] as const;
+export const INSTALL = 'pip install "lucid2-toolkit[torch,search,hf]"';
 
 export const examples = [
   {
-    tab: "GGUF",
-    note: "Default workflow for GGUF models (fastest and lowest VRAM).",
-    code: `lucid run ./model-Q8_0.gguf -o ./model-abliterated-Q8_0.gguf`,
-  },
-  {
-    tab: "Hugging Face",
-    note: "Run directly on a Hugging Face repo ID or local safetensors directory.",
-    code: `pip install "lucid-toolkit[all,torch]"
-
-lucid run Qwen/Qwen3-8B -o ./Qwen3-8B-abliterated`,
-  },
-  {
-    tab: "Hybrid",
-    note: "Run capture and search on a GGUF quant, then bake into the full BF16, FP8, or NVFP4 checkpoint.",
-    code: `lucid run ./MyModel-FP8 --gguf ./MyModel-Q6_K.gguf -o ./MyModel-FP8-abliterated`,
+    tab: "Local",
+    note: "Run twelve trials and export the highest-ranked completed trial.",
+    code: "lucid2 run ./model --trials 12 --out ./export",
   },
   {
     tab: "HF Jobs",
-    note: "Run the entire pipeline remotely on Hugging Face Jobs, from a source repo to a destination repo.",
-    code: `lucid hf-job Qwen/Qwen3-8B your-username/Qwen3-8B-Lucid --flavor a100-large --follow`,
+    note: "Preview a remote search before submitting it.",
+    code: "lucid2 hf-job org/base org/steered --dry-run",
   },
   {
     tab: "Python",
-    note: "Call the same local or remote pipeline from Python.",
-    code: `import lucid
+    note: "Publish the selected model privately and keep the trial report local.",
+    code: `import lucid2
 
-# Local
-lucid.realign("./MyModel", output="./MyModel-abliterated")
-
-# Remote on Hugging Face Jobs
-lucid.run_hf_job("Qwen/Qwen3-8B", "your-username/Qwen3-8B-Lucid", flavor="a100-large")`,
+result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)`,
   },
 ] as const;
 
 export const flags = [
-  {
-    flag: "--budget fast|balanced|thorough",
-    what: "Number of search trials to run (20, 45, or 80; default is balanced).",
-  },
-  {
-    flag: "--task refusal|noslop|nosyco|concise",
-    what: "Built-in behavioral presets (default is refusal).",
-  },
-  {
-    flag: "--bad prompts.txt --good benign.txt",
-    what: "Target a custom behavior using your own prompt files.",
-  },
-  {
-    flag: "--interactive",
-    what: "Inspect the Pareto frontier and chat live with candidate trials before baking.",
-  },
-  {
-    flag: "--push-to-hub <org/repo>",
-    what: "Upload the baked checkpoint, stats chart, and model card to Hugging Face Hub.",
-  },
-  {
-    flag: "--include-cn",
-    what: "Include the secondary regional topic set and reframe detection.",
-  },
-  {
-    flag: "--load-in-4bit",
-    what: "Load PyTorch/HF models in 4-bit NF4 (bitsandbytes) during capture and search.",
-  },
+  { flag: "--work-dir", what: "Choose the directory for the study journal." },
+  { flag: "--trials", what: "Set the total trial budget, including completed trials." },
+  { flag: "--trial", what: "Replay a completed trial by number." },
+  { flag: "--out", what: "Export the selected checkpoint to a fresh directory." },
+  { flag: "--push-to-hub", what: "Upload the selected checkpoint to a model repository." },
+  { flag: "--upload-diagnostics", what: "Include the trial report and manifest on the Hub." },
 ] as const;
 
 export const COLLECTION_URL =
@@ -140,7 +91,7 @@ export const benchmarkModels = [
     thinkRep6: "0.0054",
   },
   {
-    name: "Lucid",
+    name: "Upstream",
     repo: "mrfakename/Qwen3.8-27B-abliterated",
     klChat: "0.0939",
     klThink: "0.0183",
@@ -214,7 +165,7 @@ export const inklingBenchmarkModels = [
     thinkRep6: "0.0015",
   },
   {
-    name: "Lucid",
+    name: "Upstream",
     repo: "mrfakename/Inkling-2-Mini-abliterated-GGUF",
     klChat: "0.1116",
     klThink: "n/a",
@@ -288,7 +239,7 @@ export const gemma4BenchmarkModels = [
     thinkRep6: "0.0907",
   },
   {
-    name: "Lucid",
+    name: "Upstream",
     repo: "mrfakename/gemma-4-26B-A4B-it-abliterated",
     klChat: "0.0850",
     klThink: "0.0105",

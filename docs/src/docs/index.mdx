@@ -1,14 +1,14 @@
 ---
-title: "Lucid"
+title: "Lucid2"
 description: "Shared Subspace Steering for language models"
 ---
 
-Lucid edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
+Lucid2 edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
 ## Design philosophy
 
-**Support model features.** A checkpoint name says little about how a layer writes into the residual stream. Lucid looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new checkpoint with familiar components can use the same implementation without a model-specific recipe.
+**Support model features.** A checkpoint name says little about how a layer writes into the residual stream. Lucid2 looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new checkpoint with familiar components can use the same implementation without a model-specific recipe.
 
-**Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
+**Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid2 traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
 
-**Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid restores the stock weights after each trial. Export replays the selected edit against the original checkpoint and checks the deployed weights against the recorded digest.
+**Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid2 restores the stock weights after each trial. Export replays the selected edit against the original checkpoint and checks the deployed weights against the recorded digest.
