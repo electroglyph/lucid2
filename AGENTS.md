@@ -4,6 +4,8 @@ Lucid2 uses Shared Subspace Steering (S³) to edit language models. Prioritize a
 
 Keep personal details, hardware identifiers, hostnames and private filesystem paths out of public documentation, examples and generated model cards. Use generic paths and describe hardware requirements by capability.
 
+Keep updates and final answers brief. Report only findings, changes and limitations that matter to the user. Skip routine narration and clearly distinguish hypothetical risks and test fixtures from problems actually found in the repository.
+
 ## Support architecture features
 
 Discover capabilities from the loaded modules, tensor shapes, storage and measured forward behavior. Keep model names in examples and test cases. Avoid branching on a repository ID or maintaining a recipe per checkpoint.
