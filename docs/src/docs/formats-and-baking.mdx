@@ -1,66 +1,21 @@
 ---
-title: "Formats & Baking"
-description: "Native-precision safetensors bakes, in-place GGUF patching, and LoRA export."
+title: "Checkpoint formats"
+description: "Decoder layouts and export checks"
 ---
 
-Every bake and GGUF patch starts from a self-describing `EditSpec` (`edit.npz`) containing the orthonormal basis `Q`, per-layer/component scales, component names, optional sandwich-norm gains `G`, and a SHA-256 provenance fingerprint.
+The dense path loads resident Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage. On parallel residual streams, S³ uses the measured injection weights to allocate changes across layers. On supported recurrent layers it can refine a measured regression trial by changing the memory readout or value projection.
 
-## Native-precision safetensors baking
+| Checkpoint tested | Features exercised | Verified on an RTX 3090 Ti |
+| --- | --- | --- |
+| LFM3-1.7B | Hybrid convolution and attention, local modeling code, measured post-write leakage | Regression, suppression, redirection, resume, replay and export reload |
+| MiniCPM5-2B | Dense decoder with no qualifying ridge writers in the scan | Regression, resume, replay and export reload |
+| Pack-of-Pups | Four residual streams, ternary experts, grouped shared weights | Regression, replay and reload. Expert files stayed byte-identical |
+| Ternary-Bonsai-2.5-27B PTQ1_0 | Alternating attention and state-space outputs, rotated ternary weights | Regression, replay, GGUF byte checks and incremental decoding after reload |
 
-`lucid bake` updates only the targeted writer tensors inside a checkpoint copy, leaving embeddings, routers, vision towers, MTP/nextn layers, and untouched layers bit-identical.
+These are workflow checks with short prompts. They establish compatibility for the listed checkpoints. The two packed runs each exercised one trial. Parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips also have synthetic test coverage. Full fractional Q4 search requires enough memory for BF16 expansion. Distributed search and arbitrary GGUF formats are unsupported.
 
-| Checkpoint format | Scale handling | Rounding |
-|---|---|---|
-| **BF16 / FP16 / FP32** | N/A | Row-wise BF16 error diffusion (`bf16_diffuse`) |
-| **FP8 E4M3 (HF float scales)** | Keeps original `_scale_inv`; bumps a block only on overflow | Row-wise error diffusion (`diffuse_grid`) |
-| **FP8 E4M3 (UE8M0 power-of-two)** | Supports `.scale` and Mistral consolidated `.qscale_weight`; bumps to next power of two on overflow | Row-wise error diffusion (`diffuse_grid`) |
-| **ModelOpt NVFP4** | Keeps all per-16 E4M3 block scales and per-expert global scales fixed; updates 4-bit E2M1 codes only | Row-wise error diffusion (`diffuse_grid`) |
-| **ModelOpt MXFP8** | Keeps all per-32 UE8M0 block scales fixed; updates FP8 codes only | Row-wise error diffusion (`diffuse_grid`) |
+## Optional backends
 
-All codecs run in pure NumPy (using `ml_dtypes` when installed for faster FP8 conversion).
-
-### Streaming shard-by-shard bakes
-
-For checkpoints too large to duplicate on disk, query the affected shards first and bake one shard at a time:
-
-```bash
-lucid bake --config lucid.toml --model-dir ./ckpt --edit ./edit.npz --shards-only
-lucid bake --config lucid.toml --model-dir ./ckpt --edit ./edit.npz --only-shards model-00012-of-00100.safetensors
-```
-
-## In-place GGUF patching
-
-`lucid patch-gguf` modifies stock GGUF quants while preserving every tensor's ggml type and exact byte size:
-
-```bash
-lucid patch-gguf ./model-Q4_K_M.gguf ./edit.npz -o ./model-abliterated-Q4_K_M.gguf
-```
-
-Lucid uses two requantization paths automatically:
-
-1. **Pure-NumPy codebook error diffusion** (no compiled `libggml` required): handles `Q8_0`, `Q4_0`, `Q4_K`, `IQ4_XS`, `IQ4_NL`, `Q2_0`, `MXFP4`, and `NVFP4`. Every block scale/header is preserved untouched and only codes are re-picked row by row so rounding error cancels along `Q`.
-2. **`libggml` ctypes error-feedback loop** (fallback for `Q6_K`, `Q5_K`, `Q3_K`, `IQ2_*`, `IQ1_*`, etc.): pass `--libggml /path/to/llama.cpp/build` and Lucid runs iterative error feedback against `ggml_quantize_chunk`, keeping the lowest subspace-error iterate within the weight-error tolerance.
-
-## Standalone rank-k LoRA GGUF
-
-You can also export any `EditSpec` as a single rank-k LoRA GGUF (`B = -Q`, `A = s Q^T W`, `alpha = 0.0`):
-
-```bash
-lucid merge-lora ./gguf_q8_dir ./edit.npz ./abliteration-lora.gguf
-llama-server -m ./any-stock-quant.gguf --lora ./abliteration-lora.gguf
-```
-
-Because `alpha = 0.0`, `llama.cpp` applies the exact searched scale at `--lora` scale `1.0`.
-
-## Hugging Face PEFT LoRA adapter
-
-For vLLM, SGLang, and `transformers` + `peft`, export a standard PEFT LoRA directory (`adapter_config.json` + `adapter_model.safetensors`, pure NumPy with zero `torch`/`peft` dependency):
-
-```bash
-lucid export-peft ./Qwen3-8B ./edit.npz -o ./Qwen3-8B-peft-lora
-
-# Load dynamically in vLLM without touching base weights:
-vllm serve Qwen/Qwen3-8B --enable-lora --lora-modules lucid=./Qwen3-8B-peft-lora
-```
-
-Or generate it directly during `lucid run` by passing `--export-peft ./Qwen3-8B-peft-lora`. Because `lora_alpha = r`, PEFT applies `scaling = lora_alpha / r = 1.0`, reproducing `W' = W - s Q Q^T W` exactly.
+- **Bonsai** requires CUDA and a separate installation of `bonsai-ptq-trainer` 0.1.0. The tested trainer revision is `38011de`. Install it from that checkout with `python -m pip install '.[cuda]'`. Pass the PTQ1_0 file as the model. The export directory contains `model.gguf`.
+- **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
+- **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. The optional Triton kernel accelerates expert decoding.

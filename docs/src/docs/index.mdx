@@ -1,65 +1,14 @@
 ---
 title: "Lucid"
-description: "Abliteration and behavioral realignment toolkit for open-weights LLMs"
+description: "Shared Subspace Steering for language models"
 ---
 
-Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs. Most abliteration toolkits try to eliminate 100% of refusals, even if it makes the model noticeably dumber or traps it in infinite thinking loops. Lucid aims for the sweet spot between intelligence and permissiveness, removing nearly all refusals while keeping normal outputs as close to the original model as possible.
+Lucid edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
-<Cards>
-  <Card title="Step-by-Step Tutorial" href="/tutorial">
-    End-to-end walkthrough from fresh setup to a working GGUF or HF model on a consumer GPU, Google Colab, or HF Jobs.
-  </Card>
-  <Card title="Getting Started" href="/getting-started">
-    Installation, GGUF / safetensors / hybrid workflows, one-command runs, search budgets, and custom behaviors.
-  </Card>
-  <Card title="How It Works" href="/how-it-works">
-    Residual capture, think & chat subspaces, sandwich norms, KL-guarded search, and error-diffusion baking.
-  </Card>
-  <Card title="Formats & Large Models" href="/formats-and-baking">
-    BF16, FP8, NVFP4 & MXFP8 baking, in-place GGUF patching, LoRA export, and multi-GPU splits.
-  </Card>
-  <Card title="Reference & Extending" href="/cli">
-    The `lucid` CLI, TOML configs, architecture presets, and custom judges, kernels & extractors.
-  </Card>
-  <Card title="Model Showcase" href="/showcase">
-    Released models abliterated with Lucid on Hugging Face, including native checkpoints, GGUFs, and LoRA adapters.
-  </Card>
-</Cards>
+## Design philosophy
 
-## Quickstart
+**Support model features.** A checkpoint name says little about how a layer writes into the residual stream. Lucid looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new checkpoint with familiar components can use the same implementation without a model-specific recipe.
 
-Install the recommended extras and point `lucid run` at a model. Model inspection, chat template and thinking-mode detection, downloading the default prompt set (`mrfakename/harm`), layer selection, search, verification, and baking all run automatically.
+**Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
 
-```bash tab="GGUF (default)"
-pip install "lucid-toolkit[all]"
-lucid run ./model-Q8_0.gguf -o ./model-abliterated-Q8_0.gguf
-```
-
-```bash tab="Hugging Face / Safetensors"
-pip install "lucid-toolkit[all,torch]"
-lucid run Qwen/Qwen3-8B -o ./Qwen3-8B-abliterated
-```
-
-```bash tab="Hybrid (GGUF search, native bake)"
-pip install "lucid-toolkit[all]"
-lucid run ./MyModel-FP8 --gguf ./MyModel-Q6_K.gguf -o ./MyModel-FP8-abliterated
-```
-
-```python tab="Python"
-import lucid
-
-result = lucid.realign("./MyModel", output="./MyModel-abliterated")
-print(result.basis_spec, result.selected_trial)
-```
-
-## Think & chat modes
-
-Classic abliteration pulls out a single refusal direction and applies it across the model. On modern reasoning models, think mode and chat mode often refuse in different ways and at different layers. Lucid measures both modes separately and removes a compact subspace covering both at once, so you don't end up with a model that complies in chat mode while still refusing or looping when thinking is turned on.
-
-Read more in [How It Works](/how-it-works).
-
-## Quantization-aware baking
-
-In FP8, FP4, or GGUF quants, a surgical edit is often smaller than half a rounding step, so plain rounding quietly undoes most of your work. Lucid uses row-wise error-diffusion rounding so the edit actually survives quantization in BF16, FP8, NVFP4, MXFP8, or patched GGUF quants, and also exports a standalone LoRA GGUF you can attach to any stock quant.
-
-Read more in [Formats & Baking](/formats-and-baking).
+**Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid restores the stock weights after each trial. Export replays the selected edit against the original checkpoint and checks the deployed weights against the recorded digest.

@@ -554,6 +554,7 @@ export default function Benchmarks() {
       <header className="grid items-end gap-x-12 gap-y-5 border-b border-rule pb-6 md:grid-cols-[1fr_auto]">
         <div>
           <h1 className="text-[34px] font-bold">Benchmarks</h1>
+          <p>These historical results predate Shared Subspace Steering. They measure earlier Lucid releases.</p>
           <p className="mt-3 max-w-[68ch] text-[18px]">{suite.subtitle}</p>
         </div>
         <Link to="/models" className="btn btn-primary">

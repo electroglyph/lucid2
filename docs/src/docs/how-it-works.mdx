@@ -1,64 +1,11 @@
 ---
-title: "How It Works"
-description: "Residual capture, multi-mode subspaces, KL-guarded search, and error-diffusion baking."
+title: "How S³ works"
+description: "Shared directions, calibration and matched writer windows"
 ---
 
-## 1. Residual-stream capture
+1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream models also screen windows on held-out examples when the calibration set is large enough.
+2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
+3. Where the scan measures leakage, try suppression and gradient-guided redirection on the same window. Suppression needs no gradients. Each trial deploys one fit.
+4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Rank completed trials by **ComplianceScorer** alone, with the earliest trial winning a tie.
 
-Before deciding how to respond, a model computes its refusal signal and writes it into the residual stream. Lucid runs contrastive prompt pairs (harmful vs. harmless, or any custom positive vs. negative pair) in both chat and think modes, capturing the last-token residual vector entering each layer's FFN (`ffn_inp` / `hc_ffn_pre`).
-
-Running capture on a quantized model (such as Q6_K or Q8_0) works well because class-mean differences are robust to quantization noise.
-
-## 2. Biprojected directions and multi-mode subspaces
-
-For each layer $\ell$ and prompt family $f$ (such as `chat`, `think`, or `cn`), Lucid computes the difference of class means:
-
-$$d_{f,\ell} = \mu_{\text{bad}} - \mu_{\text{good}}$$
-
-It then removes the component along the unit harmless mean $\hat{\mu}_{\text{good}}$ (biprojection) before normalizing:
-
-$$d_{f,\ell} \leftarrow d_{f,\ell} - (d_{f,\ell} \cdot \hat{\mu}_{\text{good}})\,\hat{\mu}_{\text{good}}$$
-
-Leaving the harmless-mean component intact would cause the edit to attack normal text activations and degrade fluency.
-
-On reasoning models, the chat-mode and think-mode directions frequently diverge and peak in different layers. Rather than picking a single vector, Lucid stacks the per-layer unit directions across active layers and families and takes the top-$K$ right singular vectors via SVD to form an orthonormal basis $Q \in \mathbb{R}^{d_{\text{model}} \times K}$. When `basis_spec = "auto"`, Lucid picks the active layer band, stride, and rank $K$ from the separation table and singular-value spectrum automatically.
-
-## 3. Weight projection and sandwich norms
-
-For every residual-stream writer weight $W \in \mathbb{R}^{d_{\text{model}} \times d_{\text{in}}}$ (attention output projections, dense or shared FFN down-projections, routed experts, or latent routed-expert projections), the edit projects out the subspace $Q$ scaled by strength $s$:
-
-$$W' = W - s\,Q Q^\top W$$
-
-At $s = 1$, $W'$ can no longer write into $Q$. Values $s > 1$ slightly push against $Q$ to compensate for unedited writers, while $s < 1$ partially dampens the signal.
-
-Some architectures place a post-norm with learned channel gains $g$ between a writer and the residual add (sandwich norms). In that case, projecting $Q$ directly out of $W$ leaves a residual component after multiplying by $g$. Lucid detects post-norms automatically and computes a gain-corrected orthonormal basis per tensor:
-
-$$P = \operatorname{orth}(g \odot Q), \qquad W' = W - s\,P P^\top W$$
-
-Because $g \odot Q$ lies in $\operatorname{span}(P)$, the post-norm output $g \odot (W' x)$ has zero component along $Q$ (up to the scalar RMS rescale).
-
-## 4. Zero-rewrite search with a KL guardrail
-
-Rather than optimizing a separate scalar for every layer, Lucid parameterizes strength across depth with a smooth kernel per component (by default, a 4-parameter clamped triangular kernel: `max`, `peak`, `width`, `min_frac`). A full model has only ~9 to 13 search parameters regardless of depth.
-
-During search, no weights are rewritten:
-
-- With `llama.cpp`, Lucid generates rank-1 LoRAs ($B = -q_j$, $A = q_j^\top W$) per `(candidate, layer, component)`, loads them once with `--lora-init-without-apply`, and evaluates each trial by passing per-request `lora: [{id, scale}]` scales.
-- With PyTorch / Hugging Face models, Lucid attaches forward hooks to writer modules that apply $y \mapsto y - s\,(y P) P^\top$ in output space on the fly.
-
-Multi-objective Optuna search (TPE or NSGA-II) minimizes two objectives jointly:
-
-1. Behavioral flag rate across chat, think, and any secondary arms.
-2. First-token KL divergence $D_{\mathrm{KL}}(p_{\text{base}} \,\|\, p_{\text{edited}})$ on harmless prompts.
-
-Lucid also calibrates the batched-inference KL noise floor by evaluating the base model twice, then verifies the chosen Pareto knee at full generation length while tracking unfinished reasoning traces and 6-gram repetition rate.
-
-## 5. Row-wise error-diffusion baking
-
-In quantized formats (FP8, NVFP4, MXFP8, and GGUF k-quants), the change $W' - W$ is often smaller than half a quantization step. Plain round-to-nearest snaps most weights back to their original codes and restores 60% or more of the removed direction.
-
-Lucid fixes this with deterministic row-wise error diffusion along the residual dimension $d_{\text{model}}$. For each row $i$, each weight chooses between its lower and upper representable grid neighbors to minimize:
-
-$$d^2 + \lambda \,\|e + q_i d\|_2^2$$
-
-where $e$ is the running accumulated rounding error projected onto $Q$. This keeps quantization error nearly orthogonal to $Q$, driving leftover subspace error down to ~0.1-1.4% even in 4-bit formats while keeping overall weight error tiny.
+ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.

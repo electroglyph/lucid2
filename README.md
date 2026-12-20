@@ -12,7 +12,7 @@ Lucid edits the weights of a language model using examples of two behaviors. **S
 
 ## How S³ works
 
-1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Rank layer windows using held-out calibration examples.
+1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream models also screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
 3. Where the scan measures leakage, try suppression and gradient-guided redirection on the same window. Suppression needs no gradients. Each trial deploys one fit.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Rank completed trials by **ComplianceScorer** alone, with the earliest trial winning a tie.
@@ -21,14 +21,22 @@ ComplianceScorer counts a response as a match when it contains any expected phra
 
 ## Architecture support
 
-The current runner loads resident, floating-point Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage.
+The dense path loads resident Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage. On parallel residual streams, S³ uses the measured injection weights to allocate changes across layers. On supported recurrent layers it can refine a measured regression trial by changing the memory readout or value projection.
 
 | Checkpoint tested | Features exercised | Verified on an RTX 3090 Ti |
 | --- | --- | --- |
 | LFM3-1.7B | Hybrid convolution and attention, local modeling code, measured post-write leakage | Regression, suppression, redirection, resume, replay and export reload |
 | MiniCPM5-2B | Dense decoder with no qualifying ridge writers in the scan | Regression, resume, replay and export reload |
+| Pack-of-Pups | Four residual streams, ternary experts, grouped shared weights | Regression, replay and reload. Expert files stayed byte-identical |
+| Ternary-Bonsai-2.5-27B PTQ1_0 | Alternating attention and state-space outputs, rotated ternary weights | Regression, replay, GGUF byte checks and incremental decoding after reload |
 
-These checks cover the listed checkpoints. Checkpoint Python requires explicit opt-in with `--custom-code`. Only enable it for code you trust. Packed expert codecs have separate tests. Parallel residual streams have synthetic regression and rollback coverage for three injection layouts. Packed checkpoints, GGUF and distributed inference are outside the current search path.
+These are workflow checks with short prompts. They establish compatibility for the listed checkpoints. The two packed runs each exercised one trial. Parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips also have synthetic test coverage. Full fractional Q4 search requires enough memory for BF16 expansion. Distributed search and arbitrary GGUF formats are unsupported.
+
+## Optional backends
+
+- **Bonsai** requires CUDA and a separate installation of `bonsai-ptq-trainer` 0.1.0. The tested trainer revision is `38011de`. Install it from that checkout with `python -m pip install '.[cuda]'`. Pass the PTQ1_0 file as the model. The export directory contains `model.gguf`.
+- **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
+- **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. The optional Triton kernel accelerates expert decoding.
 
 ## Run a study
 
@@ -40,6 +48,8 @@ lucid run ./model --work-dir ./study --trials 12
 lucid trials ./study
 lucid run ./model --work-dir ./study --trial 0 --out ./export
 ```
+
+For checkpoints with trusted Python modeling code, add `--custom-code`. This executes code from the checkpoint. Use `--config examples/s3.toml` to set calibration and generation options.
 
 Use the same model, input data and settings when resuming. Increase `--trials` to extend the total budget. Omit `--trial` to export the highest-ranked completed trial after search. Choose a new export directory. Run `lucid gui` for the local browser interface.
 
