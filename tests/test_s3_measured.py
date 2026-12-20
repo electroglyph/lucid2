@@ -284,6 +284,7 @@ def test_default_decode_dispatch(monkeypatch):
     kernels = {
         "gated_norm": SimpleNamespace(),
         "group_norm": SimpleNamespace(),
+        "row_norm": SimpleNamespace(),
         "grouped_experts": SimpleNamespace(),
         "stream_mix": SimpleNamespace(),
         "conv_step": SimpleNamespace(step=unsupported),

@@ -347,3 +347,33 @@ def test_sparse_signature_requires_keyword_support():
     assert compatible(fixed, extended)
     assert compatible(extended, extended)
     assert not compatible(extended, fixed)
+
+
+@torch.no_grad()
+def test_row_norm_dispatch(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, row_norm
+
+    class Scale(torch.nn.Module):
+        variance_epsilon = 1e-6
+
+        def forward(self, hidden_states):
+            x = hidden_states.float()
+            y = x * torch.rsqrt(x.square().mean(-1, True) + self.variance_epsilon)
+            return (getattr(self, "weight", 1) * y).to(hidden_states)
+
+    class Different(Scale):
+        def forward(self, hidden_states):
+            return hidden_states
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layers = torch.nn.ModuleList([Scale(), Scale(), Different()]).eval()
+    layers[0].weight = torch.nn.Parameter(torch.randn(2304, device="cuda"))
+    targets = fast_decode.backends(layers)
+    assert [m for (m, _), _ in targets] == list(layers[:2])
+    for layer, width in zip(layers[:2], (2304, 128), strict=True):
+        x = torch.randn(4, 3, width, device="cuda", dtype=torch.bfloat16)
+        expected = layer(x)
+        with fast_decode.accelerated(targets):
+            torch.testing.assert_close(layer(x), expected)
+            assert row_norm.rms(layer, x[..., ::2]) is None
+        assert "forward" not in vars(layer)
