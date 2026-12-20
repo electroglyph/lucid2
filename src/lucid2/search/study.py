@@ -243,6 +243,9 @@ def run_study(
                         "score": t.values[0],
                         "matches": t.user_attrs["matches"],
                     }
+                    if "phase" in t.user_attrs:
+                        fields["phase"] = t.user_attrs["phase"]
+                        fields["phase_reason"] = t.user_attrs["phase_reason"]
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
                         fields["eligible"] = eligible(t.user_attrs, limit)

@@ -42,18 +42,29 @@ def test_known_optimum_reached_with_exhaustive_reference(tmp_path):
     assert row["frontier_coverage"] == pytest.approx(1)
 
 
-def test_paired_resume_and_regression_comparison(tmp_path):
-    first, last = benchmark(tmp_path / "split", "decoy", 19, [4, 8], 3, "optimizer")
-    full = next(benchmark(tmp_path / "full", "decoy", 19, [8], 3, "optimizer"))
-    other = next(benchmark(tmp_path / "uniform", "decoy", 19, [8], 3, "uniform"))
+@pytest.mark.parametrize("startup", [None, 0, 3])
+def test_paired_resume_and_regression_comparison(tmp_path, startup):
+    first, last = benchmark(
+        tmp_path / "split", "decoy", 19, [4, 8], startup, "optimizer"
+    )
+    full = next(benchmark(tmp_path / "full", "decoy", 19, [8], startup, "optimizer"))
+    count = startup
+    if count is None:
+        count = sum(t["phase"] == "startup" for t in last["trace"])
+        assert 0 < count < 8
+    other = next(
+        benchmark(tmp_path / "uniform", "decoy", 19, [8], startup, "uniform", count)
+    )
     assert equivalent(last, full)
-    assert last["deployments"][:3] == other["deployments"][:3]
+    assert last["deployments"][:count] == other["deployments"][:count]
     assert last["search_regret"] <= first["search_regret"]
     assert compare([last], [full])[0]["selection_delta"] == 0
     with pytest.raises(ValueError, match="cases"):
         compare([last], [first])
     with pytest.raises(ValueError, match="landscapes"):
         compare([last], [dict(full, domain_id="other")])
+    if not count:
+        return
     with pytest.raises(ValueError, match="startup deployments"):
         compare([last], [dict(full, deployments=list(reversed(full["deployments"])))])
 

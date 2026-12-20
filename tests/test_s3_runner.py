@@ -27,7 +27,7 @@ def test_one_modifier_and_config(tmp_path):
         with pytest.raises(ValueError):
             S3Settings.load(p)
     with pytest.raises(ValueError):
-        S3Settings(startup=0)
+        S3Settings(startup=-1)
 
 
 def test_disjoint_calibration(tmp_path):
@@ -123,7 +123,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         "bad": bad,
         "evaluation": evaluation,
     }
-    assert realign(path, n_trials=1, **kwargs).selected_trial == 0
+    assert realign(path, n_trials=1, n_startup_trials=3, **kwargs).selected_trial == 0
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
     winner = realign(path, n_trials=2, **kwargs).selected_trial
@@ -133,6 +133,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
             "trial"
         ]
     )
+    assert ranking(work)["metadata"]["settings"]["startup"] == 3
     assert main(["trials", str(work)]) == 0
     out = tmp_path / "export"
     result = realign(path, trial=1, output=out, **kwargs)
@@ -185,6 +186,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     kwargs["work_dir"] = tmp_path / "limited"
     assert realign(path, n_trials=2, **kwargs).selected_trial == 0
+    assert ranking(kwargs["work_dir"])["metadata"]["settings"]["startup"] is None
     rejected = tmp_path / "rejected"
     with pytest.raises(ValueError, match="max_kld"):
         realign(path, trial=1, output=rejected, **kwargs)
@@ -311,3 +313,15 @@ def test_hub_token_reaches_all_remote_inputs(tmp_path, monkeypatch):
         ("org/" + name, "test-token")
         for name in ("model", "eval", "good", "bad", "controls")
     ]
+
+
+def test_explicit_startup_overrides_only_startup(tmp_path, monkeypatch):
+    from lucid2 import auto
+
+    monkeypatch.setattr(auto, "run_search", lambda model, **kwargs: kwargs)
+    settings = S3Settings(seed=17)
+    result = realign(tmp_path, settings=settings, n_trials=500, n_startup_trials=80)
+    assert result["settings"] == S3Settings(seed=17, startup=80)
+    assert result["n_trials"] == 500
+    assert realign(tmp_path, budget="fast")["settings"].startup is None
+    assert realign(tmp_path, n_startup_trials=0)["settings"].startup == 0

@@ -566,3 +566,47 @@ def test_sparse_gp_damping_relaxes_as_evidence_accumulates():
     assert 1 < sparse["strength"] < rich["strength"] < 12
     assert 0.1 < rich["edge"] < sparse["edge"] < 1
     assert params == {"strength": 12.0, "edge": 0.1}
+
+
+def test_planned_probes_continue_past_duplicate_windows():
+    from types import SimpleNamespace as NS
+    from lucid2.search.schedule import scheduler
+
+    session = NS(
+        windows=[(i, (i,)) for i in range(20)],
+        eligible=set(),
+        memory=None,
+        apply=lambda p: "same" if p["source"] < 17 else "new",
+        restore=lambda: None,
+    )
+    prior = NS(state=NS(name="COMPLETE"), user_attrs={"cursor": 1, "digest": "same"})
+    attrs = {}
+    p = scheduler(session, 2, 11)(
+        NS(number=1, study=NS(trials=[prior]), set_user_attr=attrs.__setitem__)
+    )
+    assert p["source"] == 17 and attrs["cursor"] == 18
+
+
+def test_adaptive_startup_responds_to_evidence():
+    from types import SimpleNamespace as NS
+    from lucid2.search.schedule import startup_decision
+
+    def decide(scores, rejected=0):
+        done = [
+            NS(
+                value=s,
+                user_attrs={
+                    "parameters": {"fit": "regression"},
+                    "rejected": [{}] * (rejected if not i else 0),
+                },
+            )
+            for i, s in enumerate(scores)
+        ]
+        return startup_decision(done, {"regression"})
+
+    assert decide([0.2]) == "coverage"
+    assert decide([0.2, 0.9]) == "leader"
+    assert decide([0.2, 0.21]) == "improving"
+    assert decide([0.2, 0.21], 5) == "leader"
+    assert decide([0.2, 0.2]) == "stalled"
+    assert decide([0.2, 0.21, 0.2, 0.2]) == "stalled"

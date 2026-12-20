@@ -341,6 +341,9 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         raise ValueError("Unsupported S³ job options")
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
+    for key in ("trials", "startup"):
+        if payload.get(key) not in (None, ""):
+            argv.extend(["--" + key, str(int(payload[key]))])
     if controls := _clean_str(payload.get("kl_prompts")):
         argv.extend(["--kl-prompts", controls])
     if _bool(payload.get("upload_diagnostics")):

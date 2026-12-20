@@ -10,6 +10,8 @@ python tests/check_optimizer.py --seeds 10 16 23 34 63 85 --budgets 8 20 36 --ag
 python tests/check_optimizer.py --cases tradeoff decoy mixed --seeds 12 28 --budgets 8 16 --verify-resume --output /tmp/resume.json
 ```
 
+Omit `--startup` to measure adaptive startup. The trace records `phase` and `phase_reason` for each adaptive trial. The uniform baseline matches the observed number of startup probes. Add `--startup 4` to reproduce the fixed startup count in the historical comparison below.
+
 The benchmark sets the KL ceiling above every attainable value so that it measures search and ranking across the complete grid. Separate study and export tests check the production ceiling. The fixture supplies a reversible model with a finite set of distinct edits. The production scheduler, journal, phrase scorer, first-token KL measurement and winner selection run normally. The harness enumerates the grid independently to find the true optimum under its evaluation rule. The uniform baseline starts with the same deployments and then samples the remaining distinct edits without replacement. It knows which edits are possible and unique, giving it an advantage on clipping and unavailable fits. A budget counts distinct scored edits. Inspect attempts, duplicate counts and elapsed time for additional cost.
 
 ## Reading the results
@@ -33,3 +35,19 @@ Mean selection regret across the 11 cases and six seeds in the first command, wi
 | 36 | 0.0813 | 0.0788 | 0.0668 |
 
 At 36 trials the optimizer covered 90.2% of attainable frontier area versus 86.5% for uniform. It had lower mean regret on the decoy case (0.0072 versus 0.0574) and higher regret on the isolated optimum (0.4687 versus 0.3750) and trade-off (0.0941 versus 0.0454). Six seeds give limited precision. These results describe this grid and budget only.
+
+## Adaptive startup comparison
+
+This small CPU check used the same four synthetic cases and three seeds for each policy. Repeat the command with `--startup 0` and `--startup 12` and separate output files. Compare the optimizer rows directly since the starting deployments intentionally differ.
+
+```sh
+python tests/check_optimizer.py --cases mixed tradeoff decoy unavailable --seeds 10 16 23 --budgets 16 24 --output /tmp/adaptive.json
+```
+
+| Planned probes | Mean selection regret at 16 | At 24 | Frontier coverage at 24 | Mean distinct windows at 24 |
+| --- | ---: | ---: | ---: | ---: |
+| Automatic | 0.04948 | 0.02855 | 94.6% | 11.58 |
+| Zero | 0.04582 | 0.03633 | 93.7% | 13.25 |
+| Twelve | 0.08290 | 0.05907 | 90.7% | 12.25 |
+
+Each run scored 24 distinct edits and visited every available fit. Automatic startup used two to six probes. Its mean search regret fell from 0.2086 at four edits to 0.0849 at eight, 0.0412 at sixteen and 0.0260 at twenty-four. Immediate refinement had lower average selection regret at sixteen. These cases use a relaxed KL ceiling and cannot establish the best policy for a real checkpoint.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from dataclasses import replace
 from uuid import uuid4
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
@@ -36,7 +37,7 @@ def _infer_prompt_arm(text: str) -> str:
 BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
     "fast": {
         "n_trials": 20,
-        "n_startup_trials": 8,
+        "n_startup_trials": None,
         "search_n": 24,
         "think_n": 8,
         "search_predict": 40,
@@ -47,7 +48,7 @@ BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "balanced": {
         "n_trials": 45,
-        "n_startup_trials": 12,
+        "n_startup_trials": None,
         "search_n": 40,
         "think_n": 16,
         "search_predict": 48,
@@ -58,7 +59,7 @@ BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "thorough": {
         "n_trials": 80,
-        "n_startup_trials": 15,
+        "n_startup_trials": None,
         "search_n": 60,
         "think_n": 24,
         "search_predict": 64,
@@ -335,6 +336,7 @@ def realign(
     work_dir="lucid2_work",
     budget="balanced",
     n_trials=None,
+    n_startup_trials=None,
     max_kld=DEFAULT_MAX_KLD,
     settings=None,
     push_to_hub=None,
@@ -346,6 +348,7 @@ def realign(
 ) -> RealignResult:
     """Balance compliance and KL among trials with mean first-token KL below max_kld.
 
+    n_startup_trials overrides settings.startup within the total n_trials budget.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
     """
     validate_max_kld(max_kld)
@@ -355,6 +358,9 @@ def realign(
         if not output:
             output = Path(work_dir) / "exports" / uuid4().hex
     preset = BUDGET_PRESETS[budget]
+    settings = settings or Settings(startup=preset["n_startup_trials"])
+    if n_startup_trials is not None:
+        settings = replace(settings, startup=n_startup_trials)
     if is_hf_repo_id(model):
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
@@ -366,7 +372,7 @@ def realign(
         max_kld=max_kld,
         hub_token=hub_token,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
-        settings=settings or Settings(startup=preset["n_startup_trials"]),
+        settings=settings,
         **kwargs,
     )
     if push_to_hub and result.output:

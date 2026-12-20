@@ -216,3 +216,18 @@ def test_kl_controls_reach_local_and_remote_commands():
     spec = HFJobSpec(args.source_model, args.dest_repo, max_kld=args.max_kld, kl_prompts=args.kl_prompts)
     assert build_parser().parse_args(_lucid2_run_cli_args(spec)[1:]).max_kld == 0.03
     assert build_parser().parse_args(_lucid2_run_cli_args(spec)[1:]).kl_prompts == "org/control"
+
+
+def test_trial_budgets_reach_local_and_remote_runs():
+    from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
+
+    config = dict(trials=500, startup=0)
+    local, _, _ = build_run_argv(dict(model="model", **config))
+    remote, _ = build_hf_job_argv(dict(source_model="org/m", dest_repo="org/out", **config))
+    parser = build_parser()
+    args = parser.parse_args(remote[3:])
+    spec = HFJobSpec(args.source_model, args.dest_repo,
+                     n_trials=args.trials, n_startup_trials=args.startup)
+    for argv in (local[3:], _lucid2_run_cli_args(spec)[1:]):
+        run = parser.parse_args(argv)
+        assert (run.trials, run.startup) == (500, 0)

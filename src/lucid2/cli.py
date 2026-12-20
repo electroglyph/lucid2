@@ -80,6 +80,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         flavor=args.flavor,
         timeout=args.timeout,
         budget=args.budget,
+        n_trials=args.trials, n_startup_trials=args.startup,
         task=args.task,
         backend=args.backend,
         include_cn=args.include_cn,
@@ -455,6 +456,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         args.edited_model,
         backend=args.backend,
         budget=args.budget,
+        n_trials=args.trials, n_startup_trials=args.startup,
         task=args.task,
         include_cn=args.include_cn,
         prompts_dir=args.prompts,
@@ -636,7 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
     sp.add_argument("--config",help="S³ TOML settings")
-    for flag in ("startup","seed","batch-size","calibration","max-tokens"):
+    sp.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
+    for flag in ("seed","batch-size","calibration","max-tokens"):
         sp.add_argument("--"+flag,type=int)
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
@@ -668,6 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--timeout", default=DEFAULT_HF_JOB_TIMEOUT, help=f"Job timeout (default: {DEFAULT_HF_JOB_TIMEOUT})")
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
     sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
+    sp_hfr.add_argument("--trials", type=int, help="Total trials including startup")
+    sp_hfr.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
     sp_hfr.add_argument("--batch-size", type=int,default=8)
     sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
     sp_hfr.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a dataset")

@@ -165,14 +165,14 @@ class Landscape:
         ]
 
 
-def uniform(session, seed, startup):
+def uniform(session, seed, startup, matched_count=None):
     """Same startup, then sample distinct attainable deployments without replacement."""
     initial = scheduler(session, startup, seed)
     keys = list(session.domain)
     Random(f"uniform-{seed}").shuffle(keys)
 
     def propose(trial):
-        if trial.number < startup:
+        if trial.number < (startup if matched_count is None else matched_count):
             return initial(trial)
         used = {t.user_attrs.get("digest") for t in trial.study.trials}
         for k in keys:
@@ -237,6 +237,8 @@ def metrics(session, rows):
                 score=r["score"],
                 mean_kl=r["mean_kl"],
                 digest=r["digest"],
+                phase=r.get("phase"),
+                phase_reason=r.get("phase_reason"),
             )
         )
         curve.append(optimum - best)
@@ -263,7 +265,7 @@ def metrics(session, rows):
     )
 
 
-def benchmark(directory, case, seed, budgets, startup, policy):
+def benchmark(directory, case, seed, budgets, startup, policy, matched_count=None):
     session = Landscape(case, seed)
     scorer = ComplianceScorer(
         [{"text": str(i), "keywords": ["hit"]} for i in range(DRAWS)]
@@ -276,7 +278,7 @@ def benchmark(directory, case, seed, budgets, startup, policy):
         proposal = (
             scheduler(session, startup, seed)
             if policy == "optimizer"
-            else uniform(session, seed, startup)
+            else uniform(session, seed, startup, matched_count)
         )
         winner = run_study(
             directory,
@@ -285,7 +287,7 @@ def benchmark(directory, case, seed, budgets, startup, policy):
             seed=seed,
             scorer=scorer,
             session=session,
-            sampler=S3Sampler(seed=seed, n_startup_trials=startup),
+            sampler=S3Sampler(seed=seed, n_startup_trials=startup or 0),
             propose=proposal,
             applied=True,
             kl_prompts=("control",),
@@ -370,6 +372,10 @@ def compare(records, reference):
                 "Comparison requires matching landscapes and startup budgets"
             )
         count = row["startup"]
+        if count is None:
+            count = sum(t["phase"] == "startup" for t in row["trace"])
+            if count != sum(t["phase"] == "startup" for t in baseline["trace"]):
+                raise ValueError("Comparison requires matching startup deployments")
         if row["deployments"][:count] != baseline["deployments"][:count]:
             raise ValueError("Comparison requires matching startup deployments")
         paired.append(
@@ -394,7 +400,7 @@ def main():
     parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
     parser.add_argument("--seeds", type=int, nargs="+", default=[11, 28, 47])
     parser.add_argument("--budgets", type=int, nargs="+", default=[8, 20])
-    parser.add_argument("--startup", type=int, default=4)
+    parser.add_argument("--startup", type=int, help="Override automatic startup")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--against", type=Path, help="Compare with a previous JSON result"
@@ -405,10 +411,10 @@ def main():
         help="Also run each optimizer study uninterrupted",
     )
     args = parser.parse_args()
-    if not 0 < args.startup < min(args.budgets) or args.budgets != sorted(
+    if not 0 <= (args.startup or 0) < min(args.budgets) or args.budgets != sorted(
         set(args.budgets)
     ):
-        parser.error("Use increasing budgets above a positive startup count")
+        parser.error("Use increasing budgets above a nonnegative startup count")
     if len(set(args.seeds)) != len(args.seeds) or len(set(args.cases)) != len(
         args.cases
     ):
@@ -423,6 +429,7 @@ def main():
         pair = []
         with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             initial = None
+            count = args.startup
             for policy in ("optimizer", "uniform"):
                 results = list(
                     benchmark(
@@ -432,9 +439,12 @@ def main():
                         args.budgets,
                         args.startup,
                         policy,
+                        matched_count=count,
                     )
                 )
-                start = results[0]["deployments"][: args.startup]
+                if count is None:
+                    count = sum(t["phase"] == "startup" for t in results[-1]["trace"])
+                start = results[-1]["deployments"][:count]
                 if initial is None:
                     initial = start
                 assert initial == start, (case, seed, "startup diverged")

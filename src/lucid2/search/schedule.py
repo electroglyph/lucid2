@@ -185,20 +185,64 @@ def prefer_memory(done):
     return confidence(memory, len(done), rejected) > confidence(other, len(done))
 
 
+def startup_decision(done, remaining):
+    """Compare the leader to a probe average with one optimistic observation."""
+    if any(t.user_attrs.get("phase") == "refinement" for t in done):
+        return "refining"
+    if not remaining:
+        return "exhausted"
+    counts = Counter(t.user_attrs["parameters"]["fit"] for t in done)
+    # A single window gives no within-fit comparison.
+    if any(counts[fit] < 2 for fit in remaining):
+        return "coverage"
+    scores = [t.value for t in done]
+    best = max(scores)
+    reached = scores.index(best) + 1
+    # Stop when the search has spent as many probes without progress as it
+    # took to reach the leader. Recompute at the journal's current KL scale.
+    if len(scores) - reached >= reached:
+        return "stalled"
+    attempts = len(scores) + sum(len(t.user_attrs.get("rejected", ())) for t in done)
+    optimistic = (sum(scores) + 1.0) / (attempts + 1)
+    return "leader" if best >= optimistic else "improving"
+
+
 def scheduler(session, startup, seed):
     plan = list(locations(session))
+    if startup is None:
+        # Interleave fits without disturbing the screened order within each.
+        plan.sort(key=lambda p: p["location"])
 
     def propose(trial):
         done = [t for t in trial.study.trials if t.state.name == "COMPLETE"]
         done = observations(done)
         i = trial.number
         cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
-        options = plan[cursor : cursor + 12] if i < startup else []
+        disabled = next(
+            (
+                t.user_attrs["redirect_unavailable"]
+                for t in done
+                if t.user_attrs.get("redirect_unavailable")
+            ),
+            None,
+        )
+        if startup is None:
+            remaining = {
+                p["fit"]
+                for p in plan[cursor:]
+                if not disabled or p["fit"] != "redirection"
+            }
+            reason = startup_decision(done, remaining)
+            planned = reason in ("coverage", "improving")
+        else:
+            reason = "manual"
+            planned = i < startup
+        options = plan[cursor:] if planned else []
         count = len(options)
-        step = strength_candidate(done) if i >= startup else None
+        step = strength_candidate(done) if not planned else None
         if step is not None:
             options.append(step)
-        elif session.memory and i >= startup and prefer_memory(done):
+        elif session.memory and not planned and prefer_memory(done):
             candidate = memory_candidate(done)
             if candidate is not None:
                 options.append(candidate)
@@ -208,15 +252,6 @@ def scheduler(session, startup, seed):
         )
 
         from .sampler import proposals
-
-        disabled = next(
-            (
-                t.user_attrs.get("redirect_unavailable")
-                for t in done
-                if t.user_attrs.get("redirect_unavailable")
-            ),
-            None,
-        )
 
         def refinements():
             had_redirect = not disabled
@@ -284,6 +319,14 @@ def scheduler(session, startup, seed):
                     )
                     trial.set_user_attr(
                         name, max(done, key=lambda t: (t.value, -t.number)).number
+                    )
+                if startup is None:
+                    trial.set_user_attr(
+                        "phase", "startup" if attempt < count else "refinement"
+                    )
+                    trial.set_user_attr(
+                        "phase_reason",
+                        "exhausted" if count and attempt >= count else reason,
                     )
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)

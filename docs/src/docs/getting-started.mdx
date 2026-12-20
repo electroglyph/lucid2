@@ -46,9 +46,21 @@ The optimizer models both objectives and searches for improvements to their trad
 
 Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
 
+### Set the trial budget
+
+Set only the total for a new adaptive search. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. It then uses the recorded balance scores to decide when to refine.
+
+- **Leader**. Switch when the best score reaches the average that one additional perfect probe would produce. Rejected attempts count as effort with no gain in this estimate.
+- **Stalled**. Switch when the number of probes since the first occurrence of the best score reaches the number it took to find it.
+- **Exhausted**. Switch when the plan has no distinct probes left.
+
+These are scheduling heuristics. They leave the recorded scores unchanged. Refinement can still explore new windows. Inspect `phase` and `phase_reason` in `lucid2 trials`. A short budget may end during startup.
+
+For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the total. Zero skips planned probes. Both flags work with HF Jobs. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
+
 ### Parallel-stream search
 
-Startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
+Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
 
 ### Resume, export and replay
 

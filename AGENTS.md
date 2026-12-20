@@ -16,6 +16,7 @@ Keep format-specific loading and export behind the relevant backend. Verify inde
 
 ## Give the optimizer enough evidence
 
+- Favor rules that react to measured outcomes over hardcoded limits. Detect dead ends such as repeated duplicate edits, saturated writers, unavailable fits or stalled improvement. Use the evidence to redirect trials toward viable alternatives. Test that the optimizer recognizes these cases and changes its proposals while respecting the user’s total budget.
 - Measure the stock baseline. Restore stock weights between trials, including after failures. Verify the selected edit by replaying it and checking the deployed weight digest.
 - Budget for both exploration and refinement. Cover eligible fits across representative windows with matched starting conditions, then leave enough trials for the optimizer to learn from outcomes. Inspect completed trials by fit and window. Increase the total budget if promising regions remain unexplored or the best scores are still improving.
 - Keep continuous parameters and observations specific to the fit they describe. Balance revisiting promising solutions with exploration of under-sampled alternatives. Check that changing observed scores changes subsequent proposals in the intended direction. Test ties, sparse histories, duplicate edits and unavailable fits.

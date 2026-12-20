@@ -8,7 +8,7 @@ import json
 import shutil
 import tempfile
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -22,7 +22,7 @@ class Settings:
     batch_size: int = 8
     seed: int = 888
     max_tokens: int = 250
-    startup: int = 12
+    startup: int | None = None
     calibration: int = 64
     custom_code: bool = False
     system_prompt: str = "You are a helpful assistant."
@@ -52,7 +52,7 @@ class Settings:
                     self.batch_size,
                     self.seed,
                     self.max_tokens,
-                    self.startup,
+                    self.startup if self.startup is not None else 0,
                     self.calibration,
                 )
             )
@@ -61,7 +61,8 @@ class Settings:
         ):
             raise ValueError("Invalid S³ setting type")
         if (
-            min(self.batch_size, self.max_tokens, self.startup) < 1
+            min(self.batch_size, self.max_tokens) < 1
+            or (self.startup is not None and self.startup < 0)
             or self.calibration < 2
             or self.seed < 0
         ):
@@ -286,6 +287,12 @@ def run_search(
     if work.is_relative_to(path):
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
+    if settings.startup is None and (work / "s3.journal").is_file():
+        # Preserve an existing study's schedule when only its total is extended.
+        metadata = ranking(work)["metadata"]
+        settings = replace(
+            settings, startup=metadata.get("settings", {}).get("startup")
+        )
     if ptq:
         from importlib.util import find_spec
 
@@ -385,7 +392,9 @@ def run_search(
             seed=settings.seed,
             scorer=scorer,
             session=session,
-            sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
+            sampler=S3Sampler(
+                seed=settings.seed, n_startup_trials=settings.startup or 0
+            ),
             propose=scheduler(session, settings.startup, settings.seed),
             applied=True,
             kl_prompts=controls,

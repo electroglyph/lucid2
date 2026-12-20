@@ -90,6 +90,8 @@ class HFJobSpec:
     upload_diagnostics: bool = False
     kl_prompts: Optional[str] = None
     max_kld: float = DEFAULT_MAX_KLD
+    n_trials: Optional[int] = None
+    n_startup_trials: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
@@ -134,6 +136,10 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.append("--upload-diagnostics")
     if spec.private:
         args.append("--private")
+    if spec.n_trials is not None:
+        args.extend(["--trials", str(spec.n_trials)])
+    if spec.n_startup_trials is not None:
+        args.extend(["--startup", str(spec.n_startup_trials)])
     if spec.batch_size > 0:
         args.extend(["--batch-size", str(spec.batch_size)])
     if spec.dataset:
@@ -462,6 +468,8 @@ def run_hf_job(
     flavor: str = DEFAULT_HF_JOB_FLAVOR,
     timeout: str = DEFAULT_HF_JOB_TIMEOUT,
     budget: str = "balanced",
+    n_trials: Optional[int] = None,
+    n_startup_trials: Optional[int] = None,
     task: str = "refusal",
     backend: str = "auto",
     include_cn: bool = False,
@@ -489,6 +497,8 @@ def run_hf_job(
         flavor=flavor,
         timeout=timeout,
         budget=budget,
+        n_trials=n_trials,
+        n_startup_trials=n_startup_trials,
         task=task,
         backend=backend,
         include_cn=include_cn,
