@@ -306,7 +306,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     from lucid2.search import study
 
     # Reject the second trial even when explicitly requested for export.
-    measurements = iter([0.05, 0.1])
+    measurements = iter([0.0, 0.05, 0.1])
     monkeypatch.setattr(
         study, "first_token_monitor", lambda *_: lambda: [next(measurements)]
     )
@@ -317,7 +317,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="max_kld"):
         realign(path, trial=1, output=rejected, **kwargs)
     kwargs["work_dir"] = tmp_path / "none"
-    measurements = iter([0.1])
+    measurements = iter([0.0, 0.1])
     with pytest.raises(ValueError, match="No completed trial"):
         realign(path, n_trials=1, output=rejected, **kwargs)
     assert not rejected.exists()

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from .replay import replay
+from . import kld
 
 from lucid2.progress import report as report_progress
 from .finalists import Finalists
@@ -59,6 +60,11 @@ class Settings:
     compact_edit: bool = True
     lora: bool = False
     system_prompt: str = "You are a helpful assistant."
+    kl_mode: str = "first"
+    kl_tokens: int = 32
+    kl_first_weight: float = 0.25
+    kl_rechecks: int = 1
+    drift_strategy: str = "greedy"
 
     @classmethod
     def load(cls, path=None, **overrides):
@@ -78,6 +84,7 @@ class Settings:
         return cls(**values)
 
     def __post_init__(self):
+        kld.policy(self)
         if (
             not all(
                 type(x) is int
@@ -471,6 +478,8 @@ def run_search(
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
     previous = ranking(work) if (work / "s3.journal").is_file() else {}
+    if trial is not None and previous.get("kl_policy"):
+        settings = replace(settings, **previous["kl_policy"])
     if settings.startup is None and previous:
         metadata = previous["metadata"]
         settings = replace(
@@ -558,7 +567,7 @@ def run_search(
             **kernel_info,
             "version": 4 if getattr(session, "retention", None) is not None else 3,
             "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
-            "settings": {k: v for k, v in asdict(settings).items() if k != "lora"},
+            "settings": {k: v for k, v in asdict(settings).items() if k != "lora" and k not in kld.DEFAULTS},
             "good": g,
             "bad": b,
             "windows": session.windows,

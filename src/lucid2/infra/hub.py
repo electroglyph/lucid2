@@ -235,6 +235,7 @@ class PeriodicDiagnostics:
                 "score",
                 "matches",
                 "mean_kl",
+                "kl_measurement",
                 "eligible",
                 "balance",
                 "parameters",

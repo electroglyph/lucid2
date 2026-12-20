@@ -224,7 +224,7 @@ def test_kl_limit_excludes_boundary_and_preserves_scores(tmp_path, monkeypatch):
     model = Model()
     model.local = object()
     monkeypatch.setattr(
-        study, "first_token_monitor", lambda *_: lambda: [(0.099, 0.1, 0.2)[model.edit]]
+        study, "first_token_monitor", lambda *_: lambda: [0.0 if model.edit is None else (0.099, 0.1, 0.2)[model.edit]]
     )
     kwargs = dict(
         identity={"revision": "a"},

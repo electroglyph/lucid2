@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lucid2.search import kld
 from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld
 
 DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
@@ -103,11 +104,17 @@ class HFJobSpec:
     max_final_passes: Optional[int] = None
     diagnostics_interval: int = 10
     upload_lora: bool = False
+    kl_mode: str = "first"
+    kl_tokens: int = 32
+    kl_first_weight: float = 0.25
+    kl_rechecks: int = 1
+    drift_strategy: str = "greedy"
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
         validate_max_kld(self.max_kld)
+        kld.policy(self)
         _resolved_job_backend(self)
 
 
@@ -164,6 +171,9 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
     if spec.dataset:
         args.extend(["--evaluation",spec.dataset])
     args.extend(["--max-kld", str(spec.max_kld)])
+    for name, value in kld.policy(spec).items():
+        if value != kld.DEFAULTS[name]:
+            args.extend(["--" + name.replace("_", "-"), str(value)])
     if spec.kl_prompts:
         args.extend(["--kl-prompts", spec.kl_prompts])
     if spec.revision:
@@ -508,6 +518,11 @@ def run_hf_job(
     dataset: Optional[str] = None,
     max_kld: float = DEFAULT_MAX_KLD,
     kl_prompts: Optional[str] = None,
+    kl_mode: str = "first",
+    kl_tokens: int = 32,
+    kl_first_weight: float = 0.25,
+    kl_rechecks: int = 1,
+    drift_strategy: str = "greedy",
     revision: Optional[str] = None,
     private: bool = False,
     upload_lora: bool = False,
@@ -547,6 +562,12 @@ def run_hf_job(
         winsorize=winsorize,
         dataset=dataset,
         kl_prompts=kl_prompts,
+        kl_mode=kl_mode,
+        kl_tokens=kl_tokens,
+        kl_first_weight=kl_first_weight,
+        kl_rechecks=kl_rechecks,
+        drift_strategy=drift_strategy,
+
         max_kld=max_kld,
         revision=revision,
         private=private,

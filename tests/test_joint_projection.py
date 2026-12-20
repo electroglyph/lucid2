@@ -115,7 +115,8 @@ def test_drift_catches_later_change_and_uses_stock_tokens():
         tokenizer = NS(eos_token_id=3, pad_token_id=0)
         edited = False
 
-        def draw(self, *args):
+        def draw(self, *args, sample):
+            assert not sample
             assert not self.edited
             return torch.tensor([[1, 2, 3, 0]])
 

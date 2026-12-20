@@ -211,7 +211,7 @@ class Local:
             )
         return replies
 
-    def draw(self, prompts, seed, length, *, eos=None):
+    def draw(self, prompts, seed, length, *, eos=None, sample=True):
         batch = self.batch(prompts)
         from .fast_decode import accelerated
 
@@ -220,10 +220,12 @@ class Local:
             out = self.model.generate(
                 **batch,
                 max_new_tokens=length,
-                do_sample=True,
-                temperature=self.temperature,
-                top_p=self.top_p,
-                top_k=0,
+                do_sample=sample,
+                **(
+                    dict(temperature=self.temperature, top_p=self.top_p, top_k=0)
+                    if sample
+                    else dict(num_beams=1)
+                ),
                 repetition_penalty=1.0,
                 use_cache=True,
                 pad_token_id=self.tokenizer.pad_token_id,

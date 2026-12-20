@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol
@@ -17,7 +18,7 @@ from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, select
-from . import holdout
+from . import holdout, kld
 
 if TYPE_CHECKING:
     from optuna import Trial
@@ -248,16 +249,17 @@ def run_study(
                     raise ValueError("Response lengths do not align with scored rows")
                 trial.set_user_attr("response_lengths", lengths)
             if measure_kl is not None:
-                values = measure_kl()
+                values, info = measure_kl()
+                trial.set_user_attr("kl_measurement", info)
                 trial.set_user_attr("kl_by_prompt", values)
-                mean = sum(values) / len(values)
+                mean = info["raw"]
                 trial.set_user_attr("mean_kl", mean)
                 return score.value, mean
             return score.value
         finally:
             session.restore()
 
-    with FileLock(path + ".runner", timeout=0):
+    with FileLock(path + ".runner", timeout=0), ExitStack() as screening_resources:
         storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
         study = optuna.create_study(
             storage=storage,
@@ -286,7 +288,17 @@ def run_study(
         )
         # Bind both objective semantics and control order to new journals. Old
         # single-objective manifests retain their original fingerprint on replay.
+        options = None
         if len(study.directions) == 2:
+            options = (
+                attrs.get("kl_policy")
+                if budget is None
+                else kld.policy(
+                    getattr(getattr(session, "local", None), "settings", None)
+                )
+            )
+            if options is not None:
+                identity = dict(identity, kl_screen_v2=options)
             identity = dict(
                 identity,
                 objectives="compliance-kl-v1",
@@ -298,6 +310,7 @@ def run_study(
             study.set_user_attr("protocol", protocol)
             if controls_id:
                 study.set_user_attr("kl_controls", controls_id)
+                study.set_user_attr("kl_policy", options)
                 study.set_user_attr("max_kld", limit)
             study.set_user_attr("identity", fingerprint(identity))
         elif budget is not None and attrs.get("kl_controls") != controls_id:
@@ -361,9 +374,12 @@ def run_study(
                     f"[lucid2] Measuring stock logits on {len(kl_prompts)} controls | KL limit {limit:g}",
                     flush=True,
                 )
-            measure_kl = (
-                first_token_monitor(session.local, kl_prompts) if kl_prompts else None
-            )
+            measure_kl = None
+            if kl_prompts:
+                measure_kl, floors = screening_resources.enter_context(
+                    kld.monitor(session.local, kl_prompts, seed, limit, first_token_monitor)
+                )
+                study.set_user_attr("kl_noise", floors)
 
             def screening_row(t):
                 # Optuna passes a deep copy to callbacks. Retain only the fields
@@ -449,6 +465,7 @@ def run_study(
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
                         fields["eligible"] = eligible(t.user_attrs, limit)
+                        fields["kl_measurement"] = t.user_attrs["kl_measurement"]
                     label = fields["fit"]
                     if "branches" in t.user_attrs["parameters"]:
                         fields["branches"] = t.user_attrs["parameters"]["branches"]
@@ -459,6 +476,11 @@ def run_study(
                     kl = ""
                     if "mean_kl" in fields:
                         kl = f" | KL {fields['mean_kl']:.5f}"
+                        measurement = fields["kl_measurement"]
+                        if "first" in measurement:
+                            kl += f" (first {measurement['first']['raw']:.5f})"
+                        if measurement["passes"] > 1:
+                            kl += f" ({measurement['passes']} passes)"
                         if not fields["eligible"]:
                             kl += " (ineligible)"
                     best = "no eligible trial"
@@ -491,6 +513,8 @@ def run_study(
                 )
             if diagnostics is not None and len(screening) > previous_completed:
                 diagnostics(study, len(screening), final=True)
+        screening_resources.close()
+        measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
@@ -589,6 +613,8 @@ def _ranking(study, *, screened=None):
         else None,
         "finalist_config": attrs.get("paired_v1"),
         "max_kld": limit,
+        "kl_noise": attrs.get("kl_noise"),
+        "kl_policy": attrs.get("kl_policy"),
         "baseline": attrs.get("baseline"),
         "study": attrs.get("identity"),
         "metadata": attrs.get("metadata", {}),

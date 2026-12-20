@@ -55,6 +55,44 @@ from lucid2.search.runner import DEFAULT_EVALUATION_DATASET, Settings
 from lucid2.search.verify import verify_run
 
 
+def _kl_arguments(parser):
+    from lucid2.search.kld import MODES, STRATEGIES
+
+    parser.add_argument(
+        "--kl-mode",
+        choices=MODES,
+        help="Screen with first-token KL (default), a continuation mean, a weighted mean or adaptive remeasurement",
+    )
+    parser.add_argument(
+        "--kl-tokens",
+        type=int,
+        help="Stock prefix length for continuation screening (default 32)",
+    )
+    parser.add_argument(
+        "--kl-first-weight",
+        type=float,
+        help="Relative first-token weight in weighted mode, 0 to 1 (default 0.25)",
+    )
+    parser.add_argument(
+        "--kl-rechecks",
+        type=int,
+        help="Additional measurements near the KL cutoff (default 1, 0 disables)",
+    )
+    parser.add_argument(
+        "--drift-strategy",
+        choices=STRATEGIES,
+        help="Stock continuation generation for screening and validation (default greedy)",
+    )
+
+
+def _kl_options(args):
+    from lucid2.search.kld import DEFAULTS
+
+    return {
+        key: getattr(args, key) for key in DEFAULTS if getattr(args, key) is not None
+    }
+
+
 def _cmd_run(args):
     from dataclasses import asdict
     if args.upload_lora and args.lora is False:
@@ -64,7 +102,7 @@ def _cmd_run(args):
         calibration=args.calibration,custom_code=args.custom_code,
         joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
-        compact_edit=args.compact_edit,lora=args.lora)
+        compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
@@ -137,7 +175,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         batch_size=args.batch_size,
         winsorize=args.winsorize,
         dataset=args.dataset,
-        kl_prompts=args.kl_prompts, max_kld=args.max_kld,
+        kl_prompts=args.kl_prompts, max_kld=args.max_kld, **_kl_options(args),
         revision=args.revision,
         private=args.private,upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora,
         diagnostics_interval=args.diagnostics_interval,
@@ -710,8 +748,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
     sp.add_argument("--evaluation",default=DEFAULT_EVALUATION_DATASET)
-    sp.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
-    sp.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a text file, JSONL or dataset")
+    _kl_arguments(sp)
+    sp.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require measured mean KL below this many nats (default: %(default)s)")
+    sp.add_argument("--kl-prompts", help="Override the bundled KL controls with a text file, JSONL or dataset")
     sp.add_argument("--custom-code",action="store_true",help="Execute trusted Python from the model directory")
     sp.add_argument("--trial",type=int,help="Replay an existing completed trial without searching")
     sp.add_argument("--interactive",action="store_true")
@@ -769,8 +808,9 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 10)")
         command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 40)")
     sp_hfr.add_argument("--batch-size", type=int,default=0)
-    sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
-    sp_hfr.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a dataset")
+    _kl_arguments(sp_hfr)
+    sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require measured mean KL below this many nats (default: %(default)s)")
+    sp_hfr.add_argument("--kl-prompts", help="Override the bundled KL controls with a dataset")
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")

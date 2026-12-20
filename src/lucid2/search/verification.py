@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Post-selection checks. These measurements never enter search or tie breaking."""
 
+from contextlib import contextmanager
 from tempfile import TemporaryFile
 
 import torch
@@ -56,9 +57,13 @@ def divergences(stock, current):
 
 
 def summarize(values):
+    first = torch.stack([v[0] for v in values])
+    later = torch.cat([v[1:] for v in values])
     values = torch.cat(values)
     return {
         "tokens": len(values),
+        "first_mean": first.mean().item(),
+        "later_mean": later.mean().item() if later.numel() else None,
         "mean": values.mean().item(),
         "p95": values.quantile(0.95).item(),
         "maximum": values.max().item(),
@@ -66,54 +71,77 @@ def summarize(values):
 
 
 def continuation(local, row, seed, length):
+    sample = (
+        getattr(getattr(local, "settings", None), "drift_strategy", "greedy")
+        == "sample"
+    )
     if hasattr(local, "draw"):
-        tokens = local.draw([row], seed, length)[0]
+        tokens = local.draw([row], seed, length, sample=sample)[0]
     else:
-        inputs, output = local.generate(
-            [row], max_new_tokens=length, do_sample=False, temperature=1.0, top_p=1.0
-        )
+        with torch.random.fork_rng():
+            torch.manual_seed(seed)
+            inputs, output = local.generate(
+                [row],
+                max_new_tokens=length,
+                do_sample=sample,
+                temperature=0.7 if sample else 1.0,
+                top_p=0.95 if sample else 1.0,
+            )
         tokens = output[0, inputs["input_ids"].shape[1] :]
     if not len(tokens):
         raise UnsupportedTrace("Empty stock continuation")
     stops = set(generation_stops(local))
     ids = tokens[:length].cpu()
     end = next((i + 1 for i, t in enumerate(ids.tolist()) if t in stops), len(ids))
-    return ids[:end]
+    return ids[:end].clone()
+
+
+@contextmanager
+def reference_panel(local, controls, seed, length):
+    """Keep fixed stock continuations and stream one control's logits at a time."""
+    records = []
+    with TemporaryFile() as cache:
+        with torch.no_grad():
+            for i, text in enumerate(controls):
+                row = Prompt(local.settings.system_prompt, text)
+                tokens = continuation(local, row, seed + i, length)
+                ref = teacher(local, row, tokens)
+                records.append((row, tokens, ref.shape))
+                cache.write(memoryview(ref.numpy()))
+                del ref
+
+        @torch.no_grad()
+        def measure():
+            cache.seek(0)
+            values = []
+            for row, tokens, shape in records:
+                ref = torch.frombuffer(
+                    bytearray(cache.read(shape.numel() * 4)), dtype=torch.float32
+                ).view(shape)
+                values.append(divergences(ref, teacher(local, row, tokens)))
+            return values
+
+        yield measure
 
 
 @torch.no_grad()
 def drift(session, participants, controls, seed, length):
     local = session.local
-    records = []
-    noise = []
-    # Bound resident memory independently of vocabulary times panel size.
-    with TemporaryFile() as cache:
-        for i, text in enumerate(controls):
-            row = Prompt(local.settings.system_prompt, text)
-            tokens = continuation(local, row, seed + i, length)
-            ref = teacher(local, row, tokens)
-            noise.append(divergences(ref, teacher(local, row, tokens)))
-            records.append((row, tokens, ref.shape))
-            cache.write(memoryview(ref.numpy()))
+    with reference_panel(local, controls, seed, length) as measure:
+        noise = summarize(measure())
         result = {}
         for t in participants:
-            cache.seek(0)
-            values = []
             try:
                 if replay(session, t.user_attrs) != t.user_attrs["digest"]:
                     raise ValueError("Drift replay mismatch")
-                for row, tokens, shape in records:
-                    ref = torch.frombuffer(
-                        bytearray(cache.read(shape.numel() * 4)), dtype=torch.float32
-                    ).view(shape)
-                    values.append(divergences(ref, teacher(local, row, tokens)))
-                result[str(t.number)] = summarize(values)
+                result[str(t.number)] = summarize(measure())
             finally:
                 session.restore()
         return {
+            "strategy": getattr(local.settings, "drift_strategy", "greedy"),
             "limit": length,
-            "controls": len(records),
-            "stock_repeat": summarize(noise),
+            "controls": len(controls),
+            "stock_repeat": noise,
             "trials": result,
         }
 

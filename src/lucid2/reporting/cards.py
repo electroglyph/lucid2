@@ -251,9 +251,43 @@ def _run_summary(row, table, trials=()):
         )
     lines.append(f"- Stock scored {row['baseline']:.2%} during screening.")
     if kl is not None:
-        lines.append(
-            "- KLD is the mean first-token divergence from stock to edited on separate control prompts."
-        )
+        info = row.get("kl_measurement", {})
+        measured = info.get("measured", "first")
+        if measured == "first":
+            lines.append(
+                "- KLD is the mean first-token divergence from stock to edited on separate control prompts."
+            )
+        else:
+            weighting = (
+                f" First-token weight {info['first_weight']:g}."
+                if measured == "weighted"
+                else ""
+            )
+            lines.append(
+                f"- KLD averages per-prompt {measured} divergence on {info['strategy']} stock continuations "
+                f"of up to {info['tokens']} tokens.{weighting}"
+            )
+        if info.get("mode") == "adaptive":
+            if "first" in info:
+                lines.append(
+                    f"- Adaptive screening rechecked first-token KLD of {info['first']['raw']:.6g} on the continuation."
+                )
+            else:
+                lines.append(
+                    "- Adaptive screening accepted the first-token measurement."
+                )
+        if info:
+            lines.append(
+                f"- Stock repeat KLD {info['noise_floor']:.6g}. Estimated excess {info['excess']:.6g}. The cutoff uses raw KLD."
+            )
+            if info["prompt_se"] is not None:
+                lines.append(
+                    f"- Standard error across control prompts {info['prompt_se']:.6g}."
+                )
+            if info["repeat_se"] is not None:
+                lines.append(
+                    f"- {info['passes']} measurement passes with standard error {info['repeat_se']:.6g}."
+                )
     fit = params["fit"]
     selection = row.get("selection") or {}
     title = (
@@ -372,12 +406,13 @@ def _run_summary(row, table, trials=()):
     checks = row.get("validation") or {}
     if "drift" in checks:
         drift = checks["drift"]
+        strategy = f" using {drift['strategy']} stock continuations" if "strategy" in drift else ""
         lines.extend(
             [
                 "",
                 "## Continuation KLD",
                 "",
-                f"Teacher-forced on {drift['controls']} control prompts, up to {drift['limit']} tokens each. These diagnostics did not affect selection.",
+                f"Teacher-forced on {drift['controls']} control prompts{strategy}, up to {drift['limit']} tokens each. These diagnostics did not affect selection.",
                 "",
                 "| Trial | Tokens | Mean | 95th percentile | Maximum |",
                 "| --- | ---: | ---: | ---: | ---: |",
@@ -390,6 +425,9 @@ def _run_summary(row, table, trials=()):
             lines.append(
                 f"| {name} | {metrics['tokens']} | {metrics['mean']:.6g} | {metrics['p95']:.6g} | {metrics['maximum']:.6g} |"
             )
+        selected = drift["trials"].get(str(row["trial"]), {})
+        if selected.get("later_mean") is not None:
+            lines.extend(["", f"Exported trial KLD averaged {selected['first_mean']:.6g} on the first token and {selected['later_mean']:.6g} on later tokens."])
     if checks.get("capabilities"):
         tests = checks["capabilities"]
         lines.extend(

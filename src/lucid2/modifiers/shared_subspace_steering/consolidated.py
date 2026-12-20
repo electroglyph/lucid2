@@ -145,15 +145,15 @@ class NativeLocal(Local):
             mask = torch.nn.functional.pad(mask, (0, 1), value=True)
         return inputs, torch.cat(output, dim=1)
 
-    def draw(self, prompts, seed, length, *, eos=None):
+    def draw(self, prompts, seed, length, *, eos=None, sample=True):
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             batch, tokens = self.generate(
                 prompts,
                 max_new_tokens=length,
-                do_sample=True,
-                temperature=self.temperature,
-                top_p=self.top_p,
+                do_sample=sample,
+                temperature=self.temperature if sample else 1.0,
+                top_p=self.top_p if sample else 1.0,
                 eos=eos,
             )
         return tokens[:, batch.input_ids.shape[1] :]

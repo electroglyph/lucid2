@@ -265,6 +265,15 @@ def format_cli_preview(argv: Sequence[str]) -> str:
     return " ".join(shlex.quote(tok) for tok in display)
 
 
+def _append_kl_options(argv, payload):
+    from lucid2.search.kld import DEFAULTS
+    for key in DEFAULTS:
+        if payload.get(key) not in (None, ""):
+            argv.extend(["--" + key.replace("_", "-"), str(payload[key])])
+    if payload.get("max_kld") not in (None, ""):
+        argv.extend(["--max-kld", str(float(payload["max_kld"]))])
+
+
 def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str]]:
     """Build safe subprocess argv for `lucid2 run`, returning `(argv, work_dir, warnings)`."""
     model = _clean_str(payload.get("model"))
@@ -303,8 +312,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
-    if payload.get("max_kld") not in (None, ""):
-        argv.extend(["--max-kld", str(float(payload["max_kld"]))])
+    _append_kl_options(argv, payload)
     if payload.get("diagnostics_interval") not in (None, ""):
         argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
     for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
@@ -366,8 +374,7 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
-    if payload.get("max_kld") not in (None, ""):
-        argv.extend(["--max-kld", str(float(payload["max_kld"]))])
+    _append_kl_options(argv, payload)
     for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), str(int(payload[key]))])
