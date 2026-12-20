@@ -74,7 +74,10 @@ def scheduler(session, startup, seed):
                         balance=float(turn // 4 % 2),
                     )
                 )
-        from lucid2.modifiers.shared_subspace_steering.targets import GradientUnavailable
+        from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+        from lucid2.modifiers.shared_subspace_steering.targets import (
+            GradientUnavailable,
+        )
 
         from .sampler import proposals
 
@@ -95,7 +98,13 @@ def scheduler(session, startup, seed):
                 for t in done
                 if not disabled or t.user_attrs["parameters"]["fit"] != "redirection"
             ]
-            for candidate in proposals(active, history, seed + i):
+            for candidate in proposals(
+                active,
+                history,
+                seed + i,
+                parallel=bool(getattr(session, "injection", None)),
+                projections=getattr(session, "projections", ()),
+            ):
                 yield candidate
                 if had_redirect and disabled:
                     yield from refinements()
@@ -109,6 +118,10 @@ def scheduler(session, startup, seed):
                 continue
             try:
                 digest = session.apply(p)
+            except IneligibleFit as exc:
+                session.restore()
+                trial.set_user_attr("skipped_fit", str(exc))
+                continue
             except GradientUnavailable as exc:
                 if p["fit"] != "redirection":
                     raise
@@ -120,6 +133,8 @@ def scheduler(session, startup, seed):
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)
+                if getattr(session, "projection_stats", None):
+                    trial.set_user_attr("encoded_projections", session.projection_stats)
                 return p
             duplicates += 1
             session.restore()

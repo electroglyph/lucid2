@@ -33,15 +33,22 @@ class S3Sampler(GPSampler):
             return super().sample_relative(study, trial, search_space)
 
 
-def space_for(fit, size):
+def space_for(fit, size, *, parallel=False, projections=()):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
         space.update(
             rank=CategoricalDistribution([1, 2, 4, 8]),
             ridge=FloatDistribution(0.001, 100.0, log=True),
             strength=FloatDistribution(0.5, 12.0, log=True),
-            preservation=CategoricalDistribution(["balanced", "projected"]),
+            preservation=CategoricalDistribution(["balanced", "projected", "adaptive"]),
         )
+        if not parallel:
+            space["geometry"] = CategoricalDistribution(
+                ["centroid", "translation", "quantile", "covariance", "excess"]
+            )
+            space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
+        if projections:
+            space["projection"] = CategoricalDistribution(projections)
     else:
         space.update(preserve=FloatDistribution(0.001, 100.0, log=True))
         if fit == "redirection":
@@ -52,7 +59,7 @@ def space_for(fit, size):
     return space
 
 
-def proposals(plan, completed, seed):
+def proposals(plan, completed, seed, *, parallel=False, projections=()):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
     history = {k: [] for k in fits}
@@ -68,20 +75,40 @@ def proposals(plan, completed, seed):
             return float("inf")
         return max(t.value for t in rows) + 1 / len(rows) ** 0.5
 
-    fit = max(fits, key=priority)
-    choices = [p for p in plan if p["fit"] == fit]
-    space = space_for(fit, len(choices))
-    # Mirror Heretic's filtered shadow observations without a second persistent
-    # study, trial evaluation, or optimizer budget.
-    sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
-    shadow = optuna.create_study(direction="maximize", sampler=sampler)
-    for t in history[fit]:
-        p = t.user_attrs["parameters"]
-        shadow.add_trial(
-            optuna.trial.create_trial(
-                params={k: p[k] for k in space}, distributions=space, value=t.value
+    if not fits:
+        return
+    # Try the highest-priority fit first. If its deployment is a duplicate,
+    # let another fit compete before retrying the same GP optimum.
+    ordered = sorted(fits, key=priority, reverse=True)
+
+    def draws(fit):
+        choices = [p for p in plan if p["fit"] == fit]
+        space = space_for(fit, len(choices), parallel=parallel, projections=projections)
+        sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
+        shadow = optuna.create_study(direction="maximize", sampler=sampler)
+        for t in history[fit]:
+            p = {
+                "geometry": "centroid",
+                "local_fraction": 0.0,
+                "projection": "stochastic",
+                **t.user_attrs["parameters"],
+            }
+            shadow.add_trial(
+                optuna.trial.create_trial(
+                    params={k: p[k] for k in space}, distributions=space, value=t.value
+                )
             )
-        )
-    for attempt in range(16):
-        params = shadow.ask(fixed_distributions=space).params
-        yield {**choices[params["location"]], **params}
+        # Failed proposals supply no observation. Use independent seeded
+        # retries instead of asking an unchanged GP for the same maximum.
+        for attempt in range(16):
+            if attempt == 1:
+                shadow = optuna.create_study(
+                    direction="maximize",
+                    sampler=optuna.samplers.RandomSampler(seed=(seed + 1) % (2**32)),
+                )
+            params = shadow.ask(fixed_distributions=space).params
+            yield {**choices[params["location"]], **params}
+
+    streams = [draws(fit) for fit in ordered]
+    for i in range(16):
+        yield next(streams[i % len(streams)])

@@ -85,3 +85,62 @@ def test_unavailable_redirect_keeps_next_regression_in_budget():
     )
     assert p["fit"] == "regression" and attrs["redirect_unavailable"] == "detached"
     assert attrs["cursor"] == 4 and attrs["duplicates"] == 0
+
+
+def test_compliance_optimizer_ignores_kl_and_resumes_without_mutating_study():
+    from copy import deepcopy
+    from types import SimpleNamespace as NS
+
+    from lucid2.search.sampler import proposals
+    from lucid2.search.schedule import locations
+
+    plan = list(locations(NS(windows=[(1, [1])], eligible={(1, 0)})))
+    history = [NS(value=0.1, user_attrs={"parameters": p, "kl": 99}) for p in plan]
+    history[1].value = 0.9
+    history.append(NS(value=1.0, user_attrs={"parameters": dict(plan[0], parent=0)}))
+    before = deepcopy(history)
+    a = next(proposals(plan, history, 20))
+    assert a["fit"] == "suppression" and "rank" not in a
+    assert history == before
+    history[1].user_attrs["kl"] = 0
+    assert next(proposals(plan, history, 20)) == a
+    history[2].value = 1
+    assert next(proposals(plan, history, 20))["fit"] == "redirection"
+
+
+def test_duplicate_or_unavailable_fit_does_not_exhaust_other_fits():
+    from types import SimpleNamespace as NS
+
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+    from lucid2.search.schedule import locations, scheduler
+
+    seen = []
+
+    def apply(p):
+        seen.append(p["fit"])
+        if p["fit"] == "suppression":
+            raise IneligibleFit("empty span")
+        return "fresh" if p["fit"] == "redirection" else "old"
+
+    session = NS(
+        windows=[(1, [1])],
+        eligible={(1, 0)},
+        memory={},
+        apply=apply,
+        restore=lambda: None,
+    )
+    history = [
+        NS(
+            state=NS(name="COMPLETE"),
+            value=float(i == 0),
+            user_attrs={"digest": "old", "parameters": p},
+        )
+        for i, p in enumerate(locations(session))
+    ]
+    attrs = {}
+    p = scheduler(session, 3, 42)(
+        NS(study=NS(trials=history), number=3, set_user_attr=attrs.__setitem__)
+    )
+    assert p["fit"] == "redirection"
+    assert seen == ["regression", "suppression", "redirection"]
+    assert attrs["duplicates"] == 1 and attrs["skipped_fit"] == "empty span"

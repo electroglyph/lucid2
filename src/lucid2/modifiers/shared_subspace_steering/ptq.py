@@ -9,7 +9,8 @@ from contextlib import ExitStack, contextmanager
 
 import torch
 
-from .engine import Prompt, Session, regression_coefficients
+from . import block_projection, packed_projection
+from .engine import Prompt, Session
 from .geometry import shared_targets
 from .targets import render_prefill_texts
 
@@ -200,24 +201,43 @@ def export(source, changes, path):
     }
 
 
-def _round(codes, scales, target, limit, seed, nearest):
-    d = scales[..., None]
-    fractional = torch.where(d > 0, target / d, codes).clamp(-1, 1)
-    lower = fractional.floor()
-    gen = torch.Generator(device=codes.device).manual_seed(seed)
-    rounded = lower + (
-        torch.rand(lower.shape, device=codes.device, generator=gen) < fractional - lower
-    )
-    if nearest:
-        rounded = fractional.round()
-    cost = ((rounded - codes) * d).square().flatten()
-    if cost.sum() > limit.square():
-        # Shuffle only changed trits, never the entire dense FFN matrix.
-        flips = cost.nonzero().flatten()
-        order = flips[torch.randperm(len(flips), device=codes.device, generator=gen)]
-        drop = order[cost[order].cumsum(0) > limit.square()]
-        rounded.flatten()[drop] = codes.flatten()[drop]
-    return rounded
+RIDGES = {"scales": 0.1, "balanced_scales": 0.1, "bounded_scales": 0.1}
+
+
+def projection_methods(n):
+    if n < 3:
+        return ("stochastic", "nearest", "bounded_scales")
+    return packed_projection.methods(RIDGES, row_hybrid=True, native=True)
+
+
+def encode_projection(writer, codes, scales, delta, method, seed, carry=None):
+    """Fit the packed representation on calibration rows only."""
+    base = codes * scales[..., None]
+    limit = base.norm() * 0.1
+    if method in block_projection.METHODS:
+        q, d, stats = block_projection.project(
+            writer, base, scales, delta, method, RIDGES["scales"], limit * 0.999, carry
+        )
+    elif method == "stochastic":
+        q = packed_projection._round(codes, scales, base + delta, limit, seed, False)
+        d, stats = scales.half(), {"selected": method}
+    else:
+        q, d, stats = packed_projection.project(
+            writer, base, scales, delta, None, None, method, RIDGES, 0.1, seed
+        )
+    # Preserve invisible trits, including any noncanonical stock encoding.
+    d = torch.where(scales == 0, scales.half(), d)
+    q = torch.where((d == 0)[..., None], codes, q)
+    actual = q * d.float()[..., None] - base
+    if not actual.isfinite().all() or actual.norm() > limit * (1 + 1e-5):
+        raise ValueError("Invalid deployed PTQ displacement")
+    if method == "block_carry":
+        x = writer.matrix.rotate(writer.examples.to(base.device))
+        n = len(x) // 2
+        residual = -(actual.flatten(1) @ x.T)
+        residual[:, n:] += (delta.flatten(1) @ x[n:].mean(0))[:, None]
+        carry = residual if carry is None else residual + carry
+    return q, d, stats, carry
 
 
 class PackedSession(Session):
@@ -246,6 +266,14 @@ class PackedSession(Session):
         self.x = {k: torch.cat(v) for k, v in x.items()}
         self.g = {i: torch.cat(v)[: len(good)] for i, v in planes.items()}
         self.b = {i: torch.cat(v)[len(good) :] for i, v in planes.items()}
+        count = min(len(good), len(bad))
+        self.projections = projection_methods(count)
+        k = min(8, count // 3)
+        for i, writer in self.writers.items():
+            x = self.x[i, 0]
+            ref, target = x[:count], x[len(good) : len(good) + count]
+            writer.examples = torch.cat([ref[: count - k], target[: count - k]])
+            writer.probes = torch.cat([ref[count - k :], target[count - k :]])
         self.discover()
 
     @torch.no_grad()
@@ -275,7 +303,16 @@ class PackedSession(Session):
     def _edit(self, p):
         from bonsai_trainer.codec import pack, unpack
 
-        _, basis, t = shared_targets(self.g, self.b, p["rank"], p["source"])
+        _, basis, t = shared_targets(
+            self.g,
+            self.b,
+            p["rank"],
+            p["source"],
+            geometry=p.get("geometry", "centroid"),
+        )
+        method = p.get("projection", "stochastic")
+        carry = None
+        self.projection_stats = {}
         digest = hashlib.sha256()
         source = self.local.model.source
         for i, j in p["writers"]:
@@ -286,27 +323,35 @@ class PackedSession(Session):
             device = matrix.signs.device
             codes = torch.from_numpy(codes).to(device).float()
             scale = torch.from_numpy(scales.copy()).to(device).float()
-            coeff = regression_coefficients(self.x[i, j], t, len(self.good), p)
+            writer = self.writers[i]
+            fit_basis, coeff, writer.adaptive_guards = self.regression(
+                i, self.x[i, j], t, basis, p
+            )
+            writer.preservation = p.get("preservation", "balanced")
             rotated = matrix.rotate(coeff.to(device))
-            change = (basis.to(device) @ rotated).view_as(codes) * (
+            change = (fit_basis.to(device) @ rotated).view_as(codes) * (
                 p["strength"] / len(p["writers"])
             )
-            base = codes * scale[..., None]
             if not change.isfinite().all():
                 raise ValueError("Invalid packed update")
-            rounded = _round(
+            rounded, updated, stats, carry = encode_projection(
+                writer,
                 codes,
                 scale,
-                base + change,
-                base.norm() * 0.1,
+                change,
+                method,
                 self.local.settings.seed + i,
-                False,
+                carry,
             )
-            if torch.equal(codes, rounded):
+            self.projection_stats[name] = stats["selected"]
+            if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 continue
-            packed = torch.from_numpy(
-                pack(rounded.cpu().to(torch.int8).numpy(), scales)
-            )
+            trits = rounded.cpu().to(torch.int8).numpy()
+            payload = pack(trits, updated.cpu().numpy())
+            # Copy original bytes for all groups whose code did not change.
+            same = (rounded == codes).all(-1).cpu().numpy()
+            payload[..., :26][same] = blocks[..., :26][same]
+            packed = torch.from_numpy(payload)
             self.original[matrix] = matrix.packed
             matrix.packed = packed.to(device)
             self.changes[name] = packed

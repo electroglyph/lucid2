@@ -2,7 +2,11 @@
 # Copyright 2026 electroglyph
 """Shared residual targets and regression from Heretic 3c24d48c93d5, modifiers/raven.py."""
 
+import math
+
 import torch
+
+from .projection import IneligibleFit
 
 
 def residual_contrasts(good, bad):
@@ -31,13 +35,13 @@ def residual_contrasts(good, bad):
     return contrasts, scores
 
 
-def shared_targets(good, bad, rank, source=None):
+def shared_targets(good, bad, rank, source=None, *, geometry="centroid"):
     """Estimate a common residual basis and per-prompt displacement coordinates."""
     contrasts, scores = residual_contrasts(good, bad)
     if source is None:
         source = max(contrasts, key=scores.get)
     directions = {i: d / d.norm() for i, d in contrasts.items()}
-    return source_targets(good, bad, rank, source, directions)
+    return source_targets(good, bad, rank, source, directions, geometry=geometry)
 
 
 def transport_targets(reference, inputs, geometry):
@@ -135,3 +139,40 @@ def fit_coefficients(x, targets, n_good, ridge):
     gram = design @ design.T
     gram.diagonal().add_(ridge * gram.trace().clamp_min(1e-12) / x.shape[1])
     return (torch.linalg.solve(gram, scale * targets).T @ design).to(dtype)
+
+
+def local_displacement(good, bad):
+    """One axis of target variation per writer, independent of the shared source."""
+    centered = (bad - bad.mean(0)).double()
+    values, vectors = torch.linalg.eigh(centered @ centered.T)
+    if values[-1] <= 0:
+        raise IneligibleFit("Local fit needs nonconstant target residuals")
+    axis = (centered.T @ vectors[:, -1:] / values[-1].sqrt()).to(bad)
+    # Canonicalize the sign so calibration caches replay deterministically.
+    if axis[axis.abs().argmax(), 0] < 0:
+        axis.neg_()
+    target = bad.new_zeros(len(good) + len(bad), 1)
+    target[len(good) :] = (good.mean(0) - bad) @ axis
+    return axis, target
+
+
+def local_basis(basis, axis):
+    """Append the unit component of the local axis outside the shared span."""
+    orthogonal = axis - basis @ (basis.T @ axis)
+    length = orthogonal.norm()
+    if length <= 1e-6:
+        raise IneligibleFit("Local fit has no independent component")
+    return torch.cat([basis, orthogonal / length], 1)
+
+
+def mix_local(basis, coefficients, axis, local, fraction):
+    """Allocate squared Frobenius energy between orthogonal output spaces."""
+    if not 0 < fraction <= 1:
+        raise ValueError("Local fraction must be in (0, 1]")
+    size = local.norm()
+    if size <= 1e-12:
+        raise IneligibleFit("Local fit has no independent component")
+    scaled = local * (coefficients.norm() * math.sqrt(fraction) / size)
+    return local_basis(basis, axis), torch.cat(
+        [coefficients * math.sqrt(1 - fraction), scaled], 0
+    )

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
+from functools import cached_property
 from inspect import signature
 
 import torch
@@ -68,9 +69,6 @@ class Local:
         self.settings = settings
         self.model, self.tokenizer = loader(model_path)
         self.template_options = template_options or {}
-        self.supports_system_role = chat_template_supports_system_role(
-            self.tokenizer, **self.template_options
-        )
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"
@@ -92,6 +90,10 @@ class Local:
             except AttributeError:
                 continue
         raise ValueError("No supported decoder layer stack")
+
+    @cached_property
+    def supports_system_role(self):
+        return chat_template_supports_system_role(self.tokenizer, **self.template_options)
 
     def _apply_system_role(self, messages):
         return apply_system_role(messages, self.supports_system_role)

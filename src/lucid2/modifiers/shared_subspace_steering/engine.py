@@ -347,6 +347,24 @@ class Session:
                 w.copy_(project(w))
             touched.setdefault(w, f"{i}.{name}")
 
+    def regression(self, i, x, targets_, basis, p):
+        from .geometry import local_displacement, mix_local
+        from .projection import adaptive_protect
+
+        n = len(self.good)
+        basis = basis.to(x.device)
+        coeff = regression_coefficients(x, targets_.to(x.device), n, p)
+        if p.get("local_fraction"):
+            axis, local_request = local_displacement(self.g[i], self.b[i])
+            local = regression_coefficients(x, local_request.to(x.device), n, p)
+            basis, coeff = mix_local(
+                basis, coeff, axis.to(x.device), local, p["local_fraction"]
+            )
+        guards = None
+        if p.get("preservation") == "adaptive":
+            coeff, guards = adaptive_protect(x[:n], coeff, basis)
+        return basis, coeff, guards
+
     @torch.no_grad()
     def _edit(self, p):
         digest = hashlib.sha256()
@@ -364,7 +382,11 @@ class Session:
                 )
             else:
                 _, basis, targets_ = shared_targets(
-                    self.g, self.b, p["rank"], p["source"]
+                    self.g,
+                    self.b,
+                    p["rank"],
+                    p["source"],
+                    geometry=p.get("geometry", "centroid"),
                 )
         for i, j in p["writers"]:
             w = self.writers[i][j].weight
@@ -372,10 +394,10 @@ class Session:
             if p["fit"] == "regression":
                 if self.injection:
                     targets_ = allocated[i]
-                coeff = regression_coefficients(x, targets_.to(w.device), n, p)
+                fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
                 updated = torch.addmm(
                     w.float(),
-                    basis.to(w.device),
+                    fit_basis,
                     coeff,
                     alpha=p["strength"] / (1 if self.injection else len(p["writers"])),
                 )
