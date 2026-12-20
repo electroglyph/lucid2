@@ -421,6 +421,20 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     if (manifest["study"]!=report["study"] or recorded is None or
         any(recorded[k]!=manifest.get(k) for k in ("parameters","digest","score"))):
         raise ValueError("S³ manifest does not match this study")
+    metrics = (
+        "matches", "hit_indices", "response_lengths", "mean_kl", "kl_measurement",
+        "kl_by_prompt", "eligible", "balance",
+    )
+    expected = {key: recorded.get(key) for key in metrics}
+    expected.update(
+        baseline=report["baseline"],
+        draws=report["metadata"].get("draws"),
+        max_kld=report["max_kld"],
+        validation=report["validation"]
+        if selection and selection.get("winner") == recorded["trial"] else None,
+    )
+    if any(key in manifest and manifest[key] != value for key, value in expected.items()):
+        raise ValueError("Evaluation manifest does not match the journal")
     if selection is not None or "final" in manifest:
         if selection != report["selection"] or manifest.get("final") != recorded.get("final"):
             raise ValueError("Finalist manifest does not match the journal")
