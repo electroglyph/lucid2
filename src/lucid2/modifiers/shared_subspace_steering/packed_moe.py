@@ -398,3 +398,12 @@ def load_archive(path):
     return PackedMoE.from_pretrained(path), AutoTokenizer.from_pretrained(
         path, local_files_only=True
     )
+
+
+def release_archive(model):
+    """Drop archive storage even if a third-party traceback retains the decoder."""
+    for module in model.modules():
+        for name in ("gate_up_proj", "down_proj"):
+            value = getattr(module, name, None)
+            if isinstance(value, ExpertWeights):
+                value.parts.clear()

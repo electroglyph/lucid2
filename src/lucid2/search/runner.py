@@ -274,6 +274,12 @@ def run_search(
                     loader=loader,
                     template_options={"enable_thinking": False},
                 )
+            if (path / "pack.json").is_file() and not native:
+                from lucid2.modifiers.shared_subspace_steering.packed_moe import (
+                    release_archive,
+                )
+
+                stack.callback(release_archive, loaded.model)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
             "version": 3,

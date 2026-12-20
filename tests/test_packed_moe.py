@@ -76,3 +76,22 @@ def test_projected_groups_export_without_second_rounding(tmp_path):
     assert torch.equal(unpack_groups(*pack.export_groups("w", scored)), scored)
     other = pack.export_groups("w", -scored)
     assert unpack_groups(*other)[0, 0] > 0
+
+
+def test_retained_archive_releases_expert_storage_on_exit():
+    from contextlib import ExitStack
+
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import (
+        ExpertWeights,
+        release_archive,
+    )
+
+    model = torch.nn.Module()
+    model.down_proj = object.__new__(ExpertWeights)
+    model.down_proj.parts = [(1, torch.ones(3))]
+    model.gate_up_proj = torch.nn.Linear(3, 3)
+    with pytest.raises(RuntimeError), ExitStack() as stack:
+        stack.callback(release_archive, model)
+        raise RuntimeError("interrupted search")
+    assert not model.down_proj.parts
+    assert model.gate_up_proj.weight.numel() == 9
