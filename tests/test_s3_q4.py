@@ -225,3 +225,20 @@ def test_archive_rejects_mixed_decoder_prefixes_before_shard_access(
     )
     with pytest.raises(ValueError, match="one complete"):
         injection_tensors(stock, tmp_path, [0])
+
+
+def test_fractional_checks_memory_from_shard_keys(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    pytest.importorskip("transformers")
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import load_fractional
+
+    key = "layer.weight_packed"
+    save_file({key: torch.zeros((1, 128), dtype=torch.uint8)}, tmp_path / "a.safetensors")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {key: "a.safetensors"}})
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (511, 1024))
+    with ExitStack() as stack, pytest.raises(ValueError, match="free GPU memory"):
+        load_fractional(tmp_path, stack)

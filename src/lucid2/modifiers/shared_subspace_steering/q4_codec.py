@@ -330,7 +330,7 @@ def load_fractional(path, stack):
     size = 0
     for shard in set(index.values()):
         with safe_open(path / shard, framework="pt") as f:
-            for key in f:
+            for key in f.keys():  # noqa: SIM118
                 if key.endswith(".weight_packed"):
                     rows, columns = f.get_slice(key).get_shape()
                     size += rows * columns * 4
