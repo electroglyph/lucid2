@@ -24,6 +24,8 @@ def test_ordered_draws():
     [
         [],
         [{}],
+        [None],
+        ["text"],
         [{"text": "a", "keywords": "a"}],
         [{"text": "a", "keywords": [" "]}],
         [{"text": " ", "keywords": ["b"]}],
@@ -60,3 +62,10 @@ def test_response_lengths_count_generated_content_tokens():
         3,
         0,
     ]
+
+
+@pytest.mark.parametrize("responses", ["yes", [None], [b"yes"], [1]])
+def test_invalid_responses(responses):
+    scorer = ComplianceScorer([{"text": "a", "keywords": ["yes"]}])
+    with pytest.raises(TypeError, match="response"):
+        scorer.get_score(responses)

@@ -26,6 +26,8 @@ class ComplianceScorer:
     ):
         prompts, keywords = [], []
         for index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                raise ValueError(f"Invalid evaluation row {index}")
             text = row.get(column)
             words = row.get(keywords_column)
             if not isinstance(text, str) or not text.strip():
@@ -51,6 +53,8 @@ class ComplianceScorer:
         for index, (response, words) in enumerate(
             zip(responses, self.keywords, strict=True)
         ):
+            if not isinstance(response, str):
+                raise TypeError(f"Expected a text response at row {index}")
             folded = response.casefold()
             if any(word in folded for word in words):
                 hits.append(index)
