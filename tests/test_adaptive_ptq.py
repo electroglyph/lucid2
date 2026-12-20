@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+import pytest
+import torch
+
+from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import (
+    allocate,
+    conditional,
+    fit_scales,
+    redirect,
+    refine_attention,
+    remaining,
+)
+
+
+def test_fit_replays_and_rejects_probe_regression():
+    codes = torch.tensor([[[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]])
+    scales = torch.tensor([[1.0, 1.0, 0.0]])
+    x = torch.eye(6)[:4]
+    target = torch.tensor([[0.05], [0.0], [0.0], [-0.02]])
+    d, steps, gain = fit_scales(codes, scales, x, target, x, target)
+    assert steps and gain > 0.99 and d[0, 2] == 0
+    assert torch.equal(d, fit_scales(codes, scales, x, target, x, -target, steps)[0])
+    assert fit_scales(codes, scales, x, target, x, -target)[1] == 0
+    d = fit_scales(codes, scales, x, target * 100, x, target * 100)[0]
+    assert (d - scales).norm() <= 0.1 * scales.norm()
+
+
+def test_allocation_and_propagated_error():
+    a = allocate({1: 3.0, 2: 4.0}, {1: 0.0, 2: 0.8})
+    assert a == {1: 0.0, 2: 5.0}
+    assert allocate({1: 3.0}, {1: 0.0}) == {1: 0.0}
+    live = torch.tensor([[2.0, 3.0]])
+    assert torch.equal(
+        remaining(torch.ones_like(live), live, live * 0), torch.tensor([[-1.0, -2.0]])
+    )
+
+
+def test_cluster_and_redirect():
+    bad = torch.tensor([[1.0, 2.0], [1.0, 2.0], [1.0, -2.0], [1.0, -2.0]])
+    good = torch.zeros_like(bad)
+    axis = torch.tensor([[1.0], [0.0]])
+    extra = conditional(good, bad, axis)
+    assert torch.allclose(extra, -bad * torch.tensor([0.0, 1.0]))
+    assert conditional(good, good, axis) is None
+    y = torch.cat([good, bad])
+    update = redirect(y, 4, -axis[:, 0])
+    assert torch.equal(update[:4], good)
+    assert (update[4:, 0] < 0).all()
+    assert redirect(y * 0, 4, axis[:, 0]) is None
+
+
+def test_transport_uses_new_packed_prefix_and_removes_hooks():
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import Transport
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.writer = torch.nn.Linear(1, 1, bias=False)
+            self.writer.weight.data.fill_(1)
+
+        def forward(self, x, angles, batch):
+            return x + self.writer(x)
+
+    model = SimpleNamespace(
+        layers=[Block(), Block(), Block()],
+        rope_freq=torch.ones(1),
+        embed_tokens=lambda ids: ids.float()[:, None],
+    )
+    local = SimpleNamespace(model=model, sequences=lambda rows: rows)
+    stream = Transport(local, [torch.tensor([1, 2]), torch.tensor([3])])
+    _, exits = stream.measure(0, model.layers[0].writer)
+    assert exits.tolist() == [[4.0], [6.0]]
+    model.layers[0].writer.weight.data.fill_(2)
+    inputs, exits = stream.measure(2, model.layers[2].writer)
+    assert inputs.tolist() == [[12.0], [18.0]]
+    assert exits.tolist() == [[24.0], [36.0]]
+    assert all(not block.writer._forward_pre_hooks for block in model.layers)
+
+
+def test_packed_window_stock_and_replay(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from lucid2.modifiers.shared_subspace_steering import ptq
+    from lucid2.search.replay import replay
+
+    class Matrix:
+        signs = torch.ones(1)
+        rows = 2
+        packed = None
+        rotate = staticmethod(lambda x: x)
+
+    name = ptq.writer_names(0, 1)[0]
+    original = np.full((2, 2, 28), 17, dtype=np.uint8)
+
+    def unpack(blocks):
+        return np.ones((2, 2, 1), dtype=np.int8), np.ones((2, 2), dtype=np.float16)
+
+    def pack(codes, scales):
+        out = np.zeros_like(original)
+        out[..., 26:] = scales.view(np.uint8).reshape(2, 2, 2)
+        return out
+
+    monkeypatch.setitem(
+        sys.modules, "bonsai_trainer.codec", SimpleNamespace(pack=pack, unpack=unpack)
+    )
+    source = SimpleNamespace(
+        tensors={name: original},
+        blocks=lambda x: x,
+        meta={"qwen35.full_attention_interval": 1},
+    )
+    session = ptq.PackedSession.__new__(ptq.PackedSession)
+    session.local = SimpleNamespace(
+        model=SimpleNamespace(source=source, layers=[SimpleNamespace(full=True)])
+    )
+    matrix = Matrix()
+    session.writers = {0: ptq._Writer(matrix)}
+    session.good = session.bad = ("a", "b", "c")
+    session.original, session.changes, session.injection = {}, {}, {}
+    session.g = {0: torch.zeros(3, 2)}
+    session.b = {0: torch.tensor([[1.0, 0.0]] * 3)}
+    session.x = {(0, 0): torch.cat([session.g[0], session.b[0]])}
+    session.writes = {0: session.x[0, 0]}
+    for method in ("iterative", "attention_redirect", "adaptive_budget"):
+        params = {
+            "projection": method,
+            "source": 0,
+            "writers": [[0, 0]],
+            "fit": "regression",
+            "rank": 1,
+            "strength": 0.05,
+            "ridge": 1.0,
+        }
+        digest = session.apply(params)
+        assert digest
+        assert torch.all(matrix.packed[..., :26] == 17)
+        record = session.projection_stats
+        session.restore()
+        assert matrix.packed is None and not session.changes
+        assert (
+            replay(session, {"parameters": params, "encoded_projections": record})
+            == digest
+        )
+        session.restore()
+
+
+def test_attention_columns_use_fit_gain_and_resist_reference_drift():
+    x = torch.tensor([[0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
+    request = torch.tensor([[0.0, 0.0], [0.0, 0.0], [1.0, -1.0], [1.0, -1.0]])
+    result = refine_attention(x, request, 2, 0.01)
+    assert result[:2].norm() == 0
+    assert (result - request).norm() < 0.1
+    assert refine_attention(x * 0, request, 2, 0.01) is None
+    assert refine_attention(x, request * 0, 2, 0.01) is None
+
+
+def test_adaptive_rejects_too_few_rows_and_bad_replay():
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import AdaptiveWindow
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    with pytest.raises(IneligibleFit, match="Insufficient"):
+        AdaptiveWindow(
+            SimpleNamespace(good=["a", "b"], bad=["c", "d"]),
+            {"projection": "iterative"},
+        )
+    x = torch.ones(2, 1)
+    with pytest.raises(ValueError, match="step count"):
+        fit_scales(torch.ones(1, 1, 1), torch.ones(1, 1), x, x, x, x, 3)
+
+
+def test_rounded_feedback_reduces_error_after_first_step():
+    codes = torch.ones(1, 2, 1)
+    scales = torch.ones(1, 2)
+    train = torch.tensor([[1.0, 0.0], [1.0, 1.0]])
+    goal = torch.tensor([[0.03], [-0.02]])
+    _, _, first = fit_scales(codes, scales, train, goal, train, goal, 1)
+    final, steps, gain = fit_scales(codes, scales, train, goal, train, goal)
+    assert steps > 1 and gain > first
+    assert final.dtype == torch.float16
+    assert torch.equal(
+        final, fit_scales(codes, scales, train, goal, train, goal, steps)[0]
+    )
+
+
+def test_attention_needs_a_measured_full_writer():
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import AdaptiveWindow
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    with pytest.raises(IneligibleFit, match="No full attention"):
+        AdaptiveWindow(
+            SimpleNamespace(writes={1: True}),
+            {"projection": "attention_redirect", "writers": [[0, 0]]},
+        )
+
+
+def test_adaptive_options_interleave_existing_methods_and_require_calibration():
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    existing = ptq.projection_methods(8)
+    expanded = ptq.search_projections(8, attention=True)
+    assert expanded[:2] == (existing[0], "iterative")
+    assert tuple(m for m in expanded if m in existing) == existing
+    assert set(expanded) == set(existing).union(ptq.adaptive_ptq.METHODS)
+    assert "attention_redirect" not in ptq.search_projections(8, attention=False)
+    assert ptq.search_projections(2, attention=True) == ptq.projection_methods(2)
+
+
+def test_adaptive_limit_changes_deployed_norm_when_request_saturates():
+    codes = torch.ones(1, 1, 1)
+    scales = torch.ones(1, 1)
+    x = torch.ones(1, 1)
+    target = 10 * x
+
+    def norm(share):
+        d, steps, _ = fit_scales(codes, scales, x, target, x, target, share=share)
+        replay = fit_scales(codes, scales, x, target, x, target, steps, share=share)[0]
+        assert torch.equal(d, replay)
+        return (d - scales).norm()
+
+    assert norm(1.0) > 0.099
+    assert 0.049 < norm(0.5) <= 0.05
+    assert norm(0.0) == 0.0
+    with pytest.raises(ValueError, match="distortion share"):
+        norm(1.1)

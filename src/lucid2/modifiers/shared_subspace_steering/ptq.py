@@ -6,10 +6,11 @@ import hashlib
 import shutil
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from itertools import zip_longest
 
 import torch
 
-from . import block_projection, packed_projection
+from . import adaptive_ptq, block_projection, packed_projection
 from .engine import Prompt, Session
 from .geometry import shared_targets, window_amounts
 from .targets import render_prefill_texts
@@ -210,6 +211,17 @@ def projection_methods(n):
     return packed_projection.methods(RIDGES, row_hybrid=True, native=True)
 
 
+def search_projections(count, *, attention):
+    """Interleave untried methods without displacing the first probe comparison."""
+    existing = projection_methods(count)
+    if count < 3:
+        return existing
+    adaptive = (
+        m for m in adaptive_ptq.METHODS if m != "attention_redirect" or attention
+    )
+    return tuple(m for pair in zip_longest(existing, adaptive) for m in pair if m)
+
+
 def encode_projection(
     writer, codes, scales, delta, method, seed, carry=None, *, selected=None
 ):
@@ -264,22 +276,26 @@ class PackedSession(Session):
         self.eligible = set()
         self.writers = local.writers
         rows = [Prompt(self.system, t) for t in good + bad]
-        x, planes = defaultdict(list), defaultdict(list)
+        x, planes, writes = defaultdict(list), defaultdict(list), defaultdict(list)
         size = 1  # The trainer backbone accepts a single unpadded sequence.
         for start in range(0, len(rows), size):
             batch = rows[start : start + size]
             last = local.last_indices(local.sequences(batch))
             trace = {}
-            with trace_layers(local, last, trace, writes=False):
+            with trace_layers(local, last, trace, writes=True):
                 local.get_logits(batch)
             for i in self.writers:
                 x[i, 0].append(trace[f"x.{i}"].float())
+                if local.model.layers[i].full:
+                    writes[i].append(trace[f"y.{i}"].float())
                 planes[i].append(trace[f"residual.{i}"].float())
         self.x = {k: torch.cat(v) for k, v in x.items()}
         self.g = {i: torch.cat(v)[: len(good)] for i, v in planes.items()}
         self.b = {i: torch.cat(v)[len(good) :] for i, v in planes.items()}
         count = min(len(good), len(bad))
-        self.projections = projection_methods(count)
+        self.writes = {i: torch.cat(v) for i, v in writes.items()}
+        self.projections = search_projections(count, attention=bool(self.writes))
+        self.adaptive_ptq = "iterative" in self.projections
         k = min(8, count // 3)
         for i, writer in self.writers.items():
             x = self.x[i, 0]
@@ -361,18 +377,23 @@ class PackedSession(Session):
     def _edit_window(self, p, digest):
         from bonsai_trainer.codec import pack, unpack
 
-        _, basis, t = shared_targets(
-            self.g,
-            self.b,
-            p["rank"],
-            p["source"],
-            geometry=p.get("geometry", "centroid"),
-        )
         method = p.get("projection", "stochastic")
+        adaptive = None
+        if method in adaptive_ptq.METHODS:
+            adaptive = adaptive_ptq.AdaptiveWindow(self, p)
+        else:
+            _, basis, t = shared_targets(
+                self.g,
+                self.b,
+                p["rank"],
+                p["source"],
+                geometry=p.get("geometry", "centroid"),
+            )
         carry = None
         amounts = window_amounts(p)
         source = self.local.model.source
-        for i, j in p["writers"]:
+
+        def decode(i):
             matrix = self.writers[i].matrix
             name = writer_names(i, source.meta["qwen35.full_attention_interval"])[0]
             blocks = source.blocks(source.tensors[name])
@@ -380,31 +401,77 @@ class PackedSession(Session):
             device = matrix.signs.device
             codes = torch.from_numpy(codes).to(device).float()
             scale = torch.from_numpy(scales.copy()).to(device).float()
-            writer = self.writers[i]
-            fit_basis, coeff, writer.adaptive_guards = self.regression(
-                i, self.x[i, j], t, basis, p
-            )
-            writer.preservation = p.get("preservation", "balanced")
-            rotated = matrix.rotate(coeff.to(device))
-            change = (fit_basis.to(device) @ rotated).view_as(codes) * amounts[i]
-            if not change.isfinite().all():
-                raise ValueError("Invalid packed update")
-            rounded, updated, stats, carry = encode_projection(
-                writer,
-                codes,
-                scale,
-                change,
-                method,
-                self.local.settings.seed + i,
-                carry,
-                selected=p.get("_encoded_projections", {}).get(name),
-            )
-            self.projection_stats[name] = stats["selected"]
-            self.writer_stats[name] = {
-                "requested": amounts[i],
-                "rank": fit_basis.shape[1],
-                "deployed_relative_norm": stats["deployed_relative_norm"],
+            return matrix, name, blocks, device, codes, scale
+
+        sites = sorted(p["writers"]) if adaptive else p["writers"]
+        if method == "adaptive_budget" and not adaptive.recorded:
+
+            def pilot(i):
+                _, name, _, _, codes, scale = decode(i)
+                return adaptive.project(self, i, name, codes, scale, amounts[i])[2]
+
+            gains = {i: pilot(i) for i, j in sites}
+            amounts = adaptive_ptq.allocate(amounts, gains)
+            # Strength alone has little effect once all writers hit the
+            # decoded norm ceiling. Also scale each writer's actual radius.
+            peak = max(gains.values())
+            adaptive.shares = {
+                i: gain / peak if peak else 0.0 for i, gain in gains.items()
             }
+        for i, j in sites:
+            matrix, name, blocks, device, codes, scale = decode(i)
+            if adaptive:
+                if adaptive.recorded:
+                    amounts[i] = adaptive.recorded[name]["amount"]
+                updated, steps, gain = adaptive.project(
+                    self, i, name, codes, scale, amounts[i]
+                )
+                rounded = codes
+                norm = (codes * (updated.float() - scale)[..., None]).norm()
+                relative = float(
+                    norm / (codes * scale[..., None]).norm().clamp_min(1e-12)
+                )
+                if not torch.isfinite(updated).all() or relative > 0.100001:
+                    raise ValueError("Invalid adaptive PTQ displacement")
+                self.projection_stats[name] = {
+                    "method": method,
+                    "variant": adaptive.variants[name],
+                    "share": adaptive.shares.get(i, 1.0),
+                    "amount": amounts[i],
+                    "steps": steps,
+                }
+                self.writer_stats[name] = {
+                    "requested": amounts[i],
+                    "deployed_relative_norm": relative,
+                    "steps": steps,
+                    "probe_gain": gain,
+                }
+            else:
+                writer = self.writers[i]
+                fit_basis, coeff, writer.adaptive_guards = self.regression(
+                    i, self.x[i, j], t, basis, p
+                )
+                writer.preservation = p.get("preservation", "balanced")
+                rotated = matrix.rotate(coeff.to(device))
+                change = (fit_basis.to(device) @ rotated).view_as(codes) * amounts[i]
+                if not change.isfinite().all():
+                    raise ValueError("Invalid packed update")
+                rounded, updated, stats, carry = encode_projection(
+                    writer,
+                    codes,
+                    scale,
+                    change,
+                    method,
+                    self.local.settings.seed + i,
+                    carry,
+                    selected=p.get("_encoded_projections", {}).get(name),
+                )
+                self.projection_stats[name] = stats["selected"]
+                self.writer_stats[name] = {
+                    "requested": amounts[i],
+                    "rank": fit_basis.shape[1],
+                    "deployed_relative_norm": stats["deployed_relative_norm"],
+                }
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 continue
             trits = rounded.cpu().to(torch.int8).numpy()

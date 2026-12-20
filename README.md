@@ -53,6 +53,8 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
 - **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited BF16 projections and their affected block scales while preserving packed expert data.
 
+With at least three calibration examples per group, the PTQ1_0 search can also try iterative scale fitting, attention redirection, cluster corrections, downstream error compensation and adaptive strength allocation. See [adaptive PTQ1_0 edits](docs/src/docs/formats-and-baking.mdx#adaptive-ptq1_0-edits). Use a fresh study for the expanded search space.
+
 ### Published full-model studies
 
 These studies used earlier versions of the search. The links point to the published weights or study records. Trial counts come from the saved study summaries.

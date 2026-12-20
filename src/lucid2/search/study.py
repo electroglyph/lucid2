@@ -262,6 +262,8 @@ def run_study(
             load_if_exists=True,
         )
         protocol = 5 if getattr(session, "injection", None) else 4
+        if getattr(session, "adaptive_ptq", False):
+            protocol += 16
         if kl_prompts:
             protocol += 4
             if getattr(session, "memory", None):

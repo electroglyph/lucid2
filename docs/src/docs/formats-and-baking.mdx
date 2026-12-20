@@ -34,6 +34,20 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 
 **Why packing matters.** In an earlier Bonsai experiment, researchers fitted edits using 128 examples and measured the output change after repacking across 23 projections in layers 40–62. Median gain along the requested direction was 0% with nearest rounding, 66.60% with stochastic rounding and 94.57% with scale regression. A gain of 100% means the projection moved the requested distance along that direction. This measurement does not evaluate generated responses.
 
+### Adaptive PTQ1_0 edits
+
+With at least three calibration examples per group, the packed search can compare five additional methods. They fit the stored FP16 scales while keeping the ternary codes fixed. Each writer must improve reconstruction on separate calibration probes. The search still ranks the deployed model by compliance and checks the configured KL limit.
+
+| Journal projection | What changes |
+| --- | --- |
+| `iterative` | Refit the remaining activation error after rounding each scale update. Stop when probe error stops falling or the fit reaches the number of training rows. |
+| `attention_redirect` | Redirect excess contrast in full attention writes toward the reference direction. Compare a direct fit with a fit using the most predictive input columns. |
+| `conditional` | Split target residuals into two groups along their largest unexplained direction. Keep a cluster correction only where it beats the shared fit. |
+| `transport_carry` | Run the edited prefix on calibration inputs and compensate for measured downstream error. This adds forward passes and uses host memory for intermediate activations. |
+| `adaptive_budget` | Measure probe error reduction per writer, including drift on reference examples. Redistribute the window’s squared strength and reduce each writer’s weight change limit in proportion to its gain relative to the best writer. |
+
+These methods compete with the existing packing choices. A short search may sample only some of them. The journal stores per-writer decisions under `encoded_projections`. Start a fresh study for the expanded search space. Older studies remain available for digest-checked replay.
+
 ### Published full-model studies
 
 These studies used earlier versions of the search. The links point to the published weights or study records. Trial counts come from the saved study summaries.
