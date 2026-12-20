@@ -123,6 +123,8 @@ def test_job_options(enabled):
     spec = HFJobSpec("org/source", "org/model", upload_diagnostics=enabled)
     assert ("--upload-diagnostics" in build_hf_job_command(spec)[-1]) == enabled
     assert ("--upload-diagnostics" in render_hf_uv_script(spec)) == enabled
+    assert "mistral-common" in render_hf_uv_script(spec)
+    assert "mistral-common" in build_hf_job_command(spec)[-1]
     flags = ["--upload-diagnostics"] if enabled else []
     assert (
         build_parser().parse_args(["run", "org/source", *flags]).upload_diagnostics

@@ -190,6 +190,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
         "accelerate>=0.34",
         "huggingface_hub>=0.34",
         "sentencepiece",
+        "mistral-common",
         "protobuf",
         "pillow",
         "matplotlib>=3.7",
