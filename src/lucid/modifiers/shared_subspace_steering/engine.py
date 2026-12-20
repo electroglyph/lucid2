@@ -412,16 +412,14 @@ class Session:
             touched[w] = f"{i}.{j}"
         if "parent" in p:
             self._apply_memory(p, touched)
+        changed = False
         for w, name in touched.items():
             if torch.equal(w, self.original[w]):
                 continue
+            changed = True
             digest.update(f"{name}:".encode())
             digest.update(w.contiguous().view(torch.uint8).cpu().numpy())
-        return (
-            digest.hexdigest()
-            if any(not torch.equal(w, self.original[w]) for w in touched)
-            else ""
-        )
+        return digest.hexdigest() if changed else ""
 
 
 def regression_coefficients(x, targets, n, p):

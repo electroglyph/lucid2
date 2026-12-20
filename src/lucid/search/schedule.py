@@ -88,13 +88,18 @@ def scheduler(session, startup, seed):
         )
 
         def refinements():
+            had_redirect = not disabled
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
             history = [
                 t
                 for t in done
                 if not disabled or t.user_attrs["parameters"]["fit"] != "redirection"
             ]
-            yield from proposals(active, history, seed + i)
+            for candidate in proposals(active, history, seed + i):
+                yield candidate
+                if had_redirect and disabled:
+                    yield from refinements()
+                    return
 
         candidates = chain(options, refinements())
         seen = {t.user_attrs["digest"] for t in done}
