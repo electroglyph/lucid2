@@ -249,3 +249,56 @@ def test_upload_failure_prints_recovery_command(tmp_path,capsys):
             lucid2.realign(tmp_path, push_to_hub="org/model",hub_private=True,hub_token="secret")
     output=capsys.readouterr().out
     assert "lucid2 upload" in output and "--private" in output and "secret" not in output
+
+
+def test_readable_run_card_and_recovery(tmp_path, hub):
+    from lucid2.reporting.cards import CREDIT, METHOD, s3_card
+
+    row = dict(
+        trial=4,
+        parameters={
+            "fit": "convolution",
+            "strength": 1.5,
+            "source": 6,
+            "writers": [[1, 0], [3, 0]],
+        },
+        matches=8,
+        draws=10,
+        score=0.8,
+        baseline=0.1,
+        mean_kl=0.02345,
+        balance=0.7,
+        max_kld=0.1,
+        final=dict(matches=15, draws=20, score=0.75, hits_by_seed=[7, 8]),
+        holdout=dict(stock=dict(draws=5, score=0.2), edited=dict(score=0.6)),
+    )
+    card = s3_card(row, [row])
+    metrics, rest = card.split("## Winning method")
+    assert CREDIT in metrics and "**Compliance**" in metrics and "75.00%" in metrics
+    assert "**KLD**" in metrics and "0.02345" in metrics and "0.1" in metrics
+    assert "80.00%" in metrics
+    winner, method = rest.split("## Run methodology")
+    assert "Convolution" in winner and "1.5" in winner and "1, 3" in winner
+    assert "Shared Subspace Steering" in method and "2 passes" in method
+    assert "## Held-out evaluation" in method and "60.00%" in method
+    assert "## Screening trials" in method
+    assert "Not measured" in s3_card(
+        {
+            k: v
+            for k, v in row.items()
+            if k not in ("mean_kl", "balance", "max_kld", "final", "holdout")
+        },
+        [],
+    )
+    model = tmp_path / "model.gguf"
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    row["source_weight_format"] = fingerprint(model)
+    (tmp_path / "s3.json").write_text(json.dumps(row))
+    old = f"---\ntags: [lucid2]\n---\n\n{CREDIT}\n\n{METHOD}\n\n**Trial 4** old\n\n| Trial | Fit | Matches | Compliance |\n"
+    (tmp_path / "README.md").write_text(old)
+    lucid2.push_model_to_hub(model, "org/model", api=hub)
+    uploaded = hub.files["README.md"].decode()
+    assert uploaded.startswith("---\ntags: [lucid2]\n---")
+    assert "## Winning method" in uploaded and "| Trial | Fit |" in uploaded
+    assert uploaded.count(CREDIT) == 1 and "**Trial 4** old" not in uploaded
+    assert (tmp_path / "README.md").read_text() == old

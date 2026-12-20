@@ -127,14 +127,12 @@ def _stage(source, stage, diagnostics):
     from lucid2.reporting.cards import upload_card
 
     text = ""
-    if (
-        manifest.is_file()
-        and not manifest.is_symlink()
-        and card.is_file()
-        and not card.is_symlink()
-    ):
-        text = card.read_text(encoding="utf-8")
-    (stage / "README.md").write_text(upload_card(text), encoding="utf-8")
+    record = None
+    if manifest.is_file() and not manifest.is_symlink():
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        if card.is_file() and not card.is_symlink():
+            text = card.read_text(encoding="utf-8")
+    (stage / "README.md").write_text(upload_card(text, record=record), encoding="utf-8")
 
 
 def push_model_to_hub(

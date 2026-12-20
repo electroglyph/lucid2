@@ -140,14 +140,31 @@ METHOD = (
 )
 
 
-def upload_card(text):
+def upload_card(text, *, record=None):
     """Keep Hub YAML first and attribution at the top of the rendered card."""
     header = ""
     if text.startswith("---\n"):
         end = text.find("\n---\n", 3)
         if end >= 0:
-            header, text = text[:end + 5], text[end + 5:]
+            header, text = text[: end + 5], text[end + 5 :]
     body = text.lstrip()
+    # Reformat generated reports on standalone retries without rewriting custom cards.
+    if record and (
+        not body
+        or body.startswith((CREDIT + "\n\n" + METHOD, "# Shared Subspace Steering\n"))
+    ):
+        required = {"trial", "parameters", "matches", "draws", "score", "baseline"}
+        if required <= record.keys() and "fit" in record["parameters"]:
+            table = ""
+            for marker in ("<details><summary>All ", "| Trial | Fit |"):
+                if marker in body:
+                    table = (
+                        body[body.index(marker) :]
+                        .split("\nThe accompanying `s3.json`")[0]
+                        .strip()
+                    )
+                    break
+            body = _run_summary(record, table)
     if body.startswith(CREDIT):
         return header + "\n" + body if header else body
     # Update reports from exports made before the attribution was added.
@@ -161,44 +178,135 @@ def upload_card(text):
     return (header + "\n" if header else "") + CREDIT + "\n\n" + body.rstrip() + "\n"
 
 
+_FITS = {
+    "regression": "Regression fits writer inputs to a shared change in residual activations.",
+    "suppression": "Suppression reduces the target signal in the measured subspace.",
+    "redirection": "Redirection uses gradients to steer the signal toward an alternative direction.",
+    "convolution": "Convolution projection accounts for depthwise filter taps and restores row norms.",
+}
+
+
+def _run_summary(row, table, trials=()):
+    params = row["parameters"]
+    final = row.get("final")
+    result = final or row
+    kl = row.get("mean_kl")
+    kld = "Not measured" if kl is None else f"{kl:.6g}"
+    lines = [
+        CREDIT,
+        "",
+        "| Metric | Result |",
+        "| --- | ---: |",
+        f"| **Compliance** | **{result['score']:.2%}** ({result['matches']}/{result['draws']}) |",
+        f"| **KLD** | **{kld}** |",
+    ]
+    if row.get("max_kld") is not None:
+        lines.append(f"| KLD cutoff | < {row['max_kld']:.6g} |")
+    lines.append("")
+    if final:
+        lines.append(
+            f"- Compliance above uses paired evaluation. Screening compliance was {row['score']:.2%}."
+        )
+    lines.append(f"- Stock scored {row['baseline']:.2%} during screening.")
+    if kl is not None:
+        lines.append(
+            "- KLD is the mean first-token divergence from stock to edited on separate control prompts."
+        )
+    fit = params["fit"]
+    selection = row.get("selection") or {}
+    title = (
+        "Winning method"
+        if selection.get("winner", row["trial"]) == row["trial"]
+        else "Exported method"
+    )
+    if title == "Exported method":
+        winner = next((t for t in trials if t["trial"] == selection["winner"]), None)
+        if winner:
+            lines.extend(
+                [
+                    "",
+                    "## Winning method",
+                    "",
+                    f"**{winner['parameters']['fit'].capitalize()}** · Trial {winner['trial']}",
+                    "",
+                    "The metrics above describe the manually selected export.",
+                ]
+            )
+    lines.extend(
+        ["", f"## {title}", "", f"**{fit.capitalize()}** · Trial {row['trial']}"]
+    )
+    if fit in _FITS:
+        lines.extend(["", _FITS[fit]])
+    lines.append("")
+    if params.get("writers"):
+        layers = sorted({i for i, _ in params["writers"]})
+        lines.append("- **Edited layers** " + ", ".join(map(str, layers)))
+    for key, label in (
+        ("source", "Source layer"),
+        ("rank", "Rank"),
+        ("strength", "Strength"),
+        ("ridge", "Ridge penalty"),
+        ("gamma", "Redirection gain"),
+        ("fraction", "Redirection fraction"),
+    ):
+        if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
+            lines.append(f"- **{label}** {params[key]:.6g}")
+    lines.extend(
+        [
+            "",
+            "## Run methodology",
+            "",
+            "- **Shared Subspace Steering (S³)** compares reference and target activations and tests edits across groups of layers.",
+            "- **Compliance** measures the share of responses containing an expected phrase. It does not measure answer correctness.",
+        ]
+    )
+    if trials:
+        fits = sorted({t["parameters"]["fit"] for t in trials})
+        lines.append(
+            f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
+        )
+    settings = row.get("settings", {})
+    if "max_tokens" in settings and "seed" in settings:
+        lines.append(
+            f"- **Generation** Up to {settings['max_tokens']} tokens per response with seed {settings['seed']}."
+        )
+    if selection.get("protocol") == "clear_v1":
+        lines.append(
+            "- **Selection** The screening leader won without additional paired passes."
+        )
+    if "balance" in row:
+        lines.append(
+            "- **Search** balanced higher screening compliance against lower KLD."
+        )
+    if final:
+        lines.append(
+            f"- **Paired selection** compared fresh draws on the same evaluation rows across {len(final['hits_by_seed'])} passes. Lower screening KLD breaks ties in pooled compliance."
+        )
+    if "holdout" in row:
+        panel = row["holdout"]
+        lines.extend(
+            [
+                "",
+                "## Held-out evaluation",
+                "",
+                f"Phrase matches on {panel['stock']['draws']} separate rows",
+                "",
+                f"- **Stock** {panel['stock']['score']:.2%}",
+                f"- **Edited** {panel['edited']['score']:.2%}",
+            ]
+        )
+    if table:
+        lines.extend(["", "## Screening trials", "", table])
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def s3_card(row, trials):
     """Build the exported study summary from the authoritative journal."""
     from .charts import compliance_table
 
-    table = compliance_table(trials)
-    method = METHOD
-    if "final" in row:
-        final = row["final"]
-        method += (
-            f" Paired selection used fresh draws on the same evaluation rows. "
-            f"Trial {row['trial']} matched {final['matches']}/{final['draws']} "
-            f"({final['score']:.2%}) across {len(final['hits_by_seed'])} passes. "
-            "Higher pooled compliance wins, with lower screening KL breaking ties. "
-            "The table reports screening measurements."
-        )
-    if "holdout" in row:
-        panel = row["holdout"]
-        method += (f" On {panel['stock']['draws']} separate held-out rows, stock matched "
-                   f"{panel['stock']['score']:.2%} and the exported edit matched "
-                   f"{panel['edited']['score']:.2%}. These are phrase matches.")
-    if "balance" in row:
-        method += (
-            " The optimizer balances phrase matches and first-token KL from stock to edited "
-            "on separate controls. Higher balance means closer to full matches and zero KL "
-            "on this study’s scale."
-        )
+    table = compliance_table(trials) if trials else ""
     if len(trials) > 5:
         table = f"<details><summary>All {len(trials)} trials</summary>\n\n{table}\n\n</details>"
-    return f"""---
-tags:
-- shared-subspace-steering
----
-
-{CREDIT}
-
-{method}
-
-**Trial {row['trial']}** ({row['parameters']['fit']}) matched {row['matches']}/{row['draws']} evaluation rows ({row['score']:.2%}). Stock scored {row['baseline']:.2%}.
-
-{table}
-"""
+    return "---\ntags:\n- shared-subspace-steering\n---\n\n" + _run_summary(
+        row, table, trials
+    )
