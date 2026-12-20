@@ -75,6 +75,8 @@ Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 
 See the [port coverage report](docs/port-coverage.md) for test mappings, verification commands and remaining limits.
 
+Use the [optimizer benchmark](tests/optimizer.md) to compare search and winner selection against known optima and uniform sampling.
+
 Lucid2 currently runs a study on one device.
 
 ## Optional backends
