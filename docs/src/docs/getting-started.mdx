@@ -52,15 +52,15 @@ A single eligible edit wins immediately. Otherwise Lucid2 checks the screening l
 
 For close results, Lucid2 keeps the top 10 distinct eligible weight digests by phrase match rate plus the leader of each fit and ranking method. Lower mean KL breaks ties. Each finalist is replayed and checked against its recorded digest before generating fresh responses.
 
-Finalists start with five paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
+Finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
 
-If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Their cumulative pass count doubles up to 20. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
+If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Their cumulative pass count doubles to 20 and then 40. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
 
 | Python argument | CLI and HF Jobs | Default |
 | --- | --- | ---: |
 | `finalist_count` | `--finalist-count` | 10 |
-| `final_passes` | `--final-passes` | 5 |
-| `max_final_passes` | `--max-final-passes` | 20 |
+| `final_passes` | `--final-passes` | 10 |
+| `max_final_passes` | `--max-final-passes` | 40 |
 
 For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Zero finalists in the count retains the method leaders. The GUI exposes the same settings.
 

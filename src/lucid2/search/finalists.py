@@ -14,8 +14,8 @@ from .replay import replay
 @dataclass(frozen=True)
 class Finalists:
     count: int = 10
-    passes: int = 5
-    maximum: int = 20
+    passes: int = 10
+    maximum: int = 40
 
     def __post_init__(self):
         if (

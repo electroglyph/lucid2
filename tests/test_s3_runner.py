@@ -196,8 +196,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     report = ranking(work)
     assert report["selection"]["winner"] == winner
-    assert report["selection"]["config"] == {"count": 10, "passes": 5, "maximum": 20}
-    assert [r["passes"] for r in report["selection"]["rounds"]] == [5, 10, 20]
+    assert report["selection"]["config"] == {"count": 10, "passes": 10, "maximum": 40}
+    assert [r["passes"] for r in report["selection"]["rounds"]] == [10, 20, 40]
     assert report["metadata"]["settings"]["batch_size"] == 8
     assert report["metadata"]["settings"]["startup"] == 3
     assert main(["trials", str(work)]) == 0
@@ -221,7 +221,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
     assert len(result.artifact["kl_by_prompt"]) == 8
     assert result.artifact["max_kld"] == 0.1
-    assert result.artifact["final"]["draws"] == 20
+    assert result.artifact["final"]["draws"] == 40
     assert "Paired selection" in (out / "README.md").read_text()
     assert ranking(work)["trials"][0]["writer_stats"]
     replay = tmp_path / "replayed"
