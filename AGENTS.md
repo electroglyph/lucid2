@@ -1,6 +1,4 @@
-# Lucid2 contributor guide
-
-**Never inspect datasets.**
+Hard rule: Never inspect datasets for any reason
 
 Lucid2 uses Shared Subspace Steering (S³) to edit language models. Prioritize accuracy, reproducibility and broad architecture coverage. Keep one search implementation and one scoring objective across the Python API, CLI, GUI and Hugging Face Jobs.
 
