@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from .replay import replay
 
 from lucid2.progress import report as report_progress
 from .finalists import Finalists
@@ -323,7 +324,7 @@ def _load(path, settings, stack, ptq, native):
 
 def stage_export(session, source, stage, row, scorer):
     try:
-        if session.apply(row["parameters"]) != row["digest"]:
+        if replay(session, row) != row["digest"]:
             raise ValueError("Trial replay mismatch")
         settings = session.local.settings
         if "response_digest" not in row:
@@ -651,7 +652,7 @@ def run_search(
                 print("[lucid2] Export complete", flush=True)
         elif trial is not None:
             try:
-                if session.apply(row["parameters"]) != row["digest"]:
+                if replay(session, row) != row["digest"]:
                     raise ValueError("Trial replay mismatch")
             finally:
                 session.restore()

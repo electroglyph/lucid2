@@ -3,6 +3,7 @@
 import hashlib
 import json
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from .replay import replay
 
 # A small general capability check. Domain-specific panels can replace it.
 DEFAULT = (
@@ -62,7 +63,7 @@ def evaluate(session, trial, scorer, seed):
     )
     stock = measure()
     try:
-        if session.apply(trial.user_attrs["parameters"]) != trial.user_attrs["digest"]:
+        if replay(session, trial.user_attrs) != trial.user_attrs["digest"]:
             raise ValueError("Held-out replay digest mismatch")
         edited = measure()
     finally:

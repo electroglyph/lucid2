@@ -210,11 +210,21 @@ def projection_methods(n):
     return packed_projection.methods(RIDGES, row_hybrid=True, native=True)
 
 
-def encode_projection(writer, codes, scales, delta, method, seed, carry=None):
+def encode_projection(
+    writer, codes, scales, delta, method, seed, carry=None, *, selected=None
+):
     """Fit the packed representation on calibration rows only."""
     base = codes * scales[..., None]
     limit = base.norm() * 0.1
-    if method in block_projection.METHODS:
+    if selected and method in packed_projection.selectors(RIDGES):
+        # Replay the recorded candidate through the selector's own packing
+        # path. Standalone stochastic uses a different displacement cap.
+        if selected not in (*RIDGES, "stochastic", "hybrid"):
+            raise ValueError("Invalid recorded packed projection")
+        q, d, stats = packed_projection.project(
+            writer, base, scales, delta, None, None, selected, RIDGES, 0.1, seed
+        )
+    elif method in block_projection.METHODS:
         q, d, stats = block_projection.project(
             writer, base, scales, delta, method, RIDGES["scales"], limit * 0.999, carry
         )
@@ -340,6 +350,8 @@ class PackedSession(Session):
         digest = hashlib.sha256()
         for window in windows:
             before = len(self.changes)
+            if "_encoded_projections" in p:
+                window = dict(window, _encoded_projections=p["_encoded_projections"])
             self._edit_window(window, digest)
             if len(self.changes) == before:
                 self.restore()
@@ -385,6 +397,7 @@ class PackedSession(Session):
                 method,
                 self.local.settings.seed + i,
                 carry,
+                selected=p.get("_encoded_projections", {}).get(name),
             )
             self.projection_stats[name] = stats["selected"]
             self.writer_stats[name] = {

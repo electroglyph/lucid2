@@ -123,3 +123,40 @@ def test_ptq_rotation_matches_original_butterflies(width, block):
     assert torch.equal(rotate(matrix, x), original(x))
     view = x.expand(8, 2, width)
     assert torch.equal(rotate(matrix, view), original(view))
+
+
+def test_packed_replay_preserves_probe_rounding_and_selection(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import ptq
+    from lucid2.search.replay import replay
+
+    codes = torch.ones(4, 2, 128)
+    scales = torch.ones(4, 2)
+    delta = -torch.ones_like(codes) * 0.5
+    from types import SimpleNamespace
+
+    args = (SimpleNamespace(matrix=None), codes, scales, delta, "probe_fit", 88)
+    seen = []
+
+    def apply(p):
+        return ptq.encode_projection(
+            *args, selected=p["_encoded_projections"]["weight"]
+        )
+
+    original = ptq.packed_projection._round
+
+    def capture(*a):
+        seen.append(a[3])
+        return original(*a)
+
+    monkeypatch.setattr(ptq.packed_projection, "_round", capture)
+
+    class Session:
+        pass
+
+    session = Session()
+    session.apply = apply
+    row = {"parameters": {}, "encoded_projections": {"weight": "stochastic"}}
+    _, _, stats, _ = replay(session, row)
+    assert stats["selected"] == "stochastic"
+    assert seen == [pytest.approx(0.999 * 0.1 * codes.norm().item())]
+    assert row["parameters"] == {}

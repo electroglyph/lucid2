@@ -8,6 +8,7 @@ from statistics import stdev
 from time import monotonic
 
 from lucid2.progress import duration
+from .replay import replay
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,7 @@ def select(study, trials, session, scorer, seed, limit, config):
                     if key not in cache:
                         if not applied:
                             applied = True
-                            if session.apply(t.user_attrs["parameters"]) != digest:
+                            if replay(session, t.user_attrs) != digest:
                                 raise ValueError(
                                     f"Finalist #{t.number} replay digest mismatch"
                                 )
