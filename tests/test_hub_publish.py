@@ -151,3 +151,15 @@ def test_trial_card_on_every_export_upload(tmp_path, hub):
         for i in range(6):
             assert f"| {i} | regression | {i} | {i * 10}.00% |" in text
         assert "s3.json" not in hub.files
+
+
+def test_single_gguf_diagnostics_require_export_manifest(tmp_path, hub):
+    model = tmp_path / "model.gguf"
+    model.touch()
+    (tmp_path / "stats.png").write_bytes(b"stats")
+    (tmp_path / "other.gguf").touch()
+    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
+    assert set(hub.files) == {"model.gguf", "README.md"}
+    (tmp_path / "s3.json").write_text("{}")
+    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
+    assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png"}

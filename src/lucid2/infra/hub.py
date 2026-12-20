@@ -61,6 +61,11 @@ def _stage(source, stage, diagnostics):
     single = source.is_file()
     # Nested shards are valid only when declared by the model itself.
     files = {source} if single else set(source.iterdir())
+    root = source.parent if single and source.name == "model.gguf" else source
+    card = root / "README.md"
+    manifest = root / "s3.json"
+    if single and diagnostics and manifest.is_file() and not manifest.is_symlink():
+        files.update(root / name for name in _DIAGNOSTICS if (root / name).is_file())
     declared = set()
     if not single:
         files.update((source / "chat_templates").glob("*.jinja"))
@@ -96,7 +101,7 @@ def _stage(source, stage, diagnostics):
             or (diagnostics and str(relative) in _DIAGNOSTICS)
         ):
             continue
-        if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
             raise ValueError(f"Refusing to publish a symlink: {relative}")
         if not path.is_file():
             continue
@@ -111,9 +116,6 @@ def _stage(source, stage, diagnostics):
         raise ValueError(f"No model weights in {source}")
     from lucid2.reporting.cards import upload_card
 
-    root = source.parent if single and source.name == "model.gguf" else source
-    card = root / "README.md"
-    manifest = root / "s3.json"
     text = ""
     if (
         manifest.is_file()
