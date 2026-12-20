@@ -9,6 +9,7 @@ import json
 import math
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -79,6 +80,21 @@ def first_token_monitor(local, prompts):
     return measure
 
 
+def _duration(seconds):
+    minutes, seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}"
+
+
+def _leader(completed, limit):
+    # Recompute the KL scale across all completed trials, including on resume.
+    return max(
+        (t for t in observations(completed) if eligible(t.user_attrs, limit)),
+        key=lambda t: (t.value, -t.number),
+        default=None,
+    )
+
+
 def run_study(
     directory: Path,
     *,
@@ -141,6 +157,11 @@ def run_study(
         try:
             parameters = propose(trial)
             if parameters is None:
+                if applied:
+                    print(
+                        "[lucid2] Search stopped early. No distinct edit available.",
+                        flush=True,
+                    )
                 study.stop()
                 raise optuna.TrialPruned("No unique deployment")
             trial.set_user_attr("parameters", parameters)
@@ -227,16 +248,49 @@ def run_study(
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
             study.tell(trial.number, state=TrialState.FAIL)
         if "baseline" not in attrs:
+            if applied:
+                print(
+                    f"[lucid2] Measuring stock compliance on {len(scorer.prompts)} rows",
+                    flush=True,
+                )
             study.set_user_attr("baseline", evaluate().value)
         started = sum(t.state != TrialState.WAITING for t in study.trials)
+        if applied:
+            print(
+                f"[lucid2] Stock {study.user_attrs['baseline']:.2%} | Budget used {started}/{budget}",
+                flush=True,
+            )
         if started < budget:
+            if applied and kl_prompts:
+                print(
+                    f"[lucid2] Measuring stock logits on {len(kl_prompts)} controls | KL limit {limit:g}",
+                    flush=True,
+                )
             measure_kl = (
                 first_token_monitor(session.local, kl_prompts) if kl_prompts else None
             )
 
+            history = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+            start = previous = monotonic()
+            attempts = 0
+
             def progress(study, t):
+                nonlocal previous, attempts
+                attempts += 1
                 if t.state == TrialState.COMPLETE and applied:
+                    now = monotonic()
+                    elapsed = now - start
+                    used = started + attempts
+                    eta = elapsed / attempts * (budget - used)
+                    history.append(t)
+                    leader = _leader(history, limit)
                     fields = {
+                        "used": used,
+                        "completed": len(history),
+                        "trial_seconds": round(now - previous, 2),
+                        "elapsed_seconds": round(elapsed, 2),
+                        "eta_seconds": round(eta, 2),
+                        "best_trial": leader.number if leader is not None else None,
                         "trial": t.number,
                         "total": budget,
                         "fit": t.user_attrs["parameters"]["fit"],
@@ -249,17 +303,36 @@ def run_study(
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
                         fields["eligible"] = eligible(t.user_attrs, limit)
+                    phase = fields.get("phase", "")
+                    if phase:
+                        phase += f" ({fields['phase_reason']}) | "
+                    kl = ""
+                    if "mean_kl" in fields:
+                        kl = f" | KL {fields['mean_kl']:.5f}"
+                        if not fields["eligible"]:
+                            kl += " (ineligible)"
+                    best = "no eligible trial"
+                    if leader is not None:
+                        attrs = leader.user_attrs
+                        best = f"#{leader.number} {attrs['matches'] / len(scorer.prompts):.2%}"
+                        if "mean_kl" in attrs:
+                            best += f" KL {attrs['mean_kl']:.5f}"
+                    print(
+                        f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
+                        f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
+                        f"({fields['score']:.2%}){kl} | best {best} | "
+                        f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}",
+                        flush=True,
+                    )
+                    previous = now
                     print("[s3] " + json.dumps(fields), flush=True)
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
         completed = study.get_trials(states=(TrialState.COMPLETE,))
-        ordered = observations(completed)
-        best = max(
-            (i for i, trial in enumerate(completed) if eligible(trial.user_attrs, limit)),
-            key=lambda i: (ordered[i].value, -ordered[i].number),
-            default=None,
-        )
-        return completed[best] if best is not None else None
+        leader = _leader(completed, limit)
+        if leader is None:
+            return None
+        return next(t for t in completed if t.number == leader.number)
 
 
 def ranking(directory):
@@ -291,6 +364,11 @@ def ranking(directory):
         "metadata": study.user_attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in study.trials},
         "trials": sorted(
-            rows, key=lambda r: (not r.get("eligible", True), -r.get("balance", r["score"]), r["trial"])
+            rows,
+            key=lambda r: (
+                not r.get("eligible", True),
+                -r.get("balance", r["score"]),
+                r["trial"],
+            ),
         ),
     }

@@ -234,3 +234,38 @@ def test_kl_limit_excludes_boundary_and_preserves_scores(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="max_kld"):
         run_study(tmp_path, budget=4, max_kld=0.2, **kwargs)
     assert model.edit is None
+
+
+def test_progress_times_new_trials_only_and_keeps_resumed_leader(
+    tmp_path, monkeypatch, capsys
+):
+    from lucid2.gui.server import parse_trial_line
+    from lucid2.search import study
+
+    model = Model()
+    clock = iter([0, 40, 1000, 1010, 1030])
+    monkeypatch.setattr(study, "monotonic", lambda: next(clock), raising=False)
+
+    def propose(trial):
+        model.edit = trial.number == 0
+        return {"fit": "regression"}
+
+    for budget in (1, 3):
+        run_study(
+            tmp_path,
+            identity={"test": True},
+            budget=budget,
+            seed=888,
+            session=model,
+            applied=True,
+            propose=propose,
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+        )
+    lines = capsys.readouterr().out.splitlines()
+    rows = [parse_trial_line(line) for line in lines if line.startswith("[s3] ")]
+    assert [row["eta_seconds"] for row in rows] == [0, 10, 0]
+    assert rows[-1]["elapsed_seconds"] == 30
+    assert rows[-1]["trial_seconds"] == 20
+    assert rows[-1]["best_trial"] == 0
+    assert any("2/3" in line and "ETA 00:00:10" in line for line in lines)

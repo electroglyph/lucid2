@@ -362,6 +362,7 @@ def realign(
     if n_startup_trials is not None:
         settings = replace(settings, startup=n_startup_trials)
     if is_hf_repo_id(model):
+        print("[lucid2] Resolving Hugging Face model snapshot", flush=True)
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
         )
@@ -376,6 +377,7 @@ def realign(
         **kwargs,
     )
     if push_to_hub and result.output:
+        print("[lucid2] Uploading model to Hugging Face", flush=True)
         result.pushed_repo_url = push_model_to_hub(
             result.output,
             push_to_hub,
@@ -383,4 +385,5 @@ def realign(
             token=hub_token,
             upload_diagnostics=upload_diagnostics,
         )
+        print("[lucid2] Upload complete", flush=True)
     return result

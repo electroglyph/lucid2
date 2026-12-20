@@ -298,6 +298,7 @@ def run_search(
 
         if find_spec("bonsai_trainer") is None:
             raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
+    print("[lucid2] Checking checkpoint and loading study inputs", flush=True)
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))
     g, b = calibration(good, bad, scorer, settings.calibration, hub_token=hub_token)
@@ -308,6 +309,10 @@ def run_search(
     )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
+    print(
+        f"[lucid2] Loading model | calibration {len(g)} reference, {len(b)} target | evaluation {len(scorer.prompts)} rows",
+        flush=True,
+    )
     gc.collect()
     with ExitStack() as stack:
         if ptq:
@@ -319,6 +324,7 @@ def run_search(
             )
 
             loaded = load(path, settings)
+            print("[lucid2] Calibrating packed model and scanning writers", flush=True)
             session = PackedSession(loaded, g, b)
         else:
             loader = local.load_text
@@ -371,6 +377,7 @@ def run_search(
                 )
 
                 stack.callback(release_archive, loaded.model)
+            print("[lucid2] Calibrating model and scanning writers", flush=True)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
             "version": 3,
@@ -385,6 +392,7 @@ def run_search(
             if not (work / "s3.journal").exists():
                 raise ValueError("Missing trial journal")
             n_trials = None
+        print(f"[lucid2] Found {len(session.windows)} candidate windows", flush=True)
         run_study(
             work,
             identity=identity,
@@ -462,6 +470,11 @@ def run_search(
         )
         if report["max_kld"] is not None:
             row["max_kld"] = report["max_kld"]
+        print(
+            f"[lucid2] Selected trial #{row['trial']} | {row['parameters']['fit']} | compliance {row['score']:.2%}"
+            + (f" | KL {row['mean_kl']:.5f}" if "mean_kl" in row else ""),
+            flush=True,
+        )
         out = Path(output).expanduser().resolve() if output else None
         if out:
             from filelock import FileLock
@@ -470,7 +483,11 @@ def run_search(
                 raise ValueError("Keep exports outside the source model directory")
             out.parent.mkdir(parents=True, exist_ok=True)
             with FileLock(str(out) + ".lock", timeout=0):
+                print(
+                    "[lucid2] Replaying selected edit and exporting model", flush=True
+                )
                 export(session, path, out, row, report["trials"])
+                print("[lucid2] Export complete", flush=True)
         elif trial is not None:
             try:
                 if session.apply(row["parameters"]) != row["digest"]:
