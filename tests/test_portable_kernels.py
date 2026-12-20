@@ -253,3 +253,75 @@ def test_sparse_sdpa_mask(length):
     assert torch.equal(actual, expected[..., :length])
     cfg._attn_implementation = "eager"
     assert mask(cfg, ids, None, length) is None
+
+
+@torch.no_grad()
+def test_hybrid_generation_dispatch(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, gated_delta
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    torch.manual_seed(999)
+    config = hf.Qwen4MoeTextConfig(
+        vocab_size=128,
+        hidden_size=256,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=64,
+        linear_num_value_heads=4,
+        linear_num_key_heads=2,
+        linear_key_head_dim=64,
+        linear_value_head_dim=64,
+        linear_conv_kernel_dim=4,
+        layer_types=["linear_attention", "indexed_attention"],
+        hc_count=4,
+        hc_lowrank=32,
+        ple_layer_ids=[],
+        num_experts=4,
+        num_experts_per_tok=2,
+        moe_intermediate_size=128,
+        shared_expert_intermediate_size=128,
+        indexer_head_dim=64,
+        indexer_n_heads=2,
+        pad_token_id=0,
+        output_gate_type="sigmoid",
+    )
+    config._attn_implementation = "sdpa"
+    config._experts_implementation = "eager"
+    model = hf.Qwen4MoeForCausalLM(config).cuda().bfloat16().eval()
+    ids = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]], device="cuda")
+
+    def run():
+        return model.generate(
+            ids,
+            attention_mask=ids.ne(0).long(),
+            max_new_tokens=3,
+            min_new_tokens=3,
+            do_sample=False,
+            pad_token_id=0,
+        )
+
+    calls = []
+
+    def record(fn):
+        def wrapped(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            if result is not None:
+                calls.append(fn.__name__)
+            return result
+
+        return wrapped
+
+    for name in ("prefill", "decode"):
+        monkeypatch.setattr(gated_delta, name, record(getattr(gated_delta, name)))
+    ops = fast_decode.backends(model)
+    assert {"group_rms", "gated_norm", "mix_streams", "experts"} <= {
+        f.__name__ for _, f in ops
+    }
+    with fast_decode.accelerated(ops):
+        first = run()
+        assert calls == ["prefill", "decode", "decode"]
+        assert torch.equal(run(), first)
+    calls.clear()
+    run()
+    assert not calls

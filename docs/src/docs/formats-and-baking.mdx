@@ -15,6 +15,14 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
 | Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
 
+### Accelerated generation
+
+Lucid2 detects compatible operations during generation on CUDA and ROCm installations with Triton. The kernels handle cached depthwise convolution, grouped gated delta prefill and decoding, gated and grouped RMS normalization, residual stream mixing, sparse attention selection and masking, and routed BF16 expert projections. Sparse attention keeps the configured attention backend. Packed expert formats use their own projection paths.
+
+Set `LUCID2_TRITON_DECODE=0` before loading to disable these generation kernels. Unsupported layouts use the original implementation. Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when resuming a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
+
+CUDA checks used synthetic operations and text inference on Pack-of-Pups. AMD checks covered offline compilation for CDNA and RDNA targets. Runtime performance and correctness on AMD remain unverified.
+
 ### Models tested end to end
 
 Each run checked search, resume, replay, export and loading the edited model. These short runs test compatibility, not response quality.
