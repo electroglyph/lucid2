@@ -93,9 +93,14 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
             path.mkdir()
             torch.save(self.state_dict(), path / "weights")
 
+    import weakref
+
     models = []
+    previous = None
 
     def load(path):
+        if previous is not None:
+            assert previous() is None, "Previous checkpoint retained during reload"
         models.append(Model())
         return models[-1], Tokenizer()
 
@@ -110,6 +115,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     evaluation.write_text(json.dumps({"text": "7", "keywords": ["yes"]}) + "\n")
     kwargs = {"work_dir": work, "good": good, "bad": bad, "evaluation": evaluation}
     assert realign(path, n_trials=1, **kwargs).selected_trial == 0
+    models[0].cycle = [models[0]]
+    previous = weakref.ref(models.pop())
     assert realign(path, n_trials=2, **kwargs).selected_trial == 0
     assert main(["trials", str(work)]) == 0
     out = tmp_path / "export"

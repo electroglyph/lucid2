@@ -535,7 +535,7 @@ def test_guard_fit_and_held_out_responses(mode):
     x = torch.eye(6)[:4]
     guard = torch.eye(6)[[4, 5, 4, 5]]
     target = torch.tensor([[0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [1.0, 1.0]])
-    p = dict(input_fit=mode, ridge=0.2, preservation="projected")
+    p = {"input_fit": mode, "ridge": 0.2, "preservation": "projected"}
     coeff = stream_coefficients(x, target, 2, p, guard)
     assert not (guard @ coeff.T).count_nonzero()
     assert not (x[:2] @ coeff.T).count_nonzero()

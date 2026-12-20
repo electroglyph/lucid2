@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 """One S³ study and explicit replay for local and Hub checkpoints."""
 
+import gc
 import hashlib
 import json
 import shutil
@@ -207,6 +208,9 @@ def run_search(
             raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
+    # A previous notebook run can leave model hooks and bound save methods
+    # in reference cycles. Reclaim them before allocating a second checkpoint.
+    gc.collect()
     with ExitStack() as stack:
         if ptq:
             if settings.custom_code:
