@@ -188,6 +188,9 @@ class Session:
             for j, s in ws.items()
             if s.get("leaky") and (i, j) in self.x
         }
+        self.discover()
+
+    def discover(self):
         contrasts, scores = residual_contrasts(self.g, self.b)
         self.windows = []
         for source in sorted(contrasts, key=scores.get, reverse=True):
@@ -258,6 +261,11 @@ class Session:
             i: torch.nn.functional.normalize(g.mean(0), dim=0)
             for i, g in result.items()
         }
+
+    def save(self, stage):
+        self.local.model.save_pretrained(stage)
+        if not (stage / "pack.json").exists():
+            self.local.tokenizer.save_pretrained(stage)
 
     @torch.no_grad()
     def generate(self, prompts, seed):
@@ -348,15 +356,7 @@ class Session:
             if p["fit"] == "regression":
                 if self.injection:
                     targets_ = allocated[i]
-                if p.get("preservation") == "projected":
-                    from .projection import InputProjection, projected_fit
-
-                    project = InputProjection(x[:n])
-                    coeff = projected_fit(
-                        project, x[:n], x[n:], targets_.to(w.device), p["ridge"]
-                    )
-                else:
-                    coeff = fit_coefficients(x, targets_.to(w.device), n, p["ridge"])
+                coeff = regression_coefficients(x, targets_.to(w.device), n, p)
                 updated = torch.addmm(
                     w.float(),
                     basis.to(w.device),
@@ -406,3 +406,12 @@ class Session:
             if any(not torch.equal(w, self.original[w]) for w in touched)
             else ""
         )
+
+
+def regression_coefficients(x, targets, n, p):
+    if p.get("preservation") == "projected":
+        from .projection import InputProjection, projected_fit
+
+        project = InputProjection(x[:n])
+        return projected_fit(project, x[:n], x[n:], targets, p["ridge"])
+    return fit_coefficients(x, targets, n, p["ridge"])

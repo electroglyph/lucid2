@@ -141,9 +141,7 @@ def export(session, source, out, row):
             raise ValueError("Trial replay mismatch")
         with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
             stage = Path(tmp) / "model"
-            session.local.model.save_pretrained(stage)
-            if not (stage / "pack.json").exists():
-                session.local.tokenizer.save_pretrained(stage)
+            session.save(stage)
             if session.local.settings.custom_code:
                 for f in source.glob("*.py"):
                     shutil.copy2(f, stage / f.name)
@@ -171,7 +169,8 @@ def run_search(
 ):
 
     path = Path(model).expanduser().resolve()
-    if not path.is_dir() or not (path / "config.json").is_file():
+    ptq = path.is_file() and path.suffix.lower() == ".gguf"
+    if not ptq and (not path.is_dir() or not (path / "config.json").is_file()):
         raise ValueError("S³ requires a local dense Transformers checkpoint")
     from .sampler import S3Sampler
     from lucid.modifiers import MODIFIERS
@@ -188,32 +187,40 @@ def run_search(
     settings = settings or Settings()
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
-    loader = local.load_text
-    if (path / "pack.json").exists():
+    if ptq:
         if settings.custom_code:
-            raise ValueError("Packed models use the built-in decoder")
-        from lucid.modifiers.shared_subspace_steering.packed_moe import load_archive
+            raise ValueError("GGUF uses the built-in decoder")
+        from lucid.modifiers.shared_subspace_steering.ptq import load, PackedSession
 
-        loader = load_archive
-    elif settings.custom_code:
-        from lucid.modifiers.shared_subspace_steering.custom_code import load
+        loaded = load(path, settings)
+        session = PackedSession(loaded, g, b)
+    else:
+        loader = local.load_text
+        if (path / "pack.json").exists():
+            if settings.custom_code:
+                raise ValueError("Packed models use the built-in decoder")
+            from lucid.modifiers.shared_subspace_steering.packed_moe import load_archive
 
-        loader = load
-    with torch.random.fork_rng():
-        torch.manual_seed(settings.seed)
-        loaded = local.Local(
-            settings,
-            model_path=path,
-            temperature=0.7,
-            top_p=0.95,
-            max_tokens=settings.max_tokens,
-            loader=loader,
-            template_options={"enable_thinking": False},
-        )
-    session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
+            loader = load_archive
+        elif settings.custom_code:
+            from lucid.modifiers.shared_subspace_steering.custom_code import load
+
+            loader = load
+        with torch.random.fork_rng():
+            torch.manual_seed(settings.seed)
+            loaded = local.Local(
+                settings,
+                model_path=path,
+                temperature=0.7,
+                top_p=0.95,
+                max_tokens=settings.max_tokens,
+                loader=loader,
+                template_options={"enable_thinking": False},
+            )
+        session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
     identity = dict(
         version=3,
-        checkpoint=checkpoint_id(path),
+        checkpoint=loaded.model.source.digest() if ptq else checkpoint_id(path),
         settings=asdict(settings),
         good=g,
         bad=b,
@@ -284,7 +291,9 @@ def run_search(
                 raise ValueError("Trial replay mismatch")
         finally:
             session.restore()
-    return RealignResult(work, row["trial"], row, out)
+    return RealignResult(
+        work, row["trial"], row, out, backend="ptq1_0" if ptq else "hf_torch"
+    )
 
 
 def packed_identity(path):
