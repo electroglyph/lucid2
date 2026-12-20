@@ -272,3 +272,42 @@ def test_packed_identity_requires_every_declared_file(tmp_path):
     manifest.write_text("".join(lines + lines[:1]))
     with pytest.raises(ValueError, match="Duplicate"):
         packed_identity(tmp_path)
+
+
+def test_hub_token_reaches_all_remote_inputs(tmp_path, monkeypatch):
+    import sys
+    from lucid2 import auto
+
+    pytest.importorskip("torch")
+    pytest.importorskip("optuna")
+    (tmp_path / "config.json").write_text("{}")
+    calls = []
+
+    def snapshot(repo, **kwargs):
+        calls.append((repo, kwargs["token"]))
+        return tmp_path
+
+    def load(repo, **kwargs):
+        calls.append((repo, kwargs.get("token")))
+        if repo == "org/controls":
+            raise StopIterationCheck
+        return [{"text": repo + str(i), "keywords": ["yes"]} for i in range(2)]
+
+    class StopIterationCheck(Exception):
+        pass
+
+    monkeypatch.setattr(auto, "resolve_hf_model_snapshot", snapshot)
+    monkeypatch.setitem(sys.modules, "datasets", NS(load_dataset=load))
+    with pytest.raises(StopIterationCheck):
+        realign(
+            "org/model",
+            hub_token="test-token",
+            good=["org/good"],
+            bad="org/bad",
+            evaluation="org/eval",
+            kl_prompts="org/controls",
+        )
+    assert calls == [
+        ("org/" + name, "test-token")
+        for name in ("model", "eval", "good", "bad", "controls")
+    ]

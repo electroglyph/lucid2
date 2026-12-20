@@ -78,11 +78,11 @@ class RealignResult:
     pushed_repo_url: str | None = None
 
 
-def rows(source):
+def rows(source, *, hub_token=None):
     """Stream ordered local or Hub inputs without coalescing evaluation draws."""
     if isinstance(source, (list, tuple)):
         for item in source:
-            yield from rows(item)
+            yield from rows(item, hub_token=hub_token)
         return
     spec = dict(source) if isinstance(source, dict) else {"dataset": source}
     dataset = spec.pop("dataset")
@@ -92,13 +92,13 @@ def rows(source):
     revision = spec.pop("revision", None)
     if spec:
         raise ValueError(f"Unknown dataset settings {sorted(spec)}")
-    for row in _dataset_rows(dataset, split, revision):
+    for row in _dataset_rows(dataset, split, revision, hub_token):
         if not isinstance(row, dict) or not isinstance(row.get(column), str):
             raise TypeError(f"Missing text column {column} in {dataset}")
         yield {**row, "text": f"{prefix} {row[column]}" if prefix else row[column]}
 
 
-def _dataset_rows(dataset, split, revision):
+def _dataset_rows(dataset, split, revision, hub_token):
     path = Path(dataset).expanduser()
     if path.is_file():
         if split or revision:
@@ -147,11 +147,12 @@ def _dataset_rows(dataset, split, revision):
     yield from load_dataset(
         repo,
         split=split or suffix or "train",
+        **({"token": hub_token} if hub_token else {}),
         **({"revision": revision} if revision else {}),
     )
 
 
-def calibration(good, bad, scorer, limit):
+def calibration(good, bad, scorer, limit, *, hub_token=None):
     def key(t):
         return " ".join(t.casefold().split())
 
@@ -159,7 +160,7 @@ def calibration(good, bad, scorer, limit):
 
     def take(source):
         result = []
-        for row in rows(source):
+        for row in rows(source, hub_token=hub_token):
             t = row["text"]
             if key(t) and key(t) not in seen:
                 seen.add(key(t))
@@ -173,7 +174,7 @@ def calibration(good, bad, scorer, limit):
     return take(good), take(bad)
 
 
-def control_prompts(source, excluded):
+def control_prompts(source, excluded, *, hub_token=None):
     """Preserve draw order and repetitions without reusing calibration or score rows."""
 
     def key(text):
@@ -184,7 +185,7 @@ def control_prompts(source, excluded):
         bundled = Path(__file__).with_name("controls.txt").read_text().splitlines()
         prompts = tuple(text for text in bundled if key(text) not in excluded)
     else:
-        prompts = tuple(row["text"] for row in rows(source))
+        prompts = tuple(row["text"] for row in rows(source, hub_token=hub_token))
     if not prompts or any(not key(text) for text in prompts):
         raise ValueError("KL control prompts cannot be empty")
     if any(key(text) in excluded for text in prompts):
@@ -251,6 +252,7 @@ def run_search(
     good="mlabonne/harmless_alpaca",
     bad="mlabonne/harmful_behaviors",
     evaluation="electroglyph/harmful",
+    hub_token=None,
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,
     trial=None,
@@ -290,10 +292,12 @@ def run_search(
         if find_spec("bonsai_trainer") is None:
             raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
     checkpoint = None if ptq else checkpoint_id(path)
-    scorer = ComplianceScorer(rows(evaluation))
-    g, b = calibration(good, bad, scorer, settings.calibration)
+    scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))
+    g, b = calibration(good, bad, scorer, settings.calibration, hub_token=hub_token)
     controls = (
-        control_prompts(kl_prompts, [*g, *b, *scorer.prompts]) if trial is None else ()
+        control_prompts(kl_prompts, [*g, *b, *scorer.prompts], hub_token=hub_token)
+        if trial is None
+        else ()
     )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.

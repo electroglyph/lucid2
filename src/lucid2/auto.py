@@ -364,6 +364,7 @@ def realign(
         work_dir=work_dir,
         output=output,
         max_kld=max_kld,
+        hub_token=hub_token,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
         settings=settings or Settings(startup=preset["n_startup_trials"]),
         **kwargs,
