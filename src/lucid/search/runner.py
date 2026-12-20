@@ -134,13 +134,19 @@ def run_search(
     trial=None,
     interactive=False,
 ):
-    from .sampler import S3Sampler
-    from lucid.modifiers.shared_subspace_steering import engine, local
 
     path = Path(model).expanduser().resolve()
     if not path.is_dir() or not (path / "config.json").is_file():
         raise ValueError("S³ requires a local dense Transformers checkpoint")
-    work = Path(work_dir).resolve()
+    from .sampler import S3Sampler
+    from lucid.modifiers.shared_subspace_steering import engine, local
+    import torch
+
+    if n_trials is None or n_trials < 1:
+        raise ValueError("Positive total trial budget required")
+    if output and Path(output).expanduser().resolve().exists():
+        raise FileExistsError(output)
+    work = Path(work_dir).expanduser().resolve()
     if work.is_relative_to(path):
         raise ValueError("Keep study outside checkpoint")
     settings = settings or Settings()
@@ -151,18 +157,20 @@ def run_search(
         from lucid.modifiers.shared_subspace_steering.custom_code import load
 
         loader = load
-    loaded = local.Local(
-        settings,
-        model_path=path,
-        temperature=0.7,
-        top_p=0.95,
-        max_tokens=settings.max_tokens,
-        loader=loader,
-        template_options={"enable_thinking": False},
-    )
+    with torch.random.fork_rng():
+        torch.manual_seed(settings.seed)
+        loaded = local.Local(
+            settings,
+            model_path=path,
+            temperature=0.7,
+            top_p=0.95,
+            max_tokens=settings.max_tokens,
+            loader=loader,
+            template_options={"enable_thinking": False},
+        )
     session = engine.Session(loaded, g, b)
     identity = dict(
-        version=2,
+        version=3,
         checkpoint=checkpoint_id(path),
         settings=asdict(settings),
         good=g,

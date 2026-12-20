@@ -71,14 +71,7 @@ def render_prefill_texts(
 def format_prefill_texts(
     tokenizer, prompts: list[str], system_prompt: str, *, offsets=False
 ) -> dict:
-    """Chat-format prompts with a prefilled empty <think></think> block.
-
-    Both LiberShift plane fitting and ARA-style module I/O capture must
-    score the same post-</think> answer-start position on reasoning models;
-    an unprefilled template scores the near-constant "<think>" token and
-    makes every KL look ~0. Left-pads for batched generate/forward parity.
-    Callers must decode with skip_special_tokens=False to keep the prefill.
-    """
+    """Use the same prompt and token boundaries as generation."""
     texts = render_prefill_texts(tokenizer, prompts, system_prompt)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token_id is None:
@@ -87,7 +80,7 @@ def format_prefill_texts(
         texts,
         return_tensors="pt",
         padding=True,
-        truncation=True,
+        add_special_tokens=False,
         return_token_type_ids=False,
         **({"return_offsets_mapping": True} if offsets else {}),
     )
@@ -107,7 +100,7 @@ def refusal_direction(mean_bad: Tensor, mean_good: Tensor) -> Tensor:
 def last_logit_options(model):
     """Skip the full sequence vocabulary projection when explicitly supported."""
     try:
-        parameters = signature(model.forward).parameters
+        parameters = signature(getattr(model, "forward", model)).parameters
     except (TypeError, ValueError):
         return {}
     return {"logits_to_keep": 1} if "logits_to_keep" in parameters else {}

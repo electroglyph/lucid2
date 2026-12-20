@@ -84,7 +84,7 @@ def linear_output(module, width):
         or module.weight.is_meta
         or not module.weight.is_floating_point()
     ):
-        raise ValueError("ARA requires a resident floating-point output projection")
+        raise ValueError("S³ requires a resident floating-point output projection")
     if module.out_features != width:
         raise ValueError("FFN and attention output widths differ")
     return module

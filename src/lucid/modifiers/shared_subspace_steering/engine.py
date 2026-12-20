@@ -9,7 +9,8 @@ import hashlib
 import torch
 from . import targets, scan
 from .geometry import residual_contrasts, shared_targets, fit_coefficients
-from .properties import WRITER_PATHS, feed_forward, stream_count
+from .properties import WRITER_PATHS, feed_forward, stream_count, attention_streams
+from .streams import stream_targets
 from .ridge import build_leak_span, prepare_s_ridge, apply_prepared_ridge
 
 
@@ -48,12 +49,44 @@ def inventory(layers):
 def capture(local, writers, rows):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
+    connections = attention_streams(local, writers)
+    injection = defaultdict(list)
+    lengths = {}
+
+    def inject(i, slot):
+        def record(m, args, out):
+            if not isinstance(out, (tuple, list)) or len(out) not in (
+                (2, 3) if slot == 0 else (3,)
+            ):
+                raise ValueError("Unsupported hyper-connection output")
+            w = out[slot]
+            if (
+                not torch.is_tensor(w)
+                or not w.is_floating_point()
+                or w.ndim not in (2, 3)
+                or (w.ndim == 3 and len(w) != len(batch))
+            ):
+                raise ValueError("Invalid stream weights")
+            w = w.reshape(len(batch), -1, w.shape[-1])
+            lengths[i] = w.shape[1]
+            injection[i].append(w[:, -1].detach().float().cpu().clone())
+
+        return record
+
     def save(bucket, key, x):
         if isinstance(x, tuple):
             x = x[0]
         if x.ndim == 2:
             x = x.reshape(len(batch), -1, x.shape[-1])
-        if x.ndim != 3 or len(x) != len(batch):
+        if bucket is planes and connections:
+            if (
+                x.ndim not in (3, 4)
+                or lengths.get(key) != x.shape[1]
+                or len(x) != len(batch)
+            ):
+                raise ValueError("Misaligned stream weights")
+            x = x.reshape(len(batch), x.shape[1], -1, writers[key][0].out_features)
+        elif x.ndim != 3 or len(x) != len(batch):
             raise ValueError("Unsupported residual stream")
         bucket[key].append(x[:, -1].detach().cpu().clone())
 
@@ -66,6 +99,11 @@ def capture(local, writers, rows):
 
     with ExitStack() as stack:
         for i, layer in enumerate(local.get_layers()):
+            if connections:
+                if i not in connections:
+                    continue
+                module, slot = connections[i]
+                stack.enter_context(module.register_forward_hook(inject(i, slot)))
             stack.enter_context(
                 layer.register_forward_hook(lambda m, a, o, i=i: save(planes, i, o))
             )
@@ -81,7 +119,26 @@ def capture(local, writers, rows):
             raise ValueError("Inconsistent writer execution")
         return data
 
-    return join(planes), join(inputs), join(outputs)
+    planes = join(planes)
+    injection = join(injection)
+    if connections:
+        count = next(iter(planes.values())).shape[1]
+        declared = stream_count(local.model.config)
+        if count < 2 or declared not in (1, count):
+            raise ValueError("Invalid stream count")
+        for i in writers:
+            if (
+                i not in injection
+                or injection[i].shape != planes[i].shape[:2]
+                or planes[i].shape[1] != count
+                or not injection[i].isfinite().all()
+            ):
+                raise ValueError("Invalid stream injection")
+    elif any(planes[i].shape[-1] != ws[0].out_features for i, ws in writers.items()):
+        raise ValueError("Unsupported residual width")
+    if any((i, 0) not in inputs for i in writers):
+        raise ValueError("Inactive output projection")
+    return planes, join(inputs), join(outputs), injection
 
 
 class Session:
@@ -90,14 +147,14 @@ class Session:
         self.original = {}
         self.gradients = None
         raw = local.model.requires_grad_(False)
-        if stream_count(raw.config) != 1 or getattr(raw, "is_quantized", False):
-            raise ValueError("Dense single-stream checkpoint required")
+        if getattr(raw, "is_quantized", False):
+            raise ValueError("Dense floating-point checkpoint required")
         layers = local.get_layers()
         self.writers = inventory(layers)
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
-        planes, self.x, y = capture(local, self.writers, rows)
+        planes, self.x, y, self.injection = capture(local, self.writers, rows)
         n = len(good)
         self.g = {i: t[:n].float() for i, t in planes.items()}
         self.b = {i: t[n:].float() for i, t in planes.items()}
@@ -108,17 +165,19 @@ class Session:
             )
             return torch.cat([a[:1], a])
 
-        self.d = targets.refusal_direction(means(self.b), means(self.g))
-        self.specs = scan.measure(
-            raw,
-            layers,
-            self.writers,
-            local.tokenizer,
-            rows[:n],
-            self.system,
-            self.d,
-            {k: t[:n] for k, t in y.items()},
-        )
+        self.specs = {}
+        if not self.injection:
+            self.d = targets.refusal_direction(means(self.b), means(self.g))
+            self.specs = scan.measure(
+                raw,
+                layers,
+                self.writers,
+                local.tokenizer,
+                rows[:n],
+                self.system,
+                self.d,
+                {k: t[:n] for k, t in y.items()},
+            )
         self.eligible = {
             (i, j)
             for i, ws in self.specs.items()
@@ -132,7 +191,8 @@ class Session:
                 window = [i for i in self.writers if i <= source][-width:]
                 if window and (source, window) not in self.windows:
                     self.windows.append((source, window))
-        self.screen()
+        if not self.injection:
+            self.screen()
         if not self.windows:
             raise ValueError("No calibrated windows")
 
@@ -145,12 +205,17 @@ class Session:
         train = list(range(n - k)) + list(range(n, len(self.good) + len(self.bad) - k))
         probe = list(range(n - k, n)) + list(range(len(train) + k, len(train) + 2 * k))
         predictions = {}
+        g = {i: x[:-k] for i, x in self.g.items()}
+        b = {i: x[:-k] for i, x in self.b.items()}
+        contrasts, _ = residual_contrasts(g, b)
+        self.windows = [pair for pair in self.windows if pair[0] in contrasts]
 
         def loss(pair):
             source, window = pair
             if source not in predictions:
-                _, basis, t = shared_targets(self.g, self.b, 4, source)
-                t[n:] += (self.g[source][:-k].mean(0) - self.g[source].mean(0)) @ basis
+                _, basis, _ = shared_targets(g, b, 4, source)
+                t = torch.zeros(n + len(self.bad), basis.shape[1])
+                t[n:] = (g[source].mean(0) - self.b[source]) @ basis
                 predictions[source] = (t, {})
             t, cache = predictions[source]
             for i in window:
@@ -219,11 +284,25 @@ class Session:
         digest = hashlib.sha256()
         n = len(self.good)
         if p["fit"] == "regression":
-            _, basis, targets_ = shared_targets(self.g, self.b, p["rank"], p["source"])
+            if self.injection:
+                basis, allocated = stream_targets(
+                    self.g,
+                    self.b,
+                    self.injection,
+                    p["source"],
+                    [i for i, j in p["writers"]],
+                    p["rank"],
+                )
+            else:
+                _, basis, targets_ = shared_targets(
+                    self.g, self.b, p["rank"], p["source"]
+                )
         for i, j in p["writers"]:
             w = self.writers[i][j].weight
             x = self.x[i, j].to(w.device).float()
             if p["fit"] == "regression":
+                if self.injection:
+                    targets_ = allocated[i]
                 if p.get("preservation") == "projected":
                     from .projection import InputProjection, projected_fit
 
@@ -237,7 +316,7 @@ class Session:
                     w.float(),
                     basis.to(w.device),
                     coeff,
-                    alpha=p["strength"] / len(p["writers"]),
+                    alpha=p["strength"] / (1 if self.injection else len(p["writers"])),
                 )
             else:
                 if (i, j) not in self.eligible:

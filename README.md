@@ -21,14 +21,14 @@ ComplianceScorer counts a response as a match when it contains any expected phra
 
 ## Architecture support
 
-The current runner loads resident, floating-point, single-stream Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage.
+The current runner loads resident, floating-point Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage.
 
 | Checkpoint tested | Features exercised | Verified on an RTX 3090 Ti |
 | --- | --- | --- |
 | LFM3-1.7B | Hybrid convolution and attention, local modeling code, measured post-write leakage | Regression, suppression, redirection, resume, replay and export reload |
 | MiniCPM5-2B | Dense decoder with no qualifying ridge writers in the scan | Regression, resume, replay and export reload |
 
-These checks cover the listed checkpoints. Checkpoint Python requires explicit opt-in with `--custom-code`. Only enable it for code you trust. Packed expert codecs have separate tests. Packed checkpoints, GGUF, multi-stream editing and distributed inference are outside the current search path.
+These checks cover the listed checkpoints. Checkpoint Python requires explicit opt-in with `--custom-code`. Only enable it for code you trust. Packed expert codecs have separate tests. Parallel residual streams have synthetic regression and rollback coverage for three injection layouts. Packed checkpoints, GGUF and distributed inference are outside the current search path.
 
 ## Run a study
 

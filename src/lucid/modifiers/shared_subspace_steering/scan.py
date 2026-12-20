@@ -144,7 +144,7 @@ def scan_post_ops(
             texts[:batch_size],
             return_tensors="pt",
             padding=True,
-            truncation=True,
+            add_special_tokens=False,
             return_token_type_ids=False,
         ).to(device)
         with torch.no_grad():
@@ -310,7 +310,7 @@ def post_output_projection(
             texts[:4],
             return_tensors="pt",
             padding=True,
-            truncation=True,
+            add_special_tokens=False,
             return_token_type_ids=False,
         ).to(device)
         model(**enc, use_cache=False)

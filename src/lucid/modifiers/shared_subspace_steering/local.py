@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 import torch
+from .targets import last_logit_options
 
 
 def load_text(model_path):
@@ -72,14 +73,20 @@ class Local:
                 for system, user in key
             ]
             self.cache[key] = self.tokenizer(
-                texts, add_special_tokens=False, padding=True, return_tensors="pt"
+                texts,
+                add_special_tokens=False,
+                return_token_type_ids=False,
+                padding=True,
+                return_tensors="pt",
             )
         return {k: v.to(self.model.device) for k, v in self.cache[key].items()}
 
     def get_logits(self, rows):
         return (
-            self.model(**self.batch(rows), use_cache=False, logits_to_keep=1)
-            .logits[:, 0]
+            self.model(
+                **self.batch(rows), use_cache=False, **last_logit_options(self.model)
+            )
+            .logits[:, -1]
             .float()
         )
 

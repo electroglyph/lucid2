@@ -361,3 +361,131 @@ def test_legacy_decoder_keeps_generation_cache(monkeypatch):
     native = Native()
     custom_code._adapt_generation_cache(native)
     assert native(cache=cache) is cache
+
+
+def test_joint_allocation_matches_primal_and_tracks_writer_changes():
+    from lucid.modifiers.shared_subspace_steering.streams import (
+        allocation,
+        stream_basis,
+    )
+
+    mix = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.1, 1.0]], dtype=torch.double)
+    step = torch.tensor([1.0, 3.0, 2.0], dtype=torch.double)
+    power = step.square() / step.square().mean() + 0.1
+    primal = torch.linalg.solve(mix @ mix.T + 0.1 * torch.diag(1 / power), mix)
+    torch.testing.assert_close(allocation(mix, step), primal)
+    assert primal[1, 0] > primal[0, 0]
+    batched = allocation(torch.stack([mix, mix]), torch.stack([step, step * 3]))
+    torch.testing.assert_close(batched, primal.expand(2, -1, -1))
+    assert torch.isfinite(allocation(mix * 0, step * 0)).all()
+    contrast = torch.tensor(
+        [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, -2.0, 0.0]]
+    )
+    axes = stream_basis(contrast, 4)
+    assert axes.shape == (3, 2)
+    torch.testing.assert_close(contrast @ axes @ axes.T, contrast)
+    torch.testing.assert_close(axes.T @ axes, torch.eye(2))
+
+
+def test_local_decoder_shared_batch_and_generation():
+    from lucid.modifiers.shared_subspace_steering.local import Local
+
+    class Tokenizer:
+        eos_token_id = 3
+        pad_token_id = 0
+        calls = 0
+
+        def apply_chat_template(self, messages, **kw):
+            assert not kw["enable_thinking"]
+            return messages[-1]["content"]
+
+        def __call__(self, texts, **kw):
+            self.calls += 1
+            return {"input_ids": torch.ones(len(texts), 2, dtype=torch.long)}
+
+        def batch_decode(self, ids, **kw):
+            return ["done"] * len(ids)
+
+    class Decoder:
+        device = "cpu"
+        generation_config = NS(eos_token_id=3)
+
+        def __call__(self, input_ids, **kw):
+            return NS(logits=torch.ones(len(input_ids), 1, 4))
+
+        def generate(self, input_ids, **kw):
+            assert kw["eos_token_id"] in (3, [3, 0])
+            return torch.nn.functional.pad(input_ids, (0, 1), value=3)
+
+    local = Local(
+        NS(batch_size=1),
+        model_path="local",
+        temperature=1,
+        top_p=1,
+        loader=lambda path: (Decoder(), Tokenizer()),
+        max_tokens=1,
+        template_options={"enable_thinking": False},
+    )
+    prompts = [NS(system="", user="a"), NS(system="", user="b")]
+    assert local.get_logits_batched(prompts).shape == (2, 4)
+    assert local.get_responses_batched(prompts) == ["done", "done"]
+    assert local.lengths == [1, 1]
+    assert local.draw(prompts[:1], 0, 1).tolist() == [[3]]
+    assert local.tokenizer.calls == 2
+
+
+@pytest.mark.parametrize(
+    "layout", ["attn_hyper_connection", "attn_hc", "self_attn_raon_mhc"]
+)
+def test_stream_edit_and_rollback(layout):
+    from lucid.modifiers.shared_subspace_steering.engine import Session
+    from lucid.search.schedule import locations
+
+    class Connection(nn.Module):
+        def forward(self, x):
+            mix = x.new_tensor([1.0, -1.0]).expand(*x.shape[:2], 2)
+            if layout == "attn_hc":
+                return mix, x
+            if layout == "attn_hyper_connection":
+                return x, x, mix
+            return x, mix, x
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            setattr(self, layout, Connection())
+            self.self_attn = nn.Module()
+            self.self_attn.o_proj = nn.Linear(4, 4, bias=False)
+
+        def forward(self, x):
+            getattr(self, layout)(x)
+            y = self.self_attn.o_proj(x)
+            return torch.stack([y, -y], dim=2)
+
+    raw = nn.Module()
+    raw.config = NS(hc_count=2)
+    raw.layers = nn.ModuleList([Block()])
+
+    def logits(rows):
+        x = torch.tensor([float(p.user) for p in rows]).view(-1, 1, 1)
+        return raw.layers[0](x.expand(-1, 2, 4))
+
+    local = NS(
+        model=raw,
+        settings=NS(system_prompt=""),
+        get_layers=lambda: raw.layers,
+        get_logits=logits,
+        batch_size=3,
+    )
+    session = Session(local, ["1", "2"], ["5", "6"])
+    (p,) = locations(session)
+    w = raw.layers[0].self_attn.o_proj.weight
+    stock = w.detach().clone()
+    digest = session.apply(p)
+    assert digest and not torch.equal(w, stock)
+    session.restore()
+    assert torch.equal(w, stock)
+    raw.config.hc_count = 3
+    with pytest.raises(ValueError, match="stream count"):
+        Session(local, ["1", "2"], ["5", "6"])
+    assert all(not m._forward_hooks for m in raw.modules())
