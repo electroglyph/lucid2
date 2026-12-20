@@ -4,7 +4,8 @@
 import os
 import sys
 from contextlib import ExitStack, contextmanager
-from inspect import unwrap
+from functools import partial
+from inspect import signature, unwrap
 from threading import RLock
 
 from .scoped import override
@@ -29,6 +30,7 @@ def backends(model):
 
         if not has_triton():
             return ()
+        from . import gated_norm
         from .conv_step import step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
@@ -42,6 +44,11 @@ def backends(model):
 
     targets = {}
     for layer in model.modules():
+        if isinstance(layer, torch.nn.Module) and not layer.training:
+            with torch.no_grad():
+                check_forward(
+                    targets, layer, gated_norm.probe(layer), gated_norm.gated_norm
+                )
         if not fused_delta_writer(layer):
             continue
         module = sys.modules.get(unwrap(layer.forward).__module__)
@@ -61,6 +68,28 @@ def backends(model):
         if callable(getattr(module, key, None)):
             targets[module, key] = fallback(getattr(module, key), step)
     return tuple(targets.items())
+
+
+def check_forward(targets, layer, args, kernel):
+    """Only substitute a forward when a deterministic probe agrees with the module."""
+    if args is None or "forward" in vars(layer):
+        return
+    import torch
+
+    fn = partial(kernel, layer)
+    try:
+        if list(signature(layer.forward).parameters) != list(signature(fn).parameters):
+            return
+        result = fn(*args)
+        if result is None:
+            return
+        expected = layer.forward(*args)
+        torch.testing.assert_close(result, expected, atol=0.002, rtol=0.012)
+    except (AssertionError, TypeError, ValueError, NotImplementedError):
+        return
+    replacement = fallback(layer.forward, fn)
+    replacement.__name__ = kernel.__name__
+    targets[layer, "forward"] = replacement
 
 
 def fallback(original, kernel):

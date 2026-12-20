@@ -87,3 +87,50 @@ def test_chunk_boundary_and_continuation():
     torch.testing.assert_close(last, state, atol=2e-6, rtol=1e-5)
     assert prefill(*args, cu_seqlens=torch.ones(1), **opts) is None
     assert prefill(*args, use_qk_l2norm_in_kernel=True)[1] is None
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("gate_kind", ["silu", "sigmoid"])
+def test_gated_norm_discovery_and_restoration(gate_kind):
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import (
+        accelerated,
+        backends,
+    )
+
+    class Norm(torch.nn.Module):
+        activation = gate_kind
+        variance_epsilon = 1e-6
+
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(
+                torch.randn(128, device="cuda", dtype=torch.bfloat16)
+            )
+
+        def forward(self, hidden_states, gate):
+            n = torch.nn.functional.rms_norm(
+                hidden_states.float(), (128,), eps=self.variance_epsilon
+            )
+            return (
+                self.weight
+                * n.to(hidden_states)
+                * (
+                    torch.nn.functional.silu(gate.float())
+                    if self.activation == "silu"
+                    else gate.float().sigmoid()
+                )
+            ).to(hidden_states)
+
+    class Other(Norm):
+        def forward(self, hidden_states, gate):
+            return hidden_states + gate
+
+    model = Norm().eval()
+    ops = backends(model)
+    assert ops and not backends(Other().eval())
+    x, g = torch.randn(2, 40, 128, device="cuda", dtype=torch.bfloat16)
+    expected = model(x, g)
+    with accelerated(ops):
+        assert "forward" in vars(model)
+        torch.testing.assert_close(model(x, g), expected, atol=0.002, rtol=0.012)
+    assert "forward" not in vars(model)

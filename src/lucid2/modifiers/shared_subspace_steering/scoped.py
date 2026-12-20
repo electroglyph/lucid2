@@ -9,6 +9,7 @@ from threading import get_ident
 def override(target, name, replacement):
     owner = get_ident()
     original = getattr(target, name)
+    inherited = name not in vars(target)
 
     @wraps(original)
     def call(*args, **kwargs):
@@ -19,4 +20,7 @@ def override(target, name, replacement):
     try:
         yield
     finally:
-        setattr(target, name, original)
+        if inherited:
+            delattr(target, name)
+        else:
+            setattr(target, name, original)

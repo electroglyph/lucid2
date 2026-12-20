@@ -528,7 +528,10 @@ def run_search(
             "eligible": sorted(session.eligible),
         }
         if getattr(loaded, "decode_backends", ()):
-            operations = sorted({key for (_, key), _ in loaded.decode_backends})
+            operations = sorted({
+                fn.__name__ if key == "forward" else key
+                for (_, key), fn in loaded.decode_backends
+            })
             identity["decode"] = ["triton-v3", operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
             identity["packed_experts"] = (
