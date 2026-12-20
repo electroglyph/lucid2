@@ -206,11 +206,13 @@ def test_rocm_environment(monkeypatch):
 def test_kl_controls_reach_local_and_remote_commands():
     from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
 
-    argv, _, _ = build_run_argv(dict(model="model", kl_prompts="control rows.txt"))
+    argv, _, _ = build_run_argv(dict(model="model", max_kld=0.02, kl_prompts="control rows.txt"))
+    assert build_parser().parse_args(argv[3:]).max_kld == 0.02
     assert build_parser().parse_args(argv[3:]).kl_prompts == "control rows.txt"
     remote, _ = build_hf_job_argv(dict(
-        source_model="org/model", dest_repo="org/out", kl_prompts="org/control"
+        source_model="org/model", dest_repo="org/out", max_kld=0.03, kl_prompts="org/control"
     ))
     args = build_parser().parse_args(remote[3:])
-    spec = HFJobSpec(args.source_model, args.dest_repo, kl_prompts=args.kl_prompts)
+    spec = HFJobSpec(args.source_model, args.dest_repo, max_kld=args.max_kld, kl_prompts=args.kl_prompts)
+    assert build_parser().parse_args(_lucid2_run_cli_args(spec)[1:]).max_kld == 0.03
     assert build_parser().parse_args(_lucid2_run_cli_args(spec)[1:]).kl_prompts == "org/control"

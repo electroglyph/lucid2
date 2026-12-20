@@ -118,15 +118,17 @@ PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands a
 Every new study maximizes the share of evaluation rows with an expected phrase and minimizes first-token KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
 
 ```sh
-lucid2 run ./model --work-dir monitored-study --trials 24 --kl-prompts controls.txt
+lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
 lucid2 trials monitored-study
 ```
+
+Only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export by default. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
 
 Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change on these first tokens. Evaluate complete answers and accuracy separately.
 
 The optimizer models both objectives and searches for improvements to their trade-off. To select a deployment, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
 
-Resume with the same ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
+Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
 
 ### Parallel-stream search
 
@@ -134,7 +136,7 @@ Startup visits distinct sources before expanding their writer windows. It starts
 
 ### Resume, export and replay
 
-Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the highest-ranked eligible trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best
@@ -146,7 +148,7 @@ Inspect `best/README.md` for the trial table and `best/s3.json` for the selected
 lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
 ```
 
-To export a different completed trial, use its ID from `lucid2 trials study`. For example, if trial 3 completed, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
+To export a different eligible trial, use its ID from `lucid2 trials study`. For example, if trial 3 is eligible, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
 
 ### Run different model formats
 

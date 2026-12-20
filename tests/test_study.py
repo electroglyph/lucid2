@@ -204,3 +204,33 @@ def test_kl_monitor_handles_masks_and_rejects_invalid_comparisons():
     logits = torch.zeros(1, 3)
     with pytest.raises(ValueError, match="vocabulary"):
         measure()
+
+
+def test_kl_limit_excludes_boundary_and_preserves_scores(tmp_path, monkeypatch):
+    from lucid2.search import study
+
+    model = Model()
+    model.local = object()
+    monkeypatch.setattr(
+        study, "first_token_monitor", lambda *_: lambda: [(0.099, 0.1, 0.2)[model.edit]]
+    )
+    kwargs = dict(
+        identity={"revision": "a"},
+        seed=888,
+        session=model,
+        scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+        sampler=optuna.samplers.RandomSampler(seed=888),
+        propose=lambda t: {"n": t.number},
+        kl_prompts=("control",),
+    )
+    assert run_study(tmp_path, budget=3, **kwargs).number == 0
+    report = study.ranking(tmp_path)
+    assert report["max_kld"] == 0.1
+    assert [(r["trial"], r["score"], r["eligible"]) for r in report["trials"]] == [
+        (0, 0, True),
+        (1, 1, False),
+        (2, 1, False),
+    ]
+    with pytest.raises(ValueError, match="max_kld"):
+        run_study(tmp_path, budget=4, max_kld=0.2, **kwargs)
+    assert model.edit is None

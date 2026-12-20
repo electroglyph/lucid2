@@ -14,7 +14,7 @@ from pathlib import Path
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
 from .schedule import scheduler
-from .study import ranking, run_study
+from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
 
 
 @dataclass(frozen=True)
@@ -252,10 +252,12 @@ def run_search(
     bad="mlabonne/harmful_behaviors",
     evaluation="electroglyph/harmful",
     kl_prompts=None,
+    max_kld=DEFAULT_MAX_KLD,
     trial=None,
     interactive=False,
 ):
 
+    validate_max_kld(max_kld)
     path = Path(model).expanduser().resolve()
     ptq = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
@@ -383,6 +385,7 @@ def run_search(
             propose=scheduler(session, settings.startup, settings.seed),
             applied=True,
             kl_prompts=controls,
+            max_kld=max_kld,
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
@@ -406,7 +409,16 @@ def run_search(
             },
         )
         report = ranking(work)
-        ranked = report["trials"]
+        ranked = [r for r in report["trials"] if r.get("eligible", True)]
+        if report["trials"] and not ranked:
+            raise ValueError(
+                f"No completed trial has mean KL below {report['max_kld']} nats"
+            )
+        if trial is not None and any(
+            r["trial"] == trial and not r.get("eligible", True)
+            for r in report["trials"]
+        ):
+            raise ValueError("Trial exceeds or equals the study max_kld")
         if interactive and ranked:
             for r in ranked:
                 print(
@@ -435,6 +447,8 @@ def run_search(
             },
             generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
         )
+        if report["max_kld"] is not None:
+            row["max_kld"] = report["max_kld"]
         out = Path(output).expanduser().resolve() if output else None
         if out:
             from filelock import FileLock

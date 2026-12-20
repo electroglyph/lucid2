@@ -10,7 +10,7 @@ python tests/check_optimizer.py --seeds 10 16 23 34 63 85 --budgets 8 20 36 --ag
 python tests/check_optimizer.py --cases tradeoff decoy mixed --seeds 12 28 --budgets 8 16 --verify-resume --output /tmp/resume.json
 ```
 
-The fixture supplies a reversible model with a finite set of distinct edits. The production scheduler, journal, phrase scorer, first-token KL measurement and winner selection run normally. The harness enumerates the grid independently to find the true optimum under its evaluation rule. The uniform baseline starts with the same deployments and then samples the remaining distinct edits without replacement. It knows which edits are possible and unique, giving it an advantage on clipping and unavailable fits. A budget counts distinct scored edits. Inspect attempts, duplicate counts and elapsed time for additional cost.
+The benchmark sets the KL ceiling above every attainable value so that it measures search and ranking across the complete grid. Separate study and export tests check the production ceiling. The fixture supplies a reversible model with a finite set of distinct edits. The production scheduler, journal, phrase scorer, first-token KL measurement and winner selection run normally. The harness enumerates the grid independently to find the true optimum under its evaluation rule. The uniform baseline starts with the same deployments and then samples the remaining distinct edits without replacement. It knows which edits are possible and unique, giving it an advantage on clipping and unavailable fits. A budget counts distinct scored edits. Inspect attempts, duplicate counts and elapsed time for additional cost.
 
 ## Reading the results
 

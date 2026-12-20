@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
 
 from lucid2.infra.hub import push_model_to_hub
+from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld
 from lucid2.search.runner import RealignResult, Settings, run_search
 from lucid2.config import (
     ModeConfig,
@@ -334,6 +335,7 @@ def realign(
     work_dir="lucid2_work",
     budget="balanced",
     n_trials=None,
+    max_kld=DEFAULT_MAX_KLD,
     settings=None,
     push_to_hub=None,
     hub_token=None,
@@ -342,7 +344,11 @@ def realign(
     upload_diagnostics=False,
     **kwargs,
 ) -> RealignResult:
-    """Run or replay a single S³ study."""
+    """Balance compliance and KL among trials with mean first-token KL below max_kld.
+
+    Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
+    """
+    validate_max_kld(max_kld)
     if push_to_hub:
         if str(model).strip().casefold() == push_to_hub.strip().casefold():
             raise ValueError("Choose a destination different from the source model")
@@ -357,6 +363,7 @@ def realign(
         model,
         work_dir=work_dir,
         output=output,
+        max_kld=max_kld,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
         settings=settings or Settings(startup=preset["n_startup_trials"]),
         **kwargs,

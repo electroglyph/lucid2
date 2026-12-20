@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld
+
 DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
 DEFAULT_HF_JOB_FLAVOR = "a100-large"
 DEFAULT_HF_JOB_TIMEOUT = "4h"
@@ -87,10 +89,12 @@ class HFJobSpec:
     extra_args: Tuple[str, ...] = ()
     upload_diagnostics: bool = False
     kl_prompts: Optional[str] = None
+    max_kld: float = DEFAULT_MAX_KLD
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
+        validate_max_kld(self.max_kld)
         _resolved_job_backend(self)
 
 
@@ -134,6 +138,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--batch-size", str(spec.batch_size)])
     if spec.dataset:
         args.extend(["--evaluation",spec.dataset])
+    args.extend(["--max-kld", str(spec.max_kld)])
     if spec.kl_prompts:
         args.extend(["--kl-prompts", spec.kl_prompts])
     if spec.revision:
@@ -464,6 +469,7 @@ def run_hf_job(
     batch_size: int = 0,
     winsorize: Optional[float] = None,
     dataset: Optional[str] = None,
+    max_kld: float = DEFAULT_MAX_KLD,
     kl_prompts: Optional[str] = None,
     revision: Optional[str] = None,
     private: bool = False,
@@ -491,6 +497,7 @@ def run_hf_job(
         winsorize=winsorize,
         dataset=dataset,
         kl_prompts=kl_prompts,
+        max_kld=max_kld,
         revision=revision,
         private=private,
         upload_diagnostics=upload_diagnostics,

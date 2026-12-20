@@ -289,6 +289,7 @@ def benchmark(directory, case, seed, budgets, startup, policy):
             propose=proposal,
             applied=True,
             kl_prompts=("control",),
+            max_kld=1 + max(v.kl for v in session.truth.values()),
         )
         rows = ranking(directory)["trials"]
         assert len(rows) == session.scored == budget, (

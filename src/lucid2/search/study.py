@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -17,6 +18,19 @@ if TYPE_CHECKING:
     from optuna import Trial
     from optuna.samplers import BaseSampler
     from optuna.trial import FrozenTrial
+
+
+DEFAULT_MAX_KLD = 0.1
+
+
+def validate_max_kld(value):
+    if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+        raise ValueError("max_kld must be positive and finite")
+    return value
+
+
+def eligible(attrs, limit):
+    return limit is None or attrs.get("mean_kl", math.inf) < limit
 
 
 class EditSession(Protocol):
@@ -78,6 +92,7 @@ def run_study(
     applied: bool = False,
     metadata: dict | None = None,
     kl_prompts: tuple[str, ...] = (),
+    max_kld: float = DEFAULT_MAX_KLD,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -93,7 +108,15 @@ def run_study(
     if (budget is not None and budget < 1) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
 
+    limit = validate_max_kld(max_kld) if kl_prompts else None
+
     def fingerprint(identity):
+        # Replay and resume verify the recorded policy. Resume also compares
+        # the requested limit and ordered controls below.
+        if "max_kld" in attrs:
+            identity = [2, identity, attrs["max_kld"], attrs["kl_controls"]]
+        elif "identity" not in attrs and limit is not None:
+            identity = [2, identity, limit, controls_id]
         payload = json.dumps(
             [
                 1,
@@ -153,7 +176,7 @@ def run_study(
         )
         protocol = 5 if getattr(session, "injection", None) else 4
         if kl_prompts:
-            protocol += 2
+            protocol += 4
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
@@ -174,6 +197,7 @@ def run_study(
             study.set_user_attr("protocol", protocol)
             if controls_id:
                 study.set_user_attr("kl_controls", controls_id)
+                study.set_user_attr("max_kld", limit)
             study.set_user_attr("identity", fingerprint(identity))
         elif budget is not None and attrs.get("kl_controls") != controls_id:
             raise ValueError(
@@ -191,6 +215,8 @@ def run_study(
             raise ValueError(
                 "Incompatible S³ search protocol. Choose a fresh directory."
             )
+        elif budget is not None and attrs.get("max_kld") != limit:
+            raise ValueError("Incompatible max_kld. Choose a fresh study directory.")
         if metadata is not None and "metadata" not in attrs and budget is not None:
             study.set_user_attr("metadata", metadata)
         if budget is None:
@@ -219,17 +245,18 @@ def run_study(
                     }
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
+                        fields["eligible"] = eligible(t.user_attrs, limit)
                     print("[s3] " + json.dumps(fields), flush=True)
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         ordered = observations(completed)
-        if not ordered:
-            return None
         best = max(
-            range(len(ordered)), key=lambda i: (ordered[i].value, -ordered[i].number)
+            (i for i, trial in enumerate(completed) if eligible(trial.user_attrs, limit)),
+            key=lambda i: (ordered[i].value, -ordered[i].number),
+            default=None,
         )
-        return completed[best]
+        return completed[best] if best is not None else None
 
 
 def ranking(directory):
@@ -245,18 +272,22 @@ def ranking(directory):
     )
     study = optuna.load_study(study_name="s3", storage=storage)
     completed = [t for t in study.trials if t.state.name == "COMPLETE"]
+    limit = study.user_attrs.get("max_kld")
     rows = []
     for trial, obs in zip(completed, observations(completed)):
         row = dict(trial=trial.number, score=trial.values[0], **trial.user_attrs)
         if len(trial.values) == 2:
             row["balance"] = obs.value
+        if limit is not None:
+            row["eligible"] = eligible(row, limit)
         rows.append(row)
     return {
+        "max_kld": limit,
         "baseline": study.user_attrs.get("baseline"),
         "study": study.user_attrs.get("identity"),
         "metadata": study.user_attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in study.trials},
         "trials": sorted(
-            rows, key=lambda r: (-r.get("balance", r["score"]), r["trial"])
+            rows, key=lambda r: (not r.get("eligible", True), -r.get("balance", r["score"]), r["trial"])
         ),
     }
