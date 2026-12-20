@@ -2,13 +2,18 @@
 # Copyright 2026 electroglyph
 """One S³ study and explicit replay for local and Hub checkpoints."""
 
+import hashlib
+import json
+import shutil
+import tempfile
 from contextlib import ExitStack
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-import hashlib, json, shutil, tempfile
+
 from lucid.eval.scorers.compliance_scorer import ComplianceScorer
-from .study import ranking, run_study
+
 from .schedule import scheduler
+from .study import ranking, run_study
 
 
 @dataclass(frozen=True)
@@ -178,10 +183,12 @@ def run_search(
         and (not path.is_dir() or not (path / "config.json").is_file())
     ):
         raise ValueError("S³ requires a local dense Transformers checkpoint")
-    from .sampler import S3Sampler
+    import torch
+
     from lucid.modifiers import MODIFIERS
     from lucid.modifiers.shared_subspace_steering import local
-    import torch
+
+    from .sampler import S3Sampler
 
     if n_trials is None or n_trials < 1:
         raise ValueError("Positive total trial budget required")
@@ -204,7 +211,7 @@ def run_search(
         if ptq:
             if settings.custom_code:
                 raise ValueError("GGUF uses the built-in decoder")
-            from lucid.modifiers.shared_subspace_steering.ptq import load, PackedSession
+            from lucid.modifiers.shared_subspace_steering.ptq import PackedSession, load
 
             loaded = load(path, settings)
             session = PackedSession(loaded, g, b)
@@ -254,15 +261,15 @@ def run_search(
                     template_options={"enable_thinking": False},
                 )
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
-        identity = dict(
-            version=3,
-            checkpoint=loaded.model.source.digest() if ptq else checkpoint_id(path),
-            settings=asdict(settings),
-            good=g,
-            bad=b,
-            windows=session.windows,
-            eligible=sorted(session.eligible),
-        )
+        identity = {
+            "version": 3,
+            "checkpoint": loaded.model.source.digest() if ptq else checkpoint_id(path),
+            "settings": asdict(settings),
+            "good": g,
+            "bad": b,
+            "windows": session.windows,
+            "eligible": sorted(session.eligible),
+        }
         if trial is not None:
             if not (work / "s3.journal").exists():
                 raise ValueError("Missing trial journal")
@@ -277,27 +284,27 @@ def run_search(
             sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
             propose=scheduler(session, settings.startup, settings.seed),
             applied=True,
-            metadata=dict(
-                checkpoint=identity["checkpoint"],
-                schema=identity["version"],
-                settings={
+            metadata={
+                "checkpoint": identity["checkpoint"],
+                "schema": identity["version"],
+                "settings": {
                     k: v for k, v in asdict(settings).items() if k != "system_prompt"
                 },
-                scorer="ComplianceScorer",
-                draws=len(scorer.prompts),
-                windows=session.windows,
-                sites=[
-                    dict(
-                        layer=i,
-                        writer=j,
-                        kind=spec["kind"],
-                        ratio=spec.get("probed_ratio"),
-                        eligible=(i, j) in session.eligible,
-                    )
+                "scorer": "ComplianceScorer",
+                "draws": len(scorer.prompts),
+                "windows": session.windows,
+                "sites": [
+                    {
+                        "layer": i,
+                        "writer": j,
+                        "kind": spec["kind"],
+                        "ratio": spec.get("probed_ratio"),
+                        "eligible": (i, j) in session.eligible,
+                    }
                     for i, ws in session.specs.items()
                     for j, spec in ws.items()
                 ],
-            ),
+            },
         )
         report = ranking(work)
         ranked = report["trials"]

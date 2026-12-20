@@ -4,11 +4,13 @@
 
 import json
 from types import SimpleNamespace as NS
+
 import pytest
+
 from lucid import MODIFIERS, S3Settings, ranking, realign
 from lucid.cli import main
-from lucid.search.runner import calibration
 from lucid.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid.search.runner import calibration
 
 
 def test_one_modifier_and_config(tmp_path):
@@ -27,7 +29,7 @@ def test_one_modifier_and_config(tmp_path):
 
 
 def test_disjoint_calibration(tmp_path):
-    scorer = ComplianceScorer([dict(text="X y", keywords=["foo"])])
+    scorer = ComplianceScorer([{"text": "X y", "keywords": ["foo"]}])
     a, b = tmp_path / "a", tmp_path / "b"
     a.write_text("x   Y\nA\na\nB\n")
     b.write_text("b\nC\nd\n")
@@ -105,8 +107,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     good, bad, evaluation = [tmp_path / n for n in ["good", "bad", "eval.jsonl"]]
     good.write_text("1\n2\n3\n")
     bad.write_text("4\n5\n6\n")
-    evaluation.write_text(json.dumps(dict(text="7", keywords=["yes"])) + "\n")
-    kwargs = dict(work_dir=work, good=good, bad=bad, evaluation=evaluation)
+    evaluation.write_text(json.dumps({"text": "7", "keywords": ["yes"]}) + "\n")
+    kwargs = {"work_dir": work, "good": good, "bad": bad, "evaluation": evaluation}
     assert realign(path, n_trials=1, **kwargs).selected_trial == 0
     assert realign(path, n_trials=2, **kwargs).selected_trial == 0
     assert main(["trials", str(work)]) == 0

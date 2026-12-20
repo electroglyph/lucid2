@@ -52,6 +52,7 @@ def test_fused_expert_decode():
 def test_projected_groups_export_without_second_rounding(tmp_path):
     from safetensors import safe_open
     from safetensors.torch import save_file
+
     from lucid.modifiers.shared_subspace_steering.packed_moe import (
         PackedMoE,
         unpack_groups,

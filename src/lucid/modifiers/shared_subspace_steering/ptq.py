@@ -2,11 +2,13 @@
 # Copyright 2026 electroglyph
 """Optional Bonsai trainer adapter for frozen PTQ1_0 output projections."""
 
-from contextlib import ExitStack, contextmanager
-from collections import defaultdict
 import hashlib
 import shutil
+from collections import defaultdict
+from contextlib import ExitStack, contextmanager
+
 import torch
+
 from .engine import Prompt, Session, regression_coefficients
 from .geometry import shared_targets
 

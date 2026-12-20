@@ -10,7 +10,6 @@ pytest.importorskip("transformers")
 pytest.importorskip("safetensors")
 from safetensors.torch import load_file, save_file
 
-
 from lucid.modifiers.shared_subspace_steering import consolidated as backend
 
 
@@ -262,6 +261,7 @@ def test_unembedding_keeps_fp32_logits():
 
 
 from contextlib import ExitStack
+
 from lucid.modifiers.shared_subspace_steering import ngram
 
 
@@ -274,9 +274,10 @@ def test_ple_table_round_trip(tmp_path):
 
 def test_native_token_batches_and_stream_edit():
     from transformers import BatchEncoding
+
+    from lucid import S3Settings
     from lucid.modifiers.shared_subspace_steering.engine import Session
     from lucid.search.schedule import locations
-    from lucid import S3Settings
 
     class Tokenizer:
         eos_token_id = 1

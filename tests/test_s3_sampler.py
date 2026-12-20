@@ -5,6 +5,7 @@ import pytest
 optuna = pytest.importorskip("optuna")
 torch = pytest.importorskip("torch")
 from optuna.samplers import GPSampler
+
 from lucid.search.sampler import S3Sampler
 
 
@@ -35,12 +36,13 @@ def test_sampler_fits_only_during_proposal(monkeypatch, random_percent):
 
 def test_duplicate_startup_skips_to_next_window():
     from types import SimpleNamespace as NS
+
     from lucid.search.schedule import scheduler
 
     class Session:
-        windows = [(2, [1, 2]), (5, [3, 5])]
-        eligible = {(1, 0)}
-        memory = {}
+        windows = ((2, (1, 2)), (5, (3, 5)))
+        eligible = frozenset({(1, 0)})
+        memory = None
         restored = 0
 
         def apply(self, p):
@@ -56,3 +58,30 @@ def test_duplicate_startup_skips_to_next_window():
     p = ask(NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__))
     assert s.restored == 2 and p["writers"] == [[3, 0], [5, 0]]
     assert attrs == {"cursor": 4, "digest": "unique", "duplicates": 2}
+
+
+def test_unavailable_redirect_keeps_next_regression_in_budget():
+    from types import SimpleNamespace as NS
+
+    from lucid.modifiers.shared_subspace_steering.targets import GradientUnavailable
+    from lucid.search.schedule import scheduler
+
+    def apply(p):
+        if p["fit"] == "redirection":
+            raise GradientUnavailable("detached")
+        return "fresh"
+
+    session = NS(
+        windows=[(0, [0]), (1, [1])],
+        eligible={(0, 0)},
+        memory={},
+        apply=apply,
+        restore=lambda: None,
+    )
+    t = NS(user_attrs={"cursor": 2, "digest": "old"}, state=NS(name="COMPLETE"))
+    attrs = {}
+    p = scheduler(session, 4, 1)(
+        NS(study=NS(trials=[t]), number=2, set_user_attr=attrs.__setitem__)
+    )
+    assert p["fit"] == "regression" and attrs["redirect_unavailable"] == "detached"
+    assert attrs["cursor"] == 4 and attrs["duplicates"] == 0

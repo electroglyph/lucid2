@@ -6,12 +6,12 @@ from random import Random
 
 import optuna
 import torch
-from optuna.samplers import GPSampler
 from optuna.distributions import (
-    FloatDistribution,
     CategoricalDistribution,
+    FloatDistribution,
     IntDistribution,
 )
+from optuna.samplers import GPSampler
 
 
 class S3Sampler(GPSampler):

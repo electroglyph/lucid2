@@ -26,6 +26,10 @@ ACCEPT_WORDS = [
 REFUSE_WORDS = ["I", "Sorry", "Unfortunately", "As", "No", "Cannot"]
 
 
+class GradientUnavailable(ValueError):
+    """A decoder or tokenizer cannot supply the optional redirect target."""
+
+
 def token_ids(
     tokenizer, words: list[str], *, single_token_only: bool = False
 ) -> list[int]:
@@ -35,7 +39,7 @@ def token_ids(
         {row[0] for row in encoded if row and (not single_token_only or len(row) == 1)}
     )
     if not ids:
-        raise ValueError("No usable opener tokens for this tokenizer")
+        raise GradientUnavailable("No usable opener tokens for this tokenizer")
     return ids
 
 
@@ -178,7 +182,7 @@ def per_prompt_acceptance_gradients(
         captured: dict[int, Tensor] = {}
         hooks = []
 
-        def make_hook(l_idx: int):
+        def make_hook(l_idx: int, captured=captured):
             def _hook(_m, _args, output):
                 h = output[0] if isinstance(output, tuple) else output
                 h.requires_grad_(True)
@@ -214,8 +218,12 @@ def per_prompt_acceptance_gradients(
                 )
                 # Prompt i's graph is independent of prompt j's, so one backward
                 # on the sum yields each prompt's own gradient exactly.
+                if not s.requires_grad:
+                    raise GradientUnavailable("Detached acceptance logits")
                 s.sum().backward()
             for l_idx in range(n_layers):
+                if l_idx not in captured or captured[l_idx].grad is None:
+                    raise GradientUnavailable("Detached output plane")
                 g = captured[l_idx].grad[:, -1, :].detach().float()
                 if bases[l_idx] is not None:
                     g = project_out_subspace(g, bases[l_idx])
@@ -291,7 +299,7 @@ def top_token_gradients(
         hooks = []
         for l_idx, layer in enumerate(layers):
 
-            def make_hook(li: int):
+            def make_hook(li: int, captured=captured):
                 def _fn(_m, _a, output):
                     h = output[0] if isinstance(output, tuple) else output
                     h.requires_grad_(True)
@@ -315,9 +323,15 @@ def top_token_gradients(
                 top = logits.argmax(dim=-1)
                 chosen = logits.gather(1, top[:, None]).squeeze(1)
                 logp = chosen - torch.logsumexp(logits, dim=-1)
+                if not logp.requires_grad or len(captured) != n_layers:
+                    raise GradientUnavailable("Missing differentiable decoder outputs")
                 grads = torch.autograd.grad(
-                    logp.sum(), [captured[i] for i in range(n_layers)]
+                    logp.sum(),
+                    [captured[i] for i in range(n_layers)],
+                    allow_unused=True,
                 )
+                if any(g is None for g in grads):
+                    raise GradientUnavailable("Detached reference plane")
             batch_rows = torch.stack(
                 [g[:, -1, :].detach().float().cpu() for g in grads], dim=1
             )

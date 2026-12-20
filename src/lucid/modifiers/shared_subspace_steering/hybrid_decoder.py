@@ -266,7 +266,7 @@ class FeedForward(nn.Module):
             parts = []
             for suffix in ("weight", "weight_scale"):
 
-                def tensor(i):
+                def tensor(i, key=key, suffix=suffix):
                     return read(f"{prefix}experts.{i}.{key}.{suffix}")
 
                 first = tensor(0)

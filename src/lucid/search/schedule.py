@@ -16,33 +16,33 @@ def locations(session):
 
 def _locations(session):
     for source, window in session.windows:
-        yield dict(
-            source=source,
-            fit="regression",
-            writers=[[i, 0] for i in window],
-            rank=4,
-            preservation="balanced",
-            ridge=1.0,
-            strength=4.0,
-        )
+        yield {
+            "source": source,
+            "fit": "regression",
+            "writers": [[i, 0] for i in window],
+            "rank": 4,
+            "preservation": "balanced",
+            "ridge": 1.0,
+            "strength": 4.0,
+        }
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
         if sites:
-            yield dict(
-                source=source,
-                fit="suppression",
-                writers=sites,
-                gamma=0.0,
-                fraction=0.0,
-                preserve=1.0,
-            )
-            yield dict(
-                source=source,
-                fit="redirection",
-                writers=sites,
-                gamma=1.0,
-                fraction=0.25,
-                preserve=1.0,
-            )
+            yield {
+                "source": source,
+                "fit": "suppression",
+                "writers": sites,
+                "gamma": 0.0,
+                "fraction": 0.0,
+                "preserve": 1.0,
+            }
+            yield {
+                "source": source,
+                "fit": "redirection",
+                "writers": sites,
+                "gamma": 1.0,
+                "fraction": 0.25,
+                "preserve": 1.0,
+            }
 
 
 def scheduler(session, startup, seed):
@@ -74,17 +74,49 @@ def scheduler(session, startup, seed):
                         balance=float(turn // 4 % 2),
                     )
                 )
+        from lucid.modifiers.shared_subspace_steering.targets import GradientUnavailable
+
         from .sampler import proposals
 
-        candidates = chain(options, proposals(plan, done, seed + i))
+        disabled = next(
+            (
+                t.user_attrs.get("redirect_unavailable")
+                for t in done
+                if t.user_attrs.get("redirect_unavailable")
+            ),
+            None,
+        )
+
+        def refinements():
+            active = [p for p in plan if not disabled or p["fit"] != "redirection"]
+            history = [
+                t
+                for t in done
+                if not disabled or t.user_attrs["parameters"]["fit"] != "redirection"
+            ]
+            yield from proposals(active, history, seed + i)
+
+        candidates = chain(options, refinements())
         seen = {t.user_attrs["digest"] for t in done}
+        duplicates = 0
         for attempt, p in enumerate(islice(candidates, 16)):
-            digest = session.apply(p)
+            if disabled and p["fit"] == "redirection":
+                continue
+            try:
+                digest = session.apply(p)
+            except GradientUnavailable as exc:
+                if p["fit"] != "redirection":
+                    raise
+                session.restore()
+                disabled = str(exc)
+                trial.set_user_attr("redirect_unavailable", disabled)
+                continue
             if digest and digest not in seen:
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
-                trial.set_user_attr("duplicates", attempt)
+                trial.set_user_attr("duplicates", duplicates)
                 return p
+            duplicates += 1
             session.restore()
         return None
 

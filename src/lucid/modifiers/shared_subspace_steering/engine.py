@@ -2,16 +2,18 @@
 # Copyright 2026 electroglyph
 """Shared calibration, structural writer discovery and reversible dense S³ edits."""
 
-from contextlib import ExitStack, contextmanager
-from collections import defaultdict
-from typing import NamedTuple
 import hashlib
+from collections import defaultdict
+from contextlib import ExitStack, contextmanager
+from typing import NamedTuple
+
 import torch
-from . import targets, scan
-from .geometry import residual_contrasts, shared_targets, fit_coefficients
-from .properties import WRITER_PATHS, feed_forward, stream_count, attention_streams
+
+from . import scan, targets
+from .geometry import fit_coefficients, residual_contrasts, shared_targets
+from .properties import WRITER_PATHS, attention_streams, feed_forward, stream_count
+from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import stream_targets
-from .ridge import build_leak_span, prepare_s_ridge, apply_prepared_ridge
 
 
 class Prompt(NamedTuple):

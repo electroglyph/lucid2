@@ -316,6 +316,7 @@ class PackedQ4:
 def load_fractional(path, stack):
     """Expand once in scratch storage and keep the packed originals open for replay."""
     from tempfile import TemporaryDirectory
+
     from transformers import AutoModelForImageTextToText, AutoTokenizer
 
     index = json.loads((path / "model.safetensors.index.json").read_text())[
@@ -327,7 +328,7 @@ def load_fractional(path, stack):
     size = 0
     for shard in set(index.values()):
         with safe_open(path / shard, framework="pt") as f:
-            for key in f.keys():
+            for key in f:
                 if key.endswith(".weight_packed"):
                     rows, columns = f.get_slice(key).get_shape()
                     size += rows * columns * 4

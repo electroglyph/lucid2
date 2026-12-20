@@ -204,6 +204,7 @@ def test_archive_rejects_mixed_decoder_prefixes_before_shard_access(
     tmp_path, monkeypatch
 ):
     from hashlib import sha256
+
     from lucid.modifiers.shared_subspace_steering.stream_archive import (
         injection_tensors,
     )

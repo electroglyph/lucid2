@@ -7,9 +7,10 @@ import unittest
 import pytest
 
 torch = pytest.importorskip("torch")
-import torch.nn as nn
+from torch import nn
 
-from lucid.modifiers.shared_subspace_steering import scan as lc, ridge
+from lucid.modifiers.shared_subspace_steering import ridge
+from lucid.modifiers.shared_subspace_steering import scan as lc
 
 
 class Batch(dict):
@@ -119,7 +120,7 @@ class ConvScanTests(unittest.TestCase):
         r = r / r.norm()
         tok = StubTok(torch.randint(0, 64, (4, 12)))
         writers = {0: [m.writer]}
-        specs, post_mods = lc.scan_post_ops(m, [m], writers, tok, ["a", "b", "c", "d"])
+        specs, _post_mods = lc.scan_post_ops(m, [m], writers, tok, ["a", "b", "c", "d"])
         self.assertEqual(specs[0][0]["kind"], "depthwise_conv")
         self.assertEqual(len(specs[0][0]["taps"]), 4)
         # functional probe: plain s=1 removal still leaks through the conv
@@ -205,7 +206,9 @@ def test_ridge_cache_matches_direct_formula_across_trials():
 
 
 from types import SimpleNamespace as NS
+
 from torch import nn
+
 from lucid.modifiers.shared_subspace_steering import properties as props
 from lucid.modifiers.shared_subspace_steering.engine import inventory
 

@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from lucid.eval.scorers.compliance_scorer import ComplianceScorer
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 class EditSession(Protocol):
     """A freshly loaded stock model with deterministic generation for this study."""
 
-    def apply(self, parameters: dict) -> None: ...
+    def apply(self, parameters: dict) -> str | None: ...
     def generate(self, prompts: tuple[str, ...], seed: int) -> Iterable[str]: ...
     def restore(self) -> None:
         """Undo even partially applied edits. Raise if restoration fails."""
@@ -117,13 +118,13 @@ def run_study(
 
             def progress(study, t):
                 if t.state == TrialState.COMPLETE and applied:
-                    fields = dict(
-                        trial=t.number,
-                        total=budget,
-                        fit=t.user_attrs["parameters"]["fit"],
-                        score=t.value,
-                        matches=t.user_attrs["matches"],
-                    )
+                    fields = {
+                        "trial": t.number,
+                        "total": budget,
+                        "fit": t.user_attrs["parameters"]["fit"],
+                        "score": t.value,
+                        "matches": t.user_attrs["matches"],
+                    }
                     print("[s3] " + json.dumps(fields), flush=True)
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
@@ -148,10 +149,10 @@ def ranking(directory):
         for t in study.trials
         if t.state.name == "COMPLETE"
     ]
-    return dict(
-        baseline=study.user_attrs.get("baseline"),
-        study=study.user_attrs.get("identity"),
-        metadata=study.user_attrs.get("metadata", {}),
-        states={t.number: t.state.name for t in study.trials},
-        trials=sorted(rows, key=lambda r: (-r["score"], r["trial"])),
-    )
+    return {
+        "baseline": study.user_attrs.get("baseline"),
+        "study": study.user_attrs.get("identity"),
+        "metadata": study.user_attrs.get("metadata", {}),
+        "states": {t.number: t.state.name for t in study.trials},
+        "trials": sorted(rows, key=lambda r: (-r["score"], r["trial"])),
+    }

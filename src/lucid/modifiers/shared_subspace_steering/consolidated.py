@@ -9,11 +9,11 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
+from transformers import BatchEncoding, TopKLogitsWarper, TopPLogitsWarper
 
 from .hybrid_decoder import Decoder
 from .local import Local
 from .tekken import Tokenizer
-from transformers import BatchEncoding, TopKLogitsWarper, TopPLogitsWarper
 
 INDEX = "consolidated.safetensors.index.json"
 
@@ -48,8 +48,8 @@ class NativeLocal(Local):
         rows = []
         for p in prompts:
             chat = [
-                dict(role="system", content=p.system),
-                dict(role="user", content=p.user),
+                {"role": "system", "content": p.system},
+                {"role": "user", "content": p.user},
             ]
             text = self.tokenizer.apply_chat_template(
                 [chat], tokenize=False, add_generation_prompt=True

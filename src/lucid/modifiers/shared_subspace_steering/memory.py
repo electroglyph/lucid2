@@ -7,7 +7,6 @@ import inspect
 import math
 from contextlib import ExitStack, contextmanager
 
-
 import torch
 from torch.nn import functional as F
 
@@ -167,7 +166,7 @@ def _capture(model, layers, prompts, ids, shift):
         with ExitStack() as handles:
             for i, m in layers.items():
 
-                def save_input(module, args, i=i):
+                def save_input(module, args, i=i, role=role):
                     data[i, role] = args[0]
 
                 handles.enter_context(_output(m).register_forward_pre_hook(save_input))

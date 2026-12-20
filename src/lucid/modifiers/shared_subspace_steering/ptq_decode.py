@@ -2,11 +2,10 @@
 # Copyright 2026 electroglyph
 """Incremental PTQ1_0 generation with independent attention and recurrence caches."""
 
-from bonsai_trainer.weights import fwht
 import torch
-from torch.nn import functional as F
-
 from bonsai_trainer.graph import rms, rope
+from bonsai_trainer.weights import fwht
+from torch.nn import functional as F
 
 
 class Decoder:
