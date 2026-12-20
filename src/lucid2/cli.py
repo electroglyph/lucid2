@@ -725,7 +725,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--finalist-count", type=int, help="Top distinct eligible edits plus method leaders (default 10)")
         command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 5)")
         command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 20)")
-    sp_hfr.add_argument("--batch-size", type=int,default=8)
+    sp_hfr.add_argument("--batch-size", type=int,default=0)
     sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
     sp_hfr.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a dataset")
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")

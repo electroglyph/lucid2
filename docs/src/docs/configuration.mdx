@@ -7,13 +7,15 @@ Use a single TOML block. Explicit CLI values override file settings.
 
 ```toml
 [modifier.shared_subspace_steering]
-batch_size = 8
+# batch_size = 8  # Omit to use free VRAM.
 calibration = 64
 # startup = 12  # Optional planned trials, included in the total.
 max_tokens = 250
 seed = 888
 system_prompt = "You are a helpful assistant."
 ```
+
+On CUDA and ROCm, Lucid2 uses one batch slot per free GiB after loading the model, capped at the number of evaluation rows. Resume and replay reuse the recorded size. This estimate can be too large for long inputs or generations. Use `--batch-size` to override it.
 
 Save this as `s3.toml`. The following run overrides the batch size for a smaller device.
 

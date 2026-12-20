@@ -136,6 +136,9 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     }
     first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
     assert first.selected_trial == 0
+    assert ranking(work)["metadata"]["settings"]["batch_size"] == 8
+    # A different amount of free memory must not change seeded generation.
+    monkeypatch.setattr("lucid2.search.runner.auto_batch_size", lambda *_: 2)
     assert first.artifact["holdout"]["stock"]["draws"] == 8
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
@@ -188,6 +191,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert report["selection"]["winner"] == winner
     assert report["selection"]["config"] == {"count": 10, "passes": 5, "maximum": 20}
     assert [r["passes"] for r in report["selection"]["rounds"]] == [5, 10, 20]
+    assert report["metadata"]["settings"]["batch_size"] == 8
     assert report["metadata"]["settings"]["startup"] == 3
     assert main(["trials", str(work)]) == 0
     out = tmp_path / "export"
@@ -408,3 +412,21 @@ def test_evaluate_cli_only_passes_evaluation_options():
         evaluate.return_value.format_table.return_value = "ok"
         assert main(["evaluate", "base", "edited"]) == 0
         evaluate.assert_called_once()
+
+
+def test_auto_batch_uses_free_vram_and_respects_panel_size(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from lucid2.search.runner import auto_batch_size
+
+    gpu = torch.device("cuda:1")
+    for gib, expected in ((0, 1), (16, 16), (64, 40)):
+        def memory(device):
+            assert device == gpu
+            return gib << 30, 96 << 30
+
+        monkeypatch.setattr(torch.cuda, "mem_get_info", memory)
+        assert auto_batch_size(gpu, 40) == expected
+    assert auto_batch_size(torch.device("cpu"), 40) == 8
+    assert S3Settings().batch_size is None
+    with pytest.raises(ValueError):
+        S3Settings(batch_size=0)

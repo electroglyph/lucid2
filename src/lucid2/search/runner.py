@@ -27,9 +27,19 @@ from .study import (
 )
 
 
+def auto_batch_size(device, rows):
+    """Budget one GiB of free VRAM per row on CUDA and ROCm."""
+    import torch
+
+    if torch.device(device).type != "cuda":
+        return 8
+    free, _ = torch.cuda.mem_get_info(device)
+    return max(1, min(rows, free // (1 << 30)))
+
+
 @dataclass(frozen=True)
 class Settings:
-    batch_size: int = 8
+    batch_size: int | None = None
     seed: int = 888
     max_tokens: int = 250
     startup: int | None = None
@@ -59,7 +69,7 @@ class Settings:
             not all(
                 type(x) is int
                 for x in (
-                    self.batch_size,
+                    self.batch_size if self.batch_size is not None else 1,
                     self.seed,
                     self.max_tokens,
                     self.startup if self.startup is not None else 0,
@@ -71,7 +81,8 @@ class Settings:
         ):
             raise ValueError("Invalid S³ setting type")
         if (
-            min(self.batch_size, self.max_tokens) < 1
+            self.max_tokens < 1
+            or (self.batch_size is not None and self.batch_size < 1)
             or (self.startup is not None and self.startup < 0)
             or self.calibration < 2
             or self.seed < 0
@@ -437,6 +448,15 @@ def run_search(
     gc.collect()
     with ExitStack() as stack:
         loaded = _load(path, settings, stack, ptq, native)
+        if settings.batch_size is None:
+            size = previous.get("metadata", {}).get("settings", {}).get("batch_size")
+            if size is None:
+                device = loaded.model.final_norm.device if ptq else loaded.model.device
+                size = auto_batch_size(device, len(scorer.prompts))
+            settings = replace(settings, batch_size=size)
+            loaded.settings = settings
+            loaded.batch_size = size
+        print(f"[lucid2] Batch size {settings.batch_size}", flush=True)
         print("[lucid2] Calibrating model and scanning writers", flush=True)
         if ptq:
             from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
