@@ -7,6 +7,7 @@ description: "Search, replay and inspect compliance trials"
 | --- | --- |
 | `lucid run MODEL` or `lucid search MODEL` | Create or resume an S³ study |
 | `lucid trials DIR` | Read the journal and rank completed trials |
+| `lucid reproduce EXPORT/s3.json --model MODEL --work-dir DIR` | Verify the manifest against its journal and replay with the same input datasets |
 | `lucid run MODEL --interactive` | Select a completed trial by number |
 | `lucid run MODEL --trial N --out DIR` | Replay a recorded edit and verify its digest before export |
 | `lucid gui` | Start the local study interface |

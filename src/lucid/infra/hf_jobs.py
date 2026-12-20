@@ -268,7 +268,6 @@ def render_hf_uv_script(spec: HFJobSpec) -> str:
         kwargs_lines.append(f"    evaluation={spec.dataset!r},")
     if spec.revision:
         kwargs_lines.append(f"    hub_revision={spec.revision!r},")
-    kwargs_str = "\n".join(kwargs_lines)
     return (
         "# /// script\n"
         '# requires-python = ">=3.10"\n'

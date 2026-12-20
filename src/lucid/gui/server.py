@@ -151,7 +151,7 @@ def detect_environment() -> Dict[str, Any]:
     if has_cuda:
         gpu_desc = f"{len(gpus)}x {gpus[0]['name']} ({total_vram_gb:.0f} GB VRAM)" if len(gpus) > 1 else f"{gpus[0]['name']} ({total_vram_gb:.0f} GB VRAM)"
         recommended_mode = "local"
-        recommend_4bit = total_vram_gb <= 18.0
+        recommend_4bit = False
     elif is_apple_silicon:
         gpu_desc = f"Apple Silicon ({apple_ram:.0f} GB unified memory)"
         recommended_mode = "local" if (apple_ram >= 16.0 and (packages["torch"] or binaries["llama_server"])) else "hf_job"
@@ -162,12 +162,8 @@ def detect_environment() -> Dict[str, Any]:
         recommend_4bit = False
 
     missing_install: Optional[str] = None
-    if has_cuda and not (packages["vllm"] or packages["torch"] or binaries["llama_server"]):
-        missing_install = 'pip install "lucid-toolkit[all,torch,bnb]"' if recommend_4bit else 'pip install "lucid-toolkit[all,vllm]"'
-    elif is_apple_silicon and not (packages["torch"] or binaries["llama_server"]):
-        missing_install = 'pip install "lucid-toolkit[all,torch]"'
-    elif not packages["optuna"]:
-        missing_install = 'pip install "lucid-toolkit[all]"'
+    if not (packages["torch"] and packages["optuna"]):
+        missing_install = 'pip install "lucid-toolkit[search,torch]"'
 
     return {
         "platform": platform.system(),

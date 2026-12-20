@@ -117,6 +117,30 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         json.loads((out / "s3.json").read_text())["digest"] == result.artifact["digest"]
     )
     assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
+    replay = tmp_path / "replayed"
+    assert (
+        main(
+            [
+                "reproduce",
+                str(out / "s3.json"),
+                "--model",
+                str(path),
+                "--work-dir",
+                str(work),
+                "--good",
+                str(good),
+                "--bad",
+                str(bad),
+                "--evaluation",
+                str(evaluation),
+                "-o",
+                str(replay),
+            ]
+        )
+        == 0
+    )
+    assert (out / "s3.json").read_bytes() == (replay / "s3.json").read_bytes()
+    assert len(ranking(work)["trials"]) == 2
     for m in models:
         assert all(torch.equal(a, b) for a, b in zip(m.stock, m.parameters()))
         assert all(not layer._forward_hooks for layer in m.modules())

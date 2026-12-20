@@ -479,6 +479,15 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def _cmd_reproduce(args: argparse.Namespace) -> int:
+    manifest=json.loads(Path(args.manifest).read_text())
+    if "study" in manifest and "digest" in manifest:
+        from lucid.reporting.reproduce import replay_s3
+        options={k:getattr(args,k) for k in ("good","bad","evaluation") if getattr(args,k)}
+        result=replay_s3(manifest,model=args.model,work_dir=args.work_dir,output=args.out,
+            custom_code=args.custom_code,system_prompt=args.system_prompt,push_to_hub=args.push_to_hub,
+            hub_private=args.private,**options)
+        print(json.dumps(result.artifact,indent=2))
+        return 0
     llama_args = shlex.split(args.llama_args) if args.llama_args else None
     res = reproduce_from_manifest(
         args.manifest,
@@ -486,7 +495,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
         model=args.model,
         gguf=args.gguf,
         work_dir=args.work_dir,
-        re_search=args.re_search,
+
         export_peft=args.export_peft,
         peft_dtype=args.peft_dtype,
         backend=args.backend,
@@ -504,7 +513,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     print(f"Source model:   {res.source_model}")
     print(f"Edit fp:        {res.edit_fingerprint} (expected: {res.expected_fingerprint or 'n/a'})")
     if res.expected_fingerprint:
-        print(f"Exact match:    {'yes' if res.fingerprint_matched else 'no (different hardware/quant/re-search)'}")
+        print(f"Exact match:    {'yes' if res.fingerprint_matched else 'no (different hardware/quant)'}")
     if res.output_path:
         print(f"Output saved:   {res.output_path}")
     if res.peft_path:
@@ -872,13 +881,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-o", "--out", help="Optional path to write JSON evaluation report")
     sp.set_defaults(func=_cmd_evaluate)
 
-    sp = sub.add_parser("reproduce", help="Deterministically replay a Lucid edit from a reproduce.json manifest")
-    sp.add_argument("manifest", help="Path to reproduce.json")
+    sp = sub.add_parser("reproduce", help="Replay an S³ trial or a historical edit")
+    sp.add_argument("manifest", help="Path to s3.json or a historical reproduce.json")
     sp.add_argument("-o", "--out", help="Output path for the reproduced checkpoint or GGUF")
     sp.add_argument("--model", help="Optional local path or HF repo override for source_model")
     sp.add_argument("--gguf", help="Optional GGUF path for hybrid capture/search")
     sp.add_argument("--work-dir", help="Working directory for intermediate artifacts")
-    sp.add_argument("--re-search", action="store_true", help="Re-run the full Optuna search with the manifest's seed instead of fast exact-trial replay")
+    sp.add_argument("--good")
+    sp.add_argument("--bad")
+    sp.add_argument("--evaluation")
+    sp.add_argument("--system-prompt")
+    sp.add_argument("--custom-code",action="store_true",help="Execute trusted model Python during replay")
     sp.add_argument("--export-peft", help="Also export a Hugging Face PEFT LoRA adapter directory")
     sp.add_argument("--peft-dtype", default="bf16", choices=["bf16", "fp16", "fp32"])
     sp.add_argument("--backend", default="auto", choices=["auto", "llama_cpp", "cpp", "llamacpp", "vllm", "hf_torch", "torch"])

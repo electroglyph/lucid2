@@ -133,7 +133,6 @@ def reproduce_from_manifest(
     model: Optional[str | Path] = None,
     gguf: Optional[str | Path] = None,
     work_dir: Optional[str | Path] = None,
-    re_search: bool = False,
     export_peft: Optional[str | Path] = None,
     peft_dtype: str = "bf16",
     backend: str = "auto",
@@ -149,7 +148,7 @@ def reproduce_from_manifest(
     llama_cpp_args: Optional[Sequence[str]] = None,
     libggml_dir: Optional[str | Path] = None,
 ) -> ReproduceResult:
-    """Replay a Lucid edit from a `reproduce.json` manifest (fast exact-trial replay or full re-search)."""
+    """Replay a Lucid edit from a `reproduce.json` manifest."""
     from lucid.analysis.directions import compute_directions
     from lucid.auto import (
         KNOWLEDGE_HARD_NEGATIVE_PROMPTS,
@@ -225,7 +224,7 @@ def reproduce_from_manifest(
     cfg.bake.norm_preserving = bool(bake_m.get("norm_preserving", cfg.bake.norm_preserving))
 
     trial_params = manifest.get("trial_params") or {}
-    if re_search or not trial_params:
+    if not trial_params:
         raise ValueError("Historical manifests require recorded parameters. Use lucid run for a new S³ study.")
 
     # Fast deterministic replay: capture activations, extract directions, synthesize single recorded trial, bake/export
@@ -383,3 +382,24 @@ def reproduce_from_manifest(
         re_searched=False,
         work_dir=wdir,
     )
+
+
+def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=None, **kwargs):
+    """Verify the selected journal row before loading any model or exporting."""
+    from lucid.auto import realign
+    from lucid.search.runner import Settings
+    from lucid.search.study import ranking
+
+    if not model or not work_dir:
+        raise ValueError("S³ replay needs the original model and study directory")
+    report=ranking(work_dir)
+    recorded=next((row for row in report["trials"] if row["trial"]==manifest["trial"]),None)
+    if (manifest["study"]!=report["study"] or recorded is None or
+        any(recorded[k]!=manifest.get(k) for k in ("parameters","digest","score"))):
+        raise ValueError("S³ manifest does not match this study")
+    settings=dict(manifest["settings"])
+    if settings.pop("custom_code",False) and not custom_code:
+        raise ValueError("Replay requires explicit opt-in to model Python")
+    if system_prompt is not None: settings["system_prompt"]=system_prompt
+    return realign(model,work_dir=work_dir,settings=Settings(**settings,custom_code=custom_code),
+                   trial=recorded["trial"],**kwargs)

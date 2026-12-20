@@ -205,9 +205,9 @@ class TestToolkitParity(unittest.TestCase):
         a1 = parser.parse_args(["evaluate", "Qwen/Qwen3-8B", "./edited", "--task", "nohedge"])
         self.assertEqual(a1.cmd, "evaluate")
         self.assertEqual(a1.task, "nohedge")
-        a2 = parser.parse_args(["reproduce", "reproduce.json", "--re-search"])
+        a2 = parser.parse_args(["reproduce", "s3.json", "--work-dir", "study"])
         self.assertEqual(a2.cmd, "reproduce")
-        self.assertTrue(a2.re_search)
+        self.assertEqual(a2.work_dir, "study")
         a3 = parser.parse_args(["export-peft", "./model", "./edit.npz", "-o", "./lora"])
         self.assertEqual(a3.cmd, "export-peft")
 

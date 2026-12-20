@@ -58,7 +58,7 @@ class Connection(nn.Module):
             streams.float() * self.keep[:, None]
             + delta.float().unsqueeze(-2) * self.mix[:, None]
         )
-        # Raven observes the block exit, after the FFN retention step.
+        # S³ observes the block exit, after the FFN retention step.
         mix = self.mix if next_keep is None else self.mix * next_keep
         return mix.expand(*delta.shape[:2], -1), result.to(streams.dtype)
 
@@ -298,7 +298,7 @@ class FeedForward(nn.Module):
         hidden = norm(self.reader.to(before) @ before, self.pre_norm, self.eps)
         hidden = hidden.flatten(0, 1)
         # Keep expert workspaces bounded, but expose one batch-shaped input
-        # to Raven's projection hooks, even across prefill chunk boundaries.
+        # to S³'s projection hooks, even across prefill chunk boundaries.
         latent = hidden.new_empty(len(hidden), self.down.size(0))
         for start in range(0, len(hidden), PREFILL_TOKENS):
             end = start + PREFILL_TOKENS
