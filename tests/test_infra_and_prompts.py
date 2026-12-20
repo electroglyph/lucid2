@@ -10,17 +10,17 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid.config import ModeConfig, PromptConfig
-from lucid.data import PromptRenderer, build_prompt_datasets
-from lucid.edit import GGMLType, write_gguf
-from lucid.infra import (
+from lucid2.config import ModeConfig, PromptConfig
+from lucid2.data import PromptRenderer, build_prompt_datasets
+from lucid2.edit import GGMLType, write_gguf
+from lucid2.infra import (
     ControlAgentServer,
     RemoteClient,
     apply_llama_cpp_patches,
     audit_llama_cpp_arch,
     plan_tensor_split,
 )
-from lucid.search import KERNELS, compute_scales_matrix
+from lucid2.search import KERNELS, compute_scales_matrix
 
 
 class TestInfraPromptsAndKernels(unittest.TestCase):
@@ -157,17 +157,17 @@ class TestInfraPromptsAndKernels(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):
                 bad_client.exec("echo hi")
 
-            code, out = rc.exec("echo hello_lucid")
+            code, out = rc.exec("echo hello_lucid2")
             self.assertEqual(code, 0)
-            self.assertIn("hello_lucid", out)
+            self.assertIn("hello_lucid2", out)
 
             src_f = self.root / "upload.bin"
-            src_f.write_bytes(b"lucid-payload-12345")
+            src_f.write_bytes(b"lucid2-payload-12345")
             remote_target = str(self.root / "agent_work" / "uploaded.bin")
             rc.put_file(src_f, remote_target)
             dl_f = self.root / "downloaded.bin"
             rc.get_file(remote_target, dl_f)
-            self.assertEqual(dl_f.read_bytes(), b"lucid-payload-12345")
+            self.assertEqual(dl_f.read_bytes(), b"lucid2-payload-12345")
 
             job = rc.bg("testjob", "echo bg_marker_ok")
             self.assertIn("pid", job)

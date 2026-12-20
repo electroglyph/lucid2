@@ -1,4 +1,4 @@
-Lucid (lucid-toolkit)
+Lucid2 (lucid2-toolkit)
 Copyright 2026 electroglyph
 
 Shared Subspace Steering, the compliance study runner, and supporting
@@ -9,6 +9,6 @@ Copyright 2026 mrfakename, Lucid Contributors
 This product includes software developed by mrfakename and the Lucid Contributors.
 
 Includes code adapted from Heretic (ternary, 3c24d48c93d5), relicensed
-by the author under Apache-2.0 for Lucid.
+by the author under Apache-2.0 for Lucid2.
 Copyright (C) 2025-2026 Philipp Emanuel Weidmann and contributors.
 See ACKNOWLEDGEMENTS.md for the research and LiberShift credits.

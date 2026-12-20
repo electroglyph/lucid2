@@ -7,8 +7,8 @@ import pytest
 torch = pytest.importorskip("torch")
 from torch import nn
 
-from lucid.modifiers.shared_subspace_steering.memory import _solve, transport
-from lucid.modifiers.shared_subspace_steering.properties import delta_writers
+from lucid2.modifiers.shared_subspace_steering.memory import _solve, transport
+from lucid2.modifiers.shared_subspace_steering.properties import delta_writers
 
 
 def layer():
@@ -67,7 +67,7 @@ def test_transport_matches_serial_recurrence():
 
 
 def test_cost_allocation_conserves_each_projection_budget():
-    from lucid.modifiers.shared_subspace_steering.memory import allocation
+    from lucid2.modifiers.shared_subspace_steering.memory import allocation
 
     costs = {
         (i, name): cost
@@ -85,7 +85,7 @@ def test_cost_allocation_conserves_each_projection_budget():
 @torch.no_grad()
 def test_fused_delta_cache_and_weight_round_trip(tmp_path, multimodal):
 
-    from lucid.modifiers.shared_subspace_steering import memory as rm
+    from lucid2.modifiers.shared_subspace_steering import memory as rm
 
     qwen = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
     torch.manual_seed(19)

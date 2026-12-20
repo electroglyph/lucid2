@@ -2,7 +2,7 @@
 
 import unittest
 
-from lucid.eval import (
+from lucid2.eval import (
     CompositeJudge,
     FunctionJudge,
     MarkerJudge,

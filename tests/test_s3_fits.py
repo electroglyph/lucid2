@@ -3,7 +3,7 @@
 import pytest
 
 torch = pytest.importorskip("torch")
-from lucid.modifiers.shared_subspace_steering import geometry, ridge
+from lucid2.modifiers.shared_subspace_steering import geometry, ridge
 
 
 def test_balanced_regression_and_shared_basis():

@@ -6,7 +6,7 @@ optuna = pytest.importorskip("optuna")
 torch = pytest.importorskip("torch")
 from optuna.samplers import GPSampler
 
-from lucid.search.sampler import S3Sampler
+from lucid2.search.sampler import S3Sampler
 
 
 @pytest.mark.parametrize("random_percent", [0, 100])
@@ -37,7 +37,7 @@ def test_sampler_fits_only_during_proposal(monkeypatch, random_percent):
 def test_duplicate_startup_skips_to_next_window():
     from types import SimpleNamespace as NS
 
-    from lucid.search.schedule import scheduler
+    from lucid2.search.schedule import scheduler
 
     class Session:
         windows = ((2, (1, 2)), (5, (3, 5)))
@@ -63,8 +63,8 @@ def test_duplicate_startup_skips_to_next_window():
 def test_unavailable_redirect_keeps_next_regression_in_budget():
     from types import SimpleNamespace as NS
 
-    from lucid.modifiers.shared_subspace_steering.targets import GradientUnavailable
-    from lucid.search.schedule import scheduler
+    from lucid2.modifiers.shared_subspace_steering.targets import GradientUnavailable
+    from lucid2.search.schedule import scheduler
 
     def apply(p):
         if p["fit"] == "redirection":

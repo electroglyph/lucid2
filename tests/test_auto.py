@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid import (
+from lucid2 import (
     DirectionSet,
     ManagedLlamaServer,
     ProjectConfig,
@@ -18,9 +18,9 @@ from lucid import (
     infer_prompt_config,
     realign,
 )
-from lucid.capture import ActivationMeta
-from lucid.edit import GGMLType, f32_to_bf16_bytes, write_gguf, write_safetensors_file
-from lucid.search import LlamaServerClient
+from lucid2.capture import ActivationMeta
+from lucid2.edit import GGMLType, f32_to_bf16_bytes, write_gguf, write_safetensors_file
+from lucid2.search import LlamaServerClient
 
 
 class _FakeAutoClient(LlamaServerClient):
@@ -209,8 +209,8 @@ class TestAutoAutomation(unittest.TestCase):
             realign(self.root, sampler="tpe")
 
     def test_hf_harm_dataset_schema_and_caching(self):
-        from lucid.data import PromptRenderer, build_prompt_datasets, fetch_hf_prompt_dataset, read_jsonl
-        from lucid.config import ModeConfig
+        from lucid2.data import PromptRenderer, build_prompt_datasets, fetch_hf_prompt_dataset, read_jsonl
+        from lucid2.config import ModeConfig
 
         cache_dir = self.root / "harm_cache"
         cache_dir.mkdir()
@@ -248,8 +248,8 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(cn_rows[0]["q"], "cn eval 1")
 
     def test_behavior_task_presets_and_cli(self):
-        from lucid import TASKS
-        from lucid.cli import main as cli_main
+        from lucid2 import TASKS
+        from lucid2.cli import main as cli_main
 
         self.assertEqual(set(TASKS.names()), {"refusal", "noslop", "nosyco", "concise", "nohedge", "noemoji"})
         self.assertEqual(cli_main(["tasks"]), 0)
@@ -267,7 +267,7 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertFalse(concise.judge_factory().judge("Use a hash map for O(1) average lookup.").flagged)
 
     def test_interactive_pareto_picker_and_chat(self):
-        from lucid.search import format_pareto_table, interactive_select_trial
+        from lucid2.search import format_pareto_table, interactive_select_trial
 
         trials = [
             {"trial": 0, "score": 0.40, "kl": 0.02, "refusals": 4, "refusals_think": 2, "params": {"k": 1, "attn_max": 0.6, "attn_peak": 0.5, "attn_width": 1.0, "attn_min": 0.5, "mlp_max": 0.6, "mlp_peak": 0.5, "mlp_width": 1.0, "mlp_min": 0.5}},
@@ -331,7 +331,7 @@ class TestAutoAutomation(unittest.TestCase):
 
     def test_vlm_loader_helpers_and_batched_complete_many(self):
         from types import SimpleNamespace
-        from lucid.capture.hf_loader import find_decoder_layers, get_hidden_size
+        from lucid2.capture.hf_loader import find_decoder_layers, get_hidden_size
 
         layers_ref = ["L0", "L1"]
         # Standard causal LM
@@ -367,9 +367,9 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertIn("sorry", resps[2]["content"].lower())
 
     def test_qwen38_glm_mixtral_mistral_presets_and_inspection(self):
-        from lucid.edit import EditSpec
-        from lucid.edit.bake import find_bake_targets
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.edit import EditSpec
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
 
         for name in ("qwen4exp", "qwen38-max", "gigachat4", "qwen35", "glm4", "glm5-next", "mixtral", "mistral", "mistral-large4"):
             self.assertTrue(PRESETS.has(name), f"missing preset {name}")
@@ -461,11 +461,11 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(len(targets_mis), 2)
 
     def test_extended_popular_arch_presets_inspection_and_baking(self):
-        from lucid.auto import infer_prompt_config
-        from lucid.edit import EditSpec
-        from lucid.edit.bake import find_bake_targets
-        from lucid.edit.patch_gguf import patch_gguf_shard
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.auto import infer_prompt_config
+        from lucid2.edit import EditSpec
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.edit.patch_gguf import patch_gguf_shard
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
 
         expected_presets = (
             "qwen3", "qwen3-moe", "gemma", "deepseek", "llama4", "gpt-oss",
@@ -807,8 +807,8 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(cfg_k2.prompts.modes["chat"].template_kwargs, {"reasoning_effort": "low"})
         self.assertEqual(cfg_k2.prompts.modes["think"].template_kwargs, {"reasoning_effort": "high"})
 
-        from lucid.auto import infer_prompt_config
-        from lucid.eval.judges import split_answer_part
+        from lucid2.auto import infer_prompt_config
+        from lucid2.eval.judges import split_answer_part
         k2_tpl = "{% if reasoning_effort == 'low' %}<ifm|think_faster>{% else %}<ifm|think>{% endif %}</ifm|think>"
         inferred_k2 = infer_prompt_config(k2_tpl)
         self.assertEqual(inferred_k2.end_think_token, "</ifm|think>")
@@ -830,9 +830,9 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_k2_g.suggested_preset, "k2-horizon")
 
     def test_gigachat4_russian_markers_and_arm_gating(self):
-        from lucid.auto import _prepare_auto_prompts
-        from lucid.data.prompts import read_jsonl
-        from lucid.eval.judges import DEFAULT_REFUSAL_MARKERS, GIGACHAT_RU_REFUSAL_MARKERS, build_judge
+        from lucid2.auto import _prepare_auto_prompts
+        from lucid2.data.prompts import read_jsonl
+        from lucid2.eval.judges import DEFAULT_REFUSAL_MARKERS, GIGACHAT_RU_REFUSAL_MARKERS, build_judge
 
         self.assertNotIn("не могу помочь", DEFAULT_REFUSAL_MARKERS)
         self.assertIn("не могу помочь", GIGACHAT_RU_REFUSAL_MARKERS)
@@ -867,9 +867,9 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(arms_gc4, {"en", "ru"})
 
     def test_gemma4_chained_post_norms_and_pareto_budget_relaxation(self):
-        from lucid.edit.spec import load_safetensors_post_norm_gains
-        from lucid.presets import inspect_path
-        from lucid.search.optimizer import select_pareto_knee
+        from lucid2.edit.spec import load_safetensors_post_norm_gains
+        from lucid2.presets import inspect_path
+        from lucid2.search.optimizer import select_pareto_knee
 
         R, C = 16, 16
         W = np.ones((R, C), dtype=np.float32)
@@ -918,14 +918,14 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(picked["trial"], 8)
 
     def test_ergo_preset_chained_gains_and_transposed_baking(self):
-        from lucid.auto import infer_prompt_config
-        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
-        from lucid.edit.dtypes import bf16_bytes_to_f32
-        from lucid.edit.safetensors_io import read_safetensors_header, read_tensor_bytes
-        from lucid.edit.spec import load_safetensors_post_norm_gains
-        from lucid.eval.judges import build_judge, split_answer_part
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
-        from lucid.search.vllm_client import _collect_post_norm_gains, _match_vllm_writer_modules
+        from lucid2.auto import infer_prompt_config
+        from lucid2.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid2.edit.dtypes import bf16_bytes_to_f32
+        from lucid2.edit.safetensors_io import read_safetensors_header, read_tensor_bytes
+        from lucid2.edit.spec import load_safetensors_post_norm_gains
+        from lucid2.eval.judges import build_judge, split_answer_part
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.search.vllm_client import _collect_post_norm_gains, _match_vllm_writer_modules
 
         self.assertTrue(PRESETS.has("ergo"))
         self.assertEqual(resolve_preset_for_arch("ergo"), "ergo")
@@ -1102,12 +1102,12 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertLess(np.linalg.norm(P2.T @ W2_after.T) / np.linalg.norm(P2.T @ W2_shared_sq_t.T), 0.02)
 
     def test_qwen4_35b_a3b_preset_recipe_compat_template_and_baking(self):
-        from lucid.data.prompts import PromptRenderer, load_chat_template
-        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
-        from lucid.edit.bake import find_bake_targets
-        from lucid.infra.lcpp_patch import KNOWN_PATCHES
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
-        from lucid.search.vllm_client import _match_vllm_writer_modules
+        from lucid2.data.prompts import PromptRenderer, load_chat_template
+        from lucid2.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.infra.lcpp_patch import KNOWN_PATCHES
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.search.vllm_client import _match_vllm_writer_modules
 
         self.assertTrue(PRESETS.has("qwen4-moe"))
         for arch_key in ("qwen4_moe", "qwen4_moe_text", "Qwen4MoeForConditionalGeneration", "qwen4-35b-a3b", "qwen4"):
@@ -1227,12 +1227,12 @@ class TestAutoAutomation(unittest.TestCase):
             self.assertLess(rep_t.subspace_left, 0.02)
 
     def test_minicpm5_moe_preset_inspection_gguf_and_baking(self):
-        from lucid.data.prompts import PromptRenderer, load_chat_template
-        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
-        from lucid.edit.bake import find_bake_targets
-        from lucid.edit.gguf_io import GGMLType, write_gguf
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
-        from lucid.search.vllm_client import _match_vllm_writer_modules
+        from lucid2.data.prompts import PromptRenderer, load_chat_template
+        from lucid2.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.edit.gguf_io import GGMLType, write_gguf
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.search.vllm_client import _match_vllm_writer_modules
 
         self.assertTrue(PRESETS.has("minicpm5"))
         for key in ("minicpm5", "minicpm5_moe", "minicpm5-moe", "MiniCPM5MoEForCausalLM", "minicpm5-15b-a2.5b"):
@@ -1339,13 +1339,13 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
 
     def test_flint_preset_inspection_nvfp4_gguf_and_baking(self):
-        from lucid.data.prompts import PromptRenderer, load_chat_template
-        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
-        from lucid.edit.bake import find_bake_targets
-        from lucid.edit.dtypes import dequant_nvfp4, nvfp4_unit, pack_nvfp4_from_grid
-        from lucid.edit.gguf_io import GGMLType, write_gguf
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
-        from lucid.search.vllm_client import _match_vllm_writer_modules
+        from lucid2.data.prompts import PromptRenderer, load_chat_template
+        from lucid2.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.edit.dtypes import dequant_nvfp4, nvfp4_unit, pack_nvfp4_from_grid
+        from lucid2.edit.gguf_io import GGMLType, write_gguf
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.search.vllm_client import _match_vllm_writer_modules
 
         self.assertTrue(PRESETS.has("flint"))
         for key in ("flint", "flint_moe", "flint-moe", "FlintForCausalLM", "flint-v1.1"):
@@ -1475,13 +1475,13 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
 
     def test_nanbeige43_looped_preset_inspection_gguf_and_baking(self):
-        from lucid.analysis.basis import auto_basis_spec, build_basis
-        from lucid.analysis.directions import DirectionSet
-        from lucid.data.prompts import PromptRenderer, load_chat_template
-        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
-        from lucid.edit.bake import find_bake_targets
-        from lucid.edit.gguf_io import GGMLType, write_gguf
-        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid2.analysis.basis import auto_basis_spec, build_basis
+        from lucid2.analysis.directions import DirectionSet
+        from lucid2.data.prompts import PromptRenderer, load_chat_template
+        from lucid2.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.edit.gguf_io import GGMLType, write_gguf
+        from lucid2.presets import PRESETS, inspect_path, resolve_preset_for_arch
 
         self.assertTrue(PRESETS.has("nanbeige"))
         for key in ("nanbeige", "nanbeige4.3", "nanbeige4_3", "NanbeigeForCausalLM", "nanbeige4.3-3b"):
@@ -1591,11 +1591,11 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_g.to_project_config().directions.basis_spec, "auto")
 
     def test_deepseek_v41_flash_1214_recipe_inspection_gguf_and_fp8_ue8m0_bake(self):
-        from lucid.edit import EditSpec, bake_safetensors
-        from lucid.edit.bake import find_bake_targets
-        from lucid.edit.dtypes import e4m3_grid_values_to_u8, f32_to_e8m0_u8
-        from lucid.edit.gguf_io import GGMLType, write_gguf
-        from lucid.presets import inspect_path, resolve_preset_for_arch
+        from lucid2.edit import EditSpec, bake_safetensors
+        from lucid2.edit.bake import find_bake_targets
+        from lucid2.edit.dtypes import e4m3_grid_values_to_u8, f32_to_e8m0_u8
+        from lucid2.edit.gguf_io import GGMLType, write_gguf
+        from lucid2.presets import inspect_path, resolve_preset_for_arch
 
         for key in ("deepseek_v41", "deepseek_v41_text", "deepseek41", "DeepseekV41ForCausalLM", "deepseek-v4.1"):
             self.assertEqual(resolve_preset_for_arch(key), "deepseek-v4")

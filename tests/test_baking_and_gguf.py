@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid.config import BakeConfig, ComponentConfig, ModelConfig
-from lucid.edit import (
+from lucid2.config import BakeConfig, ComponentConfig, ModelConfig
+from lucid2.edit import (
     E4M3_MAX,
     EditSpec,
     GGMLType,
@@ -32,9 +32,9 @@ from lucid.edit import (
     write_gguf,
     write_safetensors_file,
 )
-from lucid.presets import inspect_gguf, inspect_safetensors_dir
-from lucid.search import build_rank1_adapters
-from lucid.analysis import DirectionSet
+from lucid2.presets import inspect_gguf, inspect_safetensors_dir
+from lucid2.search import build_rank1_adapters
+from lucid2.analysis import DirectionSet
 
 
 def _make_q8_0_bytes(W: np.ndarray) -> bytes:

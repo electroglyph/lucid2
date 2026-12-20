@@ -3,7 +3,7 @@
 import unittest
 import numpy as np
 
-from lucid.edit.dtypes import (
+from lucid2.edit.dtypes import (
     E2M1_GRID,
     E4M3_GRID,
     E4M3_LUT,
@@ -21,7 +21,7 @@ from lucid.edit.dtypes import (
     pack_nvfp4_from_grid,
     pow2_ceil,
 )
-from lucid.edit.rounding import bf16_diffuse, diffuse_grid, nearest_grid, stochastic_grid
+from lucid2.edit.rounding import bf16_diffuse, diffuse_grid, nearest_grid, stochastic_grid
 
 
 class TestDtypesAndRounding(unittest.TestCase):

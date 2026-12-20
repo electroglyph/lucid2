@@ -1,8 +1,13 @@
-name: Publish to PyPI
+name: Publish lucid2-toolkit to PyPI
 
-# Runs only when pyproject.toml changes on main, and only publishes if the
-# version in it is not already on PyPI (i.e. the version was bumped).
+# New versions publish on main. Manual runs validate by default and can retry a release.
 on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish an unreleased version from main
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["pyproject.toml"]
@@ -31,8 +36,10 @@ jobs:
           import tomllib, urllib.request, urllib.error
           meta = tomllib.load(open("pyproject.toml", "rb"))["project"]
           name, version = meta["name"], meta["version"]
+          if name != "lucid2-toolkit":
+              raise ValueError(f"Unexpected distribution {name}")
           try:
-              urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json")
+              urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30).close()
               publish = "false"
           except urllib.error.HTTPError as e:
               if e.code != 404:
@@ -45,7 +52,7 @@ jobs:
 
   build:
     needs: check
-    if: needs.check.outputs.publish == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,19 +65,42 @@ jobs:
           pytest -q
       - name: Build
         run: |
-          pip install build
+          python -m pip install build twine
           python -m build
+          python -m twine check --strict dist/*
+      - name: Verify the installed wheel outside the checkout
+        env:
+          EXPECTED_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke"
+          source "$RUNNER_TEMP/smoke/bin/activate"
+          python -m pip install dist/lucid2_toolkit-*.whl
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import os
+          from importlib.resources import files
+          import lucid2
+          assert lucid2.__version__ == os.environ["EXPECTED_VERSION"]
+          for asset in ("gui/index.html", "capture/cpp/ablate-capture.cpp"):
+              assert files("lucid2").joinpath(asset).is_file(), asset
+          PY
+          lucid2 run --help
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
   publish:
     needs: [check, build]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.check.outputs.publish == 'true' &&
+      (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/lucid-toolkit/${{ needs.check.outputs.version }}/
+      url: https://pypi.org/project/lucid2-toolkit/${{ needs.check.outputs.version }}/
     permissions:
       id-token: write  # trusted publishing (OIDC), no API token needed
     steps:

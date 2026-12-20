@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid.analysis import (
+from lucid2.analysis import (
     DirectionSet,
     build_basis,
     compute_directions,
@@ -15,7 +15,7 @@ from lucid.analysis import (
     gain_corrected_basis,
     winsorize_activations,
 )
-from lucid.capture import ActivationMeta, ActivationStore
+from lucid2.capture import ActivationMeta, ActivationStore
 
 
 class TestDirectionsAndBasis(unittest.TestCase):
@@ -210,8 +210,8 @@ class TestDirectionsAndBasis(unittest.TestCase):
         self.assertGreater(abs(float(np.dot(d_lda, u_ref))), 0.95)
 
     def test_local_basis_3d_edit_spec_norm_preserving_and_knee(self):
-        from lucid.edit.spec import EditSpec, project_weight_matrix
-        from lucid.search.optimizer import select_pareto_knee
+        from lucid2.edit.spec import EditSpec, project_weight_matrix
+        from lucid2.search.optimizer import select_pareto_knee
 
         rng = np.random.default_rng(11)
         d, n_layer = 32, 4

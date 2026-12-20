@@ -2,7 +2,7 @@
 # Copyright 2026 electroglyph
 import pytest
 
-from lucid.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
 
 def test_ordered_draws():

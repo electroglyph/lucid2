@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 
-from lucid.modifiers.shared_subspace_steering.packed_moe import requantize, trits
+from lucid2.modifiers.shared_subspace_steering.packed_moe import requantize, trits
 
 
 def test_ternary_subranges():
@@ -32,8 +32,8 @@ def test_requantize_only_modified_groups():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_fused_expert_decode():
     pytest.importorskip("triton")
-    from lucid.modifiers.shared_subspace_steering.packed_decode import decode
-    from lucid.modifiers.shared_subspace_steering.packed_moe import ExpertWeights
+    from lucid2.modifiers.shared_subspace_steering.packed_decode import decode
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import ExpertWeights
 
     weights = ExpertWeights.__new__(ExpertWeights)
     weights.sign = torch.arange(512, device="cuda").float() % 2 * 2 - 1
@@ -53,7 +53,7 @@ def test_projected_groups_export_without_second_rounding(tmp_path):
     from safetensors import safe_open
     from safetensors.torch import save_file
 
-    from lucid.modifiers.shared_subspace_steering.packed_moe import (
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import (
         PackedMoE,
         unpack_groups,
     )

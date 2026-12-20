@@ -10,7 +10,7 @@ pytest.importorskip("transformers")
 pytest.importorskip("safetensors")
 from safetensors.torch import load_file, save_file
 
-from lucid.modifiers.shared_subspace_steering import consolidated as backend
+from lucid2.modifiers.shared_subspace_steering import consolidated as backend
 
 
 def tiny():
@@ -103,7 +103,7 @@ def test_cache_and_streams():
         out = net(ids[:, :i] if i == 4 else ids[:, i - 1 : i], mask[:, :i], cache)
         torch.testing.assert_close(out, net(ids[:, :i], mask[:, :i]))
     torch.testing.assert_close(out[:1], net(ids[:1, 2:], mask[:1, 2:]))
-    from lucid.modifiers.shared_subspace_steering.engine import capture, inventory
+    from lucid2.modifiers.shared_subspace_steering.engine import capture, inventory
 
     model = backend.NativeLocal(
         NS(batch_size=2),
@@ -158,9 +158,9 @@ def test_packed_gpu_and_delta_state():
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         pytest.skip("requires BF16 CUDA")
     pytest.importorskip("triton")
-    from lucid.modifiers.shared_subspace_steering.hybrid_decoder import unpack
-    from lucid.modifiers.shared_subspace_steering.mxfp4 import project, routing
-    from lucid.modifiers.shared_subspace_steering.recurrent import recurrent
+    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import unpack
+    from lucid2.modifiers.shared_subspace_steering.mxfp4 import project, routing
+    from lucid2.modifiers.shared_subspace_steering.recurrent import recurrent
 
     rng = torch.Generator(device="cuda").manual_seed(9)
 
@@ -203,7 +203,7 @@ def test_packed_gpu_and_delta_state():
             rtol=2e-5,
         )
     torch.testing.assert_close(state, expected)
-    from lucid.modifiers.shared_subspace_steering.memory import multi_write_keys
+    from lucid2.modifiers.shared_subspace_steering.memory import multi_write_keys
 
     zero = torch.zeros_like(state)
     recurrent(q, k, v, beta, decay, zero)
@@ -213,7 +213,7 @@ def test_packed_gpu_and_delta_state():
 
 
 def test_prefill_tiles_preserve_hooks_and_cache(monkeypatch):
-    from lucid.modifiers.shared_subspace_steering import hybrid_decoder
+    from lucid2.modifiers.shared_subspace_steering import hybrid_decoder
 
     net = tiny()
     ids = torch.arange(22).view(2, 11)
@@ -242,7 +242,7 @@ def test_prefill_tiles_preserve_hooks_and_cache(monkeypatch):
 
 
 def test_unembedding_keeps_fp32_logits():
-    from lucid.modifiers.shared_subspace_steering.hybrid_decoder import OutputProjection
+    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import OutputProjection
 
     for device in (
         ["cpu", "cuda"]
@@ -262,7 +262,7 @@ def test_unembedding_keeps_fp32_logits():
 
 from contextlib import ExitStack
 
-from lucid.modifiers.shared_subspace_steering import ngram
+from lucid2.modifiers.shared_subspace_steering import ngram
 
 
 def test_ple_table_round_trip(tmp_path):
@@ -275,9 +275,9 @@ def test_ple_table_round_trip(tmp_path):
 def test_native_token_batches_and_stream_edit():
     from transformers import BatchEncoding
 
-    from lucid import S3Settings
-    from lucid.modifiers.shared_subspace_steering.engine import Session
-    from lucid.search.schedule import locations
+    from lucid2 import S3Settings
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.search.schedule import locations
 
     class Tokenizer:
         eos_token_id = 1

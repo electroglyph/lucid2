@@ -4,8 +4,8 @@ import pytest
 
 optuna = pytest.importorskip("optuna")
 from filelock import FileLock, Timeout
-from lucid.eval.scorers.compliance_scorer import ComplianceScorer
-from lucid.search.study import run_study
+from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.search.study import run_study
 
 
 class Model:

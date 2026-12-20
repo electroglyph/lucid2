@@ -3,7 +3,7 @@
 import pytest
 
 torch = pytest.importorskip("torch")
-from lucid.modifiers.shared_subspace_steering.ptq import _round, writer_names
+from lucid2.modifiers.shared_subspace_steering.ptq import _round, writer_names
 
 
 def test_interval_writer_names():

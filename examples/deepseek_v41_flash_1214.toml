@@ -11,13 +11,13 @@
 #
 # Quick start:
 #   # llama.cpp search on Q8_0 GGUF + native FP8 UE8M0 error-diffusion bake into HF checkpoint:
-#   lucid run ./DeepSeek-V4.1-Flash-1214 \
+#   lucid2 run ./DeepSeek-V4.1-Flash-1214 \
 #     --gguf ./DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00005.gguf \
 #     -o ./DeepSeek-V4.1-Flash-1214-abliterated \
 #     --config examples/deepseek_v41_flash_1214.toml
 #
 #   # For multi-GPU byte-balanced splits on 8x80GB / 4x80GB boxes:
-#   # lucid plan-split ./DeepSeek-V4.1-Flash-1214-GGUF 8 --cap-gib 79.2
+#   # lucid2 plan-split ./DeepSeek-V4.1-Flash-1214-GGUF 8 --cap-gib 79.2
 
 [model]
 name = "DeepSeek-V4.1-Flash-1214"

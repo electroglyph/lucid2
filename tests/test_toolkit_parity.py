@@ -10,19 +10,19 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid import (
+from lucid2 import (
     EditSpec,
     TASKS,
     evaluate_models,
     export_peft_lora,
 )
-from lucid.cli import build_parser, main as cli_main
-from lucid.edit import (
+from lucid2.cli import build_parser, main as cli_main
+from lucid2.edit import (
     bf16_bytes_to_f32,
     read_safetensors_header,
     write_safetensors_file,
 )
-from lucid.edit.safetensors_io import read_tensor_bytes
+from lucid2.edit.safetensors_io import read_tensor_bytes
 
 
 def _make_tiny_safetensors_ckpt(root: Path, n_layer: int = 2, n_embd: int = 16, d_in: int = 12, seed: int = 7) -> Path:
@@ -123,7 +123,7 @@ class TestToolkitParity(unittest.TestCase):
         # Verify exact algebra: W + (alpha/r) * (B @ A) == W - s * Q @ Q.T @ W
         base_hdr, base_off = read_safetensors_header(ckpt / "model.safetensors")
         ad_hdr, ad_off = read_safetensors_header(peft_dir / "adapter_model.safetensors")
-        self.assertEqual(ad_hdr["__metadata__"]["lucid_fingerprint"], edit.fingerprint())
+        self.assertEqual(ad_hdr["__metadata__"]["lucid2_fingerprint"], edit.fingerprint())
 
         tname = "model.layers.0.self_attn.o_proj.weight"
         with (ckpt / "model.safetensors").open("rb") as fb, (peft_dir / "adapter_model.safetensors").open("rb") as fa:

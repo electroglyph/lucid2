@@ -8,11 +8,11 @@ from pathlib import Path
 
 import numpy as np
 
-from lucid.analysis import DirectionSet
-from lucid.cli import main as cli_main
-from lucid.config import ComponentConfig, ModelConfig, ProjectConfig, SearchConfig, VerifyConfig
-from lucid.pipeline import RealignmentPipeline
-from lucid.search import (
+from lucid2.analysis import DirectionSet
+from lucid2.cli import main as cli_main
+from lucid2.config import ComponentConfig, ModelConfig, ProjectConfig, SearchConfig, VerifyConfig
+from lucid2.pipeline import RealignmentPipeline
+from lucid2.search import (
     LlamaServerClient,
     compute_pareto_front,
     measure_kl_noise_floor,
@@ -167,7 +167,7 @@ class TestSearchAndPipeline(unittest.TestCase):
         self.assertAlmostEqual(floor, 0.0, places=6)
 
         from unittest.mock import patch
-        with patch("lucid.pipeline.realign") as run:
+        with patch("lucid2.pipeline.realign") as run:
             pipe.search(self.root/"model")
             self.assertEqual(run.call_args.kwargs["n_trials"],8)
             self.assertNotIn("judge",run.call_args.kwargs)

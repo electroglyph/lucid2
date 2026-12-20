@@ -1,4 +1,4 @@
-"""Unit and HTTP integration tests for the zero-dependency Lucid web GUI."""
+"""Unit and HTTP integration tests for the zero-dependency Lucid2 web GUI."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from lucid.cli import build_parser
-from lucid.gui import (
-    LucidGuiServer,
+from lucid2.cli import build_parser
+from lucid2.gui import (
+    Lucid2GuiServer,
     build_hf_job_argv,
     build_run_argv,
     detect_environment,
@@ -38,18 +38,18 @@ class TestGuiHelpers(unittest.TestCase):
         argv, work_dir, _warnings = build_run_argv(
             {
                 "model": "Qwen/Qwen3-8B",
-                "output": "./Qwen3-8B-Lucid",
+                "output": "./Qwen3-8B-Lucid2",
                 "budget": "fast",
-                "push_to_hub": "alice/Qwen3-8B-Lucid",
+                "push_to_hub": "alice/Qwen3-8B-Lucid2",
                 "private": True,
                 "batch_size": "2",
             }
         )
-        self.assertEqual(work_dir, "Qwen3-8B-Lucid.work")
+        self.assertEqual(work_dir, "Qwen3-8B-Lucid2.work")
         cmd = format_cli_preview(argv)
-        self.assertTrue(cmd.startswith("lucid run Qwen/Qwen3-8B"))
+        self.assertTrue(cmd.startswith("lucid2 run Qwen/Qwen3-8B"))
         self.assertIn("--budget fast", cmd)
-        self.assertIn("--push-to-hub alice/Qwen3-8B-Lucid", cmd)
+        self.assertIn("--push-to-hub alice/Qwen3-8B-Lucid2", cmd)
         self.assertIn("--private", cmd)
         self.assertIn("--batch-size 2", cmd)
 
@@ -65,7 +65,7 @@ class TestGuiHelpers(unittest.TestCase):
         argv, _warns = build_hf_job_argv(
             {
                 "source_model": "Qwen/Qwen3-8B",
-                "dest_repo": "alice/Qwen3-8B-Lucid",
+                "dest_repo": "alice/Qwen3-8B-Lucid2",
                 "flavor": "l4x1",
                 "budget": "balanced",
                 "private": True,
@@ -73,13 +73,13 @@ class TestGuiHelpers(unittest.TestCase):
             dry_run=True,
         )
         cmd = format_cli_preview(argv)
-        self.assertIn("lucid hf-job run Qwen/Qwen3-8B alice/Qwen3-8B-Lucid", cmd)
+        self.assertIn("lucid2 hf-job run Qwen/Qwen3-8B alice/Qwen3-8B-Lucid2", cmd)
         self.assertIn("--flavor l4x1", cmd)
         self.assertIn("--private", cmd)
         self.assertIn("--dry-run", cmd)
 
     def test_parse_trial_line(self) -> None:
-        line = "[lucid] trial  11 (12/20)  score=0.9510  kl=0.0640  ref=0  think=0  k=3  (11.3s)"
+        line = "[lucid2] trial  11 (12/20)  score=0.9510  kl=0.0640  ref=0  think=0  k=3  (11.3s)"
         rec = parse_trial_line(line)
         assert rec is not None
         self.assertEqual(rec["trial"], 11)
@@ -121,7 +121,7 @@ class TestGuiHelpers(unittest.TestCase):
 
 class TestGuiServerHTTP(unittest.TestCase):
     def setUp(self) -> None:
-        self.server = LucidGuiServer(host="127.0.0.1", port=0)
+        self.server = Lucid2GuiServer(host="127.0.0.1", port=0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -133,7 +133,7 @@ class TestGuiServerHTTP(unittest.TestCase):
             html = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
             self.assertIn(self.server.token, html)
-            self.assertIn("Lucid GUI", html)
+            self.assertIn("Lucid2 GUI", html)
 
         with urllib.request.urlopen(f"{self.server.url}/api/env") as resp:
             env = json.loads(resp.read().decode("utf-8"))
@@ -154,12 +154,12 @@ class TestGuiServerHTTP(unittest.TestCase):
         req_ok = urllib.request.Request(
             f"{self.server.url}/api/preview",
             data=json.dumps({"kind": "local", "model": "Qwen/Qwen3-8B", "budget": "fast"}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "X-Lucid-Token": self.server.token},
+            headers={"Content-Type": "application/json", "X-Lucid2-Token": self.server.token},
             method="POST",
         )
         with urllib.request.urlopen(req_ok) as resp:
             out = json.loads(resp.read().decode("utf-8"))
-            self.assertIn("lucid run Qwen/Qwen3-8B", out["command"])
+            self.assertIn("lucid2 run Qwen/Qwen3-8B", out["command"])
             self.assertIn("--budget fast", out["command"])
 
 
@@ -169,8 +169,8 @@ if __name__ == "__main__":
 
 def test_s3_preview_and_cancel():
     import sys
-    from lucid.gui.server import JobManager
-    from lucid.cli import build_parser
+    from lucid2.gui.server import JobManager
+    from lucid2.cli import build_parser
 
     args,_,_=build_run_argv(dict(model="local",evaluation="eval.jsonl",trial=0,custom_code=True))
     parsed=build_parser().parse_args(args[3:])

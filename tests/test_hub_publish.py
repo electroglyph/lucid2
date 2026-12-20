@@ -7,9 +7,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-import lucid
-from lucid.cli import build_parser
-from lucid.infra.hf_jobs import HFJobSpec, build_hf_job_command, render_hf_uv_script
+import lucid2
+from lucid2.cli import build_parser
+from lucid2.infra.hf_jobs import HFJobSpec, build_hf_job_command, render_hf_uv_script
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_export_contents(tmp_path, hub, diagnostics):
     card = tmp_path / "README.md"
     card.write_text("Trial 10 scored 50%")
     opts = {"upload_diagnostics": True} if diagnostics else {}
-    url = lucid.push_model_to_hub(tmp_path, "org/model", api=hub, private=True, **opts)
+    url = lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, private=True, **opts)
     assert url == "https://huggingface.co/org/model"
     assert set(hub.files) == model | {"README.md"} | (
         {"s3.json"} if diagnostics else set()
@@ -78,9 +78,9 @@ def test_single_file_and_private_destination(tmp_path, hub):
     (tmp_path / "other.gguf").touch()
     hub.model_info.return_value.private = False
     with pytest.raises(ValueError, match="public"):
-        lucid.push_model_to_hub(model, "org/model", private=True, api=hub)
+        lucid2.push_model_to_hub(model, "org/model", private=True, api=hub)
     hub.upload_folder.assert_not_called()
-    lucid.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
+    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
     assert set(hub.files) == {"model.gguf", "README.md"}
 
 
@@ -89,10 +89,10 @@ def test_notebook_export(tmp_path):
         return SimpleNamespace(output=output)
 
     with (
-        patch("lucid.auto.run_search", side_effect=search),
-        patch("lucid.auto.push_model_to_hub", return_value="url") as push,
+        patch("lucid2.auto.run_search", side_effect=search),
+        patch("lucid2.auto.push_model_to_hub", return_value="url") as push,
     ):
-        result = lucid.realign(
+        result = lucid2.realign(
             tmp_path,
             work_dir=tmp_path / "study",
             push_to_hub="org/model",
@@ -108,7 +108,7 @@ def test_notebook_export(tmp_path):
             token=None,
             upload_diagnostics=True,
         )
-        again = lucid.realign(
+        again = lucid2.realign(
             tmp_path, work_dir=tmp_path / "study", push_to_hub="org/model"
         )
         assert result.output != again.output

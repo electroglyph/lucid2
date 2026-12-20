@@ -8,7 +8,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 from safetensors.torch import load_file, save_file
 
-from lucid.modifiers.shared_subspace_steering.q4_codec import expand_checkpoint
+from lucid2.modifiers.shared_subspace_steering.q4_codec import expand_checkpoint
 
 
 def test_glimmer_expands_all_formats_across_shards(tmp_path):
@@ -74,7 +74,7 @@ def test_glimmer_expands_all_formats_across_shards(tmp_path):
 
 
 def test_group_fit_keeps_zero_edits_and_recovers_small_shifts():
-    from lucid.modifiers.shared_subspace_steering.q4_codec import _fit_groups
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _fit_groups
 
     packed = torch.full((2, 256), 0xE2, dtype=torch.uint8)
     scale = torch.full((2, 2), 0.125, dtype=torch.float16)
@@ -94,7 +94,7 @@ def test_export_matches_s3_and_preserves_original_shards(tmp_path):
 
     import pytest
 
-    from lucid.modifiers.shared_subspace_steering.q4_codec import PackedQ4, _expand
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import PackedQ4, _expand
 
     for filename in (
         "config.json",
@@ -166,7 +166,7 @@ def test_archived_injection_cache_is_scoped_to_checkpoint(tmp_path, monkeypatch)
 
     from safetensors.torch import save
 
-    from lucid.modifiers.shared_subspace_steering.stream_archive import (
+    from lucid2.modifiers.shared_subspace_steering.stream_archive import (
         injection_tensors,
     )
 
@@ -205,7 +205,7 @@ def test_archive_rejects_mixed_decoder_prefixes_before_shard_access(
 ):
     from hashlib import sha256
 
-    from lucid.modifiers.shared_subspace_steering.stream_archive import (
+    from lucid2.modifiers.shared_subspace_steering.stream_archive import (
         injection_tensors,
     )
 

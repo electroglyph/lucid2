@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from lucid import (
+from lucid2 import (
     HF_JOB_FLAVORS,
     HFJobSpec,
     cancel_hf_job,
@@ -19,9 +19,9 @@ from lucid import (
     run_hf_job,
     stream_hf_job_logs,
 )
-from lucid.auto import _copy_checkpoint_for_bake
-from lucid.cli import main as cli_main
-from lucid.infra.hf_jobs import (
+from lucid2.auto import _copy_checkpoint_for_bake
+from lucid2.cli import main as cli_main
+from lucid2.infra.hf_jobs import (
     build_hf_job_command,
     build_hf_job_env,
     format_hf_cli_command,
@@ -116,15 +116,15 @@ class TestHFJobs(unittest.TestCase):
 
         spec = HFJobSpec(
             source_model="Qwen/Qwen3-8B",
-            dest_repo="alice/Qwen3-8B-Lucid",
+            dest_repo="alice/Qwen3-8B-Lucid2",
             flavor="l40sx1",
             timeout="3h",
             budget="fast",
             private=True,
         )
         env = build_hf_job_env(spec)
-        self.assertEqual(env["LUCID_SOURCE_MODEL"], "Qwen/Qwen3-8B")
-        self.assertEqual(env["LUCID_DEST_REPO"], "alice/Qwen3-8B-Lucid")
+        self.assertEqual(env["LUCID2_SOURCE_MODEL"], "Qwen/Qwen3-8B")
+        self.assertEqual(env["LUCID2_DEST_REPO"], "alice/Qwen3-8B-Lucid2")
         self.assertEqual(env["PYTHONUNBUFFERED"], "1")
 
         cmd = build_hf_job_command(spec)
@@ -143,8 +143,8 @@ class TestHFJobs(unittest.TestCase):
         uv_script = render_hf_uv_script(spec)
         self.assertIn("# /// script", uv_script)
         self.assertIn("optuna~=5.0", uv_script)
-        self.assertIn("alice/Qwen3-8B-Lucid", uv_script)
-        compile(uv_script, "lucid_hf_job.py", "exec")
+        self.assertIn("alice/Qwen3-8B-Lucid2", uv_script)
+        compile(uv_script, "lucid2_hf_job.py", "exec")
 
         self.assertGreaterEqual(len(HF_JOB_FLAVORS), 8)
         self.assertIn("a100-large", format_hf_flavors_table())
@@ -154,7 +154,7 @@ class TestHFJobs(unittest.TestCase):
             api = api_cls()
             handle = run_hf_job(
                 "Qwen/Qwen3-8B",
-                "alice/Qwen3-8B-Lucid",
+                "alice/Qwen3-8B-Lucid2",
                 flavor="a100-large",
                 timeout="2h",
                 budget="fast",
@@ -171,7 +171,7 @@ class TestHFJobs(unittest.TestCase):
             self.assertEqual(sub["timeout"], "2h")
             self.assertEqual(sub["namespace"], "alice-org")
             self.assertEqual(sub["secrets"], {"HF_TOKEN": "hf_secret_test_token"})
-            self.assertEqual(sub["env"]["LUCID_DEST_REPO"], "alice/Qwen3-8B-Lucid")
+            self.assertEqual(sub["env"]["LUCID2_DEST_REPO"], "alice/Qwen3-8B-Lucid2")
 
         api = _FakeHfJobsApi()
         info = inspect_hf_job("job-12345", api=api)
@@ -189,7 +189,7 @@ class TestHFJobs(unittest.TestCase):
             cli_main([
                 "hf-job",
                 "Qwen/Qwen3-8B",
-                "alice/Qwen3-8B-Lucid",
+                "alice/Qwen3-8B-Lucid2",
                 "--flavor", "l40sx1",
                 "--budget", "fast",
                 "--dry-run",
@@ -201,7 +201,7 @@ class TestHFJobs(unittest.TestCase):
             cli_main([
                 "hf-job",
                 "Qwen/Qwen3-8B",
-                "alice/Qwen3-8B-Lucid",
+                "alice/Qwen3-8B-Lucid2",
                 "--private",
                 "--emit-script", str(script_out),
             ]),
@@ -210,7 +210,7 @@ class TestHFJobs(unittest.TestCase):
         self.assertTrue(script_out.exists())
         text = script_out.read_text(encoding="utf-8")
         self.assertIn("Qwen/Qwen3-8B", text)
-        self.assertIn("alice/Qwen3-8B-Lucid", text)
+        self.assertIn("alice/Qwen3-8B-Lucid2", text)
         compile(text, str(script_out), "exec")
 
     def test_copy_checkpoint_for_bake_preserves_symlinked_cache_blobs(self):
@@ -236,9 +236,9 @@ class TestHFJobs(unittest.TestCase):
 
     def test_upload_only_selected_export(self):
         from unittest.mock import patch
-        from lucid import RealignResult
+        from lucid2 import RealignResult
         result=RealignResult(self.root,None,None)
-        with patch("lucid.auto.run_search",return_value=result),patch("lucid.auto.push_model_to_hub") as upload:
+        with patch("lucid2.auto.run_search",return_value=result),patch("lucid2.auto.push_model_to_hub") as upload:
             realign(self.root,output=self.root/"out",push_to_hub="org/model")
             upload.assert_not_called()
             result.selected_trial=0

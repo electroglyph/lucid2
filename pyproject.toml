@@ -1,17 +1,17 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lucid-toolkit"
-version = "0.1.7"
+name = "lucid2-toolkit"
+version = "0.1.0"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "ACKNOWLEDGEMENTS.md"]
 requires-python = ">=3.10"
 authors = [
     {name = "electroglyph"},
-    {name = "Lucid Contributors"},
 ]
 keywords = ["llm", "alignment", "realignment", "abliteration", "mechanistic-interpretability", "gguf", "fp8", "nvfp4", "lora"]
 dependencies = [
@@ -19,6 +19,10 @@ dependencies = [
     "tomli>=2; python_version < '3.11'",
     "jinja2>=3.1.6",
 ]
+
+[project.urls]
+Repository = "https://github.com/electroglyph/lucid2"
+Issues = "https://github.com/electroglyph/lucid2/issues"
 
 [project.optional-dependencies]
 search = ["optuna~=5.0", "filelock>=3.12", "scipy>=1.11"]
@@ -36,20 +40,20 @@ all = [
     "ml_dtypes>=0.4",
     "pyyaml>=6.0",
     "matplotlib>=3.7",
-    "huggingface_hub>=0.25",
+    "huggingface_hub>=0.34",
 ]
 dev = [
     "pytest>=8.0",
 ]
 
 [project.scripts]
-lucid = "lucid.cli:main"
+lucid2 = "lucid2.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-lucid = ["capture/cpp/*", "gui/*"]
+lucid2 = ["capture/cpp/*", "gui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

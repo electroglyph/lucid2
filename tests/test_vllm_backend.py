@@ -9,17 +9,17 @@ from unittest.mock import patch
 
 import numpy as np
 
-from lucid import (
+from lucid2 import (
     DirectionSet,
     HFJobSpec,
-    LucidVLLMWorkerExtension,
+    Lucid2VLLMWorkerExtension,
     VLLMInferenceClient,
     detect_backend,
 )
-from lucid.eval.metrics import extract_first_token_dist
-from lucid.infra.hf_jobs import build_hf_job_command
-from lucid.presets import PRESETS
-from lucid.search.vllm_client import _match_vllm_writer_modules
+from lucid2.eval.metrics import extract_first_token_dist
+from lucid2.infra.hf_jobs import build_hf_job_command
+from lucid2.presets import PRESETS
+from lucid2.search.vllm_client import _match_vllm_writer_modules
 
 
 class _FakeTokenizer:
@@ -47,11 +47,11 @@ class _FakeVLLMEngine:
 
     def collective_rpc(self, method, args=()):
         self.rpc_calls.append((method, args))
-        if method == "lucid_attach_basis":
+        if method == "lucid2_attach_basis":
             return self.slots_per_worker
-        if method == "lucid_set_scales":
+        if method == "lucid2_set_scales":
             return [True] * len(self.slots_per_worker)
-        if method == "lucid_detach_hooks":
+        if method == "lucid2_detach_hooks":
             return [len(s) for s in self.slots_per_worker]
         raise AssertionError(f"Unexpected RPC {method}")
 
@@ -98,7 +98,7 @@ class TestVLLMBackend(unittest.TestCase):
         st_dir = self.root / "st"
         st_dir.mkdir()
 
-        with patch("lucid.auto.is_vllm_available", return_value=True):
+        with patch("lucid2.auto.is_vllm_available", return_value=True):
             self.assertEqual(detect_backend(gg), "llama_cpp")
             self.assertEqual(detect_backend(st_dir, gguf_path=gg), "llama_cpp")
             self.assertEqual(detect_backend(st_dir), "vllm")
@@ -110,7 +110,7 @@ class TestVLLMBackend(unittest.TestCase):
             self.assertEqual(detect_backend("Qwen/Qwen3-8B", requested="llama.cpp"), "llama_cpp")
             self.assertEqual(detect_backend("Qwen/Qwen3-8B", requested="vllm", load_in_4bit=True), "vllm")
 
-        with patch("lucid.auto.is_vllm_available", return_value=False):
+        with patch("lucid2.auto.is_vllm_available", return_value=False):
             self.assertEqual(detect_backend(st_dir), "hf_torch")
             self.assertEqual(detect_backend("Qwen/Qwen3-8B"), "hf_torch")
             self.assertEqual(detect_backend("Qwen/Qwen3-8B", requested="vllm"), "vllm")
@@ -128,7 +128,7 @@ class TestVLLMBackend(unittest.TestCase):
             separation={"chat": np.array([0.0, 5.0, 1.0, 6.0, 0.0], np.float32)},
             point_names=["a0", "f0", "a1", "f1", "out"],
         )
-        from lucid.config import ComponentConfig, ModelConfig
+        from lucid2.config import ComponentConfig, ModelConfig
         mcfg = ModelConfig(
             name="tiny",
             arch="llama",
@@ -156,8 +156,8 @@ class TestVLLMBackend(unittest.TestCase):
             self.assertTrue(all(flag is False for _, flag in engine._tok.encode_calls))
             self.assertIn("prompt_token_ids", engine.generate_calls[-1][0][0])
 
-            # Check msgpack-safe list payload sent to lucid_set_scales
-            set_calls = [args[0] for m, args in engine.rpc_calls if m == "lucid_set_scales"]
+            # Check msgpack-safe list payload sent to lucid2_set_scales
+            set_calls = [args[0] for m, args in engine.rpc_calls if m == "lucid2_set_scales"]
             self.assertEqual(set_calls[-1], [[0, "attn", [[0, 1.25]]], [1, "mlp", [[0, 0.75]]]])
 
             # Same lora scales -> no extra RPC or prefix cache invalidation
@@ -172,7 +172,7 @@ class TestVLLMBackend(unittest.TestCase):
             self.assertEqual(engine.reset_cache_calls, 3)
 
         # Exiting context manager detaches hooks
-        self.assertEqual(engine.rpc_calls[-1][0], "lucid_detach_hooks")
+        self.assertEqual(engine.rpc_calls[-1][0], "lucid2_detach_hooks")
 
     def test_vllm_fused_moe_module_matching(self):
         fake_o = object()
@@ -219,7 +219,7 @@ class TestVLLMBackend(unittest.TestCase):
                 layer.post_attention_layernorm = Gemma3RMSNorm(d)
                 self.model.layers = nn.ModuleList([layer])
 
-        class _FakeWorker(LucidVLLMWorkerExtension):
+        class _FakeWorker(Lucid2VLLMWorkerExtension):
             def __init__(self, m):
                 self.model_runner = SimpleNamespace(model=m)
 
@@ -232,7 +232,7 @@ class TestVLLMBackend(unittest.TestCase):
             "safetensors_patterns": [r"^model\.layers\.(\d+)\.self_attn\.o_proj\.weight$"],
             "post_norm_safetensors_pattern": r"^model\.layers\.(\d+)\.post_attention_layernorm\.weight$",
         }]
-        slots = worker.lucid_attach_basis(basis.tolist(), 0, 1, comp_specs, use_post_norm_gains=True)
+        slots = worker.lucid2_attach_basis(basis.tolist(), 0, 1, comp_specs, use_post_norm_gains=True)
         self.assertEqual(slots, [(0, "attn")])
 
         x = torch.arange(1, d + 1, dtype=torch.float32).unsqueeze(0)
@@ -242,13 +242,13 @@ class TestVLLMBackend(unittest.TestCase):
         self.assertTrue(torch.allclose(y0, x))
 
         # Scale 1.0 along e_0 -> zero out coordinate 0 exactly
-        worker.lucid_set_scales([[0, "attn", [[0, 1.0]]]])
+        worker.lucid2_set_scales([[0, "attn", [[0, 1.0]]]])
         y1, bias1 = m.model.layers[0].self_attn.o_proj(x)
         self.assertIsNone(bias1)
         self.assertAlmostEqual(float(y1[0, 0].detach()), 0.0, places=5)
         self.assertTrue(torch.allclose(y1[0, 1:], x[0, 1:]))
 
-        self.assertEqual(worker.lucid_detach_hooks(), 1)
+        self.assertEqual(worker.lucid2_detach_hooks(), 1)
 
     def test_s3_job_requires_dense_backend(self):
         spec=HFJobSpec("org/model","org/result")

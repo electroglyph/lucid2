@@ -2,7 +2,7 @@
 # Copyright 2026 electroglyph
 """Use local calibration and compliance rows with a dense checkpoint."""
 
-from lucid import S3Settings, realign, ranking
+from lucid2 import S3Settings, realign, ranking
 
 if __name__ == "__main__":
     result = realign(

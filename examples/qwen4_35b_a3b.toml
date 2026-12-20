@@ -12,12 +12,12 @@
 # embeddings, router, PLE, vision, and MTP bit-identical.
 #
 # Quick start:
-#   # llama.cpp on Q8_0 GGUF (run `lucid patch-lcpp /path/to/llama.cpp --arch qwen4-moe` once before building):
-#   lucid run ./Qwen4-35B-A3B --gguf ./Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf \
+#   # llama.cpp on Q8_0 GGUF (run `lucid2 patch-lcpp /path/to/llama.cpp --arch qwen4-moe` once before building):
+#   lucid2 run ./Qwen4-35B-A3B --gguf ./Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf \
 #     -o ./Qwen4-35B-A3B-abliterated --config examples/qwen4_35b_a3b.toml
 #
 #   # vLLM or PyTorch directly on HF BF16/FP8 checkpoint:
-#   lucid run Qwen/Qwen4-35B-A3B -o ./Qwen4-35B-A3B-abliterated --config examples/qwen4_35b_a3b.toml
+#   lucid2 run Qwen/Qwen4-35B-A3B -o ./Qwen4-35B-A3B-abliterated --config examples/qwen4_35b_a3b.toml
 
 [model]
 name = "Qwen4-35B-A3B"

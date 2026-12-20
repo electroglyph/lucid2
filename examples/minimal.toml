@@ -1,4 +1,4 @@
-# Minimal Lucid config: everything else (basis, layer band, search kernel, rounding) is automatic.
+# Minimal Lucid2 config: everything else (basis, layer band, search kernel, rounding) is automatic.
 
 [model]
 name = "MyModel-32B"

@@ -9,8 +9,8 @@ import pytest
 torch = pytest.importorskip("torch")
 from torch import nn
 
-from lucid.modifiers.shared_subspace_steering import ridge
-from lucid.modifiers.shared_subspace_steering import scan as lc
+from lucid2.modifiers.shared_subspace_steering import ridge
+from lucid2.modifiers.shared_subspace_steering import scan as lc
 
 
 class Batch(dict):
@@ -209,8 +209,8 @@ from types import SimpleNamespace as NS
 
 from torch import nn
 
-from lucid.modifiers.shared_subspace_steering import properties as props
-from lucid.modifiers.shared_subspace_steering.engine import inventory
+from lucid2.modifiers.shared_subspace_steering import properties as props
+from lucid2.modifiers.shared_subspace_steering.engine import inventory
 
 
 def test_mixed_properties():
@@ -251,7 +251,7 @@ def test_mixed_properties():
 
 @pytest.mark.parametrize("method", ["translation", "covariance", "quantile"])
 def test_distribution_targets(method):
-    from lucid.modifiers.shared_subspace_steering.geometry import transport_targets
+    from lucid2.modifiers.shared_subspace_steering.geometry import transport_targets
 
     x = torch.tensor(
         [[1.0, 0.0], [2.0, 4.0], [3.0, -2.0], [5.0, 3.0]], dtype=torch.double
@@ -275,7 +275,7 @@ def test_distribution_targets(method):
 
 
 def test_excess_transport_does_not_expand_low_variance_axes():
-    from lucid.modifiers.shared_subspace_steering.geometry import transport_targets
+    from lucid2.modifiers.shared_subspace_steering.geometry import transport_targets
 
     x = torch.tensor([[2.0, 1.0], [2.0, -1.0], [-2.0, 1.0], [-2.0, -1.0]])
     y = x * torch.tensor([0.5, 2.0]) + 3
@@ -285,7 +285,7 @@ def test_excess_transport_does_not_expand_low_variance_axes():
     torch.testing.assert_close(transport_targets(x, x, "excess"), torch.zeros_like(x))
 
 
-from lucid.modifiers.shared_subspace_steering.projection import (
+from lucid2.modifiers.shared_subspace_steering.projection import (
     InputProjection,
     projected_fit,
 )
@@ -307,7 +307,7 @@ def test_projection_preserves_span_and_rejects_full_rank():
 
 
 def test_pointwise_norm_requires_token_local_shape():
-    from lucid.modifiers.shared_subspace_steering.scan import pointwise_norm
+    from lucid2.modifiers.shared_subspace_steering.scan import pointwise_norm
 
     class CustomRMSNorm(torch.nn.Module):
         def __init__(self):
@@ -341,7 +341,7 @@ def test_pointwise_norm_requires_token_local_shape():
 
 def test_legacy_decoder_keeps_generation_cache(monkeypatch):
     pytest.importorskip("transformers")
-    from lucid.modifiers.shared_subspace_steering import custom_code
+    from lucid2.modifiers.shared_subspace_steering import custom_code
 
     class Legacy(torch.nn.Module):
         def forward(self, past_key_values=None, **kwargs):
@@ -367,7 +367,7 @@ def test_legacy_decoder_keeps_generation_cache(monkeypatch):
 
 
 def test_joint_allocation_matches_primal_and_tracks_writer_changes():
-    from lucid.modifiers.shared_subspace_steering.streams import (
+    from lucid2.modifiers.shared_subspace_steering.streams import (
         allocation,
         stream_basis,
     )
@@ -391,7 +391,7 @@ def test_joint_allocation_matches_primal_and_tracks_writer_changes():
 
 
 def test_local_decoder_shared_batch_and_generation():
-    from lucid.modifiers.shared_subspace_steering.local import Local
+    from lucid2.modifiers.shared_subspace_steering.local import Local
 
     class Tokenizer:
         eos_token_id = 3
@@ -441,8 +441,8 @@ def test_local_decoder_shared_batch_and_generation():
     "layout", ["attn_hyper_connection", "attn_hc", "self_attn_raon_mhc"]
 )
 def test_stream_edit_and_rollback(layout):
-    from lucid.modifiers.shared_subspace_steering.engine import Session
-    from lucid.search.schedule import locations
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.search.schedule import locations
 
     class Connection(nn.Module):
         def forward(self, x):

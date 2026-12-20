@@ -7,10 +7,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from lucid import MODIFIERS, S3Settings, ranking, realign
-from lucid.cli import main
-from lucid.eval.scorers.compliance_scorer import ComplianceScorer
-from lucid.search.runner import calibration
+from lucid2 import MODIFIERS, S3Settings, ranking, realign
+from lucid2.cli import main
+from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.search.runner import calibration
 
 
 def test_one_modifier_and_config(tmp_path):
@@ -39,7 +39,7 @@ def test_disjoint_calibration(tmp_path):
 def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("optuna")
-    from lucid.modifiers.shared_subspace_steering import local
+    from lucid2.modifiers.shared_subspace_steering import local
 
     class Batch(dict):
         def to(self, device):

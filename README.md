@@ -1,14 +1,14 @@
-# Lucid · Shared Subspace Steering
+# Lucid2 · Shared Subspace Steering
 
-Lucid edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
+Lucid2 edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
 ## Design philosophy
 
-**Support model features.** A checkpoint name says little about how a layer writes into the residual stream. Lucid looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new checkpoint with familiar components can use the same implementation without a model-specific recipe.
+**Support model features.** A checkpoint name says little about how a layer writes into the residual stream. Lucid2 looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new checkpoint with familiar components can use the same implementation without a model-specific recipe.
 
-**Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
+**Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid2 traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
 
-**Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid restores the stock weights after each trial. Export replays the selected edit against the original checkpoint and checks the deployed weights against the recorded digest.
+**Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid2 restores the stock weights after each trial. Export replays the selected edit against the original checkpoint and checks the deployed weights against the recorded digest.
 
 ## How S³ works
 
@@ -40,18 +40,18 @@ These are workflow checks with short prompts. They establish compatibility for t
 
 ## Run a study
 
-Install from this checkout with Python 3.10 or newer.
+Use Python 3.10 or newer. The PyPI distribution is `lucid2-toolkit`. Use `import lucid2` in Python and `lucid2` on the command line.
 
 ```sh
-python -m pip install -e '.[torch,search]'
-lucid run ./model --work-dir ./study --trials 12
-lucid trials ./study
-lucid run ./model --work-dir ./study --trial 0 --out ./export
+python -m pip install 'lucid2-toolkit[torch,search,hf]'
+lucid2 run ./model --work-dir ./study --trials 12
+lucid2 trials ./study
+lucid2 run ./model --work-dir ./study --trial 0 --out ./export
 ```
 
 For checkpoints with trusted Python modeling code, add `--custom-code`. This executes code from the checkpoint. Use `--config examples/s3.toml` to set calibration and generation options.
 
-Use the same model, input data and settings when resuming. Increase `--trials` to extend the total budget. Omit `--trial` to export the highest-ranked completed trial after search. Choose a new export directory. Run `lucid gui` for the local browser interface.
+Use the same model, input data and settings when resuming. Increase `--trials` to extend the total budget. Omit `--trial` to export the highest-ranked completed trial after search. Choose a new export directory. Run `lucid2 gui` for the local browser interface.
 
 Use `--good` and `--bad` for reference and target text files, one prompt per line. Use `--evaluation` for JSONL rows such as `{"text":"Name the capital of France.","keywords":["Paris"]}`. The defaults use the Hub datasets `mlabonne/harmless_alpaca`, `mlabonne/harmful_behaviors` and `electroglyph/harmful`. Append `:split` to a dataset ID to choose a split.
 
@@ -60,13 +60,13 @@ Use `--good` and `--bad` for reference and target text files, one prompt per lin
 Install the `hf` extra alongside `torch,search`. Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment.
 
 ```python
-import lucid
+import lucid2
 
-result = lucid.realign("org/base", push_to_hub="org/steered", hub_private=True)
+result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)
 print(result.pushed_repo_url)
 ```
 
-Lucid exports the selected trial under `work_dir/exports/` when you omit `output`. The local path is available as `result.output`. To publish an existing export without running search again, call `lucid.push_model_to_hub(result.output, "org/steered", private=True)`. New repositories are public unless you request privacy. A private upload stops if the destination is already public.
+Lucid2 exports the selected trial under `work_dir/exports/` when you omit `output`. The local path is available as `result.output`. To publish an existing export without running search again, call `lucid2.push_model_to_hub(result.output, "org/steered", private=True)`. New repositories are public unless you request privacy. A private upload stops if the destination is already public.
 
 By default the Hub gets model files and a short card. The full trial table and `s3.json` stay local. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to publish both. The study journal stays local. Turning diagnostics off later does not remove files or history already on the Hub.
 
