@@ -15,6 +15,7 @@ def locations(session):
 
 
 def _locations(session):
+    ridge_sites = set()
     for source, window in session.windows:
         yield {
             "source": source,
@@ -26,7 +27,10 @@ def _locations(session):
             "strength": 4.0,
         }
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
-        if sites:
+        # Ridge uses the local direction, independent of the regression source.
+        key = tuple(map(tuple, sites))
+        if sites and key not in ridge_sites:
+            ridge_sites.add(key)
             yield {
                 "source": source,
                 "fit": "suppression",

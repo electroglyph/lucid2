@@ -184,3 +184,21 @@ def test_memory_explores_spans_then_refines_compliance_and_exhausts():
             assert (p["read"], p["write"]) == (1.0, 0.0)
         add(0.4, **p)
     assert memory_candidate(history) is None
+
+
+def test_endpoint_shortlist_keeps_winners_and_retains_alternatives():
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.engine import shortlist
+    from lucid2.search.schedule import locations
+
+    ranked = [(3, [0]), (3, [7]), (3, [3]), (7, [3]), (7, [3, 7])]
+    planned = shortlist(ranked, 3)
+    assert planned[:3] == [ranked[0], ranked[-1], ranked[2]]
+    assert len(planned) == len(ranked) and all(p in planned for p in ranked)
+    assert shortlist(ranked[:1], 3) == ranked[:1]
+    assert shortlist(ranked[:2], 3) == ranked[:2]
+    session = SimpleNamespace(windows=planned, eligible={(3, 0)})
+    fits = [p["fit"] for p in locations(session)]
+    assert fits.count("regression") == len(ranked)
+    assert fits.count("redirection") == fits.count("suppression") == 1

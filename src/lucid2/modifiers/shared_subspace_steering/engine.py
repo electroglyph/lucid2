@@ -17,6 +17,21 @@ from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import stream_coefficients, stream_targets
 
 
+def shortlist(windows, anchor):
+    """Keep each width's winner and prioritize the strongest source's endpoint."""
+    groups = {}
+    for pair in windows:
+        groups.setdefault(len(pair[1]).bit_length(), []).append(pair)
+    first, second = [], []
+    for group in groups.values():
+        first.append(group[0])
+        if len(group) > 1:
+            endpoint = next((p for p in group if p[0] == anchor == p[1][-1]), None)
+            second.append(endpoint if endpoint and endpoint != group[0] else group[1])
+    selected = first + second
+    return selected + [p for p in windows if p not in selected]
+
+
 class Prompt(NamedTuple):
     system: str
     user: str
@@ -234,7 +249,20 @@ class Session:
                 window = [i for i in self.writers if i <= source][-width:]
                 if window and (source, window) not in self.windows:
                     self.windows.append((source, window))
+        # Fit the strongest source at independent locations as well. Reuse
+        # the per-source prediction cache rather than fitting all layer pairs.
+        original = {(i, tuple(w)) for i, w in self.windows}
+        anchor = max(sorted(contrasts), key=scores.get)
+        extra = {}
+        for _, window in self.windows:
+            if (anchor, tuple(window)) not in original:
+                extra[tuple(window)] = (anchor, window)
+        self.windows.extend(extra.values())
         self.screen()
+        self.legacy_windows = [
+            (i, w) for i, w in self.windows if (i, tuple(w)) in original
+        ]
+        self.windows = shortlist(self.windows, anchor)
         if not self.windows:
             raise ValueError("No calibrated windows")
 

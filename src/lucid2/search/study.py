@@ -54,19 +54,22 @@ def run_study(
 
     if (budget is not None and budget < 1) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
-    payload = json.dumps(
-        [
-            1,
-            identity,
-            seed,
-            type(sampler).__qualname__,
-            scorer.prompts,
-            scorer.keywords,
-        ],
-        sort_keys=True,
-        allow_nan=False,
-    )
-    fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+
+    def fingerprint(identity):
+        payload = json.dumps(
+            [
+                1,
+                identity,
+                seed,
+                type(sampler).__qualname__,
+                scorer.prompts,
+                scorer.keywords,
+            ],
+            sort_keys=True,
+            allow_nan=False,
+        )
+        return hashlib.sha256(payload.encode()).hexdigest()
+
     directory.mkdir(parents=True, exist_ok=True)
     path = str(directory / "s3.journal")
 
@@ -107,12 +110,20 @@ def run_study(
         attrs = study.user_attrs
         if "identity" not in attrs and not study.trials:
             study.set_user_attr("protocol", 2)
-            study.set_user_attr("identity", fingerprint)
-        elif attrs.get("identity") != fingerprint:
-            raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+            study.set_user_attr("identity", fingerprint(identity))
+        elif attrs.get("identity") != fingerprint(identity):
+            if (
+                budget is not None
+                or not hasattr(session, "legacy_windows")
+                or attrs.get("identity")
+                != fingerprint(dict(identity, windows=session.legacy_windows))
+            ):
+                raise ValueError("Incompatible S³ study. Choose a fresh directory.")
         elif budget is not None and attrs.get("protocol") != 2:
             # Keep digest-checked replay available for earlier studies.
-            raise ValueError("Incompatible S³ search protocol. Choose a fresh directory.")
+            raise ValueError(
+                "Incompatible S³ search protocol. Choose a fresh directory."
+            )
         if metadata is not None and "metadata" not in attrs and budget is not None:
             study.set_user_attr("metadata", metadata)
         if budget is None:
