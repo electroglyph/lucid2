@@ -212,3 +212,23 @@ def test_routed_experts():
     torch.testing.assert_close(result, ref, atol=0.005, rtol=0.015)
     layer.gate_up_proj = torch.nn.Parameter(layer.gate_up_proj.transpose(1, 2))
     assert not backends(layer)
+
+
+@torch.no_grad()
+def test_grouped_offset_normalization():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import (
+        accelerated,
+        backends,
+    )
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    layer = hf.Qwen4MoeTextRMSNorm(8192, 2048).eval().cuda().bfloat16()
+    layer.weight.uniform_(-0.5, 0.5)
+    x = torch.randn(2, 8, 8192, device="cuda", dtype=torch.bfloat16)
+    x[..., 2048:4096] *= 100
+    x[..., :2048] = 0
+    expected = layer(x)
+    ops = backends(layer)
+    assert ops
+    with accelerated(ops):
+        torch.testing.assert_close(layer(x), expected, atol=0.002, rtol=0.012)

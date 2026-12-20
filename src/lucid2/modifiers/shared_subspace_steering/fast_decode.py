@@ -30,7 +30,7 @@ def backends(model):
 
         if not has_triton():
             return ()
-        from . import gated_norm, grouped_experts, stream_mix
+        from . import gated_norm, group_norm, grouped_experts, stream_mix
         from .conv_step import step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
@@ -47,6 +47,9 @@ def backends(model):
     for layer in model.modules():
         if isinstance(layer, torch.nn.Module) and not layer.training:
             with torch.no_grad():
+                check_forward(
+                    targets, layer, group_norm.probe(layer), group_norm.group_rms
+                )
                 check_forward(
                     targets,
                     layer,
