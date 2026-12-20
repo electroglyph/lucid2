@@ -161,7 +161,16 @@ def regularize(params, leader, space, evidence):
     return result
 
 
-def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=False):
+def proposals(
+    plan,
+    completed,
+    seed,
+    *,
+    measured=False,
+    parallel=False,
+    projections=(),
+    guarded=False,
+):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
     history = {k: [] for k in fits}
@@ -205,6 +214,9 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
             projections=projections,
             guarded=guarded,
         )
+        if fit == "regression" and measured and not projections:
+            space["normalize"] = CategoricalDistribution([False, True])
+            space["independent"] = CategoricalDistribution([False, True])
         if windows:
             base = next(windows)
             full_space = space
@@ -220,7 +232,8 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices
-                    or not space.keys() <= params.keys()
+                    or not (space.keys() - {"normalize", "independent"})
+                    <= params.keys()
                 ):
                     continue
             p = {
@@ -231,6 +244,8 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
                 "decay": 1.0,
                 "edge": 1.0,
                 "geometry": "centroid",
+                "normalize": False,
+                "independent": False,
                 "local_fraction": 0.0,
                 "projection": "stochastic",
                 **t.user_attrs["parameters"],

@@ -266,6 +266,8 @@ def run_study(
             protocol += 4
             if getattr(session, "memory", None):
                 protocol += 2
+        if getattr(session, "measured_regression", False):
+            protocol += 16
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
