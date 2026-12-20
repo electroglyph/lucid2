@@ -447,3 +447,84 @@ def test_failed_adapter_upload_retains_retry_flag_without_diagnostics(tmp_path, 
         lucid2.realign(tmp_path, push_to_hub="org/model", upload_lora=True)
     output = capsys.readouterr().out
     assert "--upload-lora" in output and "--upload-diagnostics" not in output
+
+
+def test_card_separates_screened_techniques_from_export():
+    from lucid2.reporting.cards import s3_card, upload_card
+
+    joint = {
+        "fit": "joint",
+        "basis": "agreement",
+        "branches": "attention",
+        "modes": True,
+        "rank": 2,
+        "weighted": True,
+        "protection": 0.5,
+        "writers": [[2, 0]],
+    }
+    winner = {"trial": 0, "parameters": joint, "matches": 2, "score": 1.0}
+    row = {
+        "trial": 1,
+        "matches": 1,
+        "score": 0.5,
+        "draws": 2,
+        "baseline": 0.0,
+        "selection": {"winner": 0},
+        "calibration_modes": ["thinking"],
+        "generation": {"enable_thinking": False, "answer_prefix": "<think></think>"},
+        "parameters": {
+            "fit": "regression",
+            "geometry": "centroid",
+            "preservation": "adaptive",
+            "parent": 0,
+            "read": 0.5,
+            "write": 0.25,
+        },
+    }
+    trials = [winner, row]
+    card = upload_card(s3_card(row, trials), record=row)
+    chosen, rest = card.split("## Exported method")
+    exported, run = rest.split("## Run methodology")
+    assert (
+        "Basis** agreement" in chosen and "Extra calibration modes** thinking" in chosen
+    )
+    assert "Extra calibration modes" not in exported
+    assert "centroid" in exported and "adaptive" in exported
+    assert "Memory refinement" in exported and "trial 0" in exported
+    assert "thinking" in run and "direct answers" in run
+    assert "<think>" not in card
+    assert "Joint bases tested** agreement" in run
+    row["selection"] = None
+    pending = s3_card(row, trials)
+    assert "## Exported method" in pending and "## Winning method" not in pending
+    row.pop("selection")
+    card = s3_card(row, trials)
+    selected, run = card.split("## Run methodology")
+    assert "Extra calibration modes" not in selected and "thinking" in run
+    joint["modes"] = False
+    assert "thinking" not in s3_card(row, trials).split("## Run methodology")[1]
+
+
+def test_card_includes_packed_projection_and_companion():
+    from lucid2.reporting.cards import s3_card
+
+    row = {
+        "trial": 3,
+        "matches": 1,
+        "score": 0.5,
+        "draws": 2,
+        "baseline": 0.0,
+        "parameters": {
+            "fit": "regression",
+            "projection": "adaptive_budget",
+            "writers": [[1, 0]],
+            "companion": {
+                "fit": "regression",
+                "projection": "iterative",
+                "writers": [[4, 0]],
+            },
+        },
+    }
+    card = s3_card(row, [])
+    assert "adaptive budget" in card and "iterative" in card
+    assert "Edited layers** 1, 4" in card

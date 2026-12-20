@@ -717,12 +717,14 @@ def run_search(
             row["calibration_modes"]=list(session.modes)
         if nvfp4:
             row["nvfp4_backends"] = nvfp4
-        if "final" in row or (
-            report["selection"] and report["selection"]["winner"] == row["trial"]
+        # Manual exports can fall outside the finalists or predate selection.
+        row["selection"] = report["selection"]
+        if (
+            report.get("validation")
+            and row["selection"]
+            and row["selection"]["winner"] == row["trial"]
         ):
-            row["selection"] = report["selection"]
-            if report.get("validation") and report["selection"]["winner"]==row["trial"]:
-                row["validation"]=report["validation"]
+            row["validation"] = report["validation"]
         if report["holdout"] and report["holdout"]["trial"] == row["trial"]:
             row["holdout"] = report["holdout"]
         if report["max_kld"] is not None:

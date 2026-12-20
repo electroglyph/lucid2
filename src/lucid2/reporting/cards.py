@@ -226,8 +226,108 @@ _FITS = {
 }
 
 
-def _run_summary(row, table, trials=()):
+def _method_lines(row, title, modes):
     params = row["parameters"]
+    fit = params["fit"]
+    lines = ["", f"## {title}", "", f"**{fit.capitalize()}** · Trial {row['trial']}"]
+    if fit in _FITS:
+        lines.extend(["", _FITS[fit]])
+    lines.append("")
+    if fit == "joint":
+        lines.extend(
+            [
+                f"- **Writer group** {params['branches']}",
+                f"- **Basis** {params['basis']}, up to rank {params['rank']}",
+                f"- **Protected reference variance** {params['protection']:.1%}",
+                f"- **Strength weighting** {'measured branch effect' if params['weighted'] else 'uniform'}",
+            ]
+        )
+    companion = params.get("companion") or {}
+    if params.get("writers"):
+        stats = row.get("writer_stats", {})
+        layers = sorted(
+            {
+                i
+                for i, j in [*params["writers"], *companion.get("writers", [])]
+                if not stats.get(f"{i}.{j}", {}).get("skipped")
+            }
+        )
+        lines.append("- **Edited layers** " + ", ".join(map(str, layers)))
+    for key, label in (
+        ("geometry", "Target geometry"),
+        ("preservation", "Reference preservation"),
+        ("input_fit", "Stream input fit"),
+        ("projection", "Packed projection"),
+        ("orientation", "Redirection orientation"),
+        ("ranking", "Direction ranking"),
+    ):
+        if key in params:
+            lines.append(f"- **{label}** {params[key].replace('_', ' ')}")
+    if companion:
+        projection = companion.get("projection", "stochastic").replace("_", " ")
+        lines.append(f"- **Second regression window** {projection} projection")
+    if "parent" in params:
+        lines.append(
+            f"- **Memory refinement** Based on trial {params['parent']} "
+            f"with read gain {params['read']:g} and write gain {params['write']:g}."
+        )
+    if params.get("normalize"):
+        lines.append("- **Strength allocation** Balanced by measured writer effects.")
+    if params.get("independent"):
+        lines.append("- **Direction gains** Fitted independently.")
+    if params.get("guard"):
+        lines.append("- **Stream guard** Enabled.")
+    for key, label in (
+        ("source", "Source layer"),
+        ("rank", "Rank"),
+        ("strength", "Strength"),
+        ("ridge", "Ridge penalty"),
+        ("preserve", "Preservation penalty"),
+        ("gamma", "Redirection gain"),
+        ("fraction", "Redirection fraction"),
+    ):
+        if fit == "joint":
+            if key == "rank" or (key == "source" and params["basis"] == "local"):
+                continue
+            if key == "source" and params["basis"] in ("depth", "agreement"):
+                label = "Reference layer"
+        if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
+            lines.append(f"- **{label}** {params[key]:.6g}")
+    if fit == "joint" and params.get("modes") and modes:
+        lines.append("- **Extra calibration modes** " + ", ".join(modes))
+    if fit == "joint":
+        stats = list(row.get("writer_stats", {}).values())
+        trace = next((v for v in stats if "visit_start" in v), None)
+        if trace:
+            lines.append(
+                f"- **Calibration visits** {trace['visit_start'] + 1}–{trace['visit_stop']} in execution order"
+            )
+            if trace.get("mode_cosine") is not None:
+                lines.append(f"- **Mean cross-mode cosine** {trace['mode_cosine']:.3f}")
+        if "attenuation" in params:
+            lines.append(
+                f"- **Repeated writers** Strength divided by execution count raised to {params['attenuation']:.3g}"
+            )
+        noise = [
+            v["encoding_noise_ratio"] for v in stats if "encoding_noise_ratio" in v
+        ]
+        if noise:
+            lines.append(
+                f"- **Encoding noise** Maximum error relative to intended weight change was {max(noise):.2%}."
+            )
+        errors = [
+            item["relative_projection_error"]
+            for item in stats
+            if "relative_projection_error" in item
+        ]
+        if errors:
+            lines.append(
+                f"- **Rounding** Maximum relative error in the fitted directions was {max(errors):.2%}."
+            )
+    return lines
+
+
+def _run_summary(row, table, trials=()):
     final = row.get("final")
     result = final or row
     kl = row.get("mean_kl")
@@ -253,6 +353,11 @@ def _run_summary(row, table, trials=()):
     if kl is not None:
         info = row.get("kl_measurement", {})
         measured = info.get("measured", "first")
+        if info:
+            metric = "first-token" if measured == "first" else measured
+            lines.append(
+                f"- **KLD screening** {info.get('mode', measured)} mode. The cutoff uses the raw {metric} KLD."
+            )
         if measured == "first":
             lines.append(
                 "- KLD is the mean first-token divergence from stock to edited on separate control prompts."
@@ -278,7 +383,7 @@ def _run_summary(row, table, trials=()):
                 )
         if info:
             lines.append(
-                f"- Stock repeat KLD {info['noise_floor']:.6g}. Estimated excess {info['excess']:.6g}. The cutoff uses raw KLD."
+                f"- Stock repeat KLD {info['noise_floor']:.6g}. Estimated excess {info['excess']:.6g}."
             )
             if info["prompt_se"] is not None:
                 lines.append(
@@ -288,60 +393,19 @@ def _run_summary(row, table, trials=()):
                 lines.append(
                     f"- {info['passes']} measurement passes with standard error {info['repeat_se']:.6g}."
                 )
-    fit = params["fit"]
+    modes = row.get("calibration_modes", [])
     selection = row.get("selection") or {}
-    title = (
-        "Winning method"
-        if selection.get("winner", row["trial"]) == row["trial"]
-        else "Exported method"
-    )
-    if title == "Exported method":
-        winner = next((t for t in trials if t["trial"] == selection["winner"]), None)
-        if winner:
+    winner_id = selection.get("winner", row["trial"])
+    title = "Winning method"
+    if winner_id != row["trial"] or ("selection" in row and not selection):
+        title = "Exported method"
+        winner = next((t for t in trials if t["trial"] == winner_id), None)
+        if winner and selection:
             lines.extend(
-                [
-                    "",
-                    "## Winning method",
-                    "",
-                    f"**{winner['parameters']['fit'].capitalize()}** · Trial {winner['trial']}",
-                    "",
-                    "The metrics above describe the manually selected export.",
-                ]
+                ["", "The metrics above describe the manually selected export."]
             )
-    lines.extend(
-        ["", f"## {title}", "", f"**{fit.capitalize()}** · Trial {row['trial']}"]
-    )
-    if fit in _FITS:
-        lines.extend(["", _FITS[fit]])
-    lines.append("")
-    if fit == "joint":
-        lines.extend(
-            [
-                f"- **Writer group** {params['branches']}",
-                f"- **Basis** {params['basis']}, up to rank {params['rank']}",
-                f"- **Protected reference variance** {params['protection']:.1%}",
-                f"- **Strength weighting** {'measured branch effect' if params['weighted'] else 'uniform'}",
-            ]
-        )
-    if params.get("writers"):
-        stats = row.get("writer_stats", {})
-        layers = sorted({i for i, j in params["writers"] if not stats.get(f"{i}.{j}", {}).get("skipped")})
-        lines.append("- **Edited layers** " + ", ".join(map(str, layers)))
-    for key, label in (
-        ("source", "Source layer"),
-        ("rank", "Rank"),
-        ("strength", "Strength"),
-        ("ridge", "Ridge penalty"),
-        ("gamma", "Redirection gain"),
-        ("fraction", "Redirection fraction"),
-    ):
-        if fit == "joint":
-            if key == "rank" or (key == "source" and params["basis"] == "local"):
-                continue
-            if key == "source" and params["basis"] in ("depth", "agreement"):
-                label = "Reference layer"
-        if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
-            lines.append(f"- **{label}** {params[key]:.6g}")
+            lines.extend(_method_lines(winner, "Winning method", modes))
+    lines.extend(_method_lines(row, title, modes))
     lines.extend(
         [
             "",
@@ -356,23 +420,23 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
-    if fit == "joint" and params.get("modes") and row.get("calibration_modes"):
-        lines.append("- **Extra calibration modes** " + ", ".join(row["calibration_modes"]))
-    if fit == "joint":
-        stats = list(row.get("writer_stats", {}).values())
-        trace = next((v for v in stats if "visit_start" in v), None)
-        if trace:
-            lines.append(f"- **Calibration visits** {trace['visit_start'] + 1}–{trace['visit_stop']} in execution order")
-            if trace.get("mode_cosine") is not None:
-                lines.append(f"- **Mean cross-mode cosine** {trace['mode_cosine']:.3f}")
-        if "attenuation" in params:
-            lines.append(f"- **Repeated writers** Strength divided by execution count raised to {params['attenuation']:.3g}")
-        noise = [v["encoding_noise_ratio"] for v in stats if "encoding_noise_ratio" in v]
-        if noise:
-            lines.append(f"- **Encoding noise** Maximum error relative to intended weight change was {max(noise):.2%}.")
-        errors = [item["relative_projection_error"] for item in stats if "relative_projection_error" in item]
-        if errors:
-            lines.append(f"- **Rounding** Maximum relative error in the fitted directions was {max(errors):.2%}.")
+        screened = [t["parameters"] for t in trials]
+        for key, label in (
+            ("basis", "Joint bases tested"),
+            ("projection", "Packed projections tested"),
+        ):
+            values = sorted({p[key].replace("_", " ") for p in screened if p.get(key)})
+            if values:
+                lines.append(f"- **{label}** {', '.join(values)}.")
+        if modes and any(p["fit"] == "joint" and p.get("modes") for p in screened):
+            lines.append(
+                "- **Reasoning calibration** Joint trials tested additional modes "
+                f"({', '.join(modes)}) alongside direct answers."
+            )
+    if row.get("generation", {}).get("enable_thinking") is False:
+        lines.append(
+            "- **Scoring** The prompt requested direct answers with reasoning disabled."
+        )
     settings = row.get("settings", {})
     if "max_tokens" in settings and "seed" in settings:
         lines.append(
