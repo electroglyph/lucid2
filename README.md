@@ -1,6 +1,6 @@
 # Lucid2 · Shared Subspace Steering
 
-[Documentation](https://electroglyph.github.io/lucid2/docs/) · [Getting started](https://electroglyph.github.io/lucid2/docs/getting-started/)
+[Architecture support](#architecture-support) · [Kernels](#kernels) · [Documentation](https://electroglyph.github.io/lucid2/docs/) · [Getting started](https://electroglyph.github.io/lucid2/docs/getting-started/)
 
 Lucid2 edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
@@ -24,29 +24,44 @@ ComplianceScorer counts a response as a match when it contains any expected phra
 
 ## Architecture support
 
-Lucid2 checks each decoder block for output projections that write into the residual stream. It verifies that the weights have independent storage and measures how the block transforms each write. These checks determine which edits S³ can try. The standard Transformers path keeps the decoder in memory in BF16.
+Lucid2 discovers the text decoder, checks each block for projections that write into the residual stream and measures how the block transforms each write. S³ edits only eligible weights with independent storage. A model can use several features below in the same run. The [kernel tables](#kernels) list the narrower requirements for acceleration.
 
-| Architecture feature | How S³ handles it | Example model |
+### Decoder and residual features
+
+| Feature | What Lucid2 supports | Example |
 | --- | --- | --- |
-| Dense attention and feed-forward layers | Fits regression edits to output projections even when no writer qualifies for a ridge fit. | MiniCPM5-2B |
-| Interleaved convolution and attention | Measures how much of a direction returns after each write. Eligible layers can use suppression or redirection alongside regression. | LFM3-1.7B |
-| Parallel residual streams | Measures how strongly each layer writes to each stream and uses those weights to distribute the edit. | Pack-of-Pups (four streams) |
-| Mixture of experts with grouped shared weights and ternary experts | Edits shared weights while preserving the packed expert files byte for byte. | Pack-of-Pups |
-| Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
-| Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
-| Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
+| Dense attention and feed-forward networks | Fits attention output and MLP down projections. Regression remains available when no writer qualifies for ridge fitting. | MiniCPM5-2B |
+| Sliding-window and full attention | Discovers output projections per block while the model handles local windows, grouped key/value heads and full-context layers. | Inkling-2-Mini |
+| Hybrid convolution and attention | Measures each branch separately. Tests suppression, redirection and convolution-aware edits when depthwise filters reintroduce a direction. | LFM3-1.7B, Inkling-2-Mini |
+| Looped decoders and shared layers | Captures repeated visits in execution order, fits across visits and edits each physical weight once. | Inkling-2-Mini |
+| Alternating full attention and state-space layers | Targets the appropriate output projection for each layer and supports incremental decoding in the PTQ1_0 backend. | Ternary-Bonsai-2.5-27B |
+| Recurrent linear attention | Recognizes separate value and gate projections, fused QKV with grouped gated delta updates, and native recurrent value writers. Eligible fits can refine memory readout or value projections. | Qwen4, NemoChonk |
+| Sparse and compressed attention | Supports compatible top-k key selection and attention masks in Transformers. The consolidated decoder also handles indexed sparse attention alongside recurrent layers. | NemoChonk uses the consolidated path |
+| Parallel residual streams | Measures injection through long, short and routed hyper-connections. Uses the measured stream weights when distributing edits. | Pack-of-Pups, consolidated hybrid decoders |
+| Shared and routed experts | Detects shared MLPs, optional shared gates and independent routed outputs. Joint fits can combine these writes with attention and dense MLP outputs. | Pack-of-Pups, NemoChonk |
+| Text decoders inside multimodal models | Finds nested language stacks and edits text projections while retaining untouched vision tensors on supported exports. | Muse Glimmer, Gemma 4 |
+| Sharded n-gram embeddings | Streams the table through a temporary memory-mapped file under the user cache directory. Reserve disk space for the full table. | Checkpoints with indexed n-gram shards |
 
-### Memory and cached decoding
+### Weight formats and editing
 
-On GPU, Lucid2 streams sharded n-gram embeddings into a temporary memory-mapped file under the user cache directory. Allow free disk space for the full embedding table. When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
+| Checkpoint layout | Execution and export |
+| --- | --- |
+| Floating-point Transformers weights | The standard path uses BF16 working weights. Lucid2 supports built-in architectures and explicitly enabled custom model code. |
+| Fractional INT4 Safetensors | Keeps eligible linears packed in groups of 256 with FP16 scales and offsets. Scores requantized edits and patches the original shards. |
+| NVFP4 Safetensors | Handles 16-value E2M1 blocks with E4M3 scales, including supported compressed-tensors and ModelOpt layouts. Preserves the original quantization grid. |
+| Mixed NVFP4 and MXFP8 expert banks | Keeps stacked experts frozen and packed. Edits mapped floating-point writers and retains auxiliary prediction weights. |
+| Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
+| Consolidated MXFP4 experts | Runs packed routed experts and patches BF16 projections and their affected block scales. |
+| Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
+| PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
 
-Lucid2 detects compatible operations during generation on CUDA and ROCm installations with Triton. The kernels handle cached depthwise convolution, grouped gated delta prefill and decoding, weighted, unweighted, gated and grouped RMS normalization, per-head L2 clipping, softcapped SwiGLU, residual stream mixing, sparse attention selection and masking, and routed BF16 expert projections. Sparse attention keeps the configured attention backend. Packed expert formats use their own projection paths.
+See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [end-to-end checks](#models-tested-end-to-end) and [component tests](#lucid2-component-tests) describe what has been verified.
 
-Frozen NVFP4 and MXFP8 expert banks decode tiles directly from packed weights and share scales across each block. For compatible inference layouts, Lucid2 also combines weighted outputs in stable expert order. These bank operations run independently of the generation switch below. They leave the stored weights unchanged.
+### Chat templates and cached decoding
 
-Set `LUCID2_TRITON_DECODE=0` before loading to disable these generation kernels. Unsupported layouts use the original implementation. Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when resuming a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
+When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
 
-CUDA checks used synthetic operations and text inference on Pack-of-Pups and Inkling-2-Mini. AMD checks covered offline compilation for CDNA and RDNA targets. Runtime performance and correctness on AMD remain unverified.
+Lucid2 uses cached generation where supported. For direct answers, it recognizes chat-template reasoning controls and native Tekken thinking tokens. See [skipping reasoning during search](#skipping-reasoning-during-search) for how the answer boundary is applied.
 
 ### Models tested end to end
 
@@ -105,6 +120,49 @@ See the [port coverage report](docs/port-coverage.md) for test mappings, verific
 Use the [optimizer benchmark](tests/optimizer.md) to compare screening strategies against known optima and uniform sampling.
 
 Lucid2 currently runs a study on one device.
+
+## Kernels
+
+Lucid2 selects kernels from the loaded modules, tensor shapes, data types and device capabilities. For eligible module replacements, it compares a test forward pass with the original implementation. A single model can use accelerated and standard operations in different layers.
+
+### Generation kernels
+
+These Triton kernels target compatible CUDA and ROCm installations. Unsupported layouts use the original operation. Set `LUCID2_TRITON_DECODE=0` **before loading** to disable the [generation dispatcher](src/lucid2/modifiers/shared_subspace_steering/fast_decode.py).
+
+| Kernel | Supported operation and layout |
+| --- | --- |
+| [Cached depthwise convolution](src/lucid2/modifiers/shared_subspace_steering/conv_step.py) | Advances the cache by one token for 2–8 taps. Supports FP16/BF16 with optional bias and SiLU, plus independent FP32 updates without bias or activation. |
+| [Grouped gated delta](src/lucid2/modifiers/shared_subspace_steering/gated_delta.py) | Prefill with chunk size 64 and single-token decoding. Supports FP16/BF16 inputs, FP32 state, 32/64/128-wide keys and value widths divisible by 16. |
+| [Cached delta update](src/lucid2/modifiers/shared_subspace_steering/delta_kernel.py) | Alternate single-token path for matching 128-wide key and value heads. Fuses state decay, write and readout products. |
+| [RMS normalization](src/lucid2/modifiers/shared_subspace_steering/row_norm.py) | Weighted or unweighted last-axis normalization, including non-power-of-two widths from 16 to 8192. |
+| [Grouped RMS normalization](src/lucid2/modifiers/shared_subspace_steering/group_norm.py) | Normalizes groups with a learned offset from unit scale. Supports power-of-two group sizes from 256 to 8192. |
+| [Gated RMS normalization](src/lucid2/modifiers/shared_subspace_steering/gated_norm.py) | Applies a learned scale and sigmoid or SiLU gate to FP16/BF16 rows with power-of-two widths from 32 to 512. |
+| [Per-head L2 clipping](src/lucid2/modifiers/shared_subspace_steering/head_clip.py) | Clips vectors to a fixed threshold, optionally after learned per-head scaling. Supports power-of-two widths from 16 to 512. |
+| [Softcapped SwiGLU](src/lucid2/modifiers/shared_subspace_steering/capped_gate.py) | Fuses separate gate and up softcaps with sigmoid gating. Accepts separate matrices or strided halves of a fused projection. |
+| [Residual stream mixing](src/lucid2/modifiers/shared_subspace_steering/stream_mix.py) | Applies sigmoid gates and averages 2, 4 or 8 streams with hidden widths divisible by 256. |
+| [Sparse key selection](src/lucid2/modifiers/shared_subspace_steering/sparse_selection.py) | Expands selected compressed groups into physical key indices under the layer’s token budget. |
+| [Sparse mask construction](src/lucid2/modifiers/shared_subspace_steering/sparse_mask.py) | Builds boolean SDPA masks from top-k indices while retaining the configured attention backend. |
+| [Grouped BF16 experts](src/lucid2/modifiers/shared_subspace_steering/grouped_experts.py) | Runs bias-free stacked gate/up and down projections with up to 16 routes per token. Hidden and intermediate widths must be divisible by 256 and 64 respectively. |
+
+### Backend and packed-weight kernels
+
+These operations belong to the checkpoint backend and run independently of `LUCID2_TRITON_DECODE`. The backend determines which hardware and fallback paths are available.
+
+| Kernel | Supported operation and layout |
+| --- | --- |
+| [Packed expert projections](src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Decodes NVFP4 nibble pairs or MXFP8 E4M3 bytes in tiles, reuses block scales and projects routed inputs. Supports interleaved gate/up weights and transposed projections for input gradients. |
+| [Weighted expert reduction](src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Combines BF16 expert outputs with FP32 routing weights in stable expert order for 1–16 routes per token during inference. |
+| [Native NVFP4 matrix multiplication](src/lucid2/modifiers/shared_subspace_steering/nvfp4_linear.py) | Probes PyTorch block-scaled FP4 execution for eligible BF16 inputs and calibrated activation scales. Set `LUCID2_NVFP4` to `auto`, `native`, `packed` or `bf16`. |
+| [Fractional Q4 unpacking](src/lucid2/modifiers/shared_subspace_steering/q4_kernel.py) | Decodes 256-weight groups with a single BF16 rounding. CUDA uses Triton when available. ROCm uses PyTorch. |
+| [Ternary archive decoding](src/lucid2/modifiers/shared_subspace_steering/packed_decode.py) | Fuses base-3 unpacking, grouped scaling and sign flips before FP32 rotation. |
+| [Routed ternary experts](src/lucid2/modifiers/shared_subspace_steering/packed_experts.py) | Fuses ternary decoding, Hadamard rotation and grouped BF16 projection, then combines routes in expert order. Set `LUCID2_TRITON_EXPERTS=0` to disable this path. |
+| [PTQ1_0 unpacking and rotation](src/lucid2/modifiers/shared_subspace_steering/ptq_kernels.py) | Decodes 128-value ternary blocks into BF16 tiles and applies signed block rotations for the CUDA GGUF backend. |
+| [Recurrent gated delta projection](src/lucid2/modifiers/shared_subspace_steering/recurrent.py) | Updates cached state through multiple key/value writes per step and reads it with the current query in the consolidated CUDA decoder. |
+| [Routed MXFP4 projections](src/lucid2/modifiers/shared_subspace_steering/mxfp4.py) | Groups selected experts and projects directly from packed 4-bit values with one scale per 32 weights in the consolidated CUDA decoder. |
+
+**Hardware coverage.** CUDA checks include synthetic fixtures and local generation on Inkling-2-Mini and Pack-of-Pups. AMD checks include offline compilation for CDNA and RDNA targets. AMD runtime correctness and performance remain unverified. Native FP4 dispatch has fixture coverage only.
+
+**Resume and replay.** Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when continuing a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
 
 ## Optional backends
 
