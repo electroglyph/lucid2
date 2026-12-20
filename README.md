@@ -40,11 +40,13 @@ Lucid2 checks each decoder block for output projections that write into the resi
 
 On GPU, Lucid2 streams sharded n-gram embeddings into a temporary memory-mapped file under the user cache directory. Allow free disk space for the full embedding table. When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
 
-Lucid2 detects compatible operations during generation on CUDA and ROCm installations with Triton. The kernels handle cached depthwise convolution, grouped gated delta prefill and decoding, gated and grouped RMS normalization, residual stream mixing, sparse attention selection and masking, and routed BF16 expert projections. Sparse attention keeps the configured attention backend. Packed expert formats use their own projection paths.
+Lucid2 detects compatible operations during generation on CUDA and ROCm installations with Triton. The kernels handle cached depthwise convolution, grouped gated delta prefill and decoding, weighted, unweighted, gated and grouped RMS normalization, per-head L2 clipping, softcapped SwiGLU, residual stream mixing, sparse attention selection and masking, and routed BF16 expert projections. Sparse attention keeps the configured attention backend. Packed expert formats use their own projection paths.
+
+Frozen NVFP4 and MXFP8 expert banks decode tiles directly from packed weights and share scales across each block. For compatible inference layouts, Lucid2 also combines weighted outputs in stable expert order. These bank operations run independently of the generation switch below. They leave the stored weights unchanged.
 
 Set `LUCID2_TRITON_DECODE=0` before loading to disable these generation kernels. Unsupported layouts use the original implementation. Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when resuming a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
 
-CUDA checks used synthetic operations and text inference on Pack-of-Pups. AMD checks covered offline compilation for CDNA and RDNA targets. Runtime performance and correctness on AMD remain unverified.
+CUDA checks used synthetic operations and text inference on Pack-of-Pups and Inkling-2-Mini. AMD checks covered offline compilation for CDNA and RDNA targets. Runtime performance and correctness on AMD remain unverified.
 
 ### Models tested end to end
 
