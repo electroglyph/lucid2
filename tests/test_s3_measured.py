@@ -265,17 +265,42 @@ def test_default_decode_dispatch(monkeypatch):
     module = sys.modules[__name__]
     key = "torch_recurrent_gated_delta_rule"
     monkeypatch.setattr(module, key, lambda *a, **kw: "reference", raising=False)
-    monkeypatch.setitem(
-        sys.modules,
-        properties.__package__ + ".delta_kernel",
-        SimpleNamespace(decode=lambda *a: "kernel"),
-    )
     import torch.utils._triton as support
 
     monkeypatch.setattr(support, "has_triton", lambda: True)
     assert not fast_decode.backends(SimpleNamespace())
-    with fast_decode.accelerated(fast_decode.backends(model)):
+
+    # A positive capability probe alone does not guarantee importable kernels.
+    package = properties.__package__
+    monkeypatch.setitem(sys.modules, f"{package}.delta_kernel", None)
+    assert not fast_decode.backends(model)
+    assert getattr(module, key)() == "reference"
+
+    # Stub the entire optional import boundary, including modules that this
+    # particular layer never calls. The release environment has no Triton.
+    def unsupported(*args):
+        return None
+
+    kernels = {
+        "gated_norm": SimpleNamespace(),
+        "group_norm": SimpleNamespace(),
+        "grouped_experts": SimpleNamespace(),
+        "stream_mix": SimpleNamespace(),
+        "conv_step": SimpleNamespace(step=unsupported),
+        "delta_kernel": SimpleNamespace(decode=lambda *args: "kernel"),
+        "gated_delta": SimpleNamespace(decode=unsupported, prefill=unsupported),
+        "sparse_mask": SimpleNamespace(mask=unsupported),
+        "sparse_selection": SimpleNamespace(select=unsupported),
+    }
+    for name, stub in kernels.items():
+        monkeypatch.setitem(sys.modules, f"{package}.{name}", stub)
+        monkeypatch.setattr(sys.modules[package], name, stub, raising=False)
+
+    targets = fast_decode.backends(model)
+    assert targets
+    with fast_decode.accelerated(targets):
         assert getattr(module, key)(1, 2, 3, 4, 5, 6, True, True) == "kernel"
+        assert getattr(module, key)(1, 2, 3, 4, 5, 6, False, True) == "reference"
     assert getattr(module, key)() == "reference"
     monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
     assert not fast_decode.backends(model)
