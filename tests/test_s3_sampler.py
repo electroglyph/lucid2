@@ -697,6 +697,8 @@ def test_stream_probes_revisit_weak_span_then_test_next_supported_source():
     neighbor = dict(step, source=5, rank=2)
     del neighbor["location"]
     assert stream_probe(history, plan, 0.1) == neighbor
+    mapped = dict(neighbor, location=2)
+    assert stream_probe(history, plan + [mapped], 0.1) == mapped
     assert stream_probe(history, [base], 0.1) is None
     history.append(trial(3, neighbor, 4, 0.04, phase="refinement"))
     assert stream_probe(history, plan, 0.1) is None

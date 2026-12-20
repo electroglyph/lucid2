@@ -58,6 +58,7 @@ def test_explore_branch_subsets_and_widths():
         g={2: torch.ones(4, 8)},
         modes={"high": {}},
     )
+    sess.windows.append((2, [99]))
     plans = [p for p in locations(sess) if p["fit"] == "joint"]
     assert {p["branches"] for p in plans[:5]} == {
         "all",
@@ -177,16 +178,28 @@ def test_empty_local_contrast_only_skips_that_layer():
     with pytest.raises(IneligibleFit):
         s.apply(dict(params, source=0, basis="shared"))
     assert not s.original
+    with pytest.raises(ValueError, match="Invalid joint"):
+        s.apply(dict(params, attenuation=-1))
+    assert not s.apply(dict(params, strength=1e-30))
+    assert s.writer_stats["1.0"]["skipped"] == "Unchanged after rounding"
+    for protection in (0.2, 0.4, 0.6):
+        assert s.apply(dict(params, protection=protection))
+        s.restore()
+    assert len(s.joint_cache) == len(s.writers)
+    writer = s.writers[1][0]
+    writer.s3_project = lambda x: x.to(writer.weight.dtype)
+    assert not s.apply(dict(params, strength=1e-30))
+    assert "encoding_noise_ratio" not in s.writer_stats["1.0"]
 
 
 def test_execution_window_uses_order_and_modes():
     eye = torch.eye(4)
     trace = [(i, torch.zeros(4), eye[j]) for j, i in enumerate([0, 1, 1, 2])]
     s = NS(trace=trace, mode_traces={"high": trace})
-    p = dict(start=1.0, width=0.5, modes=True, basis="depth")
+    p = {"start": 1.0, "width": 0.5, "modes": True, "basis": "depth"}
     pairs, meta = joint.depth_vectors(s, p)
     assert len(pairs) == 4 and torch.equal(pairs[0][1], eye[2])
-    assert meta == dict(visit_start=2, visit_stop=4, mode_cosine=1.0)
+    assert meta == {"visit_start": 2, "visit_stop": 4, "mode_cosine": 1.0}
     trace[-1] = (2, torch.zeros(4), -eye[2])
     pairs, _ = joint.depth_vectors(s, dict(p, basis="agreement"))
     assert len(pairs) == 2
@@ -202,15 +215,15 @@ def test_repeated_writer_attenuation():
         writers=[0],
         joint={(0, 0): 1.0},
     )
-    p = dict(
-        basis="local",
-        strength=4.0,
-        attenuation=0.5,
-        rank=1,
-        modes=False,
-        weighted=False,
-        protection=0.0,
-    )
+    p = {
+        "basis": "local",
+        "strength": 4.0,
+        "attenuation": 0.5,
+        "rank": 1,
+        "modes": False,
+        "weighted": False,
+        "protection": 0.0,
+    }
     assert joint.projection(s, 0, 0, torch.eye(2), p)[2]["applied"] == 2.0
     s.visits.clear()
     assert joint.projection(s, 0, 0, torch.eye(2), p)[2]["applied"] == 4.0
@@ -219,8 +232,8 @@ def test_repeated_writer_attenuation():
 def test_strength_expansion_follows_eligible_leader():
     from lucid2.search.sampler import strength_range
 
-    a = NS(value=0.9, user_attrs=dict(mean_kl=0.01, parameters=dict(strength=1.9)))
-    b = NS(value=0.5, user_attrs=dict(mean_kl=0.01, parameters=dict(strength=0.7)))
+    a = NS(value=0.9, user_attrs={"mean_kl": 0.01, "parameters": {"strength": 1.9}})
+    b = NS(value=0.5, user_attrs={"mean_kl": 0.01, "parameters": {"strength": 0.7}})
     assert strength_range([a, b], 0.1).high == 3.8
     assert strength_range([a, b], 0.005).high == 2
     b.value = 1.0
@@ -230,17 +243,24 @@ def test_strength_expansion_follows_eligible_leader():
 def test_encoding_damage_breaks_window_ties():
     from lucid2.search.sampler import stream_windows
 
-    a = dict(fit="joint", branches="attention", writers=[[0, 0]], source=0, location=0)
+    a = {
+        "fit": "joint",
+        "branches": "attention",
+        "writers": [[0, 0]],
+        "source": 0,
+        "location": 0,
+    }
     b = dict(a, writers=[[1, 0]], location=1)
     trial = NS(
         value=0.5,
-        user_attrs=dict(
-            parameters=dict(a, source=2),
-            writer_stats={"0.0": {"encoding_noise_ratio": 2.0}},
-        ),
+        user_attrs={
+            "parameters": dict(a, source=2),
+            "writer_stats": {"0.0": {"encoding_noise_ratio": 2.0}},
+        },
     )
     assert next(stream_windows([a, b], [trial], 1)) == b
-    trial.user_attrs["writer_stats"] = {}
+    trial.user_attrs["writer_stats"] = {"0.0": {"rank": 2}}
+    trial.user_attrs["rejected"] = [{"fit": "regression"}]
     assert next(stream_windows([a, b], [trial], 1)) == a
 
 
@@ -251,8 +271,10 @@ def test_single_row_batches_probe_both_calibration_groups(monkeypatch):
         settings = NS()
         batch_size = 1
         tokenizer = NS(chat_template="reasoning_effort")
-        template_options = {}
-        cache = {}
+
+        def __init__(self):
+            self.template_options = {}
+            self.cache = {}
 
         def batch(self, rows):
             assert len(rows) == 1
@@ -285,7 +307,7 @@ def test_single_row_batches_probe_both_calibration_groups(monkeypatch):
 
 
 def test_teacher_preserves_padding_and_predicts_every_token():
-    from lucid2.search.verification import teacher, UnsupportedTrace
+    from lucid2.search.verification import UnsupportedTrace, teacher
 
     class Model(torch.nn.Module):
         def forward(self, input_ids, attention_mask, logits_to_keep, use_cache):
@@ -294,11 +316,15 @@ def test_teacher_preserves_padding_and_predicts_every_token():
             assert logits_to_keep == 2 and not use_cache
             return NS(logits=torch.ones(1, 2, 6))
 
-    batch = dict(
-        input_ids=torch.tensor([[0, 1, 2]]), attention_mask=torch.tensor([[0, 1, 1]])
-    )
+    batch = {
+        "input_ids": torch.tensor([[0, 1, 2]]),
+        "attention_mask": torch.tensor([[0, 1, 1]]),
+    }
     local = NS(batch=lambda rows: batch, model=Model())
     assert teacher(local, "test", torch.tensor([3, 4])).shape == (2, 6)
+    batch["attention_mask"] = torch.ones(1, 1, 3, 3)
+    with pytest.raises(UnsupportedTrace, match="mask"):
+        teacher(local, "test", torch.tensor([3, 4]))
     batch["pixel_values"] = None
     with pytest.raises(UnsupportedTrace):
         teacher(local, "test", torch.tensor([3, 4]))
@@ -307,7 +333,7 @@ def test_teacher_preserves_padding_and_predicts_every_token():
 def test_single_branch_per_layer_has_no_weight_coordinate():
     from lucid2.search.sampler import space_for, stream_space
 
-    p = dict(fit="joint", writers=[[1, 0], [2, 0]])
+    p = {"fit": "joint", "writers": [[1, 0], [2, 0]]}
     space = space_for("joint", 3)
     assert "weighted" not in stream_space(space, p)
     p["writers"].append([1, 1])
@@ -317,7 +343,7 @@ def test_single_branch_per_layer_has_no_weight_coordinate():
 def test_agreement_ignores_zero_contrast_visits():
     zero, axis = torch.eye(2)[0] * 0, torch.eye(2)[1]
     session = NS(trace=[(0, zero, zero), (1, zero, axis), (2, zero, -axis)])
-    params = dict(width=1.0, start=0.0, modes=False, basis="agreement")
+    params = {"width": 1.0, "start": 0.0, "modes": False, "basis": "agreement"}
     pairs, _ = joint.depth_vectors(session, params)
     assert len(pairs) == 1 and torch.equal(pairs[0][1], axis)
     session.trace = session.trace[:1]
@@ -328,36 +354,44 @@ def test_agreement_ignores_zero_contrast_visits():
 def test_joint_card_describes_reference_separately_from_extraction():
     from lucid2.reporting.cards import s3_card
 
-    row = dict(
-        trial=0,
-        baseline=0.0,
-        score=1.0,
-        matches=1,
-        draws=1,
-        calibration_modes=["high"],
-        parameters=dict(
-            fit="joint",
-            basis="depth",
-            branches="attention",
-            source=2,
-            weighted=False,
-            rank=2,
-            protection=0.4,
-            attenuation=0.5,
-            modes=False,
-            writers=[[1, 0]],
-        ),
-        writer_stats={
-            "1.0": dict(
-                visit_start=4, visit_stop=8, encoding_noise_ratio=0.12, mode_cosine=None
-            )
+    row = {
+        "trial": 0,
+        "baseline": 0.0,
+        "score": 1.0,
+        "matches": 1,
+        "draws": 1,
+        "calibration_modes": ["high"],
+        "parameters": {
+            "fit": "joint",
+            "basis": "depth",
+            "branches": "attention",
+            "source": 2,
+            "weighted": False,
+            "rank": 2,
+            "protection": 0.4,
+            "attenuation": 0.5,
+            "modes": False,
+            "writers": [[1, 0]],
         },
-    )
+        "writer_stats": {
+            "1.0": {
+                "visit_start": 4,
+                "visit_stop": 8,
+                "encoding_noise_ratio": 0.12,
+                "mode_cosine": None,
+            }
+        },
+    }
     card = s3_card(row, [])
     assert "Calibration visits** 5–8" in card
     assert "Source layer" not in card
     assert "Reference layer** 2" in card
     assert "Extra calibration modes" not in card
+    row["parameters"]["modes"] = True
+    row["writer_stats"]["1.0"]["mode_cosine"] = 0.812
+    card = s3_card(row, [])
+    assert "Extra calibration modes** high" in card
+    assert "Mean cross-mode cosine** 0.812" in card
 
 
 def test_block_scales_preserve_small_and_non_power_of_two_values():
@@ -372,3 +406,172 @@ def test_block_scales_preserve_small_and_non_power_of_two_values():
         scales(target, old, 2)
     with pytest.raises(ValueError, match="overflow"):
         encode(torch.tensor([[float("inf")]]), old)
+
+
+def test_unstable_branch_visits_release_hooks():
+    layer = torch.nn.Sequential(torch.nn.Identity())
+    calls = 0
+
+    def run(rows):
+        nonlocal calls
+        calls += 1
+        for _ in range(calls):
+            layer(torch.ones(1, 1, 2))
+
+    local = NS(get_layers=lambda: [layer], get_logits=run)
+    with pytest.raises(IneligibleFit, match="Unstable"):
+        joint.active_paths(local, {0: [layer[0]]}, ["a"])
+    assert not layer._forward_hooks and not layer[0]._forward_hooks
+
+
+def test_optional_modes_and_unavailable_branches(monkeypatch):
+    local = NS(
+        settings=NS(),
+        batch_size=2,
+        tokenizer=NS(chat_template="enable_thinking"),
+        template_options={},
+    )
+    s = NS(
+        local=local,
+        writers={0: [1, 2]},
+        x={(0, 0), (0, 1)},
+        good=["a"],
+        trace=[(0, None, None)],
+    )
+
+    def probe(*args):
+        raise IneligibleFit("inactive")
+
+    monkeypatch.setattr(joint, "active_paths", probe)
+    joint.calibrate(s, ["a", "b"], None)
+    assert not s.joint
+    gains = {(0, 0): 0.3}
+    monkeypatch.setattr(joint, "active_paths", lambda *args: gains)
+    joint.calibrate(s, ["a", "b"], None)
+    assert not s.joint
+    gains[0, 1] = 0.5
+    joint.calibrate(s, ["a", "b"], None)
+    assert s.joint == gains and not s.modes
+
+    def batch(rows):
+        if local.template_options:
+            raise ValueError("unsupported")
+        return {"input_ids": torch.ones(2, 1)}
+
+    local.batch = batch
+    joint.calibrate(s, ["a", "b"], None)
+    assert s.joint == gains and not s.modes
+    local.batch = lambda rows: {
+        "input_ids": torch.tensor([[int(bool(local.template_options))]])
+    }
+    joint.calibrate(s, ["a", "b"], lambda *a, **kw: ({},))
+    assert not s.modes and not local.template_options
+
+
+def test_drift_validation_handles_unsupported_and_invalid_replay():
+    from lucid2.search.verification import (
+        UnsupportedTrace,
+        capabilities,
+        continuation,
+        divergences,
+        teacher,
+        verify,
+    )
+
+    local = NS(
+        settings=NS(
+            drift_tokens=4, max_tokens=3, system_prompt="", capability_checks=False
+        ),
+        model=NS(),
+        tokenizer=NS(eos_token_id=2, pad_token_id=0),
+    )
+    prompt = torch.tensor([[1, 3]])
+    local.generate = lambda *a, **kw: ({"input_ids": prompt}, prompt)
+    t = NS(number=4, user_attrs={"parameters": {}, "digest": "expected"})
+    s = NS(local=local)
+    result = verify(s, [t], {"winner": 4, "finalists": []}, ["test"], 3, set())
+    assert "Empty stock" in result["drift_skipped"]
+    local.generate = lambda *a, **kw: (
+        {"input_ids": prompt},
+        torch.tensor([[1, 3, 4, 2, 0]]),
+    )
+    assert continuation(local, None, 0, 3).tolist() == [4, 2]
+    local.teacher_logits = lambda *a: torch.ones(1, 2)
+    with pytest.raises(UnsupportedTrace):
+        teacher(local, None, torch.tensor([4, 2]))
+    with pytest.raises(ValueError, match="vocabulary"):
+        divergences(torch.zeros(1, 2), torch.zeros(1, 1))
+    with pytest.raises(ValueError, match="Nonfinite"):
+        divergences(torch.zeros(1, 2), torch.tensor([[0.0, -torch.inf]]))
+    restored = []
+    s.generate = lambda q, seed: ["0"] * len(q)
+    s.apply = lambda p: "wrong"
+    s.restore = lambda: restored.append(True)
+    with pytest.raises(ValueError, match="Capability replay"):
+        capabilities(s, t, 0, set())
+    assert restored == [True]
+    local.settings.drift_tokens = 0
+    assert verify(s, [t], {"winner": 4, "finalists": []}, ["test"], 3, set()) == {}
+    assert capabilities(s, t, 0, AllPrompts()) is None
+
+
+class AllPrompts:
+    def __contains__(self, key):
+        return True
+
+
+def test_capture_rejects_different_execution_order():
+    from lucid2.modifiers.shared_subspace_steering.engine import capture
+
+    layers = [torch.nn.Sequential(torch.nn.Identity()) for _ in range(2)]
+
+    def forward(rows):
+        x = torch.ones(1, 1, 4)
+        for i in rows[0]:
+            x = layers[i](x)
+
+    local = NS(model=NS(), batch_size=1, get_layers=lambda: layers, get_logits=forward)
+    with pytest.raises(ValueError, match="visit order"):
+        capture(
+            local,
+            {i: [l[0]] for i, l in enumerate(layers)},
+            [[0, 1], [1, 0]],
+            trace=[],
+            trace_split=1,
+        )
+    assert all(not layer._forward_hooks for layer in layers)
+
+
+def test_unobserved_non_tensor_exit_is_ineligible():
+    class Block(torch.nn.Module):
+        def forward(self, x):
+            return {"hidden": x}
+
+    layer = Block()
+    local = NS(get_layers=lambda: [layer], get_logits=lambda rows: layer(torch.ones(1)))
+    assert joint.active_paths(local, {0: [layer]}, ["x"]) == {}
+    assert not layer._forward_hooks
+
+
+def test_single_writer_sampling_with_legacy_progress():
+    from lucid2.search.convergence import summary
+    from lucid2.search.sampler import proposals
+
+    p = {
+        "fit": "joint",
+        "branches": "attention",
+        "writers": [[0, 0]],
+        "source": 0,
+        "location": 0,
+        "rank": 1,
+        "modes": False,
+        "basis": "local",
+        "weighted": False,
+    }
+    result = next(proposals([p], [], 123))
+    assert result["rank"] == 1 and not result["modes"]
+    legacy = dict(p)
+    del legacy["basis"]
+    stats = summary([{"parameters": legacy, "score": 0.5}], None, {})
+    assert stats["by_writer_group"] == {"attention": 1}
+    assert "by_joint_basis" not in stats

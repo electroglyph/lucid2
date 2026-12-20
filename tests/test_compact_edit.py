@@ -70,15 +70,17 @@ def test_packed_delta_and_unsafe_path(tmp_path):
 
 
 def test_packed_archive_rebuilds_checksums_and_lookup(tmp_path):
-    from lucid2.infra.compact import digest
     from lucid2.cli import main
+    from lucid2.infra.compact import digest
 
     src, stage, dest = [tmp_path / x for x in ("stock", "export", "restored")]
     (src / "lookup").mkdir(parents=True)
     stage.mkdir()
     (src / "lookup/table.dat").write_bytes(b"frozen")
     (src / "pack.json").write_text(
-        json.dumps(dict(files=["shared.safetensors"], lookup={"x": "lookup/table.dat"}))
+        json.dumps(
+            {"files": ["shared.safetensors"], "lookup": {"x": "lookup/table.dat"}}
+        )
     )
     for folder, v in ((src, 0), (stage, 1)):
         save_file({"x": torch.tensor([v])}, folder / "shared.safetensors")
@@ -126,8 +128,9 @@ def test_corrupt_delta_publishes_no_partial_files(tmp_path, damage):
 
 
 def test_stage_export_restores_even_when_optional_formats_are_incompatible(tmp_path):
-    from lucid2.search.runner import stage_export
     from unittest.mock import Mock
+
+    from lucid2.search.runner import stage_export
 
     model = torch.nn.Sequential(torch.nn.Linear(3, 3, bias=False))
     source = tmp_path / "stock"
@@ -142,12 +145,44 @@ def test_stage_export_restores_even_when_optional_formats_are_incompatible(tmp_p
         apply=lambda p: "ok",
         restore=Mock(),
         save=save,
+        generate=lambda prompts, seed: ["ok"],
         local=NS(
-            model=model, settings=NS(compact_edit=True, lora=True, custom_code=False)
+            model=model,
+            settings=NS(seed=0, compact_edit=True, lora=True, custom_code=False),
         ),
     )
-    row = dict(checkpoint="test", digest="ok", parameters={}, response_digest="test")
-    stage_export(session, source, stage, row, None)
+    row = {"checkpoint": "test", "digest": "ok", "parameters": {}, "hit_indices": [0]}
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+
+    stage_export(
+        session,
+        source,
+        stage,
+        row,
+        ComplianceScorer([{"text": "test", "keywords": ["ok"]}]),
+    )
+    assert row["response_digest"]
     session.restore.assert_called_once()
     assert "lora_unavailable" in row and (stage / "renamed.safetensors").exists()
     assert not (stage / NAME).exists() and not (stage / "lora").exists()
+
+
+def test_layout_validation_and_reconstruction_header(tmp_path):
+    from lucid2.infra.compact import encode_file, reconstruct, xor
+
+    with pytest.raises(ValueError, match="delta length"):
+        xor(b"ab", b"a")
+    src, dst = tmp_path / "src.safetensors", tmp_path / "dst.safetensors"
+    save_file({"w": torch.zeros(2)}, src)
+    with ZipFile(tmp_path / "test.zip", "w") as z:
+        save_file({"other": torch.zeros(2)}, dst)
+        with pytest.raises(ValueError, match="layout"):
+            encode_file(z, src, dst, {})
+        z.writestr("wrong", dst.read_bytes())
+        save_file({"w": torch.zeros(1, 2)}, dst)
+        with pytest.raises(ValueError, match="tensor layout"):
+            encode_file(z, src, dst, {})
+        save_file({"w": torch.ones(2)}, dst)
+        entry = encode_file(z, src, dst, {})
+    with ZipFile(tmp_path / "test.zip") as z, pytest.raises(ValueError, match="keys"):
+        reconstruct(z, src, tmp_path / "result.safetensors", dict(entry, header="wrong"))

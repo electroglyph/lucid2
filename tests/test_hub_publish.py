@@ -259,21 +259,31 @@ def test_recover_upload_without_model_load(tmp_path,hub,monkeypatch,capsys):
         assert "https://huggingface.co/org/model" in capsys.readouterr().out
 
 
-def test_upload_failure_prints_recovery_command(tmp_path,capsys):
+@pytest.mark.parametrize("upload_lora", [False, True])
+def test_upload_failure_prints_recovery_command(tmp_path, capsys, upload_lora):
     with (
         patch(
             "lucid2.auto.run_search",
-            return_value=SimpleNamespace(output=tmp_path / "export dir", artifact={"lora": {}}),
+            return_value=SimpleNamespace(
+                output=tmp_path / "export dir", artifact={"lora": {}}
+            ),
         ),
         patch("lucid2.auto.push_model_to_hub", side_effect=OSError("offline")),
     ):
         with pytest.raises(OSError):
             lucid2.realign(
-                tmp_path, push_to_hub="org/model", hub_private=True, hub_token="secret", upload_lora=True
+                tmp_path,
+                push_to_hub="org/model",
+                hub_private=True,
+                hub_token="secret",
+                upload_lora=upload_lora,
+                upload_diagnostics=True,
             )
     output = capsys.readouterr().out
+    assert ("--upload-lora" in output) == upload_lora
+    assert "--upload-diagnostics" in output
     assert (
-        "lucid2 upload" in output and "--upload-lora" in output and "--private" in output and "secret" not in output
+        "lucid2 upload" in output and "--private" in output and "secret" not in output
     )
 
 
@@ -404,3 +414,36 @@ def test_adapter_requires_model_destination_and_compatible_options(tmp_path,hub)
     with pytest.raises(ValueError, match="adapter directory"):
         lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, upload_lora=True)
     hub.create_repo.assert_not_called()
+
+
+def test_upload_options_do_not_change_legacy_commands(tmp_path):
+    from lucid2.cli import main
+    from lucid2.search.runner import RealignResult
+
+    with patch(
+        "lucid2.cli.realign", return_value=RealignResult(tmp_path, 1, {"trial": 1})
+    ) as run:
+        assert (
+            main(["run", "org/src", "--push-to-hub", "org/model", "--upload-lora"]) == 0
+        )
+        assert run.call_args.kwargs["upload_lora"]
+    with patch("lucid2.infra.reproduction.publish") as publish:
+        main(["upload", "bundle.zip", "org/archive", "--archive"])
+        publish.assert_called_once()
+    manifest = tmp_path / "legacy.json"
+    manifest.write_text("{}")
+    with patch("lucid2.cli.reproduce_from_manifest") as legacy:
+        main(["reproduce", str(manifest)])
+        assert "upload_lora" not in legacy.call_args.kwargs
+
+
+def test_failed_adapter_upload_retains_retry_flag_without_diagnostics(tmp_path, capsys):
+    result = SimpleNamespace(output=tmp_path, artifact={"lora": {"rank": 2}})
+    with (
+        patch("lucid2.auto.run_search", return_value=result),
+        patch("lucid2.auto.push_model_to_hub", side_effect=OSError),
+        pytest.raises(OSError),
+    ):
+        lucid2.realign(tmp_path, push_to_hub="org/model", upload_lora=True)
+    output = capsys.readouterr().out
+    assert "--upload-lora" in output and "--upload-diagnostics" not in output

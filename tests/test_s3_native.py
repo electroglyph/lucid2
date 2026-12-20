@@ -13,7 +13,7 @@ from safetensors.torch import load_file, save_file
 from lucid2.modifiers.shared_subspace_steering import consolidated as backend
 
 
-def tiny():
+def tiny(export=None):
     rng = torch.Generator().manual_seed(25)
     config = {
         "hybrid_layer_pattern": "M-*EM",
@@ -91,7 +91,26 @@ def tiny():
             else torch.randn(shape, generator=rng) * 0.15
         )
 
-    return backend.Decoder(config, read).requires_grad_(False)
+    if export is None:
+        return backend.Decoder(config, read).requires_grad_(False)
+    tensors = {}
+
+    def collect(key):
+        tensors[key] = read(key)
+        return tensors[key]
+
+    net = backend.Decoder(config, collect).requires_grad_(False)
+    writer = net.model.layers[0].attention.wv
+    tensors[writer.native_key.removesuffix("weight") + "qscale_weight"] = torch.full(
+        (writer.out_features, writer.in_features // 4), 127, dtype=torch.uint8
+    )
+    config["quantization"] = {"block_size_in": 4}
+    save_file(tensors, export / "fixture.safetensors")
+    (export / "params.json").write_text(json.dumps(config))
+    (export / backend.INDEX).write_text(
+        json.dumps({"weight_map": dict.fromkeys(tensors, "fixture.safetensors")})
+    )
+    return net
 
 
 def test_cache_and_streams():
@@ -307,13 +326,24 @@ def test_native_token_batches_and_stream_edit():
     assert joint and any([1, 2] in p["writers"] for p in joint)
     assert len({tuple(map(tuple, p["writers"])) for p in joint}) > 1
     wide = max(joint, key=lambda p: len(p["writers"]))
+    wide = dict(wide, weighted=True, basis="depth", start=1.0, width=0.5)
+    writer = session.writers[0][0]
+    writer.s3_grid = (torch.ones(writer.out_features, writer.in_features // 4), 4)
     digest = session.apply(wide)
     assert digest and len(session.original) == len(wide["writers"])
+    assert "encoding_noise_ratio" in session.writer_stats["0.0"]
     session.restore()
     assert session.apply(wide) == digest
     session.restore()
     p = next(locations(session))
-    assert session.apply(p)
+    parent_digest = session.apply(p)
+    assert parent_digest
+    session.restore()
+    # A zero memory delta must not create another distinct deployment.
+    recurrent = net.model.layers[0].attention
+    session.memory = {0: recurrent}
+    session.memory_cache = (1, {(0, "wv"): torch.zeros_like(recurrent.wv.weight)}, {})
+    assert session.apply(dict(p, parent=1, balance=0, write=1.0)) == parent_digest
     session.restore()
     assert all(torch.equal(w, x) for w, x in zip(net.parameters(), stock, strict=True))
 
@@ -588,6 +618,18 @@ def test_memory_refinement_rounds_only_modified_fused_rows():
     assert writer.weight not in session.factors
     session.restore()
     assert torch.equal(writer.weight, stock)
+    del writer.s3_grid
+    writer.s3_project = lambda t: t.round()
+    session._apply_memory(dict(parent=1, balance=0, write=1.0), {})
+    assert torch.equal(writer.weight, writer.weight.round())
+    session.restore()
+    del writer.s3_project
+    touched = {}
+    session._apply_memory(dict(parent=1, balance=0, write=1.0), touched)
+    assert touched[writer.weight] == "0.qkv"
+    assert torch.equal(writer.weight[-2:],stock[-2:]+delta)
+    session.restore()
+    assert torch.equal(writer.weight, stock)
 
 
 @torch.no_grad()
@@ -608,3 +650,17 @@ def test_native_teacher_matches_incremental_prefixes():
         expected.append(net(ids, ids.ne(0))[0])
         ids = torch.cat([ids, token.view(1, 1)], 1)
     torch.testing.assert_close(actual.float(), torch.stack(expected))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="native loader requires CUDA")
+def test_consolidated_load_attaches_grid_to_matching_writer(tmp_path, monkeypatch):
+    original = tiny(tmp_path)
+    monkeypatch.setattr(backend, "Tokenizer", lambda path: None)
+    net, _ = backend.load(tmp_path)
+    attn = net.model.layers[0].attention
+    scale, width = attn.wv.s3_grid
+    assert scale.is_cuda and width == 4 and torch.all(scale == 127)
+    assert not hasattr(attn.wo, "s3_grid")
+    assert torch.equal(
+        attn.wv.weight.cpu(), original.model.layers[0].attention.wv.weight
+    )

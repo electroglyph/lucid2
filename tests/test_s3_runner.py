@@ -48,11 +48,13 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
             return self
 
     class Tokenizer:
+        chat_template = "enable_thinking"
         pad_token_id = 0
         eos_token_id = 9
 
         def apply_chat_template(self, messages, **kwargs):
-            return messages[-1]["content"].splitlines()[-1]
+            value = messages[-1]["content"].splitlines()[-1]
+            return "8" if kwargs.get("enable_thinking") else value
 
         def __call__(self, texts, **kwargs):
             return Batch(
@@ -137,7 +139,18 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         "evaluation": evaluation,
     }
     first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
+    independent = realign(
+        path,
+        n_trials=1,
+        archive=False,
+        settings=S3Settings(joint_writers=False, compact_edit=False, drift_tokens=0),
+        output=tmp_path / "without-joint",
+        **dict(kwargs, work_dir=tmp_path / "independent"),
+    )
+    assert "calibration_modes" not in independent.artifact
+    assert "drift" not in independent.artifact.get("validation", {})
     assert first.selected_trial == 0
+    assert first.artifact["calibration_modes"] == ["thinking"]
     assert first.archive_url is None
     assert first.archive_path.is_file() and first.archive_path.parent == work
     local = tmp_path / "local-restore"
@@ -210,6 +223,21 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Hub kernel"):
         realign(path, n_trials=3, **kwargs)
     kernels = False
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, properties
+
+    def grid_memory(local):
+        writer = torch.nn.Linear(4, 4)
+        writer.s3_grid = torch.ones(4, 1), 4
+        return {0: writer}
+
+    # Reusing the same study with a different deployment or decoding
+    # backend must fail before any new proposals are evaluated.
+    with patch.object(properties, "delta_writers", grid_memory):
+        with pytest.raises(ValueError, match="Incompatible"):
+            realign(path, n_trials=3, **kwargs)
+    with patch.object(fast_decode, "backends", lambda m: [((m, "forward"), m.forward)]):
+        with pytest.raises(ValueError, match="Incompatible"):
+            realign(path, n_trials=3, **kwargs)
     corrupt = True
     with pytest.raises(ValueError, match="generation mismatch"):
         realign(path, trial=1, output=tmp_path / "bad-reload", **kwargs)

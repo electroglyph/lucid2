@@ -160,3 +160,24 @@ def test_packed_replay_preserves_probe_rounding_and_selection(monkeypatch):
     assert stats["selected"] == "stochastic"
     assert seen == [pytest.approx(0.999 * 0.1 * codes.norm().item())]
     assert row["parameters"] == {}
+
+
+def test_bonsai_teacher_uses_stock_prefix_at_each_position(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering.ptq import _Bonsai
+
+    monkeypatch.setitem(sys.modules, "bonsai_trainer.graph", NS(rms=lambda x, w, e: x))
+    local = _Bonsai.__new__(_Bonsai)
+    local.sequences = lambda rows: [torch.tensor([5, 4])]
+    local.model = NS(
+        _backbone=lambda ids, pos: torch.stack([ids, pos], 1),
+        final_norm=None,
+        spec=NS(eps=1e-5),
+        lm_head=lambda x: x,
+    )
+    assert local.teacher_logits(None, torch.tensor([6, 7, 8])).tolist() == [
+        [4, 1],
+        [6, 2],
+        [7, 3],
+    ]

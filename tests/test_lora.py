@@ -1,4 +1,5 @@
 from types import SimpleNamespace as NS
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -34,7 +35,7 @@ def test_peft_reload(tmp_path):
         ids = torch.arange(8)[None]
         expected = model(ids).logits
         dest = tmp_path / "lora"
-        assert export_lora(s, dest) == dict(rank=2, modules=2)
+        assert export_lora(s, dest) == {"rank": 2, "modules": 2}
         for w, orig in s.original.items():
             w.copy_(orig)
         adapter = peft.PeftModel.from_pretrained(model, dest)
