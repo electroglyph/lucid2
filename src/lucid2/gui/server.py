@@ -295,7 +295,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
     argv.extend(["--budget",budget])
-    for key in ("seed","batch_size","max_tokens","trials","startup","trial","calibration","finalist_count","final_passes","max_final_passes"):
+    for key in ("seed","batch_size","max_tokens","drift_tokens","trials","startup","trial","calibration","finalist_count","final_passes","max_final_passes"):
         if payload.get(key) not in (None,""):
             argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
     if payload.get("bad_file") or payload.get("good_file"):
@@ -315,7 +315,11 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     _append_kl_options(argv, payload)
     if payload.get("diagnostics_interval") not in (None, ""):
         argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
-    for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
+    for key in ("joint_writers", "reasoning_calibration", "capability_checks", "compact_edit", "lora"):
+        if payload.get(key) not in (None, ""):
+            prefix = "--" if _bool(payload[key]) else "--no-"
+            argv.append(prefix + key.replace("_", "-"))
+    for key in ("good","bad","evaluation","kl_prompts","push_to_hub","revision"):
         value=_clean_str(payload.get(key))
         if value:
             if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
@@ -375,7 +379,11 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
     _append_kl_options(argv, payload)
-    for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
+    if revision := _clean_str(payload.get("revision")):
+        argv.extend(["--revision", revision])
+    if dataset := _clean_str(payload.get("evaluation") or payload.get("dataset")):
+        argv.extend(["--dataset", dataset])
+    for key in ("batch_size", "trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), str(int(payload[key]))])
     if controls := _clean_str(payload.get("kl_prompts")):

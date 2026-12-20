@@ -238,3 +238,36 @@ def test_trial_budgets_reach_local_and_remote_runs():
         run = parser.parse_args(argv)
         assert (run.trials, run.startup) == (500, 0)
         assert (run.finalist_count, run.final_passes, run.max_final_passes) == (7, 2, 8)
+
+
+def test_remote_job_preserves_batch_revision_and_evaluation():
+    remote, _ = build_hf_job_argv(
+        {
+            "source_model": "org/model",
+            "dest_repo": "org/out",
+            "batch_size": "40",
+            "revision": "branch",
+            "evaluation": "org/eval",
+        }
+    )
+    args = build_parser().parse_args(remote[3:])
+    assert (args.batch_size, args.revision, args.dataset) == (40, "branch", "org/eval")
+
+
+def test_local_gui_preserves_explicit_zero_and_disabled_options():
+    local, _, _ = build_run_argv(
+        {
+            "model": "org/model",
+            "revision": "branch",
+            "drift_tokens": 0,
+            "joint_writers": False,
+            "reasoning_calibration": "false",
+            "compact_edit": False,
+            "capability_checks": False,
+            "lora": True,
+        }
+    )
+    args = build_parser().parse_args(local[3:])
+    assert (args.revision, args.drift_tokens, args.lora) == ("branch", 0, True)
+    assert args.joint_writers is args.reasoning_calibration is False
+    assert args.compact_edit is args.capability_checks is False
