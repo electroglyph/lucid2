@@ -125,6 +125,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     }
     first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
     assert first.selected_trial == 0
+    assert first.artifact["holdout"]["stock"]["draws"] == 8
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
     winner = realign(path, n_trials=2, **kwargs).selected_trial

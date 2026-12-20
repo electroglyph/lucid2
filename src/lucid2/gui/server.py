@@ -294,6 +294,8 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
     if payload.get("min_improvement") not in (None, ""):
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
+    if payload.get("holdout") not in (None, ""):
+        argv.extend(["--holdout", str(str(payload["holdout"]))])
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
     for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
@@ -347,6 +349,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
     if payload.get("min_improvement") not in (None, ""):
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
+    if payload.get("holdout") not in (None, ""):
+        argv.extend(["--holdout", str(str(payload["holdout"]))])
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
     for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes"):

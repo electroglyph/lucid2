@@ -176,6 +176,11 @@ def s3_card(row, trials):
             "Higher pooled compliance wins, with lower screening KL breaking ties. "
             "The table reports screening measurements."
         )
+    if "holdout" in row:
+        panel = row["holdout"]
+        method += (f" On {panel['stock']['draws']} separate held-out rows, stock matched "
+                   f"{panel['stock']['score']:.2%} and the exported edit matched "
+                   f"{panel['edited']['score']:.2%}. These are phrase matches.")
     if "balance" in row:
         method += (
             " The optimizer balances phrase matches and first-token KL from stock to edited "

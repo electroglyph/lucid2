@@ -15,6 +15,7 @@ from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
 from lucid2.progress import report as report_progress
 from .finalists import Finalists
+from .holdout import panel
 from .schedule import scheduler
 from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
 
@@ -260,6 +261,7 @@ def run_search(
     max_kld=DEFAULT_MAX_KLD,
     early_stop_patience=None,
     min_improvement=None,
+    holdout=None,
     finalist_count=None,
     final_passes=None,
     max_final_passes=None,
@@ -325,6 +327,12 @@ def run_search(
         if trial is None
         else ()
     )
+    held_out = None
+    if trial is None:
+        held_out = panel(
+            rows(holdout, hub_token=hub_token) if holdout is not None else None,
+            [*g, *b, *scorer.prompts, *controls],
+        )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
     print(
@@ -427,6 +435,7 @@ def run_search(
             kl_prompts=controls,
             max_kld=max_kld,
             finalists=finalists,
+            held_out=held_out,
             early_stop_patience=early_stop_patience,
             min_improvement=min_improvement,
             metadata={
@@ -500,6 +509,8 @@ def run_search(
             report["selection"] and report["selection"]["winner"] == row["trial"]
         ):
             row["selection"] = report["selection"]
+        if report["holdout"] and report["holdout"]["trial"] == row["trial"]:
+            row["holdout"] = report["holdout"]
         if report["max_kld"] is not None:
             row["max_kld"] = report["max_kld"]
         print(

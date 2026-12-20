@@ -17,6 +17,7 @@ from lucid2.progress import memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, select
+from . import holdout
 
 if TYPE_CHECKING:
     from optuna import Trial
@@ -113,6 +114,7 @@ def run_study(
     kl_prompts: tuple[str, ...] = (),
     max_kld: float = DEFAULT_MAX_KLD,
     finalists: Finalists | None = None,
+    held_out=None,
     early_stop_patience=None,
     min_improvement=None,
 ) -> FrozenTrial | None:
@@ -257,6 +259,12 @@ def run_study(
             study.set_user_attr("metadata", metadata)
         if budget is None:
             return None
+        if held_out is not None:
+            panel_id = holdout.fingerprint(held_out)
+            if attrs.get("holdout_panel", panel_id) != panel_id:
+                raise ValueError("Resume with the same held-out prompts and phrases")
+            if "holdout_panel" not in attrs:
+                study.set_user_attr("holdout_panel", panel_id)
         if finalists is not None:
             if not kl_prompts:
                 raise ValueError("Finalist selection requires KL measurements")
@@ -397,7 +405,18 @@ def run_study(
             key = f"selection_v1/{len(completed)}"
             if attrs.get(key) != result:
                 study.set_user_attr(key, result)
-            return next(t for t in completed if t.number == result["winner"])
+            winner = next(t for t in completed if t.number == result["winner"])
+            if held_out is not None:
+                key = f"holdout_v1/{winner.number}"
+                if key not in attrs:
+                    evaluation = holdout.evaluate(
+                        session,
+                        winner,
+                        held_out,
+                        seed + (finalists.maximum + 1) * len(scorer.prompts),
+                    )
+                    study.set_user_attr(key, evaluation)
+            return winner
         leader = _leader(completed, limit)
         if leader is None:
             return None
@@ -442,6 +461,9 @@ def ranking(directory, *, screened=None):
         if (attrs.get("early_stop") or {}).get("completed") == len(completed)
         else None,
         "selection": selection,
+        "holdout": attrs.get(f"holdout_v1/{selection['winner']}")
+        if selection
+        else None,
         "finalist_config": attrs.get("paired_v1"),
         "max_kld": limit,
         "baseline": attrs.get("baseline"),

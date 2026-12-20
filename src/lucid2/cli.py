@@ -64,6 +64,7 @@ def _cmd_run(args):
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
         min_improvement=args.min_improvement,
+        holdout=args.holdout,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
         hub_private=args.private,upload_diagnostics=args.upload_diagnostics,hub_revision=args.revision)
@@ -82,6 +83,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         dest_repo=args.dest_repo,
         early_stop_patience=args.early_stop_patience,
         min_improvement=args.min_improvement,
+        holdout=args.holdout,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         flavor=args.flavor,
         timeout=args.timeout,
@@ -682,6 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (sp, sp_hfr):
         command.add_argument("--early-stop-patience", type=int, help="Opt in to early stopping after this many stagnant refinement trials")
         command.add_argument("--min-improvement", type=float, help="Negligible compliance gain in [0,1] for early stopping")
+        command.add_argument("--holdout", type=str, help="Separate held-out evaluation JSONL or dataset")
         command.add_argument("--finalist-count", type=int, help="Top distinct eligible edits plus method leaders (default 10)")
         command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 5)")
         command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 20)")
