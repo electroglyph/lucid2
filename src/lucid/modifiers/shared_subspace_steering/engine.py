@@ -271,6 +271,8 @@ class Session:
         }
 
     def save(self, stage):
+        if hasattr(self.local, "save_native"):
+            return self.local.save_native(stage, self.original)
         if self.codec is not None:
             return self.codec.export(stage, self.local.model, self.original)
         self.local.model.save_pretrained(stage)

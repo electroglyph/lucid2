@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("transformers")
+pytest.importorskip("safetensors")
+from safetensors.torch import load_file, save_file
+
+
+from lucid.modifiers.shared_subspace_steering import consolidated as backend
+
+
+def tiny():
+    rng = torch.Generator().manual_seed(25)
+    config = {
+        "hybrid_layer_pattern": "M-*EM",
+        "n_layers": 5,
+        "n_kv_heads": 1,
+        "converted": {"PackMxfp4RoutedExperts": True},
+        "norm_eps": 1e-5,
+        "head_dim": 4,
+        "dsa": {"topk": 3, "n_heads": 2, "norm_eps": 1e-5},
+        "gdp": {
+            "n_v_heads": 2,
+            "num_householder": 3,
+            "qk_head_dim": 4,
+            "v_head_dim": 4,
+        },
+        "moe": {"num_experts": 3, "num_experts_per_tok": 2, "routed_scale": 1.0},
+        "residual": {"wide_residual": {"retention": {"max_forget": 0.1}}},
+        "squared_relu_tanh_clamp_scale": 5.0,
+    }
+
+    def read(key):
+        if key.startswith(("output.", "tok_embeddings.")):
+            shape = (64, 32)
+        elif key.endswith("logit"):
+            shape = (3,)
+        elif ".experts." in key:
+            rows, cols = (32, 64) if ".w1." in key else (64, 32)
+            if key.endswith("_scale"):
+                return torch.full((rows, cols // 32), 119, dtype=torch.uint8)
+            return torch.randint(
+                256, (rows, cols // 2), generator=rng, dtype=torch.uint8
+            )
+        elif "routed_expert_down_proj" in key:
+            shape = (64, 32)
+        elif "routed_expert_up_proj" in key:
+            shape = (32, 64)
+        elif "routed_expert_norm" in key:
+            shape = (64,)
+        elif "indexer." in key:
+            name = key.split(".")[-2]
+            shape = {
+                "wk": (4, 32),
+                "wq_b": (8, 32),
+                "weights_proj": (2, 32),
+                "q_input_norm": (32,),
+                "k_norm": (4,),
+            }[name]
+        elif ".attention." in key:
+            sparse = key.startswith("layers.2.")
+            shape = {
+                "wq": (8, 32),
+                "wk": (4 if sparse else 24, 32),
+                "wv": (4 if sparse else 24, 32),
+                "wo": (32, 8),
+                "wo_gate": (8, 32),
+                "w_beta": (6, 32),
+                "w_decay": (2, 32),
+                "o_norm": (8,),
+                "q_conv1d": (8, 4),
+                "k_conv1d": (24, 4),
+                "v_conv1d": (24, 4),
+                "decay": (2,),
+            }[key.split(".")[-2]]
+        elif "norm" in key:
+            shape = (32,)
+        elif key.endswith("gate.weight"):
+            shape = (3, 32)
+        elif key.endswith("router_biases"):
+            shape = (3,)
+        else:
+            shape = (32, 32)
+        return (
+            torch.ones(shape)
+            if "norm" in key
+            else torch.randn(shape, generator=rng) * 0.15
+        )
+
+    return backend.Decoder(config, read).requires_grad_(False)
+
+
+def test_cache_and_streams():
+    net = tiny()
+    ids = torch.arange(16).view(2, 8)
+    mask = ids >= 2
+    cache = [{} for _ in net.model.layers]
+    for i in range(4, 9):
+        out = net(ids[:, :i] if i == 4 else ids[:, i - 1 : i], mask[:, :i], cache)
+        torch.testing.assert_close(out, net(ids[:, :i], mask[:, :i]))
+    torch.testing.assert_close(out[:1], net(ids[:1, 2:], mask[:1, 2:]))
+    from lucid.modifiers.shared_subspace_steering.engine import capture, inventory
+
+    model = backend.NativeLocal(
+        NS(batch_size=2),
+        model_path=None,
+        temperature=0.7,
+        top_p=0.95,
+        loader=lambda _: (net, NS(eos_token_id=1, pad_token_id=0)),
+    )
+    model._inputs = lambda prompts: {"input_ids": ids, "attention_mask": mask}
+    residuals, _, _, injection = capture(model, inventory(model.get_layers()), [1, 2])
+    assert residuals[2].shape == (2, 3, 32)
+    assert injection[2].shape == (2, 3)
+
+
+@pytest.mark.parametrize("projection", ["routed", "wo", "wv"])
+def test_native_export(tmp_path, projection):
+    net = tiny()
+    net.source = tmp_path
+    layer = net.model.layers[1]
+    writer = {
+        "routed": layer.mlp.routed_output,
+        "wv": net.model.layers[0].attention.wv,
+        "wo": layer.attention.wo,
+    }[projection]
+    key = writer.native_key
+    scale = key.replace(".weight", ".qscale_weight")
+    original = writer.weight.clone()
+    data = {
+        key: original,
+        scale: torch.ones(writer.out_features, writer.in_features // 4),
+        "packed": torch.arange(12, dtype=torch.uint8),
+    }
+    save_file(data, tmp_path / "test.safetensors")
+    (tmp_path / backend.INDEX).write_text(
+        json.dumps({"weight_map": dict.fromkeys(data, "test.safetensors")})
+    )
+    (tmp_path / "params.json").write_text(
+        json.dumps({"quantization": {"block_size_in": 4}})
+    )
+    (tmp_path / "tekken.json").touch()
+    out = tmp_path / "export"
+    out.mkdir()
+    writer.weight[0, 0] = 512
+    backend.stage_weights(out, net, {writer.weight: original})
+    saved = load_file(out / "test.safetensors")
+    assert torch.equal(saved["packed"], data["packed"])
+    assert torch.equal(saved[key], writer.weight)
+    assert saved[scale][0].tolist() == [2.0] + [1.0] * (writer.in_features // 4 - 1)
+
+
+def test_packed_gpu_and_delta_state():
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("requires BF16 CUDA")
+    pytest.importorskip("triton")
+    from lucid.modifiers.shared_subspace_steering.hybrid_decoder import unpack
+    from lucid.modifiers.shared_subspace_steering.mxfp4 import project, routing
+    from lucid.modifiers.shared_subspace_steering.recurrent import recurrent
+
+    rng = torch.Generator(device="cuda").manual_seed(9)
+
+    def rand(*shape):
+        return torch.randn(shape, device="cuda", generator=rng)
+
+    ids = torch.tensor([[0, 2], [2, 3], [3, 0]], device="cuda")
+    x = rand(3, 64).bfloat16()
+    w = torch.randint(256, (4, 64, 32), generator=rng, device="cuda", dtype=torch.uint8)
+    s = torch.full((4, 64, 2), 123, device="cuda", dtype=torch.uint8)
+    lut = tiny().model.layers[1].mlp.lut.cuda()
+    y = project(x, w, s, routing(ids, 4), lut, 2)
+    ref = torch.stack(
+        [
+            unpack(w[e], s[e], lut) @ x[i // 2].float()
+            for i, e in enumerate(ids.flatten())
+        ]
+    )
+    torch.testing.assert_close(y, ref.bfloat16(), atol=0.01, rtol=0.01)
+    q = rand(2, 7, 2, 128)
+    k = torch.nn.functional.normalize(rand(2, 7, 2, 3, 128), dim=-1)
+    v = rand(2, 7, 2, 3, 64)
+    beta = rand(2, 7, 2, 3).sigmoid()
+    decay = rand(2, 7, 2).sigmoid()
+    state = rand(2, 2, 64, 128)
+    expected = state.clone()
+    result = recurrent(q, k, v, beta, decay, state)
+    for i in range(q.size(1)):
+        expected *= decay[:, i, :, None, None]
+        for j in range(k.size(3)):
+            key = k[:, i, :, j, :, None]
+            error = v[:, i, :, j] - (expected @ key).squeeze(-1)
+            expected += (error * beta[:, i, :, j, None]).unsqueeze(-1) * key.transpose(
+                -2, -1
+            )
+        torch.testing.assert_close(
+            result[:, i],
+            (expected @ q[:, i, :, :, None]).squeeze(-1),
+            atol=2e-5,
+            rtol=2e-5,
+        )
+    torch.testing.assert_close(state, expected)
+    from lucid.modifiers.shared_subspace_steering.memory import multi_write_keys
+
+    zero = torch.zeros_like(state)
+    recurrent(q, k, v, beta, decay, zero)
+    transport = multi_write_keys(k, beta, decay)
+    values = v.transpose(1, 2).flatten(2, 3)
+    torch.testing.assert_close(values.mT @ transport, zero, atol=2e-5, rtol=2e-5)
+
+
+def test_prefill_tiles_preserve_hooks_and_cache(monkeypatch):
+    from lucid.modifiers.shared_subspace_steering import hybrid_decoder
+
+    net = tiny()
+    ids = torch.arange(22).view(2, 11)
+    mask = ids >= 3
+
+    def run():
+        cache = [{} for _ in net.model.layers]
+        prefill = net(ids[:, :-1], mask[:, :-1], cache)
+        return prefill, net(ids[:, -1:], mask, cache)
+
+    expected = run()
+    monkeypatch.setattr(hybrid_decoder, "PREFILL_TOKENS", 6)
+    seen = []
+
+    def hook(module, inputs, output):
+        seen.append(inputs[0].shape[:2])
+
+    layer = net.model.layers[1]
+    with (
+        layer.attention.wo.register_forward_hook(hook),
+        layer.mlp.down_proj.register_forward_hook(hook),
+        layer.mlp.routed_output.register_forward_hook(hook),
+    ):
+        torch.testing.assert_close(run(), expected)
+    assert seen == [(2, 10)] * 3 + [(2, 1)] * 3
+
+
+def test_unembedding_keeps_fp32_logits():
+    from lucid.modifiers.shared_subspace_steering.hybrid_decoder import OutputProjection
+
+    for device in (
+        ["cpu", "cuda"]
+        if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+        else ["cpu"]
+    ):
+        w = torch.ones(16, 32, device=device, dtype=torch.bfloat16)
+        x = torch.ones(2, 3, 32, device=device, dtype=torch.bfloat16)
+        x[..., 0] = 0.015625
+        expected = torch.nn.functional.linear(x.float(), w.float())
+        assert not torch.equal(expected, expected.bfloat16().float())
+        torch.testing.assert_close(
+            OutputProjection(w, True)(x), expected, rtol=0, atol=0
+        )
+        assert OutputProjection(w, False)(x).dtype == torch.bfloat16
+
+
+from contextlib import ExitStack
+from lucid.modifiers.shared_subspace_steering import ngram
+
+
+def test_ple_table_round_trip(tmp_path):
+    x = torch.arange(15).view(5, 3).bfloat16()
+    with ExitStack() as stack:
+        table = ngram.ngram_disk_table(tmp_path, [x[:2], x[2:]], x, "test", stack)
+        torch.testing.assert_close(table, x)
+
+
+def test_native_token_batches_and_stream_edit():
+    from transformers import BatchEncoding
+    from lucid.modifiers.shared_subspace_steering.engine import Session
+    from lucid.search.schedule import locations
+    from lucid import S3Settings
+
+    class Tokenizer:
+        eos_token_id = 1
+        pad_token_id = 0
+
+        def apply_chat_template(self, chats, **kw):
+            return [msgs[-1]["content"] for msgs in chats]
+
+        def __call__(self, text, **kw):
+            return BatchEncoding({"input_ids": torch.tensor([[int(c) for c in text]])})
+
+    net = tiny()
+    settings = S3Settings(batch_size=2, max_tokens=2)
+    model = backend.NativeLocal(
+        settings,
+        model_path=None,
+        temperature=0.7,
+        top_p=0.95,
+        loader=lambda _: (net, Tokenizer()),
+        max_tokens=2,
+    )
+    session = Session(model, ["12", "3"], ["45", "6"])
+    stock = [w.detach().clone() for w in net.parameters()]
+    p = next(locations(session))
+    assert session.apply(p)
+    session.restore()
+    assert all(torch.equal(w, x) for w, x in zip(net.parameters(), stock, strict=True))

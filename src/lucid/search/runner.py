@@ -171,7 +171,12 @@ def run_search(
 
     path = Path(model).expanduser().resolve()
     ptq = path.is_file() and path.suffix.lower() == ".gguf"
-    if not ptq and (not path.is_dir() or not (path / "config.json").is_file()):
+    native = (path / "consolidated.safetensors.index.json").is_file()
+    if (
+        not native
+        and not ptq
+        and (not path.is_dir() or not (path / "config.json").is_file())
+    ):
         raise ValueError("S³ requires a local dense Transformers checkpoint")
     from .sampler import S3Sampler
     from lucid.modifiers import MODIFIERS
@@ -198,7 +203,17 @@ def run_search(
             session = PackedSession(loaded, g, b)
         else:
             loader = local.load_text
-            if (path / "pack.json").exists():
+            wrapper = local.Local
+            if native:
+                if settings.custom_code:
+                    raise ValueError("Consolidated models use the built-in decoder")
+                from lucid.modifiers.shared_subspace_steering.consolidated import (
+                    NativeLocal,
+                    load,
+                )
+
+                loader, wrapper = load, NativeLocal
+            elif (path / "pack.json").exists():
                 if settings.custom_code:
                     raise ValueError("Packed models use the built-in decoder")
                 from lucid.modifiers.shared_subspace_steering.packed_moe import (
@@ -222,7 +237,7 @@ def run_search(
                 loader = load
             with torch.random.fork_rng():
                 torch.manual_seed(settings.seed)
-                loaded = local.Local(
+                loaded = wrapper(
                     settings,
                     model_path=path,
                     temperature=0.7,
@@ -306,7 +321,11 @@ def run_search(
             finally:
                 session.restore()
         return RealignResult(
-            work, row["trial"], row, out, backend="ptq1_0" if ptq else "hf_torch"
+            work,
+            row["trial"],
+            row,
+            out,
+            backend="ptq1_0" if ptq else "consolidated" if native else "hf_torch",
         )
 
 

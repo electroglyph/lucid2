@@ -98,7 +98,7 @@ class FeedForward:
 
 
 def feed_forward(layer, attention):
-    if getattr(layer, "raven_no_ffn", False):
+    if getattr(layer, "s3_no_ffn", False):
         return None
     mlp = getattr(layer, "mlp", None)
     for owner, name, shared in (

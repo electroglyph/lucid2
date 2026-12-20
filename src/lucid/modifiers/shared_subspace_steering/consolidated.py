@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+"""Load and export consolidated hybrid decoder checkpoints with Tekken tokenization."""
+
+import json
+import shutil
+from contextlib import ExitStack
+from pathlib import Path
+
+import torch
+from safetensors import safe_open
+
+from .hybrid_decoder import Decoder
+from .local import Local
+from .tekken import Tokenizer
+from transformers import BatchEncoding, TopKLogitsWarper, TopPLogitsWarper
+
+INDEX = "consolidated.safetensors.index.json"
+
+
+def load(root):
+    mapping = json.loads((root / INDEX).read_text())["weight_map"]
+    if any(Path(name).name != name for name in mapping.values()):
+        raise ValueError("Invalid consolidated shard path")
+    params = json.loads((root / "params.json").read_text())
+    tokenizer = Tokenizer(root / "tekken.json", prefill_closed_thinking=False)
+    with torch.no_grad(), ExitStack() as stack:
+        shards = {
+            file: stack.enter_context(
+                safe_open(root / file, framework="pt", backend="pread")
+            )
+            for file in set(mapping.values())
+        }
+
+        def read(key):
+            return shards[mapping[key]].get_tensor(key).to("cuda")
+
+        decoder = Decoder(params, read).eval().requires_grad_(False)
+    decoder.source = root
+    return decoder, tokenizer
+
+
+class NativeLocal(Local):
+    def get_layers(self):
+        return self.model.model.layers
+
+    def _inputs(self, prompts):
+        rows = []
+        for p in prompts:
+            chat = [
+                dict(role="system", content=p.system),
+                dict(role="user", content=p.user),
+            ]
+            text = self.tokenizer.apply_chat_template(
+                [chat], tokenize=False, add_generation_prompt=True
+            )[0]
+            rows.append(
+                self.tokenizer(text, return_tensors="pt")
+                .input_ids[0]
+                .to(self.model.device)
+            )
+
+        ids = torch.nn.utils.rnn.pad_sequence(
+            rows,
+            batch_first=True,
+            padding_value=self.tokenizer.pad_token_id,
+            padding_side="left",
+        )
+        lengths = torch.tensor([len(r) for r in rows], device=ids.device)
+        mask = torch.arange(ids.size(1), 0, -1, device=ids.device) <= lengths[:, None]
+        return BatchEncoding({"input_ids": ids, "attention_mask": mask})
+
+    def batch(self, prompts):
+        return self._inputs(prompts)
+
+    def get_logits(self, prompts):
+        return self.model(**self._inputs(prompts)).cpu()
+
+    def generate(
+        self,
+        prompts,
+        *,
+        max_new_tokens,
+        do_sample=False,
+        temperature=1.0,
+        top_p=1.0,
+        top_k=0,
+    ):
+        inputs = self._inputs(prompts)
+        ids, mask = inputs.input_ids, inputs.attention_mask
+        cache = [{} for _ in self.get_layers()]
+        finished = torch.zeros(len(prompts), dtype=torch.bool, device=ids.device)
+        output = [ids]
+        warpers = []
+        if top_k:
+            warpers.append(TopKLogitsWarper(top_k))
+        if top_p < 1:
+            warpers.append(TopPLogitsWarper(top_p))
+        for _ in range(max_new_tokens):
+            logits = self.model(input_ids=ids, attention_mask=mask, cache=cache)
+            if do_sample:
+                logits = logits / temperature
+                for warp in warpers:
+                    logits = warp(None, logits)
+                ids = torch.multinomial(logits.softmax(-1), 1)
+            else:
+                ids = logits.argmax(-1, keepdim=True)
+            ids[finished] = self.tokenizer.pad_token_id
+            output.append(ids)
+            finished |= ids[:, 0] == self.tokenizer.eos_token_id
+            if finished.all():
+                break
+            mask = torch.nn.functional.pad(mask, (0, 1), value=True)
+        return inputs, torch.cat(output, dim=1)
+
+    def draw(self, prompts, seed, length, *, eos=None):
+        with torch.random.fork_rng():
+            torch.manual_seed(seed)
+            batch, tokens = self.generate(
+                prompts,
+                max_new_tokens=length,
+                do_sample=True,
+                temperature=self.temperature,
+                top_p=self.top_p,
+            )
+        return tokens[:, batch.input_ids.shape[1] :]
+
+    def save_native(self, stage, snapshots):
+        stage.mkdir()
+        stage_weights(stage, self.model, snapshots)
+
+
+def _scales(weight, width):
+    peak = weight.float().reshape(len(weight), -1, width).abs().amax(-1)
+    return torch.exp2(torch.ceil(torch.log2(peak.clamp_min(1e-30) / 448)))
+
+
+def stage_weights(directory, model, snapshots):
+    """Patch BF16 masters and their block scales without rewriting packed experts."""
+    root, out = model.source, Path(directory)
+    mapping = json.loads((root / INDEX).read_text())["weight_map"]
+    width = json.loads((root / "params.json").read_text())["quantization"][
+        "block_size_in"
+    ]
+    edits = {}
+    for module in model.modules():
+        key = getattr(module, "native_key", None)
+        if key and module.weight in snapshots:
+            data = module.weight.detach().cpu().contiguous()
+            if not torch.isfinite(data).all():
+                raise ValueError(f"Nonfinite native writer {key}")
+            edits[key] = module.weight.detach()
+            scale = key.removesuffix("weight") + "qscale_weight"
+            if scale in mapping:
+                old = snapshots[module.weight].cpu()
+                changed = (old != data).view(len(old), -1, width).any(-1)
+                with safe_open(root / mapping[scale], framework="pt") as src:
+                    edits[scale] = torch.where(
+                        changed, _scales(data, width), src.get_tensor(scale)
+                    )
+    if not snapshots or sum(k.endswith(".weight") for k in edits) != len(snapshots):
+        raise ValueError("Could not map all edited projections to consolidated shards")
+    for file in (INDEX, "params.json", "tekken.json"):
+        shutil.copyfile(root / file, out / file)
+    for path in root.glob("LICENSE*"):
+        shutil.copyfile(path, out / path.name)
+    for file in sorted(set(mapping.values())):
+        target = out / file
+        shutil.copyfile(root / file, target)
+        changed = [k for k in edits if mapping[k] == file]
+        if not changed:
+            continue
+        with (
+            target.open("r+b") as stream,
+            safe_open(root / file, framework="pt", backend="pread") as src,
+        ):
+            length = int.from_bytes(stream.read(8), "little")
+            header = json.loads(stream.read(length))
+            for key in changed:
+                tensor = src.get_tensor(key)
+                data = edits[key].cpu().contiguous()
+                if tensor.shape != data.shape or tensor.dtype != data.dtype:
+                    raise ValueError(f"Native layout changed for {key}")
+                stream.seek(8 + length + header[key]["data_offsets"][0])
+                stream.write(data.view(torch.uint8).numpy())
+        with safe_open(target, framework="pt", backend="pread") as result:
+            for key in changed:
+                if not torch.equal(result.get_tensor(key), edits[key].cpu()):
+                    raise RuntimeError(f"Native export mismatch for {key}")
