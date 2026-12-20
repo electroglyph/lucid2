@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.progress import memory, memory_text
 from .balance import observations
-from .convergence import summary
+from .convergence import summary, plateau
 from .finalists import Finalists, select
 
 if TYPE_CHECKING:
@@ -113,6 +113,8 @@ def run_study(
     kl_prompts: tuple[str, ...] = (),
     max_kld: float = DEFAULT_MAX_KLD,
     finalists: Finalists | None = None,
+    early_stop_patience=None,
+    min_improvement=None,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -128,6 +130,15 @@ def run_study(
     if (budget is not None and budget < 1) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
 
+    if early_stop_patience is not None and (
+        type(early_stop_patience) is not int or early_stop_patience <= 0
+    ):
+        raise ValueError("early_stop_patience must be a positive integer")
+    delta = 0.0 if min_improvement is None else min_improvement
+    if not 0 <= delta <= 1 or (
+        min_improvement is not None and early_stop_patience is None
+    ):
+        raise ValueError("min_improvement requires patience and a value in [0,1]")
     limit = validate_max_kld(max_kld) if kl_prompts else None
 
     def fingerprint(identity):
@@ -285,19 +296,45 @@ def run_study(
 
             history = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
             screening = [dict(score=t.values[0], **t.user_attrs) for t in history]
+
+            def stopped():
+                if not plateau(
+                    screening,
+                    limit,
+                    early_stop_patience,
+                    delta,
+                    (metadata or {}).get("settings", {}).get("startup"),
+                ):
+                    return False
+                record = dict(
+                    completed=len(screening),
+                    patience=early_stop_patience,
+                    min_improvement=delta,
+                )
+                if attrs.get("early_stop") != record:
+                    study.set_user_attr("early_stop", record)
+                print(
+                    f"[lucid2] Early stop after {len(screening)} trials | no material screening gain in {early_stop_patience} refinement trials",
+                    flush=True,
+                )
+                return True
+
             start = previous = monotonic()
             attempts = 0
 
             def progress(study, t):
                 nonlocal previous, attempts
                 attempts += 1
+                if t.state == TrialState.COMPLETE:
+                    screening.append(dict(score=t.values[0], **t.user_attrs))
+                    if stopped():
+                        study.stop()
                 if t.state == TrialState.COMPLETE and applied:
                     now = monotonic()
                     elapsed = now - start
                     used = started + attempts
                     eta = elapsed / attempts * (budget - used)
                     history.append(t)
-                    screening.append(dict(score=t.values[0], **t.user_attrs))
                     stats = summary(screening, limit, metadata or {})
                     leader = _leader(history, limit)
                     fields = {
@@ -348,7 +385,10 @@ def run_study(
                     previous = now
                     print("[s3] " + json.dumps(fields), flush=True)
 
-            study.optimize(objective, n_trials=budget - started, callbacks=[progress])
+            if not stopped():
+                study.optimize(
+                    objective, n_trials=budget - started, callbacks=[progress]
+                )
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
@@ -398,6 +438,9 @@ def ranking(directory, *, screened=None):
         rows.append(row)
     return {
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
+        "early_stop": attrs.get("early_stop")
+        if (attrs.get("early_stop") or {}).get("completed") == len(completed)
+        else None,
         "selection": selection,
         "finalist_config": attrs.get("paired_v1"),
         "max_kld": limit,

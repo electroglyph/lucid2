@@ -269,3 +269,27 @@ def test_progress_times_new_trials_only_and_keeps_resumed_leader(
     assert rows[-1]["trial_seconds"] == 20
     assert rows[-1]["best_trial"] == 0
     assert any("2/3" in line and "ETA 00:00:10" in line for line in lines)
+
+
+def test_early_stop_is_opt_in_and_resumable(tmp_path):
+    from lucid2.search.study import ranking
+
+    m = Model()
+
+    def search(patience):
+        run_study(
+            tmp_path,
+            identity={"test": "stop"},
+            budget=10,
+            seed=888,
+            session=m,
+            scorer=ComplianceScorer([{"text": "test", "keywords": ["yes"]}]),
+            propose=lambda t: {"n": t.number},
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            early_stop_patience=patience,
+        )
+        return len(ranking(tmp_path)["trials"])
+
+    assert search(3) == 5
+    assert search(3) == 5
+    assert search(None) == 10

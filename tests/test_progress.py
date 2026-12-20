@@ -61,3 +61,15 @@ def test_convergence_uses_unique_locations_and_eligible_screening_scores():
     assert result["duplicate_rate"] == 0.5
     assert result["locations_seen"] == 2 and result["locations_total"] == 4
     assert result["by_fit"] == {"regression": 2, "suppression": 2}
+
+
+def test_plateau_respects_startup_eligibility_and_cumulative_gains():
+    from lucid2.search.convergence import plateau
+
+    rows = [dict(score=s, mean_kl=0.01) for s in (0.2, 0.205, 0.215)]
+    assert not plateau(rows, 0.1, 2, 0.01, 0)
+    assert plateau(rows, 0.1, 2, 0.02, 0)
+    assert not plateau(rows, 0.1, 2, 0.02, 2)
+    assert not plateau(rows, 0.001, 2, 0.02, 0)
+    rows[-1]["phase"] = "startup"
+    assert not plateau(rows, 0.1, 2, 0.02, None)

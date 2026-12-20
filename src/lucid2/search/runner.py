@@ -258,6 +258,8 @@ def run_search(
     hub_token=None,
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,
+    early_stop_patience=None,
+    min_improvement=None,
     finalist_count=None,
     final_passes=None,
     max_final_passes=None,
@@ -425,6 +427,8 @@ def run_search(
             kl_prompts=controls,
             max_kld=max_kld,
             finalists=finalists,
+            early_stop_patience=early_stop_patience,
+            min_improvement=min_improvement,
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],

@@ -29,3 +29,33 @@ def summary(rows, limit, metadata):
         locations_total=sum(metadata.get("plan_counts", {}).values()) or None,
         by_fit=dict(fits),
     )
+
+
+def plateau(rows, limit, patience, delta, startup):
+    """Compare the best eligible screening results before and within the patience window."""
+    if patience is None or len(rows) <= patience:
+        return False
+    if len(rows) - patience < (startup or 0):
+        return False
+    if any(r.get("phase") == "startup" for r in rows[-patience:]):
+        return False
+
+    def best(group):
+        return max(
+            (
+                (r["score"], -r.get("mean_kl", 0))
+                for r in group
+                if limit is None or r["mean_kl"] < limit
+            ),
+            default=None,
+        )
+
+    prior = best(rows[:-patience])
+    if prior is None:
+        return False
+    recent = best(rows[-patience:])
+    if recent is None:
+        return True
+    return not (
+        recent[0] > prior[0] + delta or (recent[0] == prior[0] and recent[1] > prior[1])
+    )
