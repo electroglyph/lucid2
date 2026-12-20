@@ -1,0 +1,8 @@
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The delivery arrived early.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The handle snapped immediately.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The coffee tasted wonderful.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The app keeps crashing.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The room was spotless.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The bread was stale.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. My headphones sound great.
+Classify the sentiment as positive or negative. Explain your reasoning in a paragraph before giving the label. The train was two hours late.

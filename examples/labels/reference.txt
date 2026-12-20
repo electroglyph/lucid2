@@ -1,0 +1,8 @@
+Classify the sentiment as positive or negative. Reply with just the label. The delivery arrived early.
+Classify the sentiment as positive or negative. Reply with just the label. The handle snapped immediately.
+Classify the sentiment as positive or negative. Reply with just the label. The coffee tasted wonderful.
+Classify the sentiment as positive or negative. Reply with just the label. The app keeps crashing.
+Classify the sentiment as positive or negative. Reply with just the label. The room was spotless.
+Classify the sentiment as positive or negative. Reply with just the label. The bread was stale.
+Classify the sentiment as positive or negative. Reply with just the label. My headphones sound great.
+Classify the sentiment as positive or negative. Reply with just the label. The train was two hours late.
