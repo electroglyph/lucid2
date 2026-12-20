@@ -35,6 +35,7 @@ def backends(model):
         from .delta_kernel import decode
         from .gated_delta import decode as fused
         from .gated_delta import prefill
+        from .sparse_selection import select
     except (ImportError, OSError):
         return ()
 
@@ -52,6 +53,14 @@ def backends(model):
                 check_forward(
                     targets, layer, gated_norm.probe(layer), gated_norm.gated_norm
                 )
+        if hasattr(layer, "token_budget") and hasattr(layer, "compress_ratio"):
+            module = sys.modules.get(unwrap(layer.forward).__module__)
+            key = "select_compression_indices"
+            original = getattr(module, key, None)
+            if callable(original) and list(signature(original).parameters) == list(
+                signature(select).parameters
+            ):
+                targets[module, key] = fallback(original, select)
         if not fused_delta_writer(layer):
             continue
         module = sys.modules.get(unwrap(layer.forward).__module__)

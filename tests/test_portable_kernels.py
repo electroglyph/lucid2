@@ -140,6 +140,7 @@ def test_gated_norm_discovery_and_restoration(gate_kind):
 @torch.no_grad()
 def test_stream_mixing(streams, combine):
     from types import SimpleNamespace
+
     from lucid2.modifiers.shared_subspace_steering.fast_decode import (
         accelerated,
         backends,
@@ -160,3 +161,24 @@ def test_stream_mixing(streams, combine):
             assert actual[1] is x
             assert torch.equal(actual[2], expected[2])
         torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.012)
+
+
+@pytest.mark.parametrize("length,budget,group", [(1, 2048, 4), (13, 9, 4), (5, 6, 2)])
+@torch.no_grad()
+def test_sparse_selection(length, budget, group):
+    from lucid2.modifiers.shared_subspace_steering.sparse_selection import select
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    mask = torch.tensor(
+        [
+            [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10],
+            [0, 1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+        ],
+        device="cuda",
+    )
+    scores = torch.randint(3, (2, length, 9), device="cuda").float()
+    for tail in (False, True):
+        args = (scores, mask, budget, group, tail)
+        expected = hf.select_compression_indices(*args)
+        actual = select(*args)
+        assert actual.dtype == expected.dtype and torch.equal(actual, expected)
