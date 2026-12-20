@@ -25,8 +25,8 @@ fp8 = ["ml_dtypes>=0.4"]
 yaml = ["pyyaml>=6.0"]
 plot = ["matplotlib>=3.7"]
 hf = ["huggingface_hub>=0.34"]
-torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
-vllm = ["vllm>=0.6", "torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
+torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4", "accelerate>=0.34", "datasets>=3"]
+vllm = ["vllm>=0.6", "torch>=2.2", "transformers>=4.45", "safetensors>=0.4", "accelerate>=0.34", "datasets>=3"]
 bnb = ["bitsandbytes>=0.43"]
 all = [
     "optuna~=5.0", "filelock>=3.12",

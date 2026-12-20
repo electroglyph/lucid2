@@ -30,12 +30,13 @@ def run_study(
     directory: Path,
     *,
     identity: dict,
-    budget: int,
+    budget: int | None,
     seed: int,
     scorer: ComplianceScorer,
     session: EditSession,
     sampler: BaseSampler,
-    propose: Callable[[Trial], dict],
+    propose: Callable[[Trial], dict | None],
+    applied: bool = False,
 ) -> FrozenTrial | None:
     """Return the earliest highest-scoring completed trial within a total budget.
 
@@ -48,7 +49,7 @@ def run_study(
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
     from optuna.trial import TrialState
 
-    if budget < 1 or not identity:
+    if (budget is not None and budget < 1) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
     payload = json.dumps(
         [
@@ -70,10 +71,14 @@ def run_study(
         return scorer.get_score(session.generate(scorer.prompts, seed))
 
     def objective(trial: Trial) -> float:
-        parameters = propose(trial)
-        trial.set_user_attr("parameters", parameters)
         try:
-            session.apply(parameters)
+            parameters = propose(trial)
+            if parameters is None:
+                study.stop()
+                raise optuna.TrialPruned("No unique deployment")
+            trial.set_user_attr("parameters", parameters)
+            if not applied:
+                session.apply(parameters)
             score = evaluate()
             trial.set_user_attr("matches", score.matches)
             return score.value
@@ -94,6 +99,8 @@ def run_study(
             study.set_user_attr("identity", fingerprint)
         elif attrs.get("identity") != fingerprint:
             raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+        if budget is None:
+            return None
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
         study.set_user_attr("budget", budget)
@@ -106,3 +113,26 @@ def run_study(
             study.optimize(objective, n_trials=budget - started)
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         return max(completed, key=lambda t: (t.value, -t.number), default=None)
+
+
+def ranking(directory):
+    import optuna
+    from optuna.storages import JournalStorage
+    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+
+    path = Path(directory) / "s3.journal"
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    storage = JournalStorage(
+        JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
+    )
+    study = optuna.load_study(study_name="s3", storage=storage)
+    rows = [
+        dict(trial=t.number, score=t.value, **t.user_attrs)
+        for t in study.trials
+        if t.state.name == "COMPLETE"
+    ]
+    return dict(
+        baseline=study.user_attrs.get("baseline"),
+        trials=sorted(rows, key=lambda r: (-r["score"], r["trial"])),
+    )

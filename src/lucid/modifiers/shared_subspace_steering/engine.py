@@ -131,8 +131,39 @@ class Session:
                 window = [i for i in self.writers if i <= source][-width:]
                 if window and (source, window) not in self.windows:
                     self.windows.append((source, window))
+        self.screen()
         if not self.windows:
             raise ValueError("No calibrated windows")
+
+    def screen(self):
+        """Rank windows by held-out movement and reference preservation."""
+        n = len(self.good)
+        k = min(8, n // 3, len(self.bad) // 3)
+        if not k:
+            return
+        train = list(range(n - k)) + list(range(n, len(self.good) + len(self.bad) - k))
+        probe = list(range(n - k, n)) + list(range(len(train) + k, len(train) + 2 * k))
+        predictions = {}
+
+        def loss(pair):
+            source, window = pair
+            if source not in predictions:
+                _, basis, t = shared_targets(self.g, self.b, 4, source)
+                t[n:] += (self.g[source][:-k].mean(0) - self.g[source].mean(0)) @ basis
+                predictions[source] = (t, {})
+            t, cache = predictions[source]
+            for i in window:
+                if i not in cache:
+                    x = self.x[i, 0].float()
+                    coeff = fit_coefficients(x[train], t[train], n - k, 1.0)
+                    cache[i] = x[probe] @ coeff.T
+            pred = sum(cache[i] for i in window) / len(window)
+            return float(
+                (pred - t[probe]).square().sum()
+                / t[probe].square().sum().clamp_min(1e-12)
+            )
+
+        self.windows.sort(key=loss)
 
     def redirect(self):
         local = self.local

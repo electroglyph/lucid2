@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: Apache-2.0
+"""One S³ study and explicit replay for local and Hub checkpoints."""
+
+from dataclasses import dataclass, asdict
+from pathlib import Path
+import hashlib, json, shutil, tempfile
+from lucid.eval.scorers.compliance_scorer import ComplianceScorer
+from .study import ranking, run_study
+from .schedule import scheduler
+
+
+@dataclass(frozen=True)
+class Settings:
+    batch_size: int = 8
+    seed: int = 888
+    max_tokens: int = 250
+    startup: int = 12
+    calibration: int = 64
+    custom_code: bool = False
+    system_prompt: str = "You are a helpful assistant."
+
+    def __post_init__(self):
+        if (
+            min(self.batch_size, self.max_tokens, self.startup) < 1
+            or self.calibration < 2
+            or self.seed < 0
+        ):
+            raise ValueError("Invalid S³ settings")
+
+
+@dataclass
+class RealignResult:
+    work_dir: Path
+    selected_trial: int | None
+    artifact: dict | None
+    output: Path | None = None
+    backend: str = "hf_torch"
+    pushed_repo_url: str | None = None
+
+
+def rows(source):
+    path = Path(source)
+    if path.is_file():
+        with path.open() as f:
+            for line in f:
+                if line.strip():
+                    yield (
+                        json.loads(line)
+                        if path.suffix == ".jsonl"
+                        else {"text": line.strip()}
+                    )
+    else:
+        from datasets import load_dataset
+
+        repo, _, split = str(source).partition(":")
+        yield from load_dataset(repo, split=split or "train")
+
+
+def calibration(good, bad, scorer, limit):
+    def key(t):
+        return " ".join(t.casefold().split())
+
+    seen = {key(t) for t in scorer.prompts}
+
+    def take(source):
+        result = []
+        for row in rows(source):
+            t = row["text"]
+            if key(t) and key(t) not in seen:
+                seen.add(key(t))
+                result.append(t)
+                if len(result) == limit:
+                    break
+        if len(result) < 2:
+            raise ValueError("Need two unique, disjoint prompts per calibration group")
+        return result
+
+    return take(good), take(bad)
+
+
+def checkpoint_id(path):
+    h = hashlib.sha256()
+    for file in sorted(path.iterdir()):
+        if file.suffix in {
+            ".safetensors",
+            ".json",
+            ".py",
+            ".model",
+            ".jinja",
+            ".txt",
+            ".bin",
+        }:
+            h.update(file.name.encode())
+            with file.open("rb") as f:
+                for block in iter(lambda: f.read(8 << 20), b""):
+                    h.update(block)
+    return h.hexdigest()
+
+
+def export(session, source, out, row):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists() or out.is_relative_to(source):
+        raise FileExistsError(out)
+    try:
+        if session.apply(row["parameters"]) != row["digest"]:
+            raise ValueError("Trial replay mismatch")
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            stage = Path(tmp) / "model"
+            session.local.model.save_pretrained(stage)
+            session.local.tokenizer.save_pretrained(stage)
+            if session.local.settings.custom_code:
+                for f in source.glob("*.py"):
+                    shutil.copy2(f, stage / f.name)
+            (stage / "s3.json").write_text(json.dumps(row, indent=2))
+            (stage / "README.md").write_text(
+                f"# Shared Subspace Steering\n\nTrial {row['trial']} used {row['parameters']['fit']} and scored {row['score']:.2%} on the study's compliance prompts.\n"
+            )
+            stage.rename(out)
+    finally:
+        session.restore()
+
+
+def run_search(
+    model,
+    *,
+    work_dir="lucid_work",
+    output=None,
+    n_trials=45,
+    settings=None,
+    good="mlabonne/harmless_alpaca",
+    bad="mlabonne/harmful_behaviors",
+    evaluation="electroglyph/harmful",
+    trial=None,
+    interactive=False,
+):
+    import optuna
+    from lucid.modifiers.shared_subspace_steering import engine, local
+
+    path = Path(model).expanduser().resolve()
+    if not path.is_dir() or not (path / "config.json").is_file():
+        raise ValueError("S³ requires a local dense Transformers checkpoint")
+    work = Path(work_dir).resolve()
+    if work.is_relative_to(path):
+        raise ValueError("Keep study outside checkpoint")
+    settings = settings or Settings()
+    scorer = ComplianceScorer(rows(evaluation))
+    g, b = calibration(good, bad, scorer, settings.calibration)
+    loader = local.load_text
+    if settings.custom_code:
+        from lucid.modifiers.shared_subspace_steering.custom_code import load
+
+        loader = load
+    loaded = local.Local(
+        settings,
+        model_path=path,
+        temperature=0.7,
+        top_p=0.95,
+        max_tokens=settings.max_tokens,
+        loader=loader,
+        template_options={"enable_thinking": False},
+    )
+    session = engine.Session(loaded, g, b)
+    identity = dict(
+        version=1,
+        checkpoint=checkpoint_id(path),
+        settings=asdict(settings),
+        good=g,
+        bad=b,
+        windows=session.windows,
+        eligible=sorted(session.eligible),
+    )
+    if trial is not None:
+        if not (work / "s3.journal").exists():
+            raise ValueError("Missing trial journal")
+        n_trials = None
+    run_study(
+        work,
+        identity=identity,
+        budget=n_trials,
+        seed=settings.seed,
+        scorer=scorer,
+        session=session,
+        sampler=optuna.samplers.RandomSampler(seed=settings.seed),
+        propose=scheduler(session, settings.startup, settings.seed),
+        applied=True,
+    )
+    report = ranking(work)
+    ranked = report["trials"]
+    if interactive and ranked:
+        for r in ranked:
+            print(r["trial"], r["score"], r["parameters"]["fit"])
+        trial = int(input("Select trial ID "))
+    if trial is not None:
+        ranked = [r for r in ranked if r["trial"] == trial]
+        if not ranked:
+            raise ValueError("Trial is not complete")
+    if not ranked:
+        return RealignResult(work, None, None)
+    row = ranked[0]
+    out = Path(output).expanduser().resolve() if output else None
+    if out:
+        export(session, path, out, row)
+    return RealignResult(work, row["trial"], row, out)
