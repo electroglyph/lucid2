@@ -210,3 +210,26 @@ def test_uv_script_forwards_job_arguments(monkeypatch):
     args = build_parser().parse_args(run.call_args.args[0])
     assert args.seed == 123 and args.private and args.upload_diagnostics
     assert args.revision == "rev"
+
+
+def test_recover_upload_without_model_load(tmp_path,hub,monkeypatch,capsys):
+    from lucid2.cli import main
+    monkeypatch.setenv("HF_TOKEN","mock")
+    (tmp_path/"model.safetensors").touch()
+    (tmp_path/"s3.json").write_text("{}")
+    (tmp_path/"s3.journal").write_text("private")
+    with patch("huggingface_hub.HfApi",return_value=hub) as api, patch("lucid2.auto.run_search") as search:
+        assert main(["upload",str(tmp_path),"org/model","--private","--upload-diagnostics"])==0
+        search.assert_not_called()
+        api.assert_called_once_with(token="mock")
+        assert hub.create_repo.call_args.kwargs["private"]
+        assert set(hub.files)=={"README.md","s3.json","model.safetensors"}
+        assert "https://huggingface.co/org/model" in capsys.readouterr().out
+
+
+def test_upload_failure_prints_recovery_command(tmp_path,capsys):
+    with patch("lucid2.auto.run_search",return_value=SimpleNamespace(output=tmp_path/"export dir")),patch("lucid2.auto.push_model_to_hub",side_effect=OSError("offline")):
+        with pytest.raises(OSError):
+            lucid2.realign(tmp_path, push_to_hub="org/model",hub_private=True,hub_token="secret")
+    output=capsys.readouterr().out
+    assert "lucid2 upload" in output and "--private" in output and "secret" not in output

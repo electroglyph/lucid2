@@ -173,6 +173,10 @@ Long generation batches report row progress every 15 seconds. Trial summaries sh
 
 Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
 
+### Retry a failed upload
+
+Run `lucid2 upload ./best org/model --private` to publish an existing export using your Hugging Face login or `HF_TOKEN`. The CLI accepts a directory or GGUF file and skips search, model loading and export. Omit `--private` for a public destination. Add `--upload-diagnostics` to include the replay manifest. A failed automatic model upload prints the retry command with the retained export path.
+
 ### Parallel-stream search
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.

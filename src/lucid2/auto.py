@@ -390,12 +390,23 @@ def realign(
     )
     if push_to_hub and result.output:
         print("[lucid2] Uploading model to Hugging Face", flush=True)
-        result.pushed_repo_url = push_model_to_hub(
-            result.output,
-            push_to_hub,
-            private=hub_private,
-            token=hub_token,
-            upload_diagnostics=upload_diagnostics,
-        )
+        try:
+            result.pushed_repo_url = push_model_to_hub(
+                result.output,
+                push_to_hub,
+                private=hub_private,
+                token=hub_token,
+                upload_diagnostics=upload_diagnostics,
+            )
+        except (Exception, KeyboardInterrupt):
+            import shlex
+
+            command = ["lucid2", "upload", str(result.output), push_to_hub]
+            if hub_private:
+                command.append("--private")
+            if upload_diagnostics:
+                command.append("--upload-diagnostics")
+            print(f"[lucid2] Export retained. Retry with {shlex.join(command)}", flush=True)
+            raise
         print("[lucid2] Upload complete", flush=True)
     return result
