@@ -562,3 +562,49 @@ def test_mxfp4_all_byte_pairs_and_group_scales(width):
     for inputs, repeat in ((x, 2), (x.repeat_interleave(2, dim=0), 1)):
         actual = project(inputs, w, scales, route, repeat)
         assert torch.equal(actual.view_as(expected), expected)
+
+
+@torch.no_grad()
+def test_memory_refinement_rounds_only_modified_fused_rows():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.grid import deploy
+
+    writer = torch.nn.Linear(4, 6, bias=False).requires_grad_(False)
+    writer.weight.fill_(1.037)
+    writer.s3_grid = (torch.ones(6, 1), 4)
+    stock = writer.weight.clone()
+    delta = torch.full((2, 4), 0.3)
+    session = Session.__new__(Session)
+    session.memory = {0: NS(qkv=writer)}
+    session.memory_cache = (1, {(0, "qkv"): delta}, {})
+    session.original = {}
+    session.codec = None
+    session.factors = {writer.weight: (None, None)}
+    session.writer_stats = {}
+    session._apply_memory(dict(parent=1, balance=0, write=1.0), {})
+    expected, _ = deploy(stock[-2:], stock[-2:] + delta, torch.ones(2, 1), 4, None)
+    assert torch.equal(writer.weight[-2:], expected)
+    assert torch.equal(writer.weight[:-2], stock[:-2])
+    assert writer.weight not in session.factors
+    session.restore()
+    assert torch.equal(writer.weight, stock)
+
+
+@torch.no_grad()
+def test_native_teacher_matches_incremental_prefixes():
+    from transformers import BatchEncoding
+
+    net = tiny()
+    ids = torch.tensor([[0, 0, 3, 4, 5]])
+    local = backend.NativeLocal.__new__(backend.NativeLocal)
+    local.model = net
+    local._inputs = lambda rows: BatchEncoding(
+        {"input_ids": ids, "attention_mask": ids.ne(0)}
+    )
+    tokens = torch.tensor([6, 7, 8])
+    actual = local.teacher_logits(None, tokens)
+    expected = []
+    for token in tokens:
+        expected.append(net(ids, ids.ne(0))[0])
+        ids = torch.cat([ids, token.view(1, 1)], 1)
+    torch.testing.assert_close(actual.float(), torch.stack(expected))

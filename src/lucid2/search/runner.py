@@ -564,6 +564,12 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if any(
+            hasattr(module, "s3_grid")
+            for layer in getattr(session, "memory", {}).values()
+            for module in layer.modules()
+        ):
+            identity["memory_grid"] = 1
         if getattr(loaded, "decode_backends", ()):
             operations = sorted(
                 {

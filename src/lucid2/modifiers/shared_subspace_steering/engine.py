@@ -595,8 +595,24 @@ class Session:
             if w not in self.original:
                 self.original[w] = w.clone()
             apply_delta(w, delta, gain * scales.get((i, name), 1.0))
-            project = getattr(getattr(self.memory[i], name), "s3_project", None)
-            if project:
+            # The previous factorization no longer describes this writer.
+            self.factors.pop(w, None)
+            writer = getattr(self.memory[i], name)
+            grid = getattr(writer, "s3_grid", None)
+            project = getattr(writer, "s3_project", None)
+            if grid is not None:
+                from .grid import deploy
+
+                # Fused projections store the value rows at the end. Leave
+                # query/key rows untouched even when off the FP8 grid.
+                old, width = grid
+                rows = w[-len(delta) :]
+                rounded, stats = deploy(
+                    rows, rows.float(), old[-len(delta) :], width, None
+                )
+                rows.copy_(rounded)
+                self.writer_stats[f"{i}.{name}"] = stats
+            elif project:
                 w.copy_(project(w))
             touched.setdefault(w, f"{i}.{name}")
 

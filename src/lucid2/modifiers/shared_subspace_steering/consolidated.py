@@ -93,11 +93,12 @@ class NativeLocal(Local):
         return self._inputs(prompts)
 
     def teacher_logits(self, row, tokens):
-        ids = self._inputs([row]).input_ids
+        batch = self._inputs([row])
+        ids = batch.input_ids
+        mask = batch.attention_mask
         ids = torch.cat([ids, tokens[:-1].to(ids)[None]], 1)
-        hidden = self.model.model(
-            ids, attention_mask=torch.ones_like(ids, dtype=torch.bool)
-        ).last_hidden_state
+        mask = torch.cat([mask, mask.new_ones((1, len(tokens) - 1))], 1)
+        hidden = self.model.model(ids, attention_mask=mask).last_hidden_state
         return self.model.lm_head(hidden[0, -len(tokens) :])
 
     def get_logits(self, prompts):
