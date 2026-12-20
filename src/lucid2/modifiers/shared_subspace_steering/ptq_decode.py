@@ -7,6 +7,8 @@ from bonsai_trainer.graph import rms, rope
 from bonsai_trainer.weights import fwht
 from torch.nn import functional as F
 
+from .ptq_kernels import linear, rotate
+
 
 class Decoder:
     def __init__(self, model):
@@ -47,27 +49,28 @@ class Decoder:
                 update, state = self.recurrent(block, h, lengths, state, prefill)
             self.cache[i] = state
             x = x + update
-            rotated = block.ffn_up.rotate(
-                rms(x, block.post_attention_norm, model.spec.eps)
+            rotated = rotate(
+                block.ffn_up, rms(x, block.post_attention_norm, model.spec.eps)
             )
-            x = x + block.ffn_down(
-                F.silu(block.ffn_gate(rotated, rotated=True))
-                * block.ffn_up(rotated, rotated=True)
+            x = x + linear(
+                block.ffn_down,
+                F.silu(linear(block.ffn_gate, rotated, rotated=True))
+                * linear(block.ffn_up, rotated, rotated=True),
             )
         last = x[torch.arange(batch, device=device), lengths - 1]
-        return model.lm_head(rms(last, model.final_norm, model.spec.eps))
+        return linear(model.lm_head, rms(last, model.final_norm, model.spec.eps))
 
     def attention(self, block, h, angles, state):
         s = block.spec
         b, t, _ = h.shape
-        rotated = block.q.rotate(h)
+        rotated = rotate(block.q, h)
         q, gate = (
-            block.q(rotated, rotated=True)
+            linear(block.q, rotated, rotated=True)
             .reshape(b, t, s.heads, 2 * s.head_dim)
             .chunk(2, -1)
         )
-        k = block.k(rotated, rotated=True).reshape(b, t, s.kv_heads, s.head_dim)
-        v = block.v(rotated, rotated=True).reshape_as(k).transpose(1, 2)
+        k = linear(block.k, rotated, rotated=True).reshape(b, t, s.kv_heads, s.head_dim)
+        v = linear(block.v, rotated, rotated=True).reshape_as(k).transpose(1, 2)
         q = torch.vmap(rope)(rms(q, block.q_norm, s.eps), angles).transpose(1, 2)
         k = torch.vmap(rope)(rms(k, block.k_norm, s.eps), angles).transpose(1, 2)
         if state is not None:
@@ -82,16 +85,16 @@ class Decoder:
             is_causal=state is None,
             enable_gqa=s.heads != s.kv_heads,
         )
-        return block.attn_output(
-            (result.transpose(1, 2) * gate.sigmoid()).flatten(2)
+        return linear(
+            block.attn_output, (result.transpose(1, 2) * gate.sigmoid()).flatten(2)
         ), (k, v)
 
     def recurrent(self, block, h, lengths, state, prefill):
         s = block.spec
         b, t, _ = h.shape
-        rotated = block.qkv.rotate(h)
-        raw = block.qkv(rotated, rotated=True)
-        z = block.z(rotated, rotated=True).reshape(b, t, s.value_heads, -1)
+        rotated = rotate(block.qkv, h)
+        raw = linear(block.qkv, rotated, rotated=True)
+        z = linear(block.z, rotated, rotated=True).reshape(b, t, s.value_heads, -1)
         beta = F.linear(h, block.beta).sigmoid()
         decay = (F.softplus(F.linear(h, block.alpha) + block.dt) * block.decay).exp()
         n = s.conv - 1
@@ -136,7 +139,7 @@ class Decoder:
             gated = gated.reshape(b, t, -1, s.key_heads, gated.shape[-1]).transpose(
                 2, 3
             )
-        return block.ssm_out(gated.flatten(2)), (history, memory)
+        return linear(block.ssm_out, gated.flatten(2)), (history, memory)
 
 
 def embed_rows(model, sequences):

@@ -63,3 +63,63 @@ def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(
         if method == "block_carry":
             assert carry.shape == (6, 8)
             assert torch.isfinite(encode_projection(*args, carry)[3]).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_decode_unpack_matches_codec_and_original_linear():
+    pytest.importorskip("triton")
+    kernels = pytest.importorskip("bonsai_trainer.kernels")
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import unpack, linear
+
+    generator = torch.Generator(device="cuda").manual_seed(3)
+    # Exercise every byte, including noncanonical trits and a partial launch.
+    blocks = torch.empty(257, 3, 28, device="cuda", dtype=torch.uint8)
+    blocks[..., :26] = torch.arange(257, device="cuda")[:, None, None].byte()
+    scales = torch.rand(257, 3, 1, generator=generator, device="cuda").half()
+    scales[0] = 0
+    blocks[..., 26:] = scales.view(torch.uint8)
+    expected = kernels.dequant(blocks, torch.bfloat16)
+    assert torch.equal(unpack(blocks), expected)
+
+    m = NS(
+        packed=blocks,
+        compute_dtype=torch.bfloat16,
+        rows=257,
+        width=384,
+        shadows=None,
+        scales=None,
+        tiles=lambda: [(0, 128), (128, 257)],
+    )
+    x = torch.randn((40, 1, 384), device="cuda", generator=generator)
+    for _ in range(2):
+        original = torch.cat(
+            [
+                torch.nn.functional.linear(
+                    x.bfloat16(), kernels.dequant(m.packed[a:b], torch.bfloat16)
+                )
+                for a, b in m.tiles()
+            ],
+            dim=-1,
+        )
+        assert torch.equal(linear(m, x, rotated=True), original.float())
+        m.packed = blocks.flip(0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("width,block", [(5120, 1024), (17408, 1024), (6144, 512)])
+def test_ptq_rotation_matches_original_butterflies(width, block):
+    from types import SimpleNamespace
+
+    pytest.importorskip("triton")
+    weights = pytest.importorskip("bonsai_trainer.weights")
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import rotate
+
+    rng = torch.Generator(device="cuda").manual_seed(888)
+    x = torch.randn((8, 1, width), device="cuda", generator=rng)
+    signs = torch.randn(width, device="cuda", generator=rng).sign()
+    original = lambda t: weights.fwht(t.float() * signs, block)
+    matrix = SimpleNamespace(signs=signs, block_size=block, rotate=original)
+    assert torch.equal(rotate(matrix, x), original(x))
+    view = x.expand(8, 2, width)
+    assert torch.equal(rotate(matrix, view), original(view))
