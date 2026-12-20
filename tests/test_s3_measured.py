@@ -27,25 +27,47 @@ def test_compat_template(tmp_path, monkeypatch):
     assert load_text(tmp_path)[1].chat_template
 
 
-def test_rank_probe():
-    from lucid2.search.schedule import rank_probe
+def test_concentrated_writers_keep_improving_strength_at_fixed_rank():
+    from lucid2.search.sampler import space_for
+    from lucid2.search.schedule import locations, scheduler
 
-    p = {"fit": "regression", "rank": 4, "writers": [[1, 0]], "strength": 1.0}
-    stats = {"1.0": {"stable_rank": 1.1}}
-    trial = SimpleNamespace(
-        value=0.5, number=0, user_attrs={"parameters": p, "writer_stats": stats}
+    session = SimpleNamespace(
+        windows=[(1, (1, 2))],
+        eligible=set(),
+        memory=None,
+        measured_regression=True,
+        apply=lambda p: str(p["strength"]),
     )
-    assert rank_probe([trial]) == dict(p, rank=1)
-    other = SimpleNamespace(
-        number=1, value=0.4, user_attrs={"parameters": dict(p, rank=1)}
-    )
-    assert rank_probe([trial, other]) is None
-    losing = SimpleNamespace(
-        number=2, value=0.6, user_attrs={"parameters": dict(p, rank=2)}
-    )
-    assert rank_probe([trial, losing]) is None
-    stats["1.0"]["stable_rank"] = 3.0
-    assert rank_probe([trial]) is None
+    assert 1 in space_for("regression", 1)["rank"].choices
+    history = []
+    study = SimpleNamespace(get_trials=lambda **kw: history)
+    params = next(locations(session))
+    attrs = {"digest": "initial", "cursor": 1}
+    for number, score in enumerate((0.2, 0.35)):
+        attrs.update(
+            parameters=params,
+            writer_stats={
+                "1.0": {"stable_rank": 1.1},
+                "2.0": {"stable_rank": 1.2},
+            },
+        )
+        history.append(
+            SimpleNamespace(
+                number=number,
+                state=SimpleNamespace(name="COMPLETE"),
+                values=(score, 0.01),
+                user_attrs=attrs,
+            )
+        )
+        attrs = {}
+        trial = SimpleNamespace(
+            number=number + 1, study=study, set_user_attr=attrs.__setitem__
+        )
+        proposed = scheduler(session, None, 42)(trial)
+        assert proposed["strength"] > params["strength"]
+        assert proposed == dict(params, strength=proposed["strength"])
+        assert attrs["strength_parent"] == number
+        params = proposed
 
 
 def test_secondary_generalization_and_cost():

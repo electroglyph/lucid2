@@ -151,31 +151,6 @@ def saturated_single(p, completed):
     return False
 
 
-def rank_probe(done):
-    """Match the leader when the nearest integer stable rank is one."""
-    if not done:
-        return None
-    leader = max(done, key=lambda t: (t.value, -t.number))
-    p = leader.user_attrs["parameters"]
-    stats = leader.user_attrs.get("writer_stats", {})
-    if (
-        p["fit"] != "regression"
-        or "parent" in p
-        or p.get("rank", 1) <= 1
-        or p.get("local_fraction")
-        or len(stats) != len(p["writers"])
-        or any(round(v.get("stable_rank", 0)) != 1 for v in stats.values())
-    ):
-        return None
-    probe = dict(p, rank=1)
-    if any(
-        probe == t.user_attrs["parameters"] or probe in t.user_attrs.get("rejected", ())
-        for t in done
-    ):
-        return None
-    return probe
-
-
 def strength_candidate(done):
     """Take one log-strength step toward the larger normalized shortfall."""
     from .sampler import STRENGTH
@@ -287,17 +262,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
             special, details = packed_candidate(done, session.projections, max_kld)
         step = strength_candidate(done) if not planned and not packed else None
-        probe = (
-            rank_probe(done)
-            if not planned
-            and getattr(session, "measured_regression", False)
-            and not packed
-            else None
-        )
-        if probe is not None:
-            options.append(probe)
-            step = None
-        elif special is not None:
+        if special is not None:
             options.append(special)
         elif step is not None:
             options.append(step)
