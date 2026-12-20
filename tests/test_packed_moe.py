@@ -95,3 +95,12 @@ def test_retained_archive_releases_expert_storage_on_exit():
         raise RuntimeError("interrupted search")
     assert not model.down_proj.parts
     assert model.gate_up_proj.weight.numel() == 9
+
+
+def test_closed_archive_drops_shared_parameters_and_buffers():
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import release_archive
+
+    model = torch.nn.Linear(5, 3)
+    model.register_buffer("rotation", torch.eye(5))
+    release_archive(model)
+    assert model.weight.is_meta and model.rotation.is_meta

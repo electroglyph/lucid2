@@ -407,3 +407,8 @@ def release_archive(model):
             value = getattr(module, name, None)
             if isinstance(value, ExpertWeights):
                 value.parts.clear()
+        if isinstance(module, DiskLookup):
+            module.files.clear()
+    # The runner owns this model. Tracebacks can outlive multiple notebook
+    # calls, retaining the shared projections and embeddings after teardown.
+    model.to_empty(device="meta")
