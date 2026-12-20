@@ -5,7 +5,7 @@ from time import monotonic
 
 
 def report(line):
-    print(f"[lucid2] {line}", flush=True)
+    print(f"[lucid2] {line}{memory_text(memory())}", flush=True)
 
 
 def generation_batches(total, size, *, interval=15):
@@ -32,3 +32,48 @@ def generation_batches(total, size, *, interval=15):
         worker.join()
     if monotonic() - started >= interval:
         report(f"Generated {total}/{total} rows in {monotonic() - started:.1f}s")
+
+
+def memory():
+    """Report process RSS and the current torch device's allocator in bytes."""
+    import sys
+
+    fields = {}
+    try:
+        import psutil
+
+        fields["rss_bytes"] = psutil.Process().memory_info().rss
+    except (ImportError, OSError):
+        try:
+            import os
+
+            with open("/proc/self/statm") as stats:
+                fields["rss_bytes"] = int(stats.read().split()[1]) * os.sysconf(
+                    "SC_PAGE_SIZE"
+                )
+        except (OSError, ValueError, IndexError, AttributeError):
+            pass
+    gpu = getattr(sys.modules.get("torch"), "cuda", None)
+    if gpu is not None and gpu.is_initialized():
+        try:
+            fields.update(
+                vram_bytes=gpu.memory_allocated(),
+                reserved_bytes=gpu.memory_reserved(),
+                peak_vram_bytes=gpu.max_memory_allocated(),
+            )
+        except RuntimeError:
+            pass
+    return fields
+
+
+def memory_text(fields):
+    gib = 1024**3
+    text = ""
+    if "rss_bytes" in fields:
+        text += f" | RAM {fields['rss_bytes'] / gib:.2f} GiB"
+    if "vram_bytes" in fields:
+        text += (
+            f" | VRAM {fields['vram_bytes'] / gib:.2f} GiB allocated, "
+            f"{fields['reserved_bytes'] / gib:.2f} reserved, {fields['peak_vram_bytes'] / gib:.2f} peak"
+        )
+    return text

@@ -13,6 +13,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.progress import memory, memory_text
 from .balance import observations
 from .finalists import Finalists, select
 
@@ -296,6 +297,7 @@ def run_study(
                     history.append(t)
                     leader = _leader(history, limit)
                     fields = {
+                        **memory(),
                         "used": used,
                         "completed": len(history),
                         "trial_seconds": round(now - previous, 2),
@@ -332,7 +334,7 @@ def run_study(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
                         f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
                         f"({fields['score']:.2%}){kl} | screening best {best} | "
-                        f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}",
+                        f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}{memory_text(fields)}",
                         flush=True,
                     )
                     previous = now

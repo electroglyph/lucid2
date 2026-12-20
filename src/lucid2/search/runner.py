@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
+from lucid2.progress import report as report_progress
 from .finalists import Finalists
 from .schedule import scheduler
 from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
@@ -407,7 +408,7 @@ def run_search(
             if not (work / "s3.journal").exists():
                 raise ValueError("Missing trial journal")
             n_trials = None
-        print(f"[lucid2] Found {len(session.windows)} candidate windows", flush=True)
+        report_progress(f"Found {len(session.windows)} candidate windows")
         run_study(
             work,
             identity=identity,
