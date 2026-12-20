@@ -66,7 +66,7 @@ def _model_file(relative):
     )
 
 
-def _stage(source, stage, diagnostics):
+def _stage(source, stage, diagnostics, adapter_repo=None):
     single = source.is_file()
     # Nested shards are valid only when declared by the model itself.
     files = {source} if single else set(source.iterdir())
@@ -132,7 +132,7 @@ def _stage(source, stage, diagnostics):
         record = json.loads(manifest.read_text(encoding="utf-8"))
         if card.is_file() and not card.is_symlink():
             text = card.read_text(encoding="utf-8")
-    (stage / "README.md").write_text(upload_card(text, record=record), encoding="utf-8")
+    (stage / "README.md").write_text(upload_card(text, record=record, adapter_repo=adapter_repo), encoding="utf-8")
 
 
 def push_model_to_hub(
@@ -157,7 +157,7 @@ def push_model_to_hub(
         raise FileNotFoundError(source)
     # Stage beside the export so even large models can use hard links.
     with TemporaryDirectory(dir=source.parent) as tmp:
-        _stage(source, Path(tmp), upload_diagnostics)
+        _stage(source, Path(tmp), upload_diagnostics, repo_id if upload_lora else None)
         verify_staged(source, Path(tmp), source_model)
         if upload_lora:
             adapter = source / "lora"
@@ -170,8 +170,6 @@ def push_model_to_hub(
                 if path.is_symlink() or not path.is_file():
                     raise ValueError(f"Missing or unsafe adapter file: lora/{name}")
                 shutil.copyfile(path, dest / name)
-            with (Path(tmp) / "README.md").open("a", encoding="utf-8") as card:
-                card.write("\n\n## LoRA adapter\n\nLoad the [PEFT adapter](./lora) on the original base model. The model at the repository root already includes the edit.\n")
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True
         )

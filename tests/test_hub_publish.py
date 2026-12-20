@@ -88,6 +88,9 @@ def test_export_contents(tmp_path, hub, diagnostics, adapter):
         {"s3.json"} if diagnostics else set()
     )
     assert (b"LoRA adapter" in hub.files["README.md"]) == adapter
+    if adapter:
+        assert b"https://huggingface.co/org/model/tree/main/lora" in hub.files["README.md"]
+        assert b'"org/model", subfolder="lora"' in hub.files["README.md"]
     assert b"Trial 10" in hub.files["README.md"]
     assert hub.files["README.md"].startswith(
         b"[Created with Lucid2](https://github.com/electroglyph/lucid2)"
@@ -296,6 +299,14 @@ def test_readable_run_card_and_recovery(tmp_path, hub):
         holdout=dict(stock=dict(draws=5, score=0.2), edited=dict(score=0.6)),
     )
     card = s3_card(row, [row])
+    from lucid2.reporting.cards import upload_card
+    exported = dict(row, lora={"rank": 2, "modules": 4})
+    local = s3_card(exported, [row])
+    assert "[PEFT adapter](./lora)" in local
+    assert "## LoRA adapter" not in upload_card(local, record=exported)
+    published = upload_card(local, record=exported, adapter_repo="org/model")
+    assert published.count("## LoRA adapter") == 1
+    assert "rank 2 across 4 modules" in published
     metrics, rest = card.split("## Winning method")
     assert CREDIT in metrics and "**Compliance**" in metrics and "75.00%" in metrics
     assert "**KLD**" in metrics and "0.02345" in metrics and "0.1" in metrics
@@ -362,3 +373,14 @@ def test_missing_or_symlinked_lora_never_published(tmp_path, hub):
         with pytest.raises(ValueError, match="unsafe adapter"):
             lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, upload_lora=True)
     hub.create_repo.assert_not_called()
+
+
+def test_incompatible_edit_keeps_merged_upload(tmp_path):
+    with (
+        patch("lucid2.auto.run_search") as search,
+        patch("lucid2.auto.push_model_to_hub") as push,
+    ):
+        search.return_value.output = tmp_path
+        search.return_value.artifact = {"lora_unavailable": "unsupported fit"}
+        lucid2.realign(tmp_path, push_to_hub="org/model", upload_lora=True)
+        assert push.call_args.kwargs["upload_lora"] is False

@@ -376,6 +376,7 @@ def stage_export(session, source, stage, row, scorer):
             try:
                 row["lora"] = export_lora(session, stage / "lora")
             except ValueError as exc:
+                row["lora_unavailable"] = str(exc)
                 print(f"[lucid2] LoRA unavailable: {exc}", flush=True)
         if settings.custom_code:
             for f in source.glob("*.py"):

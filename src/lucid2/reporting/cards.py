@@ -146,7 +146,38 @@ def _version_line(record):
     return f"**Lucid2 version** {value}"
 
 
-def upload_card(text, *, record=None):
+LOCAL_ADAPTER = "\n## LoRA adapter\n\nLoad the [PEFT adapter](./lora) on the original base model. The merged weights already include the edit.\n"
+
+
+def adapter_card(repo_id, record):
+    """Describe only the adapter staged for this publication."""
+    info = (record or {}).get("lora") or {}
+    details = ""
+    if info.get("rank") and info.get("modules"):
+        details = f" It uses rank {info['rank']} across {info['modules']} modules."
+    return (
+        "\n\n## LoRA adapter\n\n"
+        f"The [PEFT adapter](https://huggingface.co/{repo_id}/tree/main/lora) is in `lora/`.{details} "
+        "The merged weights at the repository root already include the edit. "
+        "Load the adapter on the original base model to apply it once.\n\n"
+        "```python\nfrom peft import PeftModel\n\n"
+        f'adapted = PeftModel.from_pretrained(base_model, "{repo_id}", subfolder="lora")\n'
+        "```\n"
+    )
+
+
+def upload_card(text, *, record=None, adapter_repo=None):
+    card = _upload_card(text.replace(LOCAL_ADAPTER, ""), record=record)
+    if adapter_repo:
+        section = adapter_card(adapter_repo, record)
+        marker = "\n## Run methodology"
+        if marker in card:
+            return card.replace(marker, section + marker, 1)
+        return card.rstrip() + section
+    return card
+
+
+def _upload_card(text, *, record=None):
     """Keep Hub YAML first and attribution at the top of the rendered card."""
     header = ""
     if text.startswith("---\n"):
@@ -386,6 +417,7 @@ def s3_card(row, trials):
     table = compliance_table(trials) if trials else ""
     if len(trials) > 5:
         table = f"<details><summary>All {len(trials)} trials</summary>\n\n{table}\n\n</details>"
-    return "---\ntags:\n- shared-subspace-steering\n---\n\n" + _run_summary(
+    card = "---\ntags:\n- shared-subspace-steering\n---\n\n" + _run_summary(
         row, table, trials
     )
+    return card + LOCAL_ADAPTER if row.get("lora") else card

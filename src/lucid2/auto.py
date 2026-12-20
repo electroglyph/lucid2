@@ -418,6 +418,9 @@ def realign(
         **kwargs,
     )
     if push_to_hub and result.output:
+        if upload_lora and result.artifact and "lora_unavailable" in result.artifact:
+            print("[lucid2] Publishing the merged model without an adapter", flush=True)
+            upload_lora = False
         print("[lucid2] Uploading model to Hugging Face", flush=True)
         try:
             result.pushed_repo_url = push_model_to_hub(
