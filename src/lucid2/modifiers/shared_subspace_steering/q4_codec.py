@@ -11,6 +11,8 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from .local import local_device_options
+
 
 def _expand(name, get, keys):
     """Apply packed_quant_config.json in FP32 before the single BF16 cast."""
@@ -344,7 +346,7 @@ def load_fractional(path, stack):
         expanded,
         local_files_only=True,
         dtype=torch.bfloat16,
-        device_map="cuda" if torch.cuda.is_available() else "cpu",
+        **local_device_options(),
     ).eval()
     raw.s3_codec = PackedQ4(path, raw, stack)
     return raw, AutoTokenizer.from_pretrained(expanded, local_files_only=True)

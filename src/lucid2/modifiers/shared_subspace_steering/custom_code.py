@@ -14,6 +14,8 @@ import torch
 from transformers import AutoTokenizer
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
+from .local import local_device_options
+
 
 def _forward_legacy_cache(module, args, kwargs):
     if "cache" in kwargs:
@@ -61,7 +63,7 @@ def load(model_path):
         model_path,
         local_files_only=True,
         dtype=torch.bfloat16,
-        device_map="cuda" if torch.cuda.is_available() else "cpu",
+        **local_device_options(),
         attn_implementation="sdpa",
     ).eval()
     _adapt_generation_cache(model)

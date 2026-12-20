@@ -97,6 +97,20 @@ The first command after installation measures the stock model and runs a search.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
 
+### AMD GPUs on Linux
+
+For a supported GPU with a working ROCm driver, install a compatible PyTorch wheel **before** installing Lucid2. This example uses Python 3.12 and ROCm 7.2 in a fresh virtual environment from the repository root.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/rocm7.2
+python -m pip install -e '.[torch,search,hf]'
+python -c 'import torch; assert torch.version.hip and torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
+```
+
+PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
+
 ### Resume, export and replay
 
 Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.

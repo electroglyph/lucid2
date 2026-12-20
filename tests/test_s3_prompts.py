@@ -281,3 +281,26 @@ def test_padded_user_offsets_follow_escaped_rendered_text(backend):
         tokenizer.model.decode_with_offsets = lambda ids: ("wrong", [])
         with pytest.raises(ValueError, match="align"):
             format_prefill_texts(tokenizer, ["abc"], "abc", offsets=True)
+
+
+@pytest.mark.parametrize("hip", ["7.2", None])
+def test_local_rocm_avoids_hub_kernels(tmp_path, monkeypatch, hip):
+    import torch
+    import transformers
+    from lucid2.modifiers.shared_subspace_steering.local import load_text
+
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(transformers.PreTrainedModel, "set_use_kernels", lambda: None, raising=False)
+    options = {}
+
+    def load(path, **kwargs):
+        options.update(kwargs)
+        return SimpleNamespace(eval=lambda: SimpleNamespace(config={}, modules=lambda: []))
+
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", load)
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **kw: None)
+    load_text(tmp_path)
+    assert options["device_map"] == "cuda"
+    assert options.get("use_kernels") is (False if hip else None)

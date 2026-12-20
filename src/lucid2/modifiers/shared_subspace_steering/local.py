@@ -40,6 +40,18 @@ def _adapt_hybrid_cache(model):
         model.register_forward_pre_hook(_legacy_cache_input, with_kwargs=True)
 
 
+def local_device_options():
+    from transformers import PreTrainedModel
+
+    gpu = torch.cuda.is_available()
+    options = {"device_map": "cuda" if gpu else "cpu"}
+    # Transformers can fetch optional Hub kernels even with local_files_only.
+    # Keep ROCm on native PyTorch operations, including for offline checkpoints.
+    if gpu and torch.version.hip and hasattr(PreTrainedModel, "set_use_kernels"):
+        options["use_kernels"] = False
+    return options
+
+
 def load_text(model_path):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -53,7 +65,7 @@ def load_text(model_path):
         model_path,
         local_files_only=True,
         dtype=torch.bfloat16,
-        device_map="cuda" if torch.cuda.is_available() else "cpu",
+        **local_device_options(),
     ).eval()
     _adapt_hybrid_cache(model)
     return model, AutoTokenizer.from_pretrained(model_path, local_files_only=True)
