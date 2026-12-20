@@ -226,7 +226,10 @@ def scheduler(session, startup, seed):
         plan.sort(key=lambda p: p["location"])
 
     def propose(trial):
-        done = [t for t in trial.study.trials if t.state.name == "COMPLETE"]
+        done = [
+            t for t in trial.study.get_trials(deepcopy=False)
+            if t.state.name == "COMPLETE"
+        ]
         done = observations(done)
         i = trial.number
         cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
@@ -265,8 +268,7 @@ def scheduler(session, startup, seed):
 
         from .sampler import proposals
 
-        def refinements():
-            had_redirect = not disabled
+        def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
             history = [
                 t
@@ -282,8 +284,15 @@ def scheduler(session, startup, seed):
                 projections=getattr(session, "projections", ()),
             ):
                 yield candidate
+
+        def refinements():
+            # Restart once if a proposal disables redirection. Recursion here
+            # would retain every observation in a closure cycle between trials.
+            had_redirect = not disabled
+            for candidate in draw():
+                yield candidate
                 if had_redirect and disabled:
-                    yield from refinements()
+                    yield from draw()
                     return
 
         # A run of duplicate GP proposals does not exhaust untested windows.

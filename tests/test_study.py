@@ -316,3 +316,31 @@ def test_scalar_generation_cannot_score_as_single_character_rows(tmp_path):
             sampler=optuna.samplers.RandomSampler(seed=888),
         )
     assert model.edit is None
+
+
+def test_ram_limit_reclaims_then_pauses_and_resumes(tmp_path, monkeypatch):
+    from lucid2.search import study
+
+    model = Model()
+    releases = []
+    model.release_caches = lambda: releases.append(model.edit)
+    samples = iter([3, 1, 3, 3])
+    monkeypatch.setattr(study, "memory", lambda: {"rss_bytes": next(samples) << 30})
+
+    def run(limit):
+        return run_study(
+            tmp_path, identity={"test": "ram"}, budget=3, seed=888, session=model,
+            scorer=ComplianceScorer([{"text": "test", "keywords": ["yes"]}]),
+            propose=lambda t: {"n": t.number},
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            ram_limit_gib=limit,
+        )
+
+    with pytest.raises(ValueError, match="ram_limit_gib"):
+        run(0)
+    with pytest.raises(MemoryError, match="resume"):
+        run(2)
+    assert releases == [None, None]
+    assert len(study.ranking(tmp_path)["trials"]) == 1
+    run(None)
+    assert len(study.ranking(tmp_path)["trials"]) == 3

@@ -293,6 +293,8 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         raise ValueError("Use good and bad dataset fields")
     if payload.get("early_stop_patience") not in (None, ""):
         argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
+    if payload.get("ram_limit_gib") not in (None, ""):
+        argv.extend(["--ram-limit-gib", str(float(payload["ram_limit_gib"]))])
     if payload.get("min_improvement") not in (None, ""):
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
     if payload.get("holdout") not in (None, ""):
@@ -350,6 +352,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         raise ValueError("Unsupported S³ job options")
     if payload.get("early_stop_patience") not in (None, ""):
         argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
+    if payload.get("ram_limit_gib") not in (None, ""):
+        argv.extend(["--ram-limit-gib", str(float(payload["ram_limit_gib"]))])
     if payload.get("min_improvement") not in (None, ""):
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
     if payload.get("holdout") not in (None, ""):

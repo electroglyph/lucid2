@@ -24,6 +24,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>New export directory<input name="output" placeholder="Optional for Hub uploads"></label>
 <label>Total trials<input type="number" name="trials" value="45" min="1"></label>
 <label>Planned startup trials (optional, included in total)<input name="startup" type="number" min="0" placeholder="Automatic from results"></label>
+<label>Process RAM limit (GiB)<input name="ram_limit_gib" type="number" step="any" min="0" placeholder="Optional"></label>
 <label>Early stop patience (blank disables)<input name="early_stop_patience" placeholder="Optional"></label>
 <label>Minimum gain for early stopping<input name="min_improvement" placeholder="Optional"></label>
 <label>Held-out prompts (blank uses bundled panel)<input name="holdout" placeholder="Optional"></label>

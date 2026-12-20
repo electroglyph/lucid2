@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
 
 from lucid2.infra.hub import push_model_to_hub
-from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld
+from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld, validate_ram_limit
 from lucid2.search.runner import RealignResult, Settings, run_search
 from lucid2.config import (
     ModeConfig,
@@ -338,6 +338,7 @@ def realign(
     n_trials=None,
     n_startup_trials=None,
     early_stop_patience=None,
+    ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
     archive_repo=None,
@@ -359,6 +360,7 @@ def realign(
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
     """
     validate_max_kld(max_kld)
+    validate_ram_limit(ram_limit_gib)
     if push_to_hub:
         if str(model).strip().casefold() == push_to_hub.strip().casefold():
             raise ValueError("Choose a destination different from the source model")
@@ -384,6 +386,7 @@ def realign(
         max_kld=max_kld,
         hub_token=hub_token,
         early_stop_patience=early_stop_patience,
+        ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
         holdout=holdout,
         archive_repo=archive_repo,

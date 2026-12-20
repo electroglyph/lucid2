@@ -92,6 +92,7 @@ class HFJobSpec:
     max_kld: float = DEFAULT_MAX_KLD
     n_trials: Optional[int] = None
     n_startup_trials: Optional[int] = None
+    ram_limit_gib: Optional[float] = None
     min_improvement: Optional[float] = None
     early_stop_patience: Optional[int] = None
     holdout: Optional[str] = None
@@ -147,7 +148,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
         args.extend(["--startup", str(spec.n_startup_trials)])
-    for name in ("archive_repo", "holdout", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
+    for name in ("archive_repo", "holdout", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
         value = getattr(spec, name)
         if value is not None:
             args.extend(["--" + name.replace("_", "-"), str(value)])
@@ -482,6 +483,7 @@ def run_hf_job(
     budget: str = "balanced",
     n_trials: Optional[int] = None,
     n_startup_trials: Optional[int] = None,
+    ram_limit_gib: Optional[float] = None,
     min_improvement: Optional[float] = None,
     early_stop_patience: Optional[int] = None,
     holdout: Optional[str] = None,
@@ -518,6 +520,7 @@ def run_hf_job(
         budget=budget,
         n_trials=n_trials,
         n_startup_trials=n_startup_trials,
+        ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
         early_stop_patience=early_stop_patience,
         holdout=holdout,

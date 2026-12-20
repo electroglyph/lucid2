@@ -22,6 +22,7 @@ from .study import (
     ranking,
     run_study,
     validate_max_kld,
+    validate_ram_limit,
     collect_responses,
     response_digest,
 )
@@ -376,6 +377,7 @@ def run_search(
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,
     early_stop_patience=None,
+    ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
     archive_repo=None,
@@ -389,6 +391,7 @@ def run_search(
 ):
 
     validate_max_kld(max_kld)
+    validate_ram_limit(ram_limit_gib)
     if archive_repo and trial is not None:
         raise ValueError(
             "Archive the study with a normal run or resume so all input panels are available"
@@ -520,6 +523,7 @@ def run_search(
             finalists=finalists,
             held_out=held_out,
             early_stop_patience=early_stop_patience,
+            ram_limit_gib=ram_limit_gib,
             min_improvement=min_improvement,
             metadata={
                 "checkpoint": identity["checkpoint"],
@@ -668,6 +672,7 @@ def run_search(
                 settings=asdict(settings),
                 n_trials=n_trials,
                 early_stop_patience=early_stop_patience,
+                ram_limit_gib=ram_limit_gib,
                 min_improvement=min_improvement,
                 max_kld=max_kld,
                 finalists=asdict(finalists),

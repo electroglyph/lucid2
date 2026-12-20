@@ -164,6 +164,14 @@ def test_ridge_session_cache_rollback_and_replay(monkeypatch):
     session.restore()
     assert calls == [1]
     assert len(session.ridge_cache) == 6
+    from types import SimpleNamespace
+    session.local = SimpleNamespace(cache={"batch": object()})
+    session.memory_cache = object()
+    session.release_caches()
+    assert not session.ridge_cache and not session.local.cache
+    assert session.memory_cache is None
+    assert session.apply(q) == b
+    session.restore()
     for m, w in zip(session.writers[0], stock, strict=True):
         assert torch.equal(m.weight, w)
 

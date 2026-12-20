@@ -103,6 +103,47 @@ def response_digest(responses):
     return hashlib.sha256(json.dumps(responses).encode()).hexdigest()
 
 
+def validate_ram_limit(limit):
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, (float, int))
+        or not math.isfinite(limit) or limit <= 0
+    ):
+        raise ValueError("ram_limit_gib must be positive and finite")
+
+
+def check_ram(session, limit):
+    """Check process RSS only at safe boundaries outside Optuna objectives."""
+    if limit is None:
+        return
+
+    def rss():
+        value = memory().get("rss_bytes")
+        if value is None:
+            raise RuntimeError("Cannot measure process RAM. Install psutil or omit ram_limit_gib.")
+        return value / (1 << 30)
+
+    before = rss()
+    if before <= limit:
+        return
+    import ctypes
+    import gc
+
+    if hasattr(session, "release_caches"):
+        session.release_caches()
+    gc.collect()
+    # glibc can return unused heap pages to the OS after tensors are freed.
+    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    if trim is not None:
+        trim(ctypes.c_size_t(0))
+    after = rss()
+    print(f"[lucid2] RAM cleanup {before:.2f} → {after:.2f} GiB", flush=True)
+    if after > limit:
+        raise MemoryError(
+            f"Process RAM {after:.2f} GiB exceeds {limit:g} GiB after cleanup. "
+            "Completed trials are saved. Raise ram_limit_gib or free RAM and resume."
+        )
+
+
 def run_study(
     directory: Path,
     *,
@@ -121,6 +162,7 @@ def run_study(
     held_out=None,
     early_stop_patience=None,
     min_improvement=None,
+    ram_limit_gib=None,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -140,6 +182,7 @@ def run_study(
         type(early_stop_patience) is not int or early_stop_patience <= 0
     ):
         raise ValueError("early_stop_patience must be a positive integer")
+    validate_ram_limit(ram_limit_gib)
     delta = 0.0 if min_improvement is None else min_improvement
     if not 0 <= delta <= 1 or (
         min_improvement is not None and early_stop_patience is None
@@ -310,8 +353,23 @@ def run_study(
                 first_token_monitor(session.local, kl_prompts) if kl_prompts else None
             )
 
-            history = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
-            screening = [dict(score=t.values[0], **t.user_attrs) for t in history]
+            def screening_row(t):
+                # Optuna passes a deep copy to callbacks. Retain only the fields
+                # used by convergence and progress, not per-row measurements.
+                attrs = t.user_attrs
+                params = attrs.get("parameters", {})
+                keys = ("mean_kl", "phase", "duplicates", "proposal_attempts")
+                return dict(
+                    trial=t.number,
+                    score=t.values[0],
+                    parameters={k: params[k] for k in ("fit", "location") if k in params},
+                    **{k: attrs[k] for k in keys if k in attrs},
+                )
+
+            screening = [
+                screening_row(t)
+                for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+            ]
 
             def stopped():
                 if not plateau(
@@ -341,8 +399,9 @@ def run_study(
             def progress(study, t):
                 nonlocal previous, attempts
                 attempts += 1
+                stop_now = False
                 if t.state == TrialState.COMPLETE:
-                    screening.append(dict(score=t.values[0], **t.user_attrs))
+                    screening.append(screening_row(t))
                     stop_now = started + attempts < budget and stopped()
                     if stop_now:
                         study.stop()
@@ -351,20 +410,19 @@ def run_study(
                     elapsed = now - start
                     used = started + attempts
                     eta = 0 if stop_now else elapsed / attempts * (budget - used)
-                    history.append(t)
                     stats = summary(screening, limit, metadata or {})
                     since = stats["since_improvement"]
-                    leader = history[-1 - since] if since is not None else None
+                    leader = screening[-1 - since] if since is not None else None
                     fields = {
                         **memory(),
                         **stats,
                         "used": used,
-                        "completed": len(history),
+                        "completed": len(screening),
                         "trial_seconds": round(now - previous, 2),
                         "elapsed_seconds": round(elapsed, 2),
                         "eta": duration(eta),
                         "eta_seconds": round(eta, 2),
-                        "best_trial": leader.number if leader is not None else None,
+                        "best_trial": leader["trial"] if leader is not None else None,
                         "trial": t.number,
                         "total": budget,
                         "fit": t.user_attrs["parameters"]["fit"],
@@ -387,10 +445,9 @@ def run_study(
                             kl += " (ineligible)"
                     best = "no eligible trial"
                     if leader is not None:
-                        attrs = leader.user_attrs
-                        best = f"#{leader.number} {attrs['matches'] / len(scorer.prompts):.2%}"
-                        if "mean_kl" in attrs:
-                            best += f" KL {attrs['mean_kl']:.5f}"
+                        best = f"#{leader['trial']} {leader['score']:.2%}"
+                        if "mean_kl" in leader:
+                            best += f" KL {leader['mean_kl']:.5f}"
                     print(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
                         f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
@@ -404,7 +461,11 @@ def run_study(
                     previous = now
                     print("[s3] " + json.dumps(fields), flush=True)
 
+                if not stop_now and started + attempts < budget and t.state == TrialState.COMPLETE:
+                    check_ram(session, ram_limit_gib)
+
             if not stopped():
+                check_ram(session, ram_limit_gib)
                 study.optimize(
                     objective, n_trials=budget - started, callbacks=[progress]
                 )

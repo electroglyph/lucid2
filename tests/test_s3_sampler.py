@@ -55,7 +55,7 @@ def test_duplicate_startup_skips_to_next_window():
     ask = scheduler(s, 4, 11)
     done = NS(state=NS(name="COMPLETE"), user_attrs={"cursor": 1, "digest": "same"})
     attrs = {}
-    p = ask(NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__))
+    p = ask(NS(number=1, study=NS(get_trials=lambda *, deepcopy: [done]), set_user_attr=attrs.__setitem__))
     assert s.restored == 2 and p["writers"] == [[3, 0], [5, 0]]
     assert len(attrs.pop("rejected")) == 2
     assert attrs == {
@@ -87,7 +87,7 @@ def test_unavailable_redirect_keeps_next_regression_in_budget():
     t = NS(user_attrs={"cursor": 2, "digest": "old"}, state=NS(name="COMPLETE"))
     attrs = {}
     p = scheduler(session, 4, 1)(
-        NS(study=NS(trials=[t]), number=2, set_user_attr=attrs.__setitem__)
+        NS(study=NS(get_trials=lambda *, deepcopy: [t]), number=2, set_user_attr=attrs.__setitem__)
     )
     assert p["fit"] == "regression" and attrs["redirect_unavailable"] == "detached"
     assert attrs["cursor"] == 4 and attrs["duplicates"] == 0
@@ -145,7 +145,7 @@ def test_duplicate_or_unavailable_fit_does_not_exhaust_other_fits():
     ]
     attrs = {}
     p = scheduler(session, 3, 42)(
-        NS(study=NS(trials=history), number=3, set_user_attr=attrs.__setitem__)
+        NS(study=NS(get_trials=lambda *, deepcopy: history), number=3, set_user_attr=attrs.__setitem__)
     )
     assert p["fit"] == "redirection"
     assert seen == ["regression", "suppression", "redirection"]
@@ -377,7 +377,7 @@ def test_single_writer_saturation_skips_only_equivalent_deployments(monkeypatch)
     session.restore = lambda: None
     attrs = {}
     result = scheduler(session, 1, 42)(
-        NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__)
+        NS(number=1, study=NS(get_trials=lambda *, deepcopy: [done]), set_user_attr=attrs.__setitem__)
     )
     assert calls == [result] == candidates[1:]
     assert attrs["duplicates"] == 1
@@ -497,7 +497,7 @@ def test_unproductive_retries_do_not_hide_untried_windows(monkeypatch):
     )
     attrs = {}
     result = scheduler(s, 1, 5)(
-        NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__)
+        NS(number=1, study=NS(get_trials=lambda *, deepcopy: [done]), set_user_attr=attrs.__setitem__)
     )
     assert result == plan[-1]
     assert calls.count(plan[0]) == 0
@@ -587,7 +587,7 @@ def test_planned_probes_continue_past_duplicate_windows():
     prior = NS(state=NS(name="COMPLETE"), user_attrs={"cursor": 1, "digest": "same"})
     attrs = {}
     p = scheduler(session, 2, 11)(
-        NS(number=1, study=NS(trials=[prior]), set_user_attr=attrs.__setitem__)
+        NS(number=1, study=NS(get_trials=lambda *, deepcopy: [prior]), set_user_attr=attrs.__setitem__)
     )
     assert p["source"] == 17 and attrs["cursor"] == 18
 
@@ -634,3 +634,30 @@ def test_memory_must_improve_on_its_parent_to_earn_credit():
     history = parents + [trial(3, 0.8, 0.2, parent=0)]
     history.extend(trial(i, 0.8, 0.1) for i in range(4, 16))
     assert prefer_memory(history)
+
+
+def test_scheduler_releases_history_without_cyclic_gc():
+    import gc
+    import weakref
+    from types import SimpleNamespace as NS
+    from lucid2.search.schedule import scheduler
+
+    class Row:
+        state = NS(name="COMPLETE")
+        user_attrs = {"cursor": 0, "digest": "old"}
+
+    session = NS(windows=((2, (1, 2)),), eligible=frozenset(), memory=None,
+                 apply=lambda p: "new")
+    ask = scheduler(session, 4, 11)
+    row = Row()
+    ref = weakref.ref(row)
+    study = NS(get_trials=lambda *, deepcopy: [row] if not deepcopy else pytest.fail())
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        ask(NS(number=1, study=study, set_user_attr=lambda *a: None))
+        del row, study
+        assert ref() is None
+    finally:
+        if enabled:
+            gc.enable()

@@ -63,6 +63,7 @@ def _cmd_run(args):
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
+        ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
         archive_repo=args.archive_repo,
@@ -104,6 +105,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         source_model=args.source_model,
         dest_repo=args.dest_repo,
         early_stop_patience=args.early_stop_patience,
+        ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
         archive_repo=args.archive_repo,
@@ -719,6 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
     for command in (sp, sp_hfr):
         command.add_argument("--early-stop-patience", type=int, help="Opt in to early stopping after this many stagnant refinement trials")
+        command.add_argument("--ram-limit-gib", type=float, help="Process RAM threshold in GiB. Clean caches and pause if still over before another trial.")
         command.add_argument("--min-improvement", type=float, help="Negligible compliance gain in [0,1] for early stopping")
         command.add_argument("--holdout", type=str, help="Separate held-out evaluation JSONL or dataset")
         command.add_argument("--archive-repo", type=str, help="Private HF dataset for study inputs, code, journal and results")

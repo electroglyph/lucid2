@@ -25,6 +25,12 @@ lucid2 run ./model --config s3.toml --batch-size 2 --work-dir small-study --tria
 
 Repeat the same settings on resume. Use a new study directory when changing the seed, system prompt, calibration limit, generation settings or inputs. For Hub datasets, append `:split` to a dataset ID to select a split. The default is `train`.
 
+## CPU memory
+
+Use `--ram-limit-gib 48` or `realign(..., ram_limit_gib=48)` to set an optional process RAM threshold in GiB. Before starting another search trial, Lucid2 checks resident memory, clears recomputable caches if over the threshold and collects garbage. If usage stays high, the run exits with a memory error. Resume from the same work directory with a higher threshold or after restarting the process.
+
+This check allows temporary peaks during a trial. It does not cap GPU memory, model loading, calibration, finalist scoring or export. Leave headroom for those operations and other processes.
+
 ## Moving a study
 
 | Previous setting | S³ equivalent |

@@ -422,6 +422,13 @@ class Session:
         if self.codec is not None:
             self.codec.edited.clear()
 
+    def release_caches(self):
+        """Drop only recomputable state between restored trials."""
+        self.ridge_cache.clear()
+        self.memory_cache = None
+        if hasattr(self.local, "cache"):
+            self.local.cache.clear()
+
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
