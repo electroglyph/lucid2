@@ -7,11 +7,40 @@ from itertools import chain, islice
 
 def locations(session):
     counters = {}
-    for p in _locations(session):
+    parallel = bool(getattr(session, "injection", None))
+    for p in stream_locations(session) if parallel else _locations(session):
         fit = p["fit"]
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p
+
+
+def stream_locations(session):
+    """Round-robin screened sources before expanding any one source's windows."""
+    from collections import defaultdict
+    from itertools import zip_longest
+
+    from lucid2.modifiers.shared_subspace_steering.streams import stream_basis
+
+    groups = defaultdict(list)
+    for p in _locations(session):
+        groups[p["source"]].append(p)
+    for index, (source, choices) in enumerate(groups.items()):
+        contrast = session.g[source].mean(0) - session.b[source].mean(0)
+        rank = stream_basis(contrast, 8).shape[1]
+        # Alternate the screened leader with a narrow, local intervention.
+        if index % 2 == 0:
+            choices.sort(key=lambda p: p["writers"] != [[source, 0]])
+        for p in choices:
+            p.update(rank=rank, strength=1.0, input_fit="displacement")
+            if session.guards:
+                p["guard"] = True
+            if len(p["writers"]) == 1:
+                del p["decay"]
+            if p["center"] == p["writers"][-1][0]:
+                del p["edge"]
+    for group in zip_longest(*groups.values()):
+        yield from (p for p in group if p is not None)
 
 
 def _locations(session):
@@ -96,6 +125,21 @@ def memory_candidate(done):
     return None
 
 
+def saturated_single(p, completed):
+    """An identical fit above its recorded single-writer cap cannot move farther."""
+    if len(p["writers"]) != 1 or "parent" in p or p["fit"] != "regression":
+        return False
+    for trial in completed:
+        stats = trial.user_attrs.get("writer_stats", {})
+        if len(stats) != 1:
+            continue
+        info = next(iter(stats.values()))
+        if info.get("clipped") and p["strength"] >= info["applied"]:
+            if dict(trial.user_attrs["parameters"], strength=p["strength"]) == p:
+                return True
+    return False
+
+
 def scheduler(session, startup, seed):
     plan = list(locations(session))
 
@@ -151,6 +195,9 @@ def scheduler(session, startup, seed):
         duplicates = 0
         for attempt, p in enumerate(islice(candidates, 16)):
             if disabled and p["fit"] == "redirection":
+                continue
+            if getattr(session, "injection", None) and saturated_single(p, done):
+                duplicates += 1
                 continue
             try:
                 digest = session.apply(p)

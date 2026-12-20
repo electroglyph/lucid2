@@ -92,3 +92,12 @@ def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path
     model.legacy_windows = []
     with pytest.raises(ValueError, match="Incompatible"):
         run(tmp_path, model, None, windows=current)
+
+
+def test_stream_protocol_rejects_old_search_but_allows_replay(tmp_path):
+    model = Model()
+    run(tmp_path, model, 1)
+    model.injection = {0: True}
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, model, 2)
+    assert run(tmp_path, model, None) is None

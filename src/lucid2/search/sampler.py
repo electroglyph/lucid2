@@ -71,6 +71,62 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     return space
 
 
+def stream_windows(choices, history, seed):
+    """Choose the source and writer interval before sampling continuous parameters."""
+    from collections import defaultdict
+
+    def key(p):
+        return p["source"], tuple(i for i, _ in p["writers"])
+
+    sources = defaultdict(list)
+    windows = defaultdict(list)
+    by_source = defaultdict(list)
+    for p in choices:
+        by_source[p["source"]].append(p)
+    for trial in history:
+        p = trial.user_attrs["parameters"]
+        sources[p["source"]].append(trial.value)
+        windows[key(p)].append(trial.value)
+
+    def priority(values):
+        return max(values) + 1 / len(values) ** 0.5 if values else 0
+
+    # Explore a least-sampled source every third draw. Otherwise refine a
+    # promising window. Retries rotate sources before revisiting a duplicate.
+    explore = len(history) % 3 == 2
+    order = sorted(by_source)
+    Random(seed).shuffle(order)
+    if explore:
+        order.sort(key=lambda i: len(sources[i]))
+    else:
+        order.sort(key=lambda i: -priority(sources[i]))
+    for attempt in range(16):
+        source = order[attempt % len(order)]
+        candidates = by_source[source]
+
+        def window_priority(p):
+            values = windows[key(p)]
+            score = len(values) if explore or attempt else -priority(values)
+            return score, p["location"]
+
+        ordered = sorted(candidates, key=window_priority)
+        yield ordered[(attempt // len(order)) % len(ordered)]
+
+
+def stream_space(space, base):
+    """Keep only coordinates that can change this deployment."""
+    active = dict(space)
+    del active["location"]
+    for name in ("decay", "edge"):
+        if name not in base:
+            del active[name]
+    rank = base["rank"]
+    active["rank"] = CategoricalDistribution(
+        [r for r in space["rank"].choices if r < rank] + [rank]
+    )
+    return active
+
+
 def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=False):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -95,6 +151,9 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
 
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
+        windows = None
+        if parallel and fit == "regression":
+            windows = stream_windows(choices, history[fit], seed)
         space = space_for(
             fit,
             len(choices),
@@ -102,9 +161,20 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
             projections=projections,
             guarded=guarded,
         )
+        if windows:
+            base = next(windows)
+            full_space = space
+            space = stream_space(full_space, base)
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
         shadow = optuna.create_study(direction="maximize", sampler=sampler)
         for t in history[fit]:
+            if windows:
+                params = t.user_attrs["parameters"]
+                if (
+                    params["rank"] not in space["rank"].choices
+                    or not space.keys() <= params.keys()
+                ):
+                    continue
             p = {
                 "input_fit": "displacement",
                 "orientation": "contrast",
@@ -125,13 +195,20 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
         # Failed proposals supply no observation. Use independent seeded
         # retries instead of asking an unchanged GP for the same maximum.
         for attempt in range(16):
-            if attempt == 1:
+            if attempt == 1 or (windows and attempt):
                 shadow = optuna.create_study(
                     direction="maximize",
-                    sampler=optuna.samplers.RandomSampler(seed=(seed + 1) % (2**32)),
+                    sampler=optuna.samplers.RandomSampler(
+                        seed=(seed + attempt) % (2**32)
+                    ),
                 )
+            if windows and attempt:
+                base = next(windows)
+                space = stream_space(full_space, base)
             params = shadow.ask(fixed_distributions=space).params
-            yield {**choices[params["location"]], **params}
+            if not windows:
+                base = choices[params["location"]]
+            yield {**base, **params}
 
     streams = [draws(fit) for fit in ordered]
     for i in range(16):

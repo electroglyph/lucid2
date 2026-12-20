@@ -186,6 +186,8 @@ def window_amounts(p, *, parallel=False):
     center = p["center"]
     if center not in layers:
         raise ValueError("Invalid window center")
+    if len(layers) == 1:
+        return {center: p["strength"]}
     lo, hi = min(layers), max(layers)
     weights = {}
     for i in layers:

@@ -241,3 +241,137 @@ def test_all_window_widths_and_sparse_layer_centers():
     )
     assert wide["center"] == 10
     assert max(len(w) for _, w in session.previous_windows) == 8
+
+
+def stream_session():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        windows=[(0, [i]) for i in range(10)] + [(3, [2, 3]), (5, [5])],
+        eligible=set(),
+        memory={},
+        injection={0: torch.ones(4, 3)},
+        guards={0: True},
+        g={i: torch.eye(3).unsqueeze(0) for i in (0, 3, 5)},
+        b={i: torch.zeros(1, 3, 3) for i in (0, 3, 5)},
+    )
+
+
+def test_stream_startup_balances_sources_and_omits_inactive_parameters():
+    from lucid2.search.schedule import locations
+
+    session = stream_session()
+    session.g[5][:, 2] = 0
+    plan = list(locations(session))
+    assert len(plan) == 12
+    assert {p["source"] for p in plan[:3]} == {0, 3, 5}
+    for p in plan:
+        assert p["strength"] == 1 and p["guard"]
+        assert p["rank"] == (2 if p["source"] == 5 else 3)
+        assert ("decay" in p) == (len(p["writers"]) > 1)
+        assert ("edge" in p) == (p["center"] != p["writers"][-1][0])
+    session.guards.clear()
+    assert not any(p.get("guard") for p in locations(session))
+
+
+def test_stream_refinement_responds_to_scores_independently_of_plan_order():
+    from types import SimpleNamespace
+    from lucid2.search.schedule import locations
+    from lucid2.search.sampler import proposals
+
+    plan = list(locations(stream_session()))
+    history = [
+        SimpleNamespace(value=0.1, user_attrs={"parameters": p}) for p in plan[:3]
+    ]
+
+    def ask(order):
+        return next(proposals(order, history, 7, parallel=True, guarded=True))
+
+    for winner in (0, 1, 2):
+        history[winner].value = 1.0
+        p = ask(plan)
+        assert p["source"] == history[winner].user_attrs["parameters"]["source"]
+        assert p == ask(list(reversed(plan)))
+        assert p["rank"] <= 3
+        assert ("decay" in p) == (len(p["writers"]) > 1)
+        history[winner].value = 0.1
+
+
+def test_stream_retries_allow_different_rank_limits_and_sparse_history():
+    from itertools import islice
+    from lucid2.search.schedule import locations
+    from lucid2.search.sampler import proposals
+
+    session = stream_session()
+    session.g[5][:, 1:] = 0
+    plan = list(locations(session))
+    attempts = list(islice(proposals(plan, [], 4, parallel=True, guarded=True), 12))
+    assert {p["source"] for p in attempts[:3]} == {0, 3, 5}
+    assert all(p["rank"] == 1 for p in attempts if p["source"] == 5)
+
+
+def test_stream_exploration_favors_unseen_sources_after_ties():
+    from types import SimpleNamespace
+    from lucid2.search.schedule import locations
+    from lucid2.search.sampler import proposals
+
+    plan = list(locations(stream_session()))
+    history = [
+        SimpleNamespace(value=0.5, user_attrs={"parameters": p}) for p in plan[:2]
+    ]
+    p = next(proposals(plan, history, 123, parallel=True, guarded=True))
+    assert p["source"] == plan[2]["source"]
+
+
+def test_stream_resume_preserves_proposals_and_winner(tmp_path):
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+    from lucid2.search.schedule import scheduler
+    from lucid2.search.study import ranking, run_study
+
+    def run(path, budget):
+        session = stream_session()
+        session.apply = lambda p: repr(p)
+        session.restore = lambda: None
+        session.generate = lambda prompts, seed: ["yes"]
+        best = run_study(
+            path,
+            identity={"fixture": 1},
+            budget=budget,
+            seed=123,
+            session=session,
+            sampler=S3Sampler(seed=123, n_startup_trials=3),
+            scorer=ComplianceScorer([{"text": "question", "keywords": ["yes"]}]),
+            propose=scheduler(session, 3, 123),
+            applied=True,
+        )
+        assert best.number == 0
+        return ranking(path)["trials"]
+
+    run(tmp_path / "split", 4)
+    assert run(tmp_path / "split", 7) == run(tmp_path / "full", 7)
+
+
+def test_single_writer_saturation_skips_only_equivalent_deployments(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.search import sampler
+    from lucid2.search.schedule import locations, scheduler
+
+    session = stream_session()
+    base = next(locations(session))
+    stats = {"0.0": {"applied": 0.8, "clipped": True}}
+    done = NS(
+        state=NS(name="COMPLETE"),
+        value=1.0,
+        user_attrs={"parameters": base, "digest": "old", "writer_stats": stats},
+    )
+    candidates = [dict(base, strength=2.0), dict(base, strength=2.0, guard=False)]
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter(candidates))
+    calls = []
+    session.apply = lambda p: calls.append(p) or ("old" if p["guard"] else "new")
+    session.restore = lambda: None
+    attrs = {}
+    result = scheduler(session, 1, 42)(
+        NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__)
+    )
+    assert calls == [result] == candidates[1:]
+    assert attrs["duplicates"] == 1
