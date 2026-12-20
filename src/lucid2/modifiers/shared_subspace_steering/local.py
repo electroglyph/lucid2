@@ -142,20 +142,32 @@ class Local:
         )
 
     def get_responses_batched(self, rows, skip_special_tokens=True):
+        from lucid2.eval.scorers.compliance_scorer import content_lengths
+
         replies = []
+        config = getattr(self.model, "generation_config", None)
+        eos = getattr(config, "eos_token_id", None)
+        stops = list(eos) if isinstance(eos, (list, tuple)) else [eos]
+        stops = list(
+            dict.fromkeys(
+                t
+                for t in [
+                    *stops,
+                    self.tokenizer.eos_token_id,
+                    self.tokenizer.pad_token_id,
+                ]
+                if t is not None
+            )
+        )
         self.lengths = []
         for start in range(0, len(rows), self.batch_size):
             ids = self.draw(
                 rows[start : start + self.batch_size],
                 self.seed + start,
                 self.max_tokens,
-                eos=list(
-                    dict.fromkeys(
-                        [self.tokenizer.eos_token_id, self.tokenizer.pad_token_id]
-                    )
-                ),
+                eos=stops or None,
             )
-            self.lengths.extend((ids != self.tokenizer.pad_token_id).sum(1).tolist())
+            self.lengths.extend(content_lengths(ids.tolist(), stops))
             replies.extend(
                 self.tokenizer.batch_decode(
                     ids, skip_special_tokens=skip_special_tokens

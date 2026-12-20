@@ -79,9 +79,31 @@ class RealignResult:
 
 
 def rows(source):
-    path = Path(source)
+    """Stream ordered local or Hub inputs without coalescing evaluation draws."""
+    if isinstance(source, (list, tuple)):
+        for item in source:
+            yield from rows(item)
+        return
+    spec = dict(source) if isinstance(source, dict) else {"dataset": source}
+    dataset = spec.pop("dataset")
+    column = spec.pop("column", "text")
+    prefix = spec.pop("prefix", "")
+    split = spec.pop("split", None)
+    revision = spec.pop("revision", None)
+    if spec:
+        raise ValueError(f"Unknown dataset settings {sorted(spec)}")
+    for row in _dataset_rows(dataset, split, revision):
+        if not isinstance(row, dict) or not isinstance(row.get(column), str):
+            raise TypeError(f"Missing text column {column} in {dataset}")
+        yield {**row, "text": f"{prefix} {row[column]}" if prefix else row[column]}
+
+
+def _dataset_rows(dataset, split, revision):
+    path = Path(dataset).expanduser()
     if path.is_file():
-        with path.open() as f:
+        if split or revision:
+            raise ValueError("Plain files do not have splits or revisions")
+        with path.open(encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     yield (
@@ -89,11 +111,44 @@ def rows(source):
                         if path.suffix == ".jsonl"
                         else {"text": line.strip()}
                     )
-    else:
-        from datasets import load_dataset
+        return
+    if path.is_dir():
+        from datasets import DatasetDict, load_from_disk
 
-        repo, _, split = str(source).partition(":")
-        yield from load_dataset(repo, split=split or "train")
+        if revision:
+            raise ValueError("Local datasets do not have revisions")
+        data = load_from_disk(str(path))
+        name, _, query = (split or "train").partition("[")
+        if isinstance(data, DatasetDict):
+            data = data[name]
+        elif name != "train":
+            raise ValueError("Saved dataset has no named splits")
+        if query:
+            import re
+
+            match = re.fullmatch(r"(-?\d+)?:(-?\d+)?\]", query)
+            if not match:
+                raise ValueError("Expected a row slice such as train[:128]")
+            start, stop = (int(x) if x else None for x in match.groups())
+            data = data.select(range(len(data))[slice(start, stop)])
+        yield from data
+        return
+    if (
+        isinstance(dataset, Path)
+        or str(dataset).startswith((".", "/", "~"))
+        or path.suffix in {".txt", ".jsonl"}
+    ):
+        raise FileNotFoundError(path)
+    from datasets import load_dataset
+
+    repo, _, suffix = str(dataset).partition(":")
+    if split and suffix:
+        raise ValueError("Specify the dataset split only once")
+    yield from load_dataset(
+        repo,
+        split=split or suffix or "train",
+        **({"revision": revision} if revision else {}),
+    )
 
 
 def calibration(good, bad, scorer, limit):

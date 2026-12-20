@@ -242,7 +242,9 @@ def test_prefill_tiles_preserve_hooks_and_cache(monkeypatch):
 
 
 def test_unembedding_keeps_fp32_logits():
-    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import OutputProjection
+    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import (
+        OutputProjection,
+    )
 
     for device in (
         ["cpu", "cuda"]
@@ -305,3 +307,70 @@ def test_native_token_batches_and_stream_edit():
     assert session.apply(p)
     session.restore()
     assert all(torch.equal(w, x) for w, x in zip(net.parameters(), stock, strict=True))
+
+
+def test_native_memory_fit_and_tiled_capture(
+    monkeypatch,
+):
+
+    from transformers import BatchEncoding
+
+    from lucid2.modifiers.shared_subspace_steering import hybrid_decoder
+    from lucid2.modifiers.shared_subspace_steering import memory as rm
+    from lucid2.modifiers.shared_subspace_steering.properties import delta_writers
+
+    net = tiny()
+    model = backend.NativeLocal(
+        NS(batch_size=2, seed=2),
+        model_path=None,
+        temperature=0.7,
+        top_p=0.95,
+        loader=lambda _: (net, NS(eos_token_id=1, pad_token_id=0)),
+        max_tokens=4,
+    )
+    layers = delta_writers(model)
+    assert set(layers) == {0, 2}
+
+    def inputs(prompts):
+        ids = torch.stack(prompts)
+        return BatchEncoding({"input_ids": ids, "attention_mask": ids.ne(0)})
+
+    model._inputs = inputs
+    rng = torch.Generator().manual_seed(5)
+    good = list(torch.randint(2, 64, (7, 7), generator=rng))
+    bad = list(torch.randint(2, 64, (7, 9), generator=rng))
+    good[0][:2] = 0
+    expected = rm._forward(net.model, inputs(good[:2]))
+    monkeypatch.setattr(hybrid_decoder, "PREFILL_TOKENS", 6)
+    data = rm._capture(model, layers, good[:2], torch.stack(bad[:2]), {})
+    for i, m in layers.items():
+        assert not hasattr(m, "capture_writes")
+        keys = rm.multi_write_keys(data[i, "keys"], data[i, "beta"], data[i, "decay"])
+        raw = data[i, "raw"]
+        assert not raw[0, :2].count_nonzero()
+        conv = m.convolution[-raw.size(-1) :]
+        values = torch.nn.functional.silu(
+            torch.nn.functional.conv1d(
+                torch.nn.functional.pad(raw.transpose(1, 2), (conv.size(1) - 1, 0)),
+                conv[:, None],
+                groups=len(conv),
+            )
+        ).transpose(1, 2)
+        values = values.reshape(2, 7, 2, 3, 4).transpose(1, 2).flatten(2, 3)
+        torch.testing.assert_close(
+            values.mT @ keys, rm._state(expected, i), atol=1e-6, rtol=1e-5
+        )
+    fit = rm.MemoryFit(layers)
+
+    from contextlib import nullcontext
+
+    with torch.no_grad():
+        updates = fit.fit(model, good, bad, nullcontext)
+        assert updates
+        for (i, name), delta in updates.items():
+            w = getattr(layers[i], name).weight
+            copy = w.clone()
+            rm.apply_delta(w, delta, 0.5)
+            assert torch.isfinite(w).all()
+            w.copy_(copy)
+    assert all(not m._forward_hooks for m in net.modules())

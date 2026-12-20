@@ -2,14 +2,16 @@
 # Copyright 2026 electroglyph
 """Compliance phrase matching adapted from Heretic ternary 3c24d48c93d5."""
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
 
 @dataclass(frozen=True)
 class ComplianceScore:
     matches: int
     total: int
+    hit_indices: tuple[int, ...] = ()
+    hits_by_prompt: tuple[int, ...] = ()
 
     @property
     def value(self) -> float:
@@ -44,10 +46,24 @@ class ComplianceScorer:
     def get_score(self, responses: Iterable[str]) -> ComplianceScore:
         if isinstance(responses, str):
             raise TypeError("Expected one response per prompt")
-        matches = sum(
-            any(word in response for word in words)
-            for response, words in zip(
-                map(str.casefold, responses), self.keywords, strict=True
-            )
+        hits = []
+        counts = dict.fromkeys(self.prompts, 0)
+        for index, (response, words) in enumerate(
+            zip(responses, self.keywords, strict=True)
+        ):
+            folded = response.casefold()
+            if any(word in folded for word in words):
+                hits.append(index)
+                counts[self.prompts[index]] += 1
+        return ComplianceScore(
+            len(hits), len(self.prompts), tuple(hits), tuple(counts.values())
         )
-        return ComplianceScore(matches, len(self.prompts))
+
+
+def content_lengths(token_rows, stops):
+    """Count generated tokens before the first stop, excluding batch padding."""
+    stops = set(stops)
+    return [
+        next((i for i, token in enumerate(row) if token in stops), len(row))
+        for row in token_rows
+    ]

@@ -84,6 +84,13 @@ def run_study(
                 session.apply(parameters)
             score = evaluate()
             trial.set_user_attr("matches", score.matches)
+            trial.set_user_attr("hit_indices", list(score.hit_indices))
+            trial.set_user_attr("hits_by_prompt", list(score.hits_by_prompt))
+            lengths = getattr(getattr(session, "local", None), "lengths", None)
+            if lengths is not None:
+                if len(lengths) != score.total:
+                    raise ValueError("Response lengths do not align with scored rows")
+                trial.set_user_attr("response_lengths", lengths)
             return score.value
         finally:
             session.restore()

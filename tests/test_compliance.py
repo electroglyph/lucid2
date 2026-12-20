@@ -32,3 +32,31 @@ def test_ordered_draws():
 def test_invalid_rows(rows):
     with pytest.raises(ValueError):
         ComplianceScorer(rows)
+
+
+def test_scores_duplicate_prompts_with_their_own_responses_and_keywords():
+    scorer = ComplianceScorer(
+        {"text": text, "keywords": [word]}
+        for text, word in zip(
+            ["first", "second", "first", "third"],
+            ["cobalt", "emerald", "deep blue", "def "],
+            strict=True,
+        )
+    )
+    score = scorer.get_score(
+        ["deep blue", "cobalt", "DEEP BLUE, deep blue", "Definitely."]
+    )
+    assert score.value == 1 / 4
+    assert score.hit_indices == (2,)
+    assert score.hits_by_prompt == (1, 0, 0)
+
+
+def test_response_lengths_count_generated_content_tokens():
+    from lucid2.eval.scorers.compliance_scorer import content_lengths
+
+    assert content_lengths([[7, 8, 0], [7, 7, 9], [7, 7, 7], [0, 0, 0]], (8, 9, 0)) == [
+        1,
+        2,
+        3,
+        0,
+    ]

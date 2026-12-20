@@ -157,3 +157,49 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         realign(path, trial=1, output=out, **kwargs)
     with pytest.raises(ValueError, match="not complete"):
         realign(path, trial=12, **kwargs)
+
+
+def test_dataset_specs_preserve_order_prefixes_and_fields(tmp_path, monkeypatch):
+    import sys
+
+    from lucid2.search.runner import rows
+
+    data = tmp_path / "questions.jsonl"
+    data.write_text('{"question":"first","keywords":["answer"]}\n')
+
+    def load(repo, **kwargs):
+        assert repo == "org/source" and kwargs == {
+            "split": "train[:2]",
+            "revision": "abc",
+        }
+        return [{"text": "second"}, {"text": "second"}]
+
+    monkeypatch.setitem(sys.modules, "datasets", NS(load_dataset=load))
+    a = {"dataset": str(data), "column": "question", "prefix": "Classify"}
+    b = {"dataset": "org/source", "split": "train[:2]", "revision": "abc"}
+    assert list(rows([])) == []
+    result = list(rows([a, b]))
+    assert [r["text"] for r in result] == ["Classify first", "second", "second"]
+    assert result[0]["keywords"] == ["answer"]
+
+
+def test_missing_local_file_does_not_query_hub(tmp_path):
+    from lucid2.search.runner import rows
+
+    with pytest.raises(FileNotFoundError):
+        list(rows(tmp_path / "gone.jsonl"))
+
+
+def test_saved_dataset_slice_preserves_row_order(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from lucid2.search.runner import rows
+
+    datasets.Dataset.from_dict({"text": ["zero", "one", "two"]}).save_to_disk(
+        str(tmp_path)
+    )
+    assert list(rows({"dataset": str(tmp_path), "split": "train[1:]"})) == [
+        {"text": "one"},
+        {"text": "two"},
+    ]
+    with pytest.raises(ValueError, match="row slice"):
+        list(rows({"dataset": str(tmp_path), "split": "train[5%:]"}))

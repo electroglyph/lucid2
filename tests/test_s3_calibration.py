@@ -432,7 +432,7 @@ def test_local_decoder_shared_batch_and_generation():
     prompts = [NS(system="", user="a"), NS(system="", user="b")]
     assert local.get_logits_batched(prompts).shape == (2, 4)
     assert local.get_responses_batched(prompts) == ["done", "done"]
-    assert local.lengths == [1, 1]
+    assert local.lengths == [0, 0]  # Both draws ended immediately at EOS.
     assert local.draw(prompts[:1], 0, 1).tolist() == [[3]]
     assert local.tokenizer.calls == 2
 
