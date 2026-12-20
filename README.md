@@ -17,7 +17,8 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
 3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
-4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower first-token KL on separate controls. Rank trials by their distance from full matches and zero divergence.
+4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower first-token KL on separate controls. Use balance to guide screening.
+5. Shortlist distinct eligible edits and rescore them on fresh paired draws. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 
@@ -75,7 +76,7 @@ Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 
 See the [port coverage report](docs/port-coverage.md) for test mappings, verification commands and remaining limits.
 
-Use the [optimizer benchmark](tests/optimizer.md) to compare search and winner selection against known optima and uniform sampling.
+Use the [optimizer benchmark](tests/optimizer.md) to compare screening strategies against known optima and uniform sampling.
 
 Lucid2 currently runs a study on one device.
 
@@ -95,7 +96,7 @@ lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by balance. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
+The first command after installation measures the stock model and runs a search. The second prints the baseline, the paired selection result and completed trials with the final round first. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
 
@@ -126,9 +127,27 @@ Only trials with mean first-token KL strictly below 0.1 nats qualify for selecti
 
 Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change on these first tokens. Evaluate complete answers and accuracy separately.
 
-The optimizer models both objectives and searches for improvements to their trade-off. To select a deployment, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
+The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
 
 Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
+
+### How Lucid2 picks the winner
+
+After screening, Lucid2 keeps the top 10 distinct eligible weight digests by phrase match rate plus the leader of each fit and ranking method. Lower mean KL breaks ties. Each finalist is replayed and checked against its recorded digest before generating fresh responses.
+
+Finalists start with five paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
+
+If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Their cumulative pass count doubles up to 20. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
+
+| Python argument | CLI and HF Jobs | Default |
+| --- | --- | ---: |
+| `finalist_count` | `--finalist-count` | 10 |
+| `final_passes` | `--final-passes` | 5 |
+| `max_final_passes` | `--max-final-passes` | 20 |
+
+For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Zero finalists in the count retains the method leaders. The GUI exposes the same settings.
+
+`ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 
 ### Set the trial budget
 
@@ -148,7 +167,7 @@ Optional planned startup visits distinct sources before expanding their writer w
 
 ### Resume, export and replay
 
-Increase the **total** budget from 12 to 24 trials and export the highest-ranked eligible trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the winner of paired selection. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best

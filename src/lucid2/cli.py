@@ -62,6 +62,7 @@ def _cmd_run(args):
         calibration=args.calibration,custom_code=args.custom_code)
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
+        finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
         hub_private=args.private,upload_diagnostics=args.upload_diagnostics,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
@@ -77,6 +78,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
     spec = HFJobSpec(
         source_model=args.source_model,
         dest_repo=args.dest_repo,
+        finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         flavor=args.flavor,
         timeout=args.timeout,
         budget=args.budget,
@@ -673,6 +675,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
     sp_hfr.add_argument("--trials", type=int, help="Total trials including startup")
     sp_hfr.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
+    for command in (sp, sp_hfr):
+        command.add_argument("--finalist-count", type=int, help="Top distinct eligible edits plus method leaders (default 10)")
+        command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 5)")
+        command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 20)")
     sp_hfr.add_argument("--batch-size", type=int,default=8)
     sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
     sp_hfr.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a dataset")

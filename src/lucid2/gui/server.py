@@ -285,7 +285,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
     argv.extend(["--budget",budget])
-    for key in ("seed","batch_size","max_tokens","trials","startup","trial","calibration"):
+    for key in ("seed","batch_size","max_tokens","trials","startup","trial","calibration","finalist_count","final_passes","max_final_passes"):
         if payload.get(key) not in (None,""):
             argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
     if payload.get("bad_file") or payload.get("good_file"):
@@ -341,9 +341,9 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         raise ValueError("Unsupported S³ job options")
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
-    for key in ("trials", "startup"):
+    for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes"):
         if payload.get(key) not in (None, ""):
-            argv.extend(["--" + key, str(int(payload[key]))])
+            argv.extend(["--" + key.replace("_", "-"), str(int(payload[key]))])
     if controls := _clean_str(payload.get("kl_prompts")):
         argv.extend(["--kl-prompts", controls])
     if _bool(payload.get("upload_diagnostics")):

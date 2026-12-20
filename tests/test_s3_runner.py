@@ -123,7 +123,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         "bad": bad,
         "evaluation": evaluation,
     }
-    assert realign(path, n_trials=1, n_startup_trials=3, **kwargs).selected_trial == 0
+    first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
+    assert first.selected_trial == 0
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
     winner = realign(path, n_trials=2, **kwargs).selected_trial
@@ -133,7 +134,11 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
             "trial"
         ]
     )
-    assert ranking(work)["metadata"]["settings"]["startup"] == 3
+    report = ranking(work)
+    assert report["selection"]["winner"] == winner
+    assert report["selection"]["config"] == {"count": 10, "passes": 5, "maximum": 20}
+    assert [r["passes"] for r in report["selection"]["rounds"]] == [5, 10, 20]
+    assert report["metadata"]["settings"]["startup"] == 3
     assert main(["trials", str(work)]) == 0
     out = tmp_path / "export"
     result = realign(path, trial=1, output=out, **kwargs)
@@ -144,6 +149,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
     assert len(result.artifact["kl_by_prompt"]) == 8
     assert result.artifact["max_kld"] == 0.1
+    assert result.artifact["final"]["draws"] == 20
+    assert "Paired selection" in (out / "README.md").read_text()
     assert ranking(work)["trials"][0]["writer_stats"]
     replay = tmp_path / "replayed"
     assert (
@@ -169,6 +176,11 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     assert (out / "s3.json").read_bytes() == (replay / "s3.json").read_bytes()
     assert len(ranking(work)["trials"]) == 2
+    from lucid2.reporting.reproduce import replay_s3
+    original = replay_s3(first.artifact, model=path, **kwargs)
+    assert original.artifact["selection"] == first.artifact["selection"]
+    with pytest.raises(ValueError, match="manifest"):
+        replay_s3(dict(first.artifact, final={}), model=path, **kwargs)
     for m in models:
         assert all(torch.equal(a, b) for a, b in zip(m.stock, m.parameters()))
         assert all(not layer._forward_hooks for layer in m.modules())

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
+from .finalists import Finalists
 from .schedule import scheduler
 from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
 
@@ -256,8 +257,12 @@ def run_search(
     hub_token=None,
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,
+    finalist_count=None,
+    final_passes=None,
+    max_final_passes=None,
     trial=None,
     interactive=False,
+    _replay_screened=None,
 ):
 
     validate_max_kld(max_kld)
@@ -287,11 +292,21 @@ def run_search(
     if work.is_relative_to(path):
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
-    if settings.startup is None and (work / "s3.journal").is_file():
-        # Preserve an existing study's schedule when only its total is extended.
-        metadata = ranking(work)["metadata"]
+    previous = ranking(work) if (work / "s3.journal").is_file() else {}
+    if settings.startup is None and previous:
+        metadata = previous["metadata"]
         settings = replace(
             settings, startup=metadata.get("settings", {}).get("startup")
+        )
+    options = dict(previous.get("finalist_config") or {})
+    overrides = dict(
+        count=finalist_count, passes=final_passes, maximum=max_final_passes
+    )
+    options.update({k: v for k, v in overrides.items() if v is not None})
+    finalists = Finalists(**options)
+    if trial is None and previous.get("finalist_config") not in (None, options):
+        raise ValueError(
+            "Incompatible finalist settings. Resume with the recorded settings."
         )
     if ptq:
         from importlib.util import find_spec
@@ -407,6 +422,7 @@ def run_search(
             applied=True,
             kl_prompts=controls,
             max_kld=max_kld,
+            finalists=finalists,
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
@@ -429,7 +445,7 @@ def run_search(
                 ],
             },
         )
-        report = ranking(work)
+        report = ranking(work, screened=_replay_screened if trial is not None else None)
         ranked = [r for r in report["trials"] if r.get("eligible", True)]
         if report["trials"] and not ranked:
             raise ValueError(
@@ -440,11 +456,14 @@ def run_search(
             for r in report["trials"]
         ):
             raise ValueError("Trial exceeds or equals the study max_kld")
+        if trial is None and ranked and report["selection"] is None:
+            raise RuntimeError("Missing finalist decision. Resume before automatic export.")
         if interactive and ranked:
             for r in ranked:
                 print(
                     r["trial"],
                     r["score"],
+                    r.get("final", {}).get("score"),
                     r.get("mean_kl"),
                     r.get("balance"),
                     r["parameters"]["fit"],
@@ -468,13 +487,21 @@ def run_search(
             },
             generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
         )
+        if "final" in row:
+            row["selection"] = report["selection"]
         if report["max_kld"] is not None:
             row["max_kld"] = report["max_kld"]
         print(
-            f"[lucid2] Selected trial #{row['trial']} | {row['parameters']['fit']} | compliance {row['score']:.2%}"
+            f"[lucid2] Selected trial #{row['trial']} | {row['parameters']['fit']} | screening {row['score']:.2%}"
             + (f" | KL {row['mean_kl']:.5f}" if "mean_kl" in row else ""),
             flush=True,
         )
+        if "final" in row:
+            final = row["final"]
+            print(
+                f"[lucid2] Paired compliance {final['matches']}/{final['draws']} ({final['score']:.2%})",
+                flush=True,
+            )
         out = Path(output).expanduser().resolve() if output else None
         if out:
             from filelock import FileLock

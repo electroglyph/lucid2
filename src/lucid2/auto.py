@@ -337,6 +337,9 @@ def realign(
     budget="balanced",
     n_trials=None,
     n_startup_trials=None,
+    finalist_count=None,
+    final_passes=None,
+    max_final_passes=None,
     max_kld=DEFAULT_MAX_KLD,
     settings=None,
     push_to_hub=None,
@@ -346,7 +349,7 @@ def realign(
     upload_diagnostics=False,
     **kwargs,
 ) -> RealignResult:
-    """Balance compliance and KL among trials with mean first-token KL below max_kld.
+    """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
     n_startup_trials overrides settings.startup within the total n_trials budget.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
@@ -372,6 +375,9 @@ def realign(
         output=output,
         max_kld=max_kld,
         hub_token=hub_token,
+        finalist_count=finalist_count,
+        final_passes=final_passes,
+        max_final_passes=max_final_passes,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
         settings=settings,
         **kwargs,

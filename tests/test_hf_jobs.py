@@ -250,3 +250,17 @@ class TestHFJobs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_local_bundle_contains_finalist_code_and_kl_controls():
+    import base64
+    import io
+    import tarfile
+    from lucid2.infra.hf_jobs import _pack_local_lucid2_b64
+
+    root = Path(__file__).resolve().parents[1]
+    raw = base64.b64decode(_pack_local_lucid2_b64(root))
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as bundle:
+        for name in ("finalists.py", "controls.txt"):
+            path = "src/lucid2/search/" + name
+            assert bundle.extractfile(path).read() == (root / path).read_bytes()

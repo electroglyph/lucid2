@@ -24,6 +24,9 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>New export directory<input name="output" placeholder="Optional for Hub uploads"></label>
 <label>Total trials<input type="number" name="trials" value="45" min="1"></label>
 <label>Planned startup trials (optional, included in total)<input name="startup" type="number" min="0" placeholder="Automatic from results"></label>
+<label>Top finalists plus method leaders<input type="number" name="finalist_count" min="0" placeholder="10"></label>
+<label>Initial paired passes<input type="number" name="final_passes" min="1" placeholder="5"></label>
+<label>Maximum paired passes<input type="number" name="max_final_passes" min="1" placeholder="20"></label>
 <label>Replay trial ID<input type="number" name="trial" min="0" placeholder="Leave blank to search"></label>
 <details><summary>Hugging Face upload</summary>
 <label>Destination repository<input name="push_to_hub" placeholder="org/model (optional)"></label>
@@ -65,6 +68,7 @@ $('refresh').onclick=async()=>{
  $('rows').replaceChildren('Stock '+result.baseline);$('message').textContent='';
  for(const r of result.trials){
  const b=document.createElement('button');b.textContent='#'+r.trial+' · '+(100*r.score).toFixed(1)+'% · '+r.parameters.fit;
+ if(r.final)b.textContent+=(result.selection.winner===r.trial?' · Winner':'')+' · Final '+r.final.matches+'/'+r.final.draws;
  if(r.balance!=null)b.textContent+=' · Balance '+r.balance.toFixed(3);
  if(r.phase)b.textContent+=' · '+r.phase+' ('+r.phase_reason+')';
  if(r.mean_kl!=null)b.textContent+=' · KL '+r.mean_kl.toPrecision(3);

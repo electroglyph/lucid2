@@ -167,6 +167,15 @@ def s3_card(row, trials):
 
     table = compliance_table(trials)
     method = METHOD
+    if "final" in row:
+        final = row["final"]
+        method += (
+            f" Paired selection used fresh draws on the same evaluation rows. "
+            f"Trial {row['trial']} matched {final['matches']}/{final['draws']} "
+            f"({final['score']:.2%}) across {len(final['hits_by_seed'])} passes. "
+            "Higher pooled compliance wins, with lower screening KL breaking ties. "
+            "The table reports screening measurements."
+        )
     if "balance" in row:
         method += (
             " The optimizer balances phrase matches and first-token KL from stock to edited "

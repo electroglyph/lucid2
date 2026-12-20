@@ -92,6 +92,9 @@ class HFJobSpec:
     max_kld: float = DEFAULT_MAX_KLD
     n_trials: Optional[int] = None
     n_startup_trials: Optional[int] = None
+    finalist_count: Optional[int] = None
+    final_passes: Optional[int] = None
+    max_final_passes: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
@@ -140,6 +143,10 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
         args.extend(["--startup", str(spec.n_startup_trials)])
+    for name in ("finalist_count", "final_passes", "max_final_passes"):
+        value = getattr(spec, name)
+        if value is not None:
+            args.extend(["--" + name.replace("_", "-"), str(value)])
     if spec.batch_size > 0:
         args.extend(["--batch-size", str(spec.batch_size)])
     if spec.dataset:
@@ -178,10 +185,11 @@ def _is_local_lucid2_dir(source: str) -> bool:
 
 
 def _pack_local_lucid2_b64(root: Path) -> str:
-    """Bundle local `src/lucid2` Python files into a compact base64 LZMA tar archive."""
+    """Bundle Python sources and the default KL controls for local-source jobs."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:xz") as tf:
-        for py_file in sorted((root / "src" / "lucid2").rglob("*.py")):
+        package = root / "src" / "lucid2"
+        for py_file in sorted([*package.rglob("*.py"), package / "search" / "controls.txt"]):
             if "__pycache__" in py_file.parts or py_file.is_symlink() or not py_file.is_file():
                 continue
             rel = py_file.relative_to(root).as_posix()
@@ -470,6 +478,9 @@ def run_hf_job(
     budget: str = "balanced",
     n_trials: Optional[int] = None,
     n_startup_trials: Optional[int] = None,
+    finalist_count: Optional[int] = None,
+    final_passes: Optional[int] = None,
+    max_final_passes: Optional[int] = None,
     task: str = "refusal",
     backend: str = "auto",
     include_cn: bool = False,
@@ -499,6 +510,9 @@ def run_hf_job(
         budget=budget,
         n_trials=n_trials,
         n_startup_trials=n_startup_trials,
+        finalist_count=finalist_count,
+        final_passes=final_passes,
+        max_final_passes=max_final_passes,
         task=task,
         backend=backend,
         include_cn=include_cn,

@@ -395,14 +395,21 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
 
     if not model or not work_dir:
         raise ValueError("S³ replay needs the original model and study directory")
-    report=ranking(work_dir)
+    selection = manifest.get("selection")
+    if selection is not None and not isinstance(selection, dict):
+        raise ValueError("Invalid finalist selection in manifest")
+    screened = selection.get("screened") if selection is not None else None
+    report=ranking(work_dir, screened=screened)
     recorded=next((row for row in report["trials"] if row["trial"]==manifest["trial"]),None)
     if (manifest["study"]!=report["study"] or recorded is None or
         any(recorded[k]!=manifest.get(k) for k in ("parameters","digest","score"))):
         raise ValueError("S³ manifest does not match this study")
+    if selection is not None or "final" in manifest:
+        if selection != report["selection"] or manifest.get("final") != recorded.get("final"):
+            raise ValueError("Finalist manifest does not match the journal")
     settings=dict(manifest["settings"])
     if settings.pop("custom_code",False) and not custom_code:
         raise ValueError("Replay requires explicit opt-in to model Python")
     if system_prompt is not None: settings["system_prompt"]=system_prompt
     return realign(model,work_dir=work_dir,settings=Settings(**settings,custom_code=custom_code),
-                   trial=recorded["trial"],**kwargs)
+                   trial=recorded["trial"],_replay_screened=screened,**kwargs)

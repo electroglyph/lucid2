@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from .balance import observations
+from .finalists import Finalists, select
 
 if TYPE_CHECKING:
     from optuna import Trial
@@ -109,6 +110,7 @@ def run_study(
     metadata: dict | None = None,
     kl_prompts: tuple[str, ...] = (),
     max_kld: float = DEFAULT_MAX_KLD,
+    finalists: Finalists | None = None,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -242,6 +244,15 @@ def run_study(
             study.set_user_attr("metadata", metadata)
         if budget is None:
             return None
+        if finalists is not None:
+            if not kl_prompts:
+                raise ValueError("Finalist selection requires KL measurements")
+            if "paired_v1" in attrs and attrs["paired_v1"] != vars(finalists):
+                raise ValueError(
+                    "Incompatible finalist settings. Resume with the recorded settings."
+                )
+            if "paired_v1" not in attrs:
+                study.set_user_attr("paired_v1", vars(finalists))
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
         study.set_user_attr("budget", budget)
@@ -320,7 +331,7 @@ def run_study(
                     print(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
                         f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
-                        f"({fields['score']:.2%}){kl} | best {best} | "
+                        f"({fields['score']:.2%}){kl} | screening best {best} | "
                         f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}",
                         flush=True,
                     )
@@ -329,13 +340,21 @@ def run_study(
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
         completed = study.get_trials(states=(TrialState.COMPLETE,))
+        if finalists is not None:
+            result = select(study, completed, session, scorer, seed, limit, finalists)
+            if result is None:
+                return None
+            key = f"selection_v1/{len(completed)}"
+            if attrs.get(key) != result:
+                study.set_user_attr(key, result)
+            return next(t for t in completed if t.number == result["winner"])
         leader = _leader(completed, limit)
         if leader is None:
             return None
         return next(t for t in completed if t.number == leader.number)
 
 
-def ranking(directory):
+def ranking(directory, *, screened=None):
     import optuna
     from optuna.storages import JournalStorage
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
@@ -348,7 +367,15 @@ def ranking(directory):
     )
     study = optuna.load_study(study_name="s3", storage=storage)
     completed = [t for t in study.trials if t.state.name == "COMPLETE"]
-    limit = study.user_attrs.get("max_kld")
+    if screened is not None:
+        if type(screened) is not int or not 1 <= screened <= len(completed):
+            raise ValueError("Invalid screened count in replay manifest")
+        completed = completed[:screened]
+    attrs = study.user_attrs
+    limit = attrs.get("max_kld")
+    selection = attrs.get(f"selection_v1/{len(completed)}")
+    finals = selection["finalists"] if selection else []
+    places = {r["trial"]: i for i, r in enumerate(finals)}
     rows = []
     for trial, obs in zip(completed, observations(completed)):
         row = dict(trial=trial.number, score=trial.values[0], **trial.user_attrs)
@@ -356,17 +383,22 @@ def ranking(directory):
             row["balance"] = obs.value
         if limit is not None:
             row["eligible"] = eligible(row, limit)
+        if trial.number in places:
+            row["final"] = finals[places[trial.number]]
         rows.append(row)
     return {
+        "selection": selection,
+        "finalist_config": attrs.get("paired_v1"),
         "max_kld": limit,
-        "baseline": study.user_attrs.get("baseline"),
-        "study": study.user_attrs.get("identity"),
-        "metadata": study.user_attrs.get("metadata", {}),
+        "baseline": attrs.get("baseline"),
+        "study": attrs.get("identity"),
+        "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in study.trials},
         "trials": sorted(
             rows,
             key=lambda r: (
                 not r.get("eligible", True),
+                places.get(r["trial"], len(places)),
                 -r.get("balance", r["score"]),
                 r["trial"],
             ),
