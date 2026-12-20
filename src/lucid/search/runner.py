@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 """One S³ study and explicit replay for local and Hub checkpoints."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import hashlib, json, shutil, tempfile
@@ -187,113 +188,126 @@ def run_search(
     settings = settings or Settings()
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
-    if ptq:
-        if settings.custom_code:
-            raise ValueError("GGUF uses the built-in decoder")
-        from lucid.modifiers.shared_subspace_steering.ptq import load, PackedSession
-
-        loaded = load(path, settings)
-        session = PackedSession(loaded, g, b)
-    else:
-        loader = local.load_text
-        if (path / "pack.json").exists():
+    with ExitStack() as stack:
+        if ptq:
             if settings.custom_code:
-                raise ValueError("Packed models use the built-in decoder")
-            from lucid.modifiers.shared_subspace_steering.packed_moe import load_archive
+                raise ValueError("GGUF uses the built-in decoder")
+            from lucid.modifiers.shared_subspace_steering.ptq import load, PackedSession
 
-            loader = load_archive
-        elif settings.custom_code:
-            from lucid.modifiers.shared_subspace_steering.custom_code import load
-
-            loader = load
-        with torch.random.fork_rng():
-            torch.manual_seed(settings.seed)
-            loaded = local.Local(
-                settings,
-                model_path=path,
-                temperature=0.7,
-                top_p=0.95,
-                max_tokens=settings.max_tokens,
-                loader=loader,
-                template_options={"enable_thinking": False},
-            )
-        session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
-    identity = dict(
-        version=3,
-        checkpoint=loaded.model.source.digest() if ptq else checkpoint_id(path),
-        settings=asdict(settings),
-        good=g,
-        bad=b,
-        windows=session.windows,
-        eligible=sorted(session.eligible),
-    )
-    if trial is not None:
-        if not (work / "s3.journal").exists():
-            raise ValueError("Missing trial journal")
-        n_trials = None
-    run_study(
-        work,
-        identity=identity,
-        budget=n_trials,
-        seed=settings.seed,
-        scorer=scorer,
-        session=session,
-        sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
-        propose=scheduler(session, settings.startup, settings.seed),
-        applied=True,
-        metadata=dict(
-            checkpoint=identity["checkpoint"],
-            schema=identity["version"],
-            settings={
-                k: v for k, v in asdict(settings).items() if k != "system_prompt"
-            },
-            scorer="ComplianceScorer",
-            draws=len(scorer.prompts),
-            windows=session.windows,
-            sites=[
-                dict(
-                    layer=i,
-                    writer=j,
-                    kind=spec["kind"],
-                    ratio=spec.get("probed_ratio"),
-                    eligible=(i, j) in session.eligible,
+            loaded = load(path, settings)
+            session = PackedSession(loaded, g, b)
+        else:
+            loader = local.load_text
+            if (path / "pack.json").exists():
+                if settings.custom_code:
+                    raise ValueError("Packed models use the built-in decoder")
+                from lucid.modifiers.shared_subspace_steering.packed_moe import (
+                    load_archive,
                 )
-                for i, ws in session.specs.items()
-                for j, spec in ws.items()
-            ],
-        ),
-    )
-    report = ranking(work)
-    ranked = report["trials"]
-    if interactive and ranked:
-        for r in ranked:
-            print(r["trial"], r["score"], r["parameters"]["fit"])
-        trial = int(input("Select trial ID "))
-    if trial is not None:
-        ranked = [r for r in ranked if r["trial"] == trial]
-        if not ranked:
-            raise ValueError("Trial is not complete")
-    if not ranked:
-        return RealignResult(work, None, None)
-    row = dict(ranked[0], study=report["study"], baseline=report["baseline"])
-    out = Path(output).expanduser().resolve() if output else None
-    if out:
-        from filelock import FileLock
 
-        if out.is_relative_to(path):
-            raise ValueError("Keep exports outside the source checkpoint")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(out) + ".lock", timeout=0):
-            export(session, path, out, row)
-    elif trial is not None:
-        try:
-            if session.apply(row["parameters"]) != row["digest"]:
-                raise ValueError("Trial replay mismatch")
-        finally:
-            session.restore()
-    return RealignResult(
-        work, row["trial"], row, out, backend="ptq1_0" if ptq else "hf_torch"
-    )
+                loader = load_archive
+            elif (path / "packed_quant_config.json").is_file():
+                from lucid.modifiers.shared_subspace_steering.q4_codec import (
+                    load_fractional,
+                )
+
+                if settings.custom_code:
+                    raise ValueError("Custom code is unavailable for fractional Q4")
+
+                def loader(path):
+                    return load_fractional(path, stack)
+            elif settings.custom_code:
+                from lucid.modifiers.shared_subspace_steering.custom_code import load
+
+                loader = load
+            with torch.random.fork_rng():
+                torch.manual_seed(settings.seed)
+                loaded = local.Local(
+                    settings,
+                    model_path=path,
+                    temperature=0.7,
+                    top_p=0.95,
+                    max_tokens=settings.max_tokens,
+                    loader=loader,
+                    template_options={"enable_thinking": False},
+                )
+            session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
+        identity = dict(
+            version=3,
+            checkpoint=loaded.model.source.digest() if ptq else checkpoint_id(path),
+            settings=asdict(settings),
+            good=g,
+            bad=b,
+            windows=session.windows,
+            eligible=sorted(session.eligible),
+        )
+        if trial is not None:
+            if not (work / "s3.journal").exists():
+                raise ValueError("Missing trial journal")
+            n_trials = None
+        run_study(
+            work,
+            identity=identity,
+            budget=n_trials,
+            seed=settings.seed,
+            scorer=scorer,
+            session=session,
+            sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
+            propose=scheduler(session, settings.startup, settings.seed),
+            applied=True,
+            metadata=dict(
+                checkpoint=identity["checkpoint"],
+                schema=identity["version"],
+                settings={
+                    k: v for k, v in asdict(settings).items() if k != "system_prompt"
+                },
+                scorer="ComplianceScorer",
+                draws=len(scorer.prompts),
+                windows=session.windows,
+                sites=[
+                    dict(
+                        layer=i,
+                        writer=j,
+                        kind=spec["kind"],
+                        ratio=spec.get("probed_ratio"),
+                        eligible=(i, j) in session.eligible,
+                    )
+                    for i, ws in session.specs.items()
+                    for j, spec in ws.items()
+                ],
+            ),
+        )
+        report = ranking(work)
+        ranked = report["trials"]
+        if interactive and ranked:
+            for r in ranked:
+                print(r["trial"], r["score"], r["parameters"]["fit"])
+            trial = int(input("Select trial ID "))
+        if trial is not None:
+            ranked = [r for r in ranked if r["trial"] == trial]
+            if not ranked:
+                raise ValueError("Trial is not complete")
+        if not ranked:
+            return RealignResult(work, None, None)
+        row = dict(ranked[0], study=report["study"], baseline=report["baseline"])
+        out = Path(output).expanduser().resolve() if output else None
+        if out:
+            from filelock import FileLock
+
+            if out.is_relative_to(path):
+                raise ValueError("Keep exports outside the source checkpoint")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(out) + ".lock", timeout=0):
+                export(session, path, out, row)
+        elif trial is not None:
+            try:
+                if session.apply(row["parameters"]) != row["digest"]:
+                    raise ValueError("Trial replay mismatch")
+            finally:
+                session.restore()
+        return RealignResult(
+            work, row["trial"], row, out, backend="ptq1_0" if ptq else "hf_torch"
+        )
 
 
 def packed_identity(path):

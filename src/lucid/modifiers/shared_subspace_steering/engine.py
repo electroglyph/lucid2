@@ -151,9 +151,17 @@ class Session:
             raise ValueError("Dense floating-point checkpoint required")
         layers = local.get_layers()
         self.writers = inventory(layers)
+        self.codec = getattr(raw, "s3_codec", None)
+        if self.codec is not None and any(
+            not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
+        ):
+            raise ValueError("Incomplete fractional Q4 writer coverage")
         from .properties import delta_writers
 
         self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}
+        if self.codec is not None:
+            self.codec.record = True
+            self.memory = {}
         self.memory_cache = None
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
@@ -263,6 +271,8 @@ class Session:
         }
 
     def save(self, stage):
+        if self.codec is not None:
+            return self.codec.export(stage, self.local.model, self.original)
         self.local.model.save_pretrained(stage)
         if not (stage / "pack.json").exists():
             self.local.tokenizer.save_pretrained(stage)
@@ -279,6 +289,8 @@ class Session:
         for w, original in self.original.items():
             w.copy_(original)
         self.original.clear()
+        if self.codec is not None:
+            self.codec.edited.clear()
 
     def apply(self, p):
         if self.original:
