@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Compliance phrase matching adapted from Heretic ternary 3c24d48c93d5."""
 
 from dataclasses import dataclass

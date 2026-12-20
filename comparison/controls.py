@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Check the effect of zero redirect on a frozen S3 window. No new search."""
 
 from dataclasses import replace

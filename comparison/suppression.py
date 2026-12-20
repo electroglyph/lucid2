@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Gradient-free span suppression, using the paired window study's locations."""
 
 import json

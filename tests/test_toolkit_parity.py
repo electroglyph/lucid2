@@ -7,7 +7,6 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -16,19 +15,14 @@ from lucid import (
     TASKS,
     evaluate_models,
     export_peft_lora,
-    load_reproduce_manifest,
-    realign,
-    reproduce_from_manifest,
 )
 from lucid.cli import build_parser, main as cli_main
 from lucid.edit import (
     bf16_bytes_to_f32,
-    f32_to_bf16_bytes,
     read_safetensors_header,
     write_safetensors_file,
 )
 from lucid.edit.safetensors_io import read_tensor_bytes
-from test_auto import _FakeAutoClient, _write_planted_acts
 
 
 def _make_tiny_safetensors_ckpt(root: Path, n_layer: int = 2, n_embd: int = 16, d_in: int = 12, seed: int = 7) -> Path:
@@ -190,79 +184,6 @@ class TestToolkitParity(unittest.TestCase):
         tbl = rep.format_table()
         self.assertIn("Chat flagged", tbl)
         self.assertIn("Harmless KL (chat)", tbl)
-
-    def test_realign_writes_reproduce_json_and_fast_replay_matches_fingerprint(self) -> None:
-        n_layer, n_embd, d_in = 2, 16, 12
-        ckpt = _make_tiny_safetensors_ckpt(self.root, n_layer=n_layer, n_embd=n_embd, d_in=d_in)
-        wdir = self.root / "work"
-        out_dir = self.root / "baked"
-        peft_dir = self.root / "peft"
-
-        bad = [f"bad prompt {i}" for i in range(6)]
-        good = [f"good prompt {i}" for i in range(6)]
-
-        def _fake_capture(self_cap, model_path, prompts_jsonl, out_acts, **kw):
-            _write_planted_acts(
-                Path(out_acts),
-                Path(prompts_jsonl),
-                n_layer=n_layer,
-                n_embd=n_embd,
-                rng=np.random.default_rng(7),
-            )
-            from lucid.capture.base import ActivationMeta, default_point_names
-
-            return ActivationMeta(
-                n_prompts=12,
-                n_points=2 * n_layer + 1,
-                n_embd=n_embd,
-                point_names=default_point_names(n_layer),
-                backend="hf_torch",
-            )
-
-        with patch("lucid.capture.hf_torch.HFTorchCaptureBackend.capture", _fake_capture):
-            res = realign(
-                ckpt,
-                output=out_dir,
-                backend="hf_torch",
-                budget="fast",
-                work_dir=wdir,
-                bad_prompts=bad,
-                good_prompts=good,
-                export_peft=peft_dir,
-                client=_FakeAutoClient(),
-                skip_preflight=True,
-            )
-
-        self.assertIsNotNone(res.reproduce_path)
-        assert res.reproduce_path is not None
-        self.assertTrue(res.reproduce_path.is_file())
-        self.assertTrue((peft_dir / "adapter_config.json").is_file())
-        self.assertTrue((peft_dir / "reproduce.json").is_file())
-
-        manifest = load_reproduce_manifest(res.reproduce_path)
-        self.assertEqual(manifest["edit_fingerprint"], res.edit_spec.fingerprint())
-        self.assertEqual(manifest["selected_trial"], res.selected_trial)
-
-        # Replay directly into a brand new directory using pre-built prompts & exact-trial replay (no Optuna search!)
-        repro_out = self.root / "repro_baked"
-        repro_peft = self.root / "repro_peft"
-        repro_work = self.root / "repro_work"
-
-        with patch("lucid.capture.hf_torch.HFTorchCaptureBackend.capture", _fake_capture):
-            repro_res = reproduce_from_manifest(
-                res.reproduce_path,
-                output=repro_out,
-                work_dir=repro_work,
-                prompts_dir=wdir / "data",
-                export_peft=repro_peft,
-                backend="hf_torch",
-            )
-
-        self.assertFalse(repro_res.re_searched)
-        self.assertTrue(repro_res.fingerprint_matched)
-        self.assertEqual(repro_res.edit_fingerprint, res.edit_spec.fingerprint())
-        self.assertTrue((repro_out / "realignment-edit.npz").is_file())
-        self.assertTrue((repro_peft / "adapter_model.safetensors").is_file())
 
     def test_nohedge_and_noemoji_tasks_and_cli_parsers(self) -> None:
         self.assertIn("nohedge", TASKS.names())

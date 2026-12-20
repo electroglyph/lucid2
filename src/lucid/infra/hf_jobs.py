@@ -105,11 +105,9 @@ class HFJobHandle:
 
 
 def _resolved_job_backend(spec: HFJobSpec) -> str:
-    if spec.backend not in ("auto", "vllm", "hf_torch"):
-        raise ValueError(f"Unknown HF Job backend '{spec.backend}'. Choose 'auto', 'vllm', or 'hf_torch'.")
-    if spec.backend == "auto" and spec.load_in_4bit:
-        return "hf_torch"
-    return spec.backend
+    if spec.backend not in ("auto","hf_torch") or spec.load_in_4bit or spec.include_cn or spec.winsorize is not None or spec.task!="refusal":
+        raise ValueError("S³ jobs require dense Transformers and ComplianceScorer")
+    return "hf_torch"
 
 
 def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
@@ -121,27 +119,17 @@ def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
         "/tmp/lucid_out",
         "--work-dir",
         "/tmp/lucid_work",
-        "--backend",
-        _resolved_job_backend(spec),
         "--budget",
         spec.budget,
-        "--task",
-        spec.task,
         "--push-to-hub",
         "$LUCID_DEST_REPO",
     ]
     if spec.private:
         args.append("--private")
-    if spec.include_cn:
-        args.append("--include-cn")
-    if spec.load_in_4bit:
-        args.append("--load-in-4bit")
     if spec.batch_size > 0:
         args.extend(["--batch-size", str(spec.batch_size)])
-    if spec.winsorize is not None:
-        args.extend(["--winsorize", str(spec.winsorize)])
     if spec.dataset:
-        args.extend(["--dataset", spec.dataset])
+        args.extend(["--evaluation",spec.dataset])
     if spec.revision:
         args.extend(["--revision", spec.revision])
     args.extend(spec.extra_args)
@@ -184,14 +172,14 @@ def _pack_local_lucid_b64(root: Path) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True, include_vllm: bool = True) -> List[str]:
+def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> List[str]:
     pkgs: List[str] = []
     if include_lucid:
         pkgs.append(spec.lucid_source)
     pkgs.extend([
         "numpy>=1.24",
         "jinja2>=3.1.6",
-        "optuna>=3.5",
+        "optuna~=5.0","filelock>=3.12","datasets>=3",
         "transformers>=4.45",
         "safetensors>=0.4",
         "accelerate>=0.34",
@@ -201,28 +189,15 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True, includ
         "pillow",
         "matplotlib>=3.7",
     ])
-    if include_vllm and _resolved_job_backend(spec) in ("auto", "vllm"):
-        pkgs.append("vllm>=0.6")
-    if spec.load_in_4bit:
-        pkgs.append("bitsandbytes>=0.43")
     return pkgs
 
 
 def build_hf_job_command(spec: HFJobSpec) -> List[str]:
     """Build the container command `['bash', '-lc', ...]` executed inside the HF Jobs worker."""
     is_local = _is_local_lucid_dir(spec.lucid_source)
-    job_backend = _resolved_job_backend(spec)
-    # When backend == "auto", install vLLM best-effort so wheel/CUDA mismatches fall back cleanly to hf_torch
-    vllm_optional = job_backend == "auto"
     install_cmd = "pip install --no-cache-dir -q " + " ".join(
-        shlex.quote(p) for p in _pip_install_packages(spec, include_lucid=not is_local, include_vllm=not vllm_optional)
+        shlex.quote(p) for p in _pip_install_packages(spec, include_lucid=not is_local)
     )
-    if vllm_optional:
-        install_cmd += (
-            "\npip install --no-cache-dir -q 'vllm>=0.6' "
-            "|| echo '[lucid] vLLM install failed; continuing with hf_torch'"
-        )
-
     cli_args = _lucid_run_cli_args(spec)
     if is_local:
         cli_args = ["python", "-m", "lucid.cli", *cli_args[1:]]
@@ -283,19 +258,13 @@ def render_hf_uv_script(spec: HFJobSpec) -> str:
         f"    model={spec.source_model!r},",
         '    output="/tmp/lucid_out",',
         '    work_dir="/tmp/lucid_work",',
-        f"    backend={_resolved_job_backend(spec)!r},",
         f"    budget={spec.budget!r},",
-        f"    task={spec.task!r},",
-        f"    include_cn={spec.include_cn!r},",
-        f"    load_in_4bit={spec.load_in_4bit!r},",
-        f"    batch_size={spec.batch_size!r},",
+        f"    settings=lucid.S3Settings(batch_size={spec.batch_size or 8},startup=lucid.BUDGET_PRESETS[{spec.budget!r}]['n_startup_trials']),",
         f"    push_to_hub={spec.dest_repo!r},",
         f"    hub_private={spec.private!r},",
     ]
-    if spec.winsorize is not None:
-        kwargs_lines.append(f"    winsorization_quantile={spec.winsorize!r},")
     if spec.dataset:
-        kwargs_lines.append(f"    dataset={spec.dataset!r},")
+        kwargs_lines.append(f"    evaluation={spec.dataset!r},")
     if spec.revision:
         kwargs_lines.append(f"    hub_revision={spec.revision!r},")
     kwargs_str = "\n".join(kwargs_lines)

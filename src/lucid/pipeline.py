@@ -21,7 +21,7 @@ from lucid.search.client import (
     LlamaServerClient,
     preflight_check_lora_routing,
 )
-from lucid.search.optimizer import run_search
+from lucid.auto import realign
 from lucid.search.verify import verify_run
 
 
@@ -40,7 +40,7 @@ class RealignmentPipeline:
         )
         self.work_dir = Path(self.cfg.work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        self.judge = judge or build_judge(self.cfg.judge, self.cfg.prompts)
+        self.judge = judge
         self.client = client
 
     def prepare_prompts(
@@ -143,23 +143,14 @@ class RealignmentPipeline:
         )
         return preflight_check_lora_routing(srv, index, [e["chat"] for e in good], test_scale=test_scale)
 
-    def search(
-        self,
-        adapters_dir: Optional[str | Path] = None,
-        data_dir: Optional[str | Path] = None,
-        out_dir: Optional[str | Path] = None,
-        *,
-        warm_start_trials: Optional[str | Path] = None,
-    ) -> Dict[str, Any]:
-        return run_search(
-            self.cfg,
-            adapters_dir or (self.work_dir / "adapters"),
-            data_dir or (self.work_dir / "data"),
-            out_dir or (self.work_dir / "search"),
-            client=self.client,
-            judge=self.judge,
-            warm_start_trials=warm_start_trials,
-        )
+    def search(self, model=None, **kwargs):
+        """Search the stock checkpoint directly. No adapters are required."""
+        from lucid.search.runner import Settings
+        cfg=self.cfg.search
+        kwargs.setdefault("work_dir",self.work_dir)
+        kwargs.setdefault("n_trials",cfg.n_trials)
+        kwargs.setdefault("settings",Settings(seed=cfg.seed,startup=cfg.n_startup_trials))
+        return realign(model or self.cfg.model.source_repo,**kwargs)
 
     def verify(
         self,
@@ -181,7 +172,7 @@ class RealignmentPipeline:
             trials_jsonl=trials_jsonl or (self.work_dir / "search" / "trials.jsonl"),
             artifact_mode=artifact_mode,
             client=self.client,
-            judge=self.judge,
+            judge=self.judge or build_judge(self.cfg.judge,self.cfg.prompts),
         )
 
     def make_edit(

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Paired replays of the 12 original windows, plus pure ridge search."""
 
 import json

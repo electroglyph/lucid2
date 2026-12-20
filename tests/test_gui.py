@@ -40,26 +40,18 @@ class TestGuiHelpers(unittest.TestCase):
                 "model": "Qwen/Qwen3-8B",
                 "output": "./Qwen3-8B-Lucid",
                 "budget": "fast",
-                "task": "noslop",
-                "load_in_4bit": True,
-                "include_cn": True,
                 "push_to_hub": "alice/Qwen3-8B-Lucid",
                 "private": True,
                 "batch_size": "2",
-                "gpu_memory_utilization": "0.85",
             }
         )
         self.assertEqual(work_dir, "Qwen3-8B-Lucid.work")
         cmd = format_cli_preview(argv)
         self.assertTrue(cmd.startswith("lucid run Qwen/Qwen3-8B"))
         self.assertIn("--budget fast", cmd)
-        self.assertIn("--task noslop", cmd)
-        self.assertIn("--load-in-4bit", cmd)
-        self.assertIn("--include-cn", cmd)
         self.assertIn("--push-to-hub alice/Qwen3-8B-Lucid", cmd)
         self.assertIn("--private", cmd)
         self.assertIn("--batch-size 2", cmd)
-        self.assertIn("--gpu-memory-utilization 0.85", cmd)
 
     def test_build_run_argv_rejects_missing_model_or_bad_inputs(self) -> None:
         with self.assertRaises(ValueError):
@@ -76,7 +68,6 @@ class TestGuiHelpers(unittest.TestCase):
                 "dest_repo": "alice/Qwen3-8B-Lucid",
                 "flavor": "l4x1",
                 "budget": "balanced",
-                "load_in_4bit": True,
                 "private": True,
             },
             dry_run=True,
@@ -84,7 +75,6 @@ class TestGuiHelpers(unittest.TestCase):
         cmd = format_cli_preview(argv)
         self.assertIn("lucid hf-job run Qwen/Qwen3-8B alice/Qwen3-8B-Lucid", cmd)
         self.assertIn("--flavor l4x1", cmd)
-        self.assertIn("--load-in-4bit", cmd)
         self.assertIn("--private", cmd)
         self.assertIn("--dry-run", cmd)
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 from pathlib import Path
 from types import SimpleNamespace
 import json, sys, time

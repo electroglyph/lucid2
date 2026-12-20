@@ -159,7 +159,6 @@ def reproduce_from_manifest(
         detect_backend,
         is_hf_repo_id,
         push_model_to_hub,
-        realign,
         resolve_hf_model_snapshot,
     )
     from lucid.capture.base import ActivationStore
@@ -227,44 +226,7 @@ def reproduce_from_manifest(
 
     trial_params = manifest.get("trial_params") or {}
     if re_search or not trial_params:
-        res = realign(
-            target_model,
-            output=output,
-            gguf=gguf,
-            backend=backend,
-            budget=budget,
-            task=task,
-            work_dir=wdir,
-            prompts_dir=prompts_dir,
-            dataset=dataset,
-            include_cn=include_cn,
-            config=cfg,
-            load_in_4bit=load_in_4bit,
-            batch_size=batch_size,
-            llama_capture_binary=llama_capture_binary,
-            llama_server_binary=llama_server_binary,
-            tensor_split=tensor_split,
-            llama_cpp_args=llama_cpp_args,
-            libggml_dir=libggml_dir,
-            export_peft=export_peft,
-            peft_dtype=peft_dtype,
-            push_to_hub=push_to_hub,
-            hub_private=hub_private,
-            hub_token=hub_token,
-            hub_revision=revision,
-        )
-        fp = res.edit_spec.fingerprint()
-        return ReproduceResult(
-            source_model=str(target_model),
-            output_path=res.output_path,
-            peft_path=res.peft_lora_path,
-            merged_lora_path=res.merged_lora_path,
-            edit_fingerprint=fp,
-            expected_fingerprint=expected_fp,
-            fingerprint_matched=(bool(expected_fp) and fp == expected_fp),
-            re_searched=True,
-            work_dir=wdir,
-        )
+        raise ValueError("Historical manifests require recorded parameters. Use lucid run for a new S³ study.")
 
     # Fast deterministic replay: capture activations, extract directions, synthesize single recorded trial, bake/export
     if include_cn:

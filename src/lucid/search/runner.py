@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """One S³ study and explicit replay for local and Hub checkpoints."""
 
 from dataclasses import dataclass, asdict

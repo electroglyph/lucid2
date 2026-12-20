@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Shared calibration, structural writer discovery and reversible dense S³ edits."""
 
 from contextlib import ExitStack

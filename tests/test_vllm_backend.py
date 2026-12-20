@@ -1,6 +1,5 @@
 """Tests for the vLLM sampling backend, worker hooks, auto-detection, fallback, and HF Jobs wiring."""
 
-import json
 import math
 import tempfile
 import unittest
@@ -15,18 +14,12 @@ from lucid import (
     HFJobSpec,
     LucidVLLMWorkerExtension,
     VLLMInferenceClient,
-    build_auto_config,
     detect_backend,
-    realign,
-    render_hf_uv_script,
 )
-from lucid.auto import _prepare_auto_prompts
-from lucid.edit import f32_to_bf16_bytes, write_safetensors_file
 from lucid.eval.metrics import extract_first_token_dist
 from lucid.infra.hf_jobs import build_hf_job_command
 from lucid.presets import PRESETS
 from lucid.search.vllm_client import _match_vllm_writer_modules
-from test_auto import _FakeAutoClient, _write_planted_acts
 
 
 class _FakeTokenizer:
@@ -257,111 +250,11 @@ class TestVLLMBackend(unittest.TestCase):
 
         self.assertEqual(worker.lucid_detach_hooks(), 1)
 
-    def test_realign_auto_falls_back_from_vllm_to_hf_torch(self):
-        R, C = 16, 16
-        ckpt = self.root / "hf_fallback"
-        ckpt.mkdir()
-        W = self.rng.normal(0.0, 0.3, size=(R, C)).astype(np.float32)
-        write_safetensors_file(ckpt / "model.safetensors", {
-            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.1.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-        })
-        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 2, "hidden_size": R}))
-
-        wdir = self.root / "work_fb"
-        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
-        cfg.search.n_trials = 4
-        cfg.search.sampler = "simple"
-
-        bad = [f"BAD_prompt_{i}" for i in range(6)]
-        good = [f"GOOD_prompt_{i}" for i in range(6)]
-        data_dir = _prepare_auto_prompts(cfg, ckpt, wdir / "data", bad_prompts=bad, good_prompts=good)
-        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
-
-        with patch("lucid.auto.is_vllm_available", return_value=True), \
-             patch("lucid.auto.VLLMInferenceClient", side_effect=RuntimeError("unsupported custom arch")), \
-             patch("lucid.auto.HFTorchInferenceClient", return_value=_FakeAutoClient()):
-            res = realign(
-                ckpt,
-                backend="auto",
-                work_dir=wdir,
-                bad_prompts=bad,
-                good_prompts=good,
-                config=cfg,
-                skip_bake=True,
-            )
-            self.assertEqual(res.backend, "hf_torch")
-
-            # Explicit backend="vllm" must NOT silently swallow the error
-            with self.assertRaises(RuntimeError):
-                realign(
-                    ckpt,
-                    backend="vllm",
-                    work_dir=wdir,
-                    bad_prompts=bad,
-                    good_prompts=good,
-                    config=cfg,
-                    skip_bake=True,
-                )
-
-        # Also test fallback when vLLM initializes + attaches, but preflight sees zero logit shift:
-        # vLLM must call close() to release VRAM before hf_torch loads.
-        events = []
-
-        class _SilentVLLMClient(_FakeAutoClient):
-            def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, temperature=0.0, top_k=1, cache_prompt=False):
-                # Identical logprobs regardless of lora -> triggers preflight failure
-                return {
-                    "content": "constant",
-                    "completion_probabilities": [{"top_logprobs": [{"token": "A", "logprob": -0.1}, {"token": "B", "logprob": -2.3}]}],
-                }
-
-            def close(self):
-                events.append("vllm_closed")
-
-        def _make_hf(*_a, **_kw):
-            events.append("hf_created")
-            return _FakeAutoClient()
-
-        with patch("lucid.auto.is_vllm_available", return_value=True), \
-             patch("lucid.auto.VLLMInferenceClient", return_value=_SilentVLLMClient()), \
-             patch("lucid.auto.HFTorchInferenceClient", side_effect=_make_hf):
-            res_pf = realign(
-                ckpt,
-                backend="auto",
-                work_dir=wdir,
-                bad_prompts=bad,
-                good_prompts=good,
-                config=cfg,
-                skip_bake=True,
-            )
-            self.assertEqual(res_pf.backend, "hf_torch")
-            self.assertEqual(events, ["vllm_closed", "hf_created"])
-
-    def test_hf_jobs_defaults_to_auto_vllm_and_respects_overrides(self):
-        spec_default = HFJobSpec("Qwen/Qwen3-8B", "alice/Qwen3-8B-Lucid")
-        body_default = build_hf_job_command(spec_default)[2]
-        self.assertIn("vllm>=0.6", body_default)
-        self.assertIn("|| echo", body_default)
-        self.assertIn("--backend auto", body_default)
-        uv_default = render_hf_uv_script(spec_default)
-        self.assertIn("vllm>=0.6", uv_default)
-        self.assertIn("backend='auto'", uv_default)
-
-        spec_4bit = HFJobSpec("Qwen/Qwen3-8B", "alice/Qwen3-8B-Lucid", load_in_4bit=True)
-        body_4bit = build_hf_job_command(spec_4bit)[2]
-        self.assertNotIn("vllm>=0.6", body_4bit)
-        self.assertIn("--backend hf_torch", body_4bit)
-
-        spec_torch = HFJobSpec("Qwen/Qwen3-8B", "alice/Qwen3-8B-Lucid", backend="hf_torch")
-        body_torch = build_hf_job_command(spec_torch)[2]
-        self.assertNotIn("vllm>=0.6", body_torch)
-        self.assertIn("--backend hf_torch", body_torch)
-
+    def test_s3_job_requires_dense_backend(self):
+        spec=HFJobSpec("org/model","org/result")
+        self.assertNotIn("vllm",build_hf_job_command(spec)[2])
         with self.assertRaises(ValueError):
-            HFJobSpec("Qwen/Qwen3-8B", "alice/Qwen3-8B-Lucid", backend="invalid")
+            HFJobSpec("org/model","org/result",backend="vllm")
 
 
 if __name__ == "__main__":

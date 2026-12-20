@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Deterministic matched windows and compliance-only Gaussian process refinement."""
 
 import numpy as np

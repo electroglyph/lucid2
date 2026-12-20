@@ -22,10 +22,11 @@ from lucid.search.kernels import (
 from lucid.search.optimizer import (
     TrialRecord,
     compute_pareto_front,
-    run_search,
     select_pareto_knee,
 )
 from lucid.search.verify import verify_run
+
+from .runner import run_search
 
 __all__ = [
     "AdapterBuildResult",

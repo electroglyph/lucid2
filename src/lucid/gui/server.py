@@ -253,93 +253,24 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         work_dir = str(Path(output).with_suffix(".work")) if output else "./lucid_work"
     argv.extend(["--work-dir", work_dir])
 
-    gguf = _clean_str(payload.get("gguf"))
-    if gguf:
-        argv.extend(["--gguf", gguf])
-
-    backend = _clean_str(payload.get("backend")) or "auto"
-    if backend not in ("auto", "llama_cpp", "vllm", "hf_torch"):
-        raise ValueError(f"Unsupported backend: {backend}")
-    if backend != "auto":
-        argv.extend(["--backend", backend])
-
     budget = _clean_str(payload.get("budget")) or "balanced"
-    if budget not in BUDGET_PRESETS:
-        raise ValueError(f"Unsupported budget: {budget}")
-    argv.extend(["--budget", budget])
-
-    task = _clean_str(payload.get("task")) or "refusal"
-    if task not in TASKS.names():
-        raise ValueError(f"Unsupported task: {task}")
-    if task != "refusal":
-        argv.extend(["--task", task])
-
-    if _bool(payload.get("load_in_4bit")):
-        argv.append("--load-in-4bit")
-    if _bool(payload.get("include_cn")):
-        argv.append("--include-cn")
-    if _bool(payload.get("no_bake")):
-        argv.append("--no-bake")
-
-    push_to_hub = _clean_str(payload.get("push_to_hub"))
-    if push_to_hub:
-        if "/" not in push_to_hub:
-            raise ValueError("Hugging Face upload repo must look like 'your-username/model-name'.")
-        argv.extend(["--push-to-hub", push_to_hub])
-        if _bool(payload.get("private")):
-            argv.append("--private")
-
-    bad_file = _clean_str(payload.get("bad_file"))
-    good_file = _clean_str(payload.get("good_file"))
-    if bad_file or good_file:
-        if not (bad_file and good_file):
-            raise ValueError("Custom behavior prompts require both a bad prompts file and a good prompts file.")
-        argv.extend(["--bad", bad_file, "--good", good_file])
-
-    batch_size_raw = _clean_str(payload.get("batch_size"))
-    if batch_size_raw:
-        try:
-            bs = int(batch_size_raw)
-        except ValueError as exc:
-            raise ValueError("Batch size must be an integer (0 = auto).") from exc
-        if bs < 0:
-            raise ValueError("Batch size cannot be negative.")
-        if bs > 0:
-            argv.extend(["--batch-size", str(bs)])
-
-    gpu_util_raw = _clean_str(payload.get("gpu_memory_utilization"))
-    if gpu_util_raw:
-        try:
-            util = float(gpu_util_raw)
-        except ValueError as exc:
-            raise ValueError("vLLM GPU memory utilization must be a decimal between 0.1 and 0.99.") from exc
-        if not (0.1 <= util <= 0.99):
-            raise ValueError("vLLM GPU memory utilization must be between 0.1 and 0.99.")
-        if abs(util - 0.90) > 1e-6:
-            argv.extend(["--gpu-memory-utilization", f"{util:.2f}"])
-
-    tp_raw = _clean_str(payload.get("tp"))
-    if tp_raw:
-        try:
-            tp = int(tp_raw)
-        except ValueError as exc:
-            raise ValueError("Tensor parallel size (--tp) must be an integer.") from exc
-        if tp > 0:
-            argv.extend(["--tp", str(tp)])
-
-    llama_args = _clean_str(payload.get("llama_args"))
-    if llama_args:
-        argv.extend(["--llama-args", llama_args])
-
-    if not output and not push_to_hub and not _bool(payload.get("no_bake")):
-        warnings.append("No output path set: Lucid will save edit.npz in the work dir without baking weights.")
-    if model.lower().endswith(".gguf") and not shutil.which("llama-ablate-capture"):
-        warnings.append(
-            "GGUF search requires `llama-ablate-capture` and `llama-server` on PATH. "
-            "See the Step-by-Step Tutorial or use a Hugging Face safetensors repo ID instead."
-        )
-
-    return argv, work_dir, warnings
+    if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
+    argv.extend(["--budget",budget])
+    for key in ("seed","batch_size","max_tokens","trials","startup","trial","calibration"):
+        if payload.get(key) not in (None,""):
+            argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
+    if payload.get("bad_file") or payload.get("good_file"):
+        raise ValueError("Use good and bad dataset fields")
+    for key in ("good","bad","evaluation","push_to_hub"):
+        value=_clean_str(payload.get(key))
+        if value:
+            if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
+            argv.extend(["--"+key.replace("_","-"),value])
+    for key in ("private","custom_code","load_in_4bit","include_cn"):
+        if _bool(payload.get(key)):
+            if key in ("load_in_4bit","include_cn"): raise ValueError("Unsupported S³ option")
+            argv.append("--"+key.replace("_","-"))
+    return argv,work_dir,warnings
 
 
 def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> Tuple[List[str], List[str]]:
@@ -375,12 +306,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         "--budget",
         budget,
     ]
-    if task != "refusal":
-        argv.extend(["--task", task])
-    if _bool(payload.get("load_in_4bit")):
-        argv.append("--load-in-4bit")
-    if _bool(payload.get("include_cn")):
-        argv.append("--include-cn")
+    if task!="refusal" or _bool(payload.get("load_in_4bit")) or _bool(payload.get("include_cn")):
+        raise ValueError("Unsupported S³ job options")
     if _bool(payload.get("private")):
         argv.append("--private")
 
@@ -634,66 +561,6 @@ def list_local_entries(path_str: str) -> Dict[str, Any]:
     }
 
 
-def _rebake_runner_code() -> str:
-    return (
-        "import json, shutil, sys\n"
-        "from pathlib import Path\n"
-        "from lucid.presets.models import inspect_path\n"
-        "from lucid.analysis.directions import DirectionSet\n"
-        "from lucid.edit.spec import build_edit_spec, load_safetensors_post_norm_gains\n"
-        "from lucid.edit.bake import bake_safetensors, shards_for_edit\n"
-        "from lucid.edit.patch_gguf import patch_gguf_shard\n"
-        "from lucid.edit.merge_lora import build_merged_lora\n"
-        "from lucid.edit.peft_lora import export_peft_lora\n"
-        "from lucid.auto import _copy_checkpoint_for_bake\n"
-        "cfg_in = json.loads(sys.argv[1])\n"
-        "wdir = Path(cfg_in['work_dir']).expanduser()\n"
-        "model_p = Path(cfg_in['model_path']).expanduser()\n"
-        "out_p = Path(cfg_in['output_path']).expanduser()\n"
-        "mode = cfg_in['mode']\n"
-        "trial = int(cfg_in['trial'])\n"
-        "print(f'[lucid] Inspecting {model_p}...', flush=True)\n"
-        "rep = inspect_path(model_p)\n"
-        "proj = rep.to_project_config()\n"
-        "dirs = DirectionSet.load(wdir / 'dirs.npz')\n"
-        "manifest_p = wdir / 'adapters' / 'manifest.json'\n"
-        "manifest = json.loads(manifest_p.read_text(encoding='utf-8')) if manifest_p.is_file() else {}\n"
-        "spec_str = manifest.get('basis_spec') or 'auto'\n"
-        "gains_p = wdir / 'adapters' / 'gains.npz'\n"
-        "if proj.model.use_post_norm_gains and not gains_p.is_file() and model_p.is_dir():\n"
-        "    load_safetensors_post_norm_gains(model_p, proj.model, out_npz=gains_p)\n"
-        "edit = build_edit_spec(\n"
-        "    dirs, spec_str, wdir / 'search' / 'trials.jsonl', trial, proj.model,\n"
-        "    gains_npz=gains_p if gains_p.is_file() else None,\n"
-        "    adapters_manifest=manifest_p if manifest_p.is_file() else None,\n"
-        ")\n"
-        "edit_out = wdir / f'edit_trial_{trial}.npz'\n"
-        "edit.save(edit_out)\n"
-        "print(f'[lucid] Compiled EditSpec for trial {trial} -> {edit_out}', flush=True)\n"
-        "if mode == 'safetensors':\n"
-        "    if not model_p.is_dir():\n"
-        "        raise SystemExit('Safetensors bake requires a local checkpoint directory.')\n"
-        "    if out_p != model_p:\n"
-        "        touched = set(shards_for_edit(model_p, edit, model_cfg=proj.model))\n"
-        "        print(f'[lucid] Copying checkpoint to {out_p} ({len(touched)} shards to edit)...', flush=True)\n"
-        "        _copy_checkpoint_for_bake(model_p, out_p, touched)\n"
-        "    reports = bake_safetensors(out_p, edit, model_cfg=proj.model, on_tensor=lambda r: print(r.format_line(), flush=True))\n"
-        "    edit.save(out_p / 'realignment-edit.npz')\n"
-        "    print(f'BAKED {sum(r.n_tensors for r in reports)} tensors into {out_p}', flush=True)\n"
-        "elif mode == 'patch_gguf':\n"
-        "    rep_g = patch_gguf_shard(model_p, edit, output_path=out_p, model_cfg=proj.model, on_tensor=lambda r: print(r.format_line(), flush=True))\n"
-        "    print(f'PATCHED {rep_g.path} ({rep_g.n_edited_tensors}/{rep_g.n_total_tensors} tensors)', flush=True)\n"
-        "elif mode == 'merge_lora':\n"
-        "    res = build_merged_lora(model_p, edit, out_p, model_cfg=proj.model)\n"
-        "    print(f'Wrote merged rank-{res.rank} LoRA ({res.n_tensors} tensors) to {res.out_path}', flush=True)\n"
-        "elif mode == 'peft_lora':\n"
-        "    res = export_peft_lora(model_p, edit, out_p, model_cfg=proj.model)\n"
-        "    print(f'Wrote HF PEFT LoRA (rank={res.rank}, {res.n_modules} modules) to {res.out_dir}', flush=True)\n"
-        "else:\n"
-        "    raise SystemExit(f'Unknown rebake mode: {mode}')\n"
-    )
-
-
 class JobManager:
     """Thread-safe single-process runner with live log buffer and trial parsing."""
 
@@ -923,16 +790,11 @@ class LucidGuiServer:
                     self._send_json(parent.jobs.snapshot(since=since))
                     return
 
-                if route == "/api/pareto":
-                    work_dir = (qs.get("work_dir") or [""])[0]
-                    try:
-                        kl_budget = float((qs.get("kl_budget") or ["0.08"])[0])
-                    except ValueError:
-                        kl_budget = 0.08
-                    try:
-                        self._send_json(load_pareto_summary(work_dir, kl_budget=kl_budget))
-                    except Exception as exc:
-                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                if route == "/api/trials":
+                    if not self._check_token(): return
+                    from lucid.search.study import ranking
+                    try: self._send_json(ranking((qs.get("work_dir") or [""])[0]))
+                    except Exception as exc: self._send_json({"error":str(exc)},HTTPStatus.BAD_REQUEST)
                     return
 
                 if route == "/api/artifact":
@@ -1020,37 +882,6 @@ class LucidGuiServer:
                                 kind="hf_job_dry" if dry_run else "hf_job",
                                 command_display=cmd_str,
                                 extra_env=extra_env,
-                            )
-                            self._send_json({"started": True, "command": cmd_str})
-                            return
-
-                        if kind == "rebake":
-                            wdir = _clean_str(body.get("work_dir"))
-                            model_p = _clean_str(body.get("model_path"))
-                            out_p = _clean_str(body.get("output_path"))
-                            mode = _clean_str(body.get("mode")) or "safetensors"
-                            trial = int(body.get("trial"))
-                            if not wdir or not model_p or not out_p:
-                                raise ValueError("Work directory, base model path, and output path are all required.")
-                            if not (Path(wdir).expanduser() / "dirs.npz").is_file():
-                                raise ValueError(f"dirs.npz not found in {wdir}.")
-                            payload_json = json.dumps(
-                                {
-                                    "work_dir": wdir,
-                                    "model_path": model_p,
-                                    "output_path": out_p,
-                                    "mode": mode,
-                                    "trial": trial,
-                                }
-                            )
-                            argv = [sys.executable, "-c", _rebake_runner_code(), payload_json]
-                            cmd_str = f"lucid rebake (trial={trial}, mode={mode}) -> {out_p}"
-                            parent.jobs.start(
-                                argv,
-                                kind="rebake",
-                                command_display=cmd_str,
-                                work_dir=wdir,
-                                output_path=out_p,
                             )
                             self._send_json({"started": True, "command": cmd_str})
                             return

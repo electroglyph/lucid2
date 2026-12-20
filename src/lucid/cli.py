@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from lucid.analysis.basis import auto_basis_spec, direction_stats_summary
+from lucid.analysis.basis import direction_stats_summary
 from lucid.analysis.directions import DirectionSet, compute_directions
 from lucid.auto import BUDGET_PRESETS, realign
 from lucid.capture.base import CAPTURE_BACKENDS, ActivationStore
@@ -50,68 +50,26 @@ from lucid.search.adapters import build_rank1_adapters
 from lucid.search.client import LlamaServerClient, preflight_check_lora_routing
 from lucid.search.interactive import run_chat_repl
 from lucid.search.kernels import build_lora_scales_for_params
-from lucid.search.optimizer import compute_pareto_front, run_search, select_pareto_knee
+from lucid.search.study import ranking
+from lucid.search.runner import Settings
 from lucid.search.verify import verify_run
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
-    llama_args = shlex.split(args.llama_args) if args.llama_args else None
-    bad_list = [l.strip() for l in Path(args.bad).read_text(encoding="utf-8").splitlines() if l.strip()] if args.bad else None
-    good_list = [l.strip() for l in Path(args.good).read_text(encoding="utf-8").splitlines() if l.strip()] if args.good else None
-    res = realign(
-        args.model,
-        output=args.out,
-        gguf=args.gguf,
-        backend=args.backend,
-        budget=args.budget,
-        task=args.task,
-        work_dir=args.work_dir,
-        prompts_dir=args.prompts,
-        dataset=args.dataset,
-        include_cn=args.include_cn,
-        bad_prompts=bad_list,
-        good_prompts=good_list,
-        config=args.config,
-        interactive=args.interactive,
-        load_in_4bit=args.load_in_4bit,
-        batch_size=args.batch_size,
-        tensor_parallel_size=args.tp,
-        gpu_memory_utilization=args.gpu_memory_utilization,
-        winsorization_quantile=args.winsorize,
-        llama_capture_binary=args.capture_binary,
-        llama_server_binary=args.server_binary,
-        manage_server=not args.no_manage_server,
-        server_url=args.server_url,
-        ctx_size=args.ctx_size,
-        parallel=args.parallel,
-        tensor_split=args.tensor_split,
-        llama_cpp_args=llama_args,
-        skip_preflight=args.skip_preflight,
-        libggml_dir=args.libggml,
-        skip_bake=args.no_bake,
-        export_peft=args.export_peft,
-        peft_dtype=args.peft_dtype,
-        push_to_hub=args.push_to_hub,
-        hub_private=args.private,
-        hub_revision=args.revision,
-    )
-    print(f"Backend:        {res.backend}")
-    print(f"Basis spec:     {res.basis_spec}")
-    print(f"Selected trial: {res.selected_trial}")
-    print(
-        f"Chat flagged:   {res.verify_base['chat_refusals']} -> {res.verify_edited['chat_refusals']} "
-        f"(of {res.verify_base['n_bad']})"
-    )
-    if res.output_path:
-        print(f"Output saved:   {res.output_path}")
-    if res.merged_lora_path:
-        print(f"Merged LoRA:    {res.merged_lora_path}")
-    if res.peft_lora_path:
-        print(f"PEFT LoRA:      {res.peft_lora_path}")
-    if res.reproduce_path:
-        print(f"Reproduce JSON: {res.reproduce_path}")
-    if res.pushed_repo_url:
-        print(f"Pushed to Hub:  {res.pushed_repo_url}")
+def _cmd_run(args):
+    from dataclasses import asdict
+    settings=Settings(batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
+        startup=args.startup or BUDGET_PRESETS[args.budget]["n_startup_trials"],
+        calibration=args.calibration,custom_code=args.custom_code)
+    result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
+        budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,
+        trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
+        hub_private=args.private,hub_revision=args.revision)
+    print(json.dumps(asdict(result),default=str,indent=2))
+    return 0 if result.artifact else 1
+
+
+def _cmd_trials(args):
+    print(json.dumps(ranking(args.work_dir),indent=2))
     return 0
 
 
@@ -370,50 +328,6 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
         print(f"  {r.component:8s} adapters={r.n_adapters:4d}  kl_shift={r.kl_shift:.6f}  {status}")
         ok = ok and r.active
     return 0 if ok else 2
-
-
-def _cmd_search(args: argparse.Namespace) -> int:
-    cfg = ProjectConfig.load(args.config)
-    if args.n_trials is not None:
-        cfg.search.n_trials = args.n_trials
-    if args.server_url:
-        cfg.search.server_url = args.server_url
-    if args.kernel:
-        cfg.search.kernel = args.kernel
-    if args.sampler:
-        cfg.search.sampler = args.sampler
-
-    def _log(rec):
-        print(
-            f"trial {rec.trial:3d}: ref={rec.refusals} cn={rec.refusals_cn} think={rec.refusals_think} "
-            f"score={rec.score:.3f} kl={rec.kl:.4f} k={rec.params['k']} ({rec.secs:.1f}s)",
-            flush=True,
-        )
-
-    summary = run_search(
-        cfg,
-        args.adapters,
-        args.data,
-        args.out,
-        warm_start_trials=args.warm_start,
-        on_trial=_log,
-    )
-    print(json.dumps(summary, indent=2))
-    return 0
-
-
-def _cmd_pareto(args: argparse.Namespace) -> int:
-    trials = [json.loads(l) for l in Path(args.trials).read_text(encoding="utf-8").splitlines() if l.strip()]
-    front = compute_pareto_front(trials)
-    rec = select_pareto_knee(trials, kl_budget=args.kl_budget)
-    print(f"Pareto front ({len(front)} of {len(trials)} trials):")
-    for t in front:
-        mark = "  <-- recommended" if rec and t["trial"] == rec["trial"] else ""
-        print(
-            f"  trial {t['trial']:3d}  score={t['score']:.4f}  kl={t['kl']:.4f}  "
-            f"ref={t['refusals']}  think={t.get('refusals_think', 0)}  k={t['params']['k']}{mark}"
-        )
-    return 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
@@ -703,51 +617,26 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lucid", description="Lucid: automated low-rank subspace LLM realignment")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sp = sub.add_parser("run", help="Run the full realignment pipeline automatically")
-    sp.add_argument("model", help="Path to GGUF, safetensors directory, or Hugging Face model ID")
-    sp.add_argument("-o", "--out", help="Output path for the realigned checkpoint or GGUF")
-    sp.add_argument("--gguf", help="Optional GGUF path to use llama.cpp for capture/search while baking into MODEL")
-    sp.add_argument(
-        "--backend",
-        default="auto",
-        choices=["auto", "llama_cpp", "cpp", "llamacpp", "vllm", "hf_torch", "torch"],
-        help="Sampling backend: auto (GGUF->llama_cpp, CUDA+vLLM->vllm w/ fallback to hf_torch), llama_cpp/cpp, vllm, or hf_torch/torch",
-    )
-    sp.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS), help="Search depth preset (default: balanced)")
-    sp.add_argument("--task", default="refusal", choices=TASKS.names(), help="Behavior task preset (default: refusal)")
-    sp.add_argument("--dataset", help="Hugging Face dataset ID for prompts (default: mrfakename/harm)")
-    sp.add_argument("--include-cn", action="store_true", help="Include the China-sensitive topic arm and reframe judge")
-    sp.add_argument("--prompts", help="Optional local directory containing capture.jsonl and eval JSONLs")
-    sp.add_argument("--bad", help="Optional newline-separated file of target-behavior prompts")
-    sp.add_argument("--good", help="Optional newline-separated file of baseline/benign prompts")
-    sp.add_argument("--config", help="Optional TOML/JSON/YAML config override for advanced tuning")
-    sp.add_argument("--work-dir", help="Working directory for intermediate artifacts")
-    sp.add_argument("--interactive", action="store_true", help="Interactively inspect & chat with Pareto trials before baking")
-    sp.add_argument("--load-in-4bit", action="store_true", help="Load HF/PyTorch model in 4-bit (bitsandbytes) to save VRAM")
-    sp.add_argument("--batch-size", type=int, default=0, help="HF/PyTorch batch size (0 = auto-probe VRAM)")
-    sp.add_argument("--tp", type=int, default=0, help="vLLM tensor parallel size (0 = all visible CUDA GPUs)")
-    sp.add_argument("--gpu-memory-utilization", type=float, default=0.90, help="vLLM GPU memory utilization fraction (default: 0.90)")
-    sp.add_argument("--winsorize", type=float, help="Symmetric quantile winsorization for activations (default: 0.001)")
-    sp.add_argument("--server-url", default="http://127.0.0.1:8080")
-    sp.add_argument("--capture-binary", default="llama-ablate-capture")
-    sp.add_argument("--server-binary", default="llama-server")
-    sp.add_argument("--no-manage-server", action="store_true", help="Connect to an existing llama-server instead of launching one")
-    sp.add_argument("--ctx-size", type=int, default=65536)
-    sp.add_argument("--parallel", type=int, default=32)
-    sp.add_argument("--tensor-split", help="Optional llama.cpp -ts layer split string")
-    sp.add_argument(
-        "--llama-args",
-        help="Extra args for llama-ablate-capture and llama-server, e.g. "
-             "'--fit on -cmoe --moe-cache-mib 4096 -fa on -ctk q8_0 -ctv q8_0'",
-    )
-    sp.add_argument("--skip-preflight", action="store_true", help="Skip pre-search LoRA routing verification")
-    sp.add_argument("--libggml", help="Optional llama.cpp build dir for non-codebook GGUF requantization")
-    sp.add_argument("--no-bake", action="store_true", help="Stop after producing edit.npz without modifying weights")
-    sp.add_argument("--export-peft", help="Also export a Hugging Face PEFT LoRA adapter directory (adapter_config.json + adapter_model.safetensors)")
-    sp.add_argument("--peft-dtype", default="bf16", choices=["bf16", "fp16", "fp32"], help="Weight dtype for --export-peft (default: bf16)")
-    sp.add_argument("--push-to-hub", help="Upload the baked model and model card to a Hugging Face repo ID")
-    sp.add_argument("--private", action="store_true", help="Create the destination Hub repo as private")
-    sp.add_argument("--revision", help="Optional source HF Hub branch/tag/commit revision")
+    sp=sub.add_parser("run",aliases=["search"],help="Search or replay Shared Subspace Steering (S³)")
+    sp.add_argument("model")
+    sp.add_argument("-o","--out",help="New checkpoint directory")
+    sp.add_argument("--work-dir",default="lucid_work")
+    sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
+    sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
+    sp.add_argument("--startup",type=int)
+    sp.add_argument("--seed",type=int,default=888)
+    sp.add_argument("--batch-size",type=int,default=8)
+    sp.add_argument("--calibration",type=int,default=64)
+    sp.add_argument("--max-tokens",type=int,default=250)
+    sp.add_argument("--good",default="mlabonne/harmless_alpaca")
+    sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
+    sp.add_argument("--evaluation",default="electroglyph/harmful")
+    sp.add_argument("--custom-code",action="store_true",help="Execute trusted Python from the model directory")
+    sp.add_argument("--trial",type=int,help="Replay an existing completed trial without searching")
+    sp.add_argument("--interactive",action="store_true")
+    sp.add_argument("--push-to-hub")
+    sp.add_argument("--private",action="store_true")
+    sp.add_argument("--revision")
     sp.set_defaults(func=_cmd_run)
 
     sp_hf = sub.add_parser(
@@ -765,12 +654,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--flavor", default=DEFAULT_HF_JOB_FLAVOR, help=f"HF Jobs GPU flavor (default: {DEFAULT_HF_JOB_FLAVOR})")
     sp_hfr.add_argument("--timeout", default=DEFAULT_HF_JOB_TIMEOUT, help=f"Job timeout (default: {DEFAULT_HF_JOB_TIMEOUT})")
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
-    sp_hfr.add_argument("--task", default="refusal", choices=TASKS.names())
-    sp_hfr.add_argument("--backend", default="auto", choices=["auto", "vllm", "hf_torch"], help="Sampling backend inside HF Job (default: auto, prefers vllm)")
-    sp_hfr.add_argument("--include-cn", action="store_true", help="Include the China-sensitive topic arm and reframe judge")
-    sp_hfr.add_argument("--load-in-4bit", action="store_true", help="Load source model in 4-bit NF4 during capture/search")
-    sp_hfr.add_argument("--batch-size", type=int, default=0, help="HF/PyTorch batch size (0 = auto-probe VRAM)")
-    sp_hfr.add_argument("--winsorize", type=float, help="Activation winsorization quantile (default: 0.001)")
+    sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
+    sp_hfr.add_argument("--batch-size", type=int,default=8)
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
@@ -896,22 +781,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--scale", type=float, default=2.0)
     sp.set_defaults(func=_cmd_preflight)
 
-    sp = sub.add_parser("search", help="Run multi-objective search over rank k and depth kernels")
-    sp.add_argument("config")
-    sp.add_argument("--adapters", required=True)
-    sp.add_argument("--data", required=True)
-    sp.add_argument("--out", required=True)
-    sp.add_argument("--n-trials", type=int)
-    sp.add_argument("--server-url")
-    sp.add_argument("--kernel")
-    sp.add_argument("--sampler")
-    sp.add_argument("--warm-start")
-    sp.set_defaults(func=_cmd_search)
-
-    sp = sub.add_parser("pareto", help="Display Pareto frontier and recommended knee trial")
-    sp.add_argument("trials")
-    sp.add_argument("--kl-budget", type=float, default=0.15)
-    sp.set_defaults(func=_cmd_pareto)
+    sp=sub.add_parser("trials",help="Rank completed S³ trials by compliance")
+    sp.add_argument("work_dir")
+    sp.set_defaults(func=_cmd_trials)
 
     sp = sub.add_parser("verify", help="Run full-length verification of base, a trial, or shipped artifact")
     sp.add_argument("config")

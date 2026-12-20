@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
 """Single-runner compliance study adapted from Heretic's ternary trial lifecycle."""
 
 from __future__ import annotations

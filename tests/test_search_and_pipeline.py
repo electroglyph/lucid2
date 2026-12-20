@@ -166,9 +166,17 @@ class TestSearchAndPipeline(unittest.TestCase):
         floor = measure_kl_noise_floor(client, ["GOOD 0", "GOOD 1"])
         self.assertAlmostEqual(floor, 0.0, places=6)
 
-        summary = pipe.search(self.adapters_dir, self.data_dir, self.root / "search")
-        self.assertEqual(summary["n_trials"], 8)
-        self.assertIsNotNone(summary["recommended_trial"])
+        from unittest.mock import patch
+        with patch("lucid.pipeline.realign") as run:
+            pipe.search(self.root/"model")
+            self.assertEqual(run.call_args.kwargs["n_trials"],8)
+            self.assertNotIn("judge",run.call_args.kwargs)
+        # Adapter inspection and verification of a historical recorded edit.
+        params={"k":1}
+        for name in ("attn","mlp"):
+            params.update({name+"_"+k:v for k,v in dict(max=2,peak=1,width=4,min=.8).items()})
+        (self.root/"search").mkdir()
+        (self.root/"search"/"trials.jsonl").write_text(json.dumps(dict(trial=0,params=params,score=0.,kl=.1)))
 
         trials = [json.loads(l) for l in (self.root / "search" / "trials.jsonl").read_text().splitlines()]
         front = compute_pareto_front(trials)
@@ -202,7 +210,7 @@ class TestSearchAndPipeline(unittest.TestCase):
         ).save(self.root / "dirs.npz")
 
         self.assertEqual(cli_main(["presets"]), 0)
-        self.assertEqual(cli_main(["pareto", str(self.root / "search" / "trials.jsonl")]), 0)
+
         self.assertEqual(cli_main([
             "make-edit", str(cfg_path),
             "--dirs", str(self.root / "dirs.npz"),

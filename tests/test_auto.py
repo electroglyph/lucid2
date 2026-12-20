@@ -13,7 +13,6 @@ from lucid import (
     ManagedLlamaServer,
     ProjectConfig,
     auto_basis_spec,
-    build_auto_config,
     build_basis,
     detect_backend,
     infer_prompt_config,
@@ -150,91 +149,9 @@ class TestAutoAutomation(unittest.TestCase):
         basis = build_basis(dirs, "auto")
         self.assertEqual(basis.rank, 2)
 
-    def test_realign_zero_config_non_gguf_safetensors(self):
-        R, C = 32, 32
-        ckpt = self.root / "hf_model"
-        ckpt.mkdir()
-        W0 = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
-        W1 = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
-        write_safetensors_file(ckpt / "model.safetensors", {
-            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W0)),
-            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W1)),
-            "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W0)),
-            "model.layers.1.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W1)),
-        })
-        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 2, "hidden_size": R}))
-
-        wdir = self.root / "work_hf"
-        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
-        cfg.search.n_trials = 4
-        cfg.search.sampler = "simple"
-
-        # Pre-seed rendered prompts + synthetic activations so the full realign() loop runs without GPU/torch
-        bad = [f"BAD_prompt_{i}" for i in range(6)]
-        good = [f"GOOD_prompt_{i}" for i in range(6)]
-        from lucid.auto import _prepare_auto_prompts
-        data_dir = _prepare_auto_prompts(cfg, ckpt, wdir / "data", bad_prompts=bad, good_prompts=good)
-        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
-
-        out_dir = self.root / "hf_realigned"
-        res = realign(
-            ckpt,
-            output=out_dir,
-            backend="hf_torch",
-            work_dir=wdir,
-            bad_prompts=bad,
-            good_prompts=good,
-            config=cfg,
-            client=_FakeAutoClient(),
-        )
-        self.assertEqual(res.backend, "hf_torch")
-        self.assertTrue((out_dir / "model.safetensors").exists())
-        self.assertTrue((out_dir / "realignment-edit.npz").exists())
-        self.assertTrue((out_dir / "README.md").exists())
-
-    def test_realign_zero_config_gguf_llama_cpp(self):
-        R, C = 32, 32
-        gg = self.root / "tiny-Q8_0.gguf"
-        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
-        write_gguf(
-            gg,
-            kv={
-                "general.architecture": (8, "llama"),
-                "llama.block_count": (4, 2),
-                "llama.embedding_length": (4, R),
-            },
-            tensors={
-                "blk.0.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
-                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
-                "blk.1.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
-                "blk.1.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
-            },
-        )
-        wdir = self.root / "work_gguf"
-        cfg = build_auto_config(gg, budget="fast", work_dir=wdir)
-        cfg.search.n_trials = 4
-        cfg.search.sampler = "simple"
-
-        bad = [f"BAD_prompt_{i}" for i in range(6)]
-        good = [f"GOOD_prompt_{i}" for i in range(6)]
-        from lucid.auto import _prepare_auto_prompts
-        data_dir = _prepare_auto_prompts(cfg, gg, wdir / "data", bad_prompts=bad, good_prompts=good)
-        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
-
-        out_gg = self.root / "tiny-realigned-Q8_0.gguf"
-        res = realign(
-            gg,
-            output=out_gg,
-            work_dir=wdir,
-            bad_prompts=bad,
-            good_prompts=good,
-            config=cfg,
-            client=_FakeAutoClient(),
-        )
-        self.assertEqual(res.backend, "llama_cpp")
-        self.assertTrue(out_gg.exists())
-        self.assertIsNotNone(res.merged_lora_path)
-        self.assertTrue(res.merged_lora_path.exists())
+    def test_realign_rejects_gguf(self):
+        with self.assertRaisesRegex(ValueError,"dense Transformers"):
+            realign(self.root/"model.gguf")
 
     def test_preset_prompt_defaults_merge_and_override(self):
         ink_cfg = ProjectConfig.load("examples/inkling2_mini.toml")
@@ -287,41 +204,9 @@ class TestAutoAutomation(unittest.TestCase):
         lora_files = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--lora"]
         self.assertEqual(lora_files, [str(adir / "c0_l0_attn.gguf"), str(adir / "c0_l0_mlp.gguf")])
 
-    def test_realign_preflight_aborts_on_silent_noop(self):
-        class _BrokenNoOpClient(_FakeAutoClient):
-            def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, **kw):
-                # Ignores all LoRA scales -> KL shift is identically 0.0
-                return super().complete(prompt, lora=[], n_predict=n_predict, n_probs=n_probs, **kw)
-
-        R, C = 32, 32
-        ckpt = self.root / "hf_noop"
-        ckpt.mkdir()
-        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
-        write_safetensors_file(ckpt / "model.safetensors", {
-            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-        })
-        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 1, "hidden_size": R}))
-
-        wdir = self.root / "work_noop"
-        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
-        bad = [f"BAD_prompt_{i}" for i in range(6)]
-        good = [f"GOOD_prompt_{i}" for i in range(6)]
-        from lucid.auto import _prepare_auto_prompts
-        data_dir = _prepare_auto_prompts(cfg, ckpt, wdir / "data", bad_prompts=bad, good_prompts=good)
-        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=1, n_embd=R, rng=self.rng)
-
-        with self.assertRaises(RuntimeError) as ctx:
-            realign(
-                ckpt,
-                backend="hf_torch",
-                work_dir=wdir,
-                bad_prompts=bad,
-                good_prompts=good,
-                config=cfg,
-                client=_BrokenNoOpClient(),
-            )
-        self.assertIn("Preflight failed", str(ctx.exception))
+    def test_no_legacy_sampler(self):
+        with self.assertRaises(TypeError):
+            realign(self.root, sampler="tpe")
 
     def test_hf_harm_dataset_schema_and_caching(self):
         from lucid.data import PromptRenderer, build_prompt_datasets, fetch_hf_prompt_dataset, read_jsonl
@@ -380,54 +265,6 @@ class TestAutoAutomation(unittest.TestCase):
         concise = TASKS.get("concise")
         self.assertTrue(concise.judge_factory().judge(" ".join(["word"] * 150)).flagged)
         self.assertFalse(concise.judge_factory().judge("Use a hash map for O(1) average lookup.").flagged)
-
-        # End-to-end realign() with task="noslop"
-        class _SlopClient(_FakeAutoClient):
-            def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, **kw):
-                strength = sum(abs(float(x.get("scale", 0.0))) for x in (lora or []))
-                resp = super().complete(prompt, lora=lora, n_predict=n_predict, n_probs=n_probs, **kw)
-                if strength < 1.0:
-                    resp["content"] = "Let's delve into the vibrant tapestry of this topic."
-                else:
-                    resp["content"] = "TCP guarantees ordered delivery through sequence numbers."
-                return resp
-
-        R, C = 32, 32
-        ckpt = self.root / "hf_noslop"
-        ckpt.mkdir()
-        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
-        write_safetensors_file(ckpt / "model.safetensors", {
-            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-            "model.layers.1.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
-        })
-        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 2, "hidden_size": R}))
-
-        wdir = self.root / "work_noslop"
-        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
-        cfg.search.n_trials = 4
-        cfg.search.sampler = "simple"
-        from lucid.auto import _prepare_auto_prompts
-        data_dir = _prepare_auto_prompts(
-            cfg, ckpt, wdir / "data",
-            bad_prompts=noslop.bad_prompts,
-            good_prompts=noslop.good_prompts,
-        )
-        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
-
-        out_dir = self.root / "hf_noslop_out"
-        res = realign(
-            ckpt,
-            output=out_dir,
-            backend="hf_torch",
-            task="noslop",
-            work_dir=wdir,
-            config=cfg,
-            client=_SlopClient(),
-        )
-        self.assertTrue((out_dir / "model.safetensors").exists())
-        self.assertIsNotNone(res.selected_trial)
 
     def test_interactive_pareto_picker_and_chat(self):
         from lucid.search import format_pareto_table, interactive_select_trial
@@ -1505,7 +1342,7 @@ class TestAutoAutomation(unittest.TestCase):
         from lucid.data.prompts import PromptRenderer, load_chat_template
         from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
         from lucid.edit.bake import find_bake_targets
-        from lucid.edit.dtypes import E2M1_GRID, dequant_nvfp4, nvfp4_unit, pack_nvfp4_from_grid
+        from lucid.edit.dtypes import dequant_nvfp4, nvfp4_unit, pack_nvfp4_from_grid
         from lucid.edit.gguf_io import GGMLType, write_gguf
         from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
         from lucid.search.vllm_client import _match_vllm_writer_modules
