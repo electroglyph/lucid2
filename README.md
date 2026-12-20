@@ -173,6 +173,19 @@ Long generation batches report row progress every 15 seconds. Trial summaries sh
 
 Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
 
+### Archive a study privately on Hugging Face
+
+Use `--archive-repo org/private-studies` on a normal run or resume, or pass `archive_repo="org/private-studies"` to `realign`. HF Jobs and the GUI use the same option. This is separate from model publication. Lucid2 creates or verifies a **private dataset** and uploads one checksummed ZIP at the end of the run. It keeps a local copy in the study directory. Before enabling it, make sure you can share the system prompt, actual input rows and installed Lucid2 sources with everyone who can access that dataset.
+
+The ZIP includes the journal, selected edit and digest, generation settings, calibration inputs, evaluation phrases, KL controls, held-out rows, recorded results, runtime package versions and Lucid2 sources. It excludes model weights. Keep the original checkpoint available. For Hub sources the archive records the repository and resolved snapshot revision when available. Restore into a new directory using the filename reported at upload.
+
+```sh
+lucid2 restore-study study-DIGEST.zip --repo org/private-studies --work-dir restored
+lucid2 reproduce restored/s3.json --work-dir restored --model ./model -o rebuilt
+```
+
+Replace `study-DIGEST.zip` with the actual ZIP filename. For a local ZIP, omit `--repo`. Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/private-studies --archive`.
+
 ### Retry a failed upload
 
 Run `lucid2 upload ./best org/model --private` to publish an existing export using your Hugging Face login or `HF_TOKEN`. The CLI accepts a directory or GGUF file and skips search, model loading and export. Omit `--private` for a public destination. Add `--upload-diagnostics` to include the replay manifest. A failed automatic model upload prints the retry command with the retained export path.

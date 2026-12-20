@@ -340,6 +340,7 @@ def realign(
     early_stop_patience=None,
     min_improvement=None,
     holdout=None,
+    archive_repo=None,
     finalist_count=None,
     final_passes=None,
     max_final_passes=None,
@@ -367,11 +368,15 @@ def realign(
     settings = settings or Settings(startup=preset["n_startup_trials"])
     if n_startup_trials is not None:
         settings = replace(settings, startup=n_startup_trials)
+    archive_source = None
     if is_hf_repo_id(model):
+        repo = str(model)
         print("[lucid2] Resolving Hugging Face model snapshot", flush=True)
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
         )
+        if archive_repo:
+            archive_source = dict(repo=repo,revision=model.name if model.parent.name=="snapshots" else hub_revision)
     result = run_search(
         model,
         work_dir=work_dir,
@@ -381,6 +386,8 @@ def realign(
         early_stop_patience=early_stop_patience,
         min_improvement=min_improvement,
         holdout=holdout,
+        archive_repo=archive_repo,
+        _archive_source=archive_source,
         finalist_count=finalist_count,
         final_passes=final_passes,
         max_final_passes=max_final_passes,

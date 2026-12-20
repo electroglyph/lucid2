@@ -393,6 +393,21 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     from lucid2.search.runner import Settings
     from lucid2.search.study import ranking
 
+    if work_dir and (Path(work_dir)/"run.json").is_file():
+        root=Path(work_dir)
+        archive=json.loads((root/"run.json").read_text())
+        if archive.get("format")==1:
+            for panel in ("good","bad","evaluation"):
+                kwargs.setdefault(panel,root/f"{panel}.jsonl")
+            if system_prompt is None:
+                system_prompt=archive["settings"]["system_prompt"]
+            if not model and archive.get("source"):
+                from huggingface_hub.utils import validate_repo_id
+                model=archive["source"]["repo"]
+                validate_repo_id(model)
+                if "/" not in model or Path(model).exists():
+                    raise ValueError("Specify the source model explicitly")
+                kwargs.setdefault("hub_revision",archive["source"]["revision"])
     if not model or not work_dir:
         raise ValueError("S³ replay needs the original model and study directory")
     selection = manifest.get("selection")

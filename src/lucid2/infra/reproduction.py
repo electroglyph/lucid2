@@ -1,0 +1,181 @@
+"""Opt-in private study bundles. Never recursively upload a user's work directory."""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import tempfile
+from importlib import metadata
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+
+from filelock import FileLock
+
+
+def encode(value):
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, allow_nan=False
+    ).encode()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def dependencies():
+    versions = {}
+    for name in (
+        "lucid2-toolkit",
+        "torch",
+        "transformers",
+        "datasets",
+        "optuna",
+        "huggingface-hub",
+        "numpy",
+        "scipy",
+        "safetensors",
+        "accelerate",
+        "triton",
+        "mistral-common",
+        "tokenizers",
+        "gguf",
+        "bonsai-ptq-trainer",
+        "filelock",
+        "jinja2",
+        "tomli",
+    ):
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+    return versions
+
+
+def build(work, manifest, config, inputs, *, token=None):
+    """Take a locked snapshot and produce a deterministic, content-addressed ZIP."""
+    work = Path(work)
+    journal = work / "s3.journal"
+    with FileLock(str(journal) + ".runner", timeout=0):
+        if journal.is_symlink():
+            raise ValueError("Cannot archive a symlinked journal")
+        files = {"s3.journal": journal.read_bytes()}
+    files["s3.json"] = encode(manifest)
+    files["run.json"] = encode(
+        dict(
+            config, format=1, python=platform.python_version(), packages=dependencies()
+        )
+    )
+    for name, rows in inputs.items():
+        files[f"{name}.jsonl"] = b"".join(encode(row) + b"\n" for row in rows)
+    # Keep exact algorithm sources for unpublished versions. No notebook or environment files.
+    root = Path(__file__).resolve().parents[1]
+    for path in sorted([*root.rglob("*.py"), root / "search" / "controls.txt"]):
+        if (
+            path.is_file()
+            and not path.is_symlink()
+            and path.resolve().is_relative_to(root)
+        ):
+            files["source/lucid2/" + path.relative_to(root).as_posix()] = (
+                path.read_bytes()
+            )
+    secrets = [s.encode() for s in (token, os.getenv("HF_TOKEN")) if s and len(s) >= 8]
+    for data in files.values():
+        if re.search(rb"hf_[A-Za-z0-9]{25,}", data) or any(
+            secret in data for secret in secrets
+        ):
+            raise ValueError("Possible credential detected in reproducibility archive")
+    files["checksums.json"] = encode({k: digest(v) for k, v in files.items()})
+    with tempfile.NamedTemporaryFile(dir=work, delete=False) as tmp:
+        path = Path(tmp.name)
+    try:
+        with ZipFile(path, "w") as archive:
+            for name, data in sorted(files.items()):
+                archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
+        target = work / f"study-{digest(path.read_bytes())}.zip"
+        path.replace(target)
+        return target
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def unpack(bundle, destination):
+    """Check all member names and hashes before making replay data visible."""
+    bundle = Path(bundle)
+    target = Path(destination)
+    if target.exists():
+        raise FileExistsError(target)
+    if (
+        bundle.name.startswith("study-")
+        and bundle.name != f"study-{digest(bundle.read_bytes())}.zip"
+    ):
+        raise ValueError("Archive checksum mismatch")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        ZipFile(bundle) as archive,
+        tempfile.TemporaryDirectory(dir=target.parent) as temp,
+    ):
+        stage = Path(temp) / "study"
+        checks = json.loads(archive.read("checksums.json"))
+        if (
+            sorted(archive.namelist()) != sorted([*checks, "checksums.json"])
+            or not {"s3.journal", "s3.json", "run.json"} <= checks.keys()
+        ):
+            raise ValueError("Unexpected archive contents")
+        for name, expected in checks.items():
+            if not re.fullmatch(
+                r"(?:s3\.journal|s3\.json|run\.json|(?:good|bad|evaluation|controls|holdout)\.jsonl|source/lucid2/(?:[\w-]+/)*[\w-]+\.(?:py|txt))",
+                name,
+            ):
+                raise ValueError("Invalid archive path")
+            data = archive.read(name)
+            if digest(data) != expected:
+                raise ValueError(f"Invalid checksum for {name}")
+            path = stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        stage.rename(target)
+    return target
+
+
+def publish(bundle, repo, *, token=None, api=None):
+    """One upload commit, independent of the model repository and visibility."""
+    bundle = Path(bundle)
+    if (
+        not re.fullmatch(r"study-[0-9a-f]{64}\.zip", bundle.name)
+        or bundle.name != f"study-{digest(bundle.read_bytes())}.zip"
+    ):
+        raise ValueError("Expected a verified Lucid2 archive")
+    if api is None:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=token or os.getenv("HF_TOKEN") or None)
+    api.create_repo(repo_id=repo, repo_type="dataset", exist_ok=True, private=True)
+    if api.repo_info(repo_id=repo, repo_type="dataset").private is not True:
+        raise ValueError(
+            "Reproducibility archives require a private dataset repository"
+        )
+    name = Path(bundle).name
+    api.upload_file(
+        path_or_fileobj=str(bundle),
+        path_in_repo=name,
+        repo_id=repo,
+        repo_type="dataset",
+        commit_message="archive reproducible lucid2 study",
+    )
+    return f"https://huggingface.co/datasets/{repo}/blob/main/{name}"
+
+
+def restore(bundle, destination, *, repo=None, token=None):
+    if repo:
+        from huggingface_hub import hf_hub_download
+
+        if not re.fullmatch(r"study-[0-9a-f]{64}\.zip", bundle):
+            raise ValueError("Expected the study ZIP filename from the upload")
+        bundle = hf_hub_download(
+            repo_id=repo,
+            repo_type="dataset",
+            filename=bundle,
+            token=token or os.getenv("HF_TOKEN") or None,
+        )
+    return unpack(bundle, destination)

@@ -86,6 +86,7 @@ class RealignResult:
     output: Path | None = None
     backend: str = "hf_torch"
     pushed_repo_url: str | None = None
+    archive_url: str | None = None
 
 
 def rows(source, *, hub_token=None):
@@ -353,15 +354,21 @@ def run_search(
     early_stop_patience=None,
     min_improvement=None,
     holdout=None,
+    archive_repo=None,
     finalist_count=None,
     final_passes=None,
     max_final_passes=None,
     trial=None,
     interactive=False,
     _replay_screened=None,
+    _archive_source=None,
 ):
 
     validate_max_kld(max_kld)
+    if archive_repo and trial is not None:
+        raise ValueError(
+            "Archive the study with a normal run or resume so all input panels are available"
+        )
     path = Path(model).expanduser().resolve()
     ptq = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
@@ -590,11 +597,52 @@ def run_search(
                     raise ValueError("Trial replay mismatch")
             finally:
                 session.restore()
+        archive_url = None
+        if archive_repo:
+            from lucid2.infra.reproduction import build, publish
+
+            def labeled(panel):
+                return [
+                    dict(text=t, keywords=k)
+                    for t, k in zip(panel.prompts, panel.keywords, strict=True)
+                ]
+
+            inputs = dict(
+                good=[dict(text=t) for t in g],
+                bad=[dict(text=t) for t in b],
+                evaluation=labeled(scorer),
+                controls=[dict(text=t) for t in controls],
+                holdout=labeled(held_out),
+            )
+            config = dict(
+                source=_archive_source,
+                settings=asdict(settings),
+                n_trials=n_trials,
+                early_stop_patience=early_stop_patience,
+                min_improvement=min_improvement,
+                max_kld=max_kld,
+                finalists=asdict(finalists),
+                trial=row["trial"],
+            )
+            bundle = build(work, row, config, inputs, token=hub_token)
+            print(f"[lucid2] Saved private study archive {bundle.name}", flush=True)
+            try:
+                archive_url = publish(bundle, archive_repo, token=hub_token)
+            except (Exception, KeyboardInterrupt):
+                import shlex
+
+                retry = shlex.join(
+                    ["lucid2", "upload", str(bundle), archive_repo, "--archive"]
+                )
+                print(f"[lucid2] Retry private archive upload with {retry}", flush=True)
+                raise
+            print(f"[lucid2] Private archive {archive_url}", flush=True)
         return RealignResult(
             work,
             row["trial"],
             row,
             out,
+            archive_url=archive_url,
             backend="ptq1_0" if ptq else "consolidated" if native else "hf_torch",
         )
 

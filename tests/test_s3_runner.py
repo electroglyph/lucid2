@@ -139,7 +139,45 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert first.artifact["holdout"]["stock"]["draws"] == 8
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
-    winner = realign(path, n_trials=2, **kwargs).selected_trial
+    from unittest.mock import patch
+
+    with patch("huggingface_hub.HfApi") as factory:
+        api = factory.return_value
+        api.repo_info.return_value.private = True
+        archived = realign(
+            path,
+            n_trials=2,
+            archive_repo="org/private-run",
+            hub_token="example-token",
+            **kwargs,
+        )
+        factory.assert_called_once_with(token="example-token")
+        api.upload_file.assert_called_once()
+        bundle = api.upload_file.call_args.kwargs["path_or_fileobj"]
+        assert archived.archive_url.endswith(Path(bundle).name)
+    restored = tmp_path / "restored"
+    assert main(["restore-study", bundle, "--work-dir", str(restored)]) == 0
+    assert ranking(restored) == ranking(work)
+    assert (
+        main(
+            [
+                "reproduce",
+                str(restored / "s3.json"),
+                "--work-dir",
+                str(restored),
+                "--model",
+                str(path),
+                "-o",
+                str(tmp_path / "archived-model"),
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads((tmp_path / "archived-model" / "s3.json").read_text())["digest"]
+        == archived.artifact["digest"]
+    )
+    winner = archived.selected_trial
     assert (
         winner
         == min(ranking(work)["trials"], key=lambda t: (t["mean_kl"], t["trial"]))[
