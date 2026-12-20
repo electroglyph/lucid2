@@ -101,3 +101,58 @@ def test_stream_protocol_rejects_old_search_but_allows_replay(tmp_path):
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, model, 2)
     assert run(tmp_path, model, None) is None
+
+
+def test_kl_controls_are_ordered_diagnostics_only(tmp_path):
+    from types import SimpleNamespace
+    from lucid2.search.study import ranking
+
+    torch = pytest.importorskip("torch")
+    model = Model()
+
+    def logits(batch):
+        return torch.tensor(
+            [[0.0, float(bool(model.edit) and p.user == "first")] for p in batch]
+        )
+
+    model.local = SimpleNamespace(
+        settings=SimpleNamespace(batch_size=2, system_prompt=""), get_logits=logits
+    )
+
+    def study(budget, controls=("first", "second", "first")):
+        return run_study(
+            tmp_path,
+            identity={"key": "fixture"},
+            budget=budget,
+            seed=888,
+            scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+            session=model,
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            propose=lambda t: {"n": t.number},
+            kl_prompts=controls,
+        )
+
+    study(1)
+    best = study(3)
+    assert best.number == 1 and best.value == 1
+    assert best.user_attrs["kl_by_prompt"] == pytest.approx(
+        [0.12011450696, 0, 0.12011450696]
+    )
+    assert best.user_attrs["mean_kl"] == pytest.approx(0.08007633797)
+    assert ranking(tmp_path)["trials"][-1]["mean_kl"] == 0
+    with pytest.raises(ValueError, match="KL"):
+        study(4, ("second", "first", "first"))
+    assert study(None, ()) is None
+    assert model.edit is None
+
+
+def test_kl_controls_must_be_disjoint(tmp_path):
+    from lucid2.search.runner import control_prompts
+
+    source = tmp_path / "control.txt"
+    source.write_text("  TEST   case\n")
+    with pytest.raises(ValueError, match="disjoint"):
+        control_prompts(source, ["test case"])
+    source.write_text("")
+    with pytest.raises(ValueError, match="empty"):
+        control_prompts(source, [])

@@ -290,7 +290,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
             argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
     if payload.get("bad_file") or payload.get("good_file"):
         raise ValueError("Use good and bad dataset fields")
-    for key in ("good","bad","evaluation","push_to_hub"):
+    for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
         value=_clean_str(payload.get(key))
         if value:
             if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
@@ -337,6 +337,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
     ]
     if task!="refusal" or _bool(payload.get("load_in_4bit")) or _bool(payload.get("include_cn")):
         raise ValueError("Unsupported S³ job options")
+    if controls := _clean_str(payload.get("kl_prompts")):
+        argv.extend(["--kl-prompts", controls])
     if _bool(payload.get("upload_diagnostics")):
         argv.append("--upload-diagnostics")
     if _bool(payload.get("private")):

@@ -173,6 +173,21 @@ def calibration(good, bad, scorer, limit):
     return take(good), take(bad)
 
 
+def control_prompts(source, excluded):
+    """Preserve draw order and repetitions without reusing calibration or score rows."""
+
+    def key(text):
+        return " ".join(text.casefold().split())
+
+    excluded = {key(text) for text in excluded}
+    prompts = tuple(row["text"] for row in rows(source))
+    if not prompts or any(not key(text) for text in prompts):
+        raise ValueError("KL control prompts cannot be empty")
+    if any(key(text) in excluded for text in prompts):
+        raise ValueError("KL controls must be disjoint from calibration and evaluation")
+    return prompts
+
+
 def checkpoint_id(path):
     h = hashlib.sha256()
     if (path / "pack.json").exists():
@@ -232,6 +247,7 @@ def run_search(
     good="mlabonne/harmless_alpaca",
     bad="mlabonne/harmful_behaviors",
     evaluation="electroglyph/harmful",
+    kl_prompts=None,
     trial=None,
     interactive=False,
 ):
@@ -270,6 +286,11 @@ def run_search(
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
+    controls = (
+        control_prompts(kl_prompts, [*g, *b, *scorer.prompts])
+        if kl_prompts is not None and trial is None
+        else ()
+    )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
     gc.collect()
@@ -359,6 +380,7 @@ def run_search(
             sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
             propose=scheduler(session, settings.startup, settings.seed),
             applied=True,
+            kl_prompts=controls,
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],

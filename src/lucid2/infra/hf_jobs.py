@@ -86,6 +86,7 @@ class HFJobSpec:
     namespace: Optional[str] = None
     extra_args: Tuple[str, ...] = ()
     upload_diagnostics: bool = False
+    kl_prompts: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
@@ -133,6 +134,8 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--batch-size", str(spec.batch_size)])
     if spec.dataset:
         args.extend(["--evaluation",spec.dataset])
+    if spec.kl_prompts:
+        args.extend(["--kl-prompts", spec.kl_prompts])
     if spec.revision:
         args.extend(["--revision", spec.revision])
     args.extend(spec.extra_args)
@@ -461,6 +464,7 @@ def run_hf_job(
     batch_size: int = 0,
     winsorize: Optional[float] = None,
     dataset: Optional[str] = None,
+    kl_prompts: Optional[str] = None,
     revision: Optional[str] = None,
     private: bool = False,
     upload_diagnostics: bool = False,
@@ -486,6 +490,7 @@ def run_hf_job(
         batch_size=batch_size,
         winsorize=winsorize,
         dataset=dataset,
+        kl_prompts=kl_prompts,
         revision=revision,
         private=private,
         upload_diagnostics=upload_diagnostics,

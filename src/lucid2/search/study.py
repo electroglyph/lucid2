@@ -28,6 +28,42 @@ class EditSession(Protocol):
         ...
 
 
+def first_token_monitor(local, prompts):
+    """Cache stock log probabilities on CPU and measure KL(stock || edited) in nats."""
+    import torch
+
+    from lucid2.modifiers.shared_subspace_steering.engine import Prompt
+
+    rows = [Prompt(local.settings.system_prompt, text) for text in prompts]
+    size = local.settings.batch_size
+
+    @torch.no_grad()
+    def log_probs(batch):
+        logits = local.get_logits(batch)
+        if logits.ndim != 2 or len(logits) != len(batch):
+            raise ValueError("Expected one KL logit vector per control prompt")
+        return logits.detach().cpu().double().log_softmax(-1)
+
+    batches = [rows[i : i + size] for i in range(0, len(rows), size)]
+    stock = [log_probs(batch) for batch in batches]
+
+    def measure():
+        values = []
+        for batch, ref in zip(batches, stock):
+            current = log_probs(batch)
+            if current.shape != ref.shape:
+                raise ValueError("KL vocabulary changed after editing")
+            # Masked tokens with zero stock mass contribute exactly zero.
+            terms = ref.exp() * (ref - current)
+            kl = terms.masked_fill(ref.isneginf(), 0).sum(-1)
+            if not torch.isfinite(kl).all():
+                raise ValueError("Nonfinite first-token KL")
+            values.extend(kl.clamp_min(0).tolist())
+        return values
+
+    return measure
+
+
 def run_study(
     directory: Path,
     *,
@@ -40,6 +76,7 @@ def run_study(
     propose: Callable[[Trial], dict | None],
     applied: bool = False,
     metadata: dict | None = None,
+    kl_prompts: tuple[str, ...] = (),
 ) -> FrozenTrial | None:
     """Return the earliest highest-scoring completed trial within a total budget.
 
@@ -94,6 +131,10 @@ def run_study(
                 if len(lengths) != score.total:
                     raise ValueError("Response lengths do not align with scored rows")
                 trial.set_user_attr("response_lengths", lengths)
+            if measure_kl is not None:
+                values = measure_kl()
+                trial.set_user_attr("kl_by_prompt", values)
+                trial.set_user_attr("mean_kl", sum(values) / len(values))
             return score.value
         finally:
             session.restore()
@@ -109,8 +150,15 @@ def run_study(
         )
         protocol = 5 if getattr(session, "injection", None) else 4
         attrs = study.user_attrs
+        controls_id = (
+            hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
+            if kl_prompts
+            else None
+        )
         if "identity" not in attrs and not study.trials:
             study.set_user_attr("protocol", protocol)
+            if controls_id:
+                study.set_user_attr("kl_controls", controls_id)
             study.set_user_attr("identity", fingerprint(identity))
         elif attrs.get("identity") != fingerprint(identity):
             if budget is not None or not any(
@@ -123,6 +171,10 @@ def run_study(
             # Keep digest-checked replay available for earlier studies.
             raise ValueError(
                 "Incompatible S³ search protocol. Choose a fresh directory."
+            )
+        elif budget is not None and attrs.get("kl_controls") != controls_id:
+            raise ValueError(
+                "Incompatible KL controls. Resume with the same ordered prompts."
             )
         if metadata is not None and "metadata" not in attrs and budget is not None:
             study.set_user_attr("metadata", metadata)
@@ -137,6 +189,9 @@ def run_study(
             study.set_user_attr("baseline", evaluate().value)
         started = sum(t.state != TrialState.WAITING for t in study.trials)
         if started < budget:
+            measure_kl = (
+                first_token_monitor(session.local, kl_prompts) if kl_prompts else None
+            )
 
             def progress(study, t):
                 if t.state == TrialState.COMPLETE and applied:
@@ -147,6 +202,8 @@ def run_study(
                         "score": t.value,
                         "matches": t.user_attrs["matches"],
                     }
+                    if "mean_kl" in t.user_attrs:
+                        fields["mean_kl"] = t.user_attrs["mean_kl"]
                     print("[s3] " + json.dumps(fields), flush=True)
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
