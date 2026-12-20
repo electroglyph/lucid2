@@ -161,3 +161,18 @@ def test_packed_nibble_pairs_with_distinct_scales():
     route = routing(torch.zeros(128, device="cuda", dtype=torch.long), 1)
     x = torch.eye(128, device="cuda", dtype=torch.bfloat16)
     assert project(x, bank, route, False).equal(bank[0].T)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU projection")
+@torch.no_grad()
+def test_mxfp8_all_finite_codes_and_block_exponents():
+    from lucid2.modifiers.shared_subspace_steering.bank_kernel import project
+    from lucid2.modifiers.shared_subspace_steering.mxfp4 import routing
+
+    codes = torch.arange(64 * 128).byte().view(1, 64, 128)
+    codes[(codes & 127) == 127] = 0
+    exponents = torch.tensor([120, 126, 127, 132], dtype=torch.uint8).expand(1, 64, 4)
+    bank = Bank(codes.view(torch.float8_e4m3fn), exponents).cuda()
+    route = routing(torch.zeros(128, device="cuda", dtype=torch.long), 1)
+    x = torch.eye(128, device="cuda", dtype=torch.bfloat16)
+    assert project(x, bank, route, False).equal(bank[0].T)

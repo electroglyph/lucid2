@@ -72,8 +72,26 @@ def _project(
                 )
             w = scaled * tl.load(A + e)
         else:
-            code = tl.load(Lut + tl.load(W + offset).to(tl.int32))
-            w = code * tl.exp2(tl.load(S + offset // 32).to(tl.float32) - 127.0)
+            if Transpose:
+                code = tl.load(Lut + tl.load(W + offset).to(tl.int32))
+                w = code * tl.exp2(tl.load(S + offset // 32).to(tl.float32) - 127.0)
+            else:
+                base = (e * N + row) * K + step * 64
+                # Align E4M3 with FP16 and correct the exponent bias by 2**8.
+                # This preserves subnormals and needs no hardware FP8 support.
+                raw = tl.load(W + offset).to(tl.uint16)
+                mag = raw & 127
+                bits = ((raw & 128) << 8) | (mag << 7)
+                code = (
+                    bits.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+                    * 256.0
+                )
+                code = tl.where(mag == 127, float("nan"), code)
+                exp = tl.load(S + base // 32 + tl.arange(0, 2)[None, :])
+                scale = tl.exp2(exp.to(tl.float32) - 127.0)
+                w = tl.reshape(
+                    tl.reshape(code, (64, 2, 32)) * scale[:, :, None], (64, 64)
+                )
         acc = tl.dot(x, tl.trans(w.to(tl.bfloat16)), acc)
     tl.store(Y + routes[:, None] * N + cols[None, :], acc, active[:, None])
 
