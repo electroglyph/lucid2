@@ -1,9 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
+from inspect import signature
+
 import torch
 
-from .targets import last_logit_options
+from .targets import (
+    apply_system_role,
+    chat_template_supports_system_role,
+    last_logit_options,
+    render_chat,
+)
+
+
+def _legacy_cache_input(module, args, kwargs):
+    # Legacy decoder code silently swallows the new keyword in **kwargs,
+    # allocating a fresh cache for each one-token decode.
+    cache = kwargs.pop("cache", None)
+    if cache is not None:
+        previous = kwargs.get("past_key_values")
+        if previous is not None and previous is not cache:
+            raise ValueError("Conflicting generation caches")
+        kwargs["past_key_values"] = cache
+    return args, kwargs
+
+
+def _adapt_hybrid_cache(model):
+    from .properties import delta_writer, hybrid_convolution
+
+    if not hybrid_convolution(model.config) and not any(
+        map(delta_writer, model.modules())
+    ):
+        return
+    params = signature(model.forward).parameters
+    if "past_key_values" in params and "cache" not in params:
+        model.register_forward_pre_hook(_legacy_cache_input, with_kwargs=True)
 
 
 def load_text(model_path):
@@ -15,6 +46,7 @@ def load_text(model_path):
         dtype=torch.bfloat16,
         device_map="cuda" if torch.cuda.is_available() else "cpu",
     ).eval()
+    _adapt_hybrid_cache(model)
     return model, AutoTokenizer.from_pretrained(model_path, local_files_only=True)
 
 
@@ -36,6 +68,9 @@ class Local:
         self.settings = settings
         self.model, self.tokenizer = loader(model_path)
         self.template_options = template_options or {}
+        self.supports_system_role = chat_template_supports_system_role(
+            self.tokenizer, **self.template_options
+        )
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"
@@ -58,17 +93,21 @@ class Local:
                 continue
         raise ValueError("No supported decoder layer stack")
 
+    def _apply_system_role(self, messages):
+        return apply_system_role(messages, self.supports_system_role)
+
     def batch(self, prompts):
         key = tuple((p.system, p.user) for p in prompts)
         if key not in self.cache:
             texts = [
-                self.tokenizer.apply_chat_template(
-                    [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    tokenize=False,
-                    add_generation_prompt=True,
+                render_chat(
+                    self.tokenizer,
+                    self._apply_system_role(
+                        [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ]
+                    ),
                     **self.template_options,
                 )
                 for system, user in key

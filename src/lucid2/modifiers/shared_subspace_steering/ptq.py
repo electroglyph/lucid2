@@ -11,6 +11,7 @@ import torch
 
 from .engine import Prompt, Session, regression_coefficients
 from .geometry import shared_targets
+from .targets import render_prefill_texts
 
 
 def writer_names(index, interval):
@@ -46,14 +47,7 @@ class _Bonsai:
         for p in prompts:
             key = p.system, p.user
             if key not in self.tokens:
-                chat = [{"role": "system", "content": p.system}] if p.system else []
-                chat.append({"role": "user", "content": p.user})
-                text = self.tokenizer.apply_chat_template(
-                    chat,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                    enable_thinking=False,
-                )
+                (text,) = render_prefill_texts(self.tokenizer, [p.user], p.system)
                 ids = self.tokenizer.encode(text, add_special_tokens=False)
                 if (
                     not ids

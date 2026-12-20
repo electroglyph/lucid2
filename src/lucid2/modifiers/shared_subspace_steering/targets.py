@@ -52,24 +52,75 @@ def project_out_subspace(V: Tensor, basis: Tensor) -> Tensor:
     return V - (V @ basis) @ basis.T
 
 
-def render_prefill_texts(
-    tokenizer, prompts: list[str], system_prompt: str
-) -> list[str]:
-    texts = []
-    for p in prompts:
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": p},
-        ]
-        texts.append(
-            tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True,
-                enable_thinking=False,
-            )
+def chat_template_supports_system_role(tokenizer, **options):
+    from jinja2 import TemplateError
+
+    marker = "LUCID2_SYSTEM_ROLE_PROBE"
+    try:
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "system", "content": marker}, {"role": "user", "content": "Hi"}],
+            tokenize=False,
+            add_generation_prompt=True,
+            **options,
         )
-    return texts
+    except (TemplateError, ValueError, TypeError, IndexError, KeyError):
+        # A rejected role is expected. A broken template will still fail on the user turn.
+        return False
+    return marker in rendered
+
+
+def apply_system_role(messages, supports):
+    # Templates that support the system role get the messages unchanged, so the
+    # rendered chat (and therefore the resulting weights) is byte-for-byte
+    # identical to before. For templates that reject it (e.g. Gemma 2), fold each
+    # system message into the next user message (what Gemma's own later templates
+    # do), so a system role anywhere in the chat is removed before rendering, not
+    # just a leading one. Empty system prompts are dropped; a system message with
+    # no following user message becomes a user turn.
+    if supports:
+        return messages
+    result: list[dict[str, str]] = []
+    pending: list[str] = []
+    for message in messages:
+        if message["role"] == "system":
+            if message["content"]:
+                pending.append(message["content"])
+            continue
+        if pending and message["role"] == "user":
+            message = dict(message)
+            message["content"] = "\n\n".join([*pending, message["content"]])
+            pending = []
+        result.append(message)
+    if pending:
+        result.append({"role": "user", "content": "\n\n".join(pending)})
+    return result
+
+
+def render_chat(tokenizer, messages, **options):
+    text = tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, **options
+    )
+    if options.get("enable_thinking") is False and text.rstrip().endswith("<think>"):
+        text += "</think>\n"
+    return text
+
+
+def render_prefill_texts(tokenizer, prompts, system_prompt):
+    supports = chat_template_supports_system_role(tokenizer, enable_thinking=False)
+    return [
+        render_chat(
+            tokenizer,
+            apply_system_role(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": p},
+                ],
+                supports,
+            ),
+            enable_thinking=False,
+        )
+        for p in prompts
+    ]
 
 
 def format_prefill_texts(

@@ -50,7 +50,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         eos_token_id = 9
 
         def apply_chat_template(self, messages, **kwargs):
-            return messages[-1]["content"]
+            return messages[-1]["content"].splitlines()[-1]
 
         def __call__(self, texts, **kwargs):
             return Batch(input_ids=torch.tensor([[int(x)] for x in texts]))
