@@ -18,8 +18,12 @@ def scales(weight, old, width):
     )
     if not previous.isfinite().all() or (previous <= 0).any():
         raise ValueError("Invalid block scale")
-    needed = torch.exp2(torch.ceil(torch.log2(peak.clamp_min(1e-30) / 448)))
-    return torch.maximum(previous, needed)
+    # Compare to the actual FP8 limit first. Rounding a required scale to
+    # a power of two can otherwise enlarge a perfectly usable source scale.
+    mantissa, exponent = torch.frexp(peak)
+    # 448 = 0.875 * 2**9. Compare mantissas to avoid underflow near E8M0 zero.
+    needed = torch.exp2((exponent - 9 + (mantissa > 0.875).int()).float())
+    return torch.where(peak > 448 * previous, needed, previous)
 
 
 def encode(values, old):

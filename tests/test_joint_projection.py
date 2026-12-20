@@ -358,3 +358,17 @@ def test_joint_card_describes_reference_separately_from_extraction():
     assert "Source layer" not in card
     assert "Reference layer** 2" in card
     assert "Extra calibration modes" not in card
+
+
+def test_block_scales_preserve_small_and_non_power_of_two_values():
+    from lucid2.modifiers.shared_subspace_steering.grid import encode
+
+    old = torch.tensor([[0, 127, 128]], dtype=torch.uint8)
+    target = torch.tensor([[0.0, 448.0, 897.0]])
+    assert encode(scales(target, old, 1), old).tolist() == [[0, 127, 129]]
+    previous = torch.tensor([[1.5]])
+    assert torch.equal(scales(torch.tensor([[650.0]]), previous, 1), previous)
+    with pytest.raises(ValueError, match="layout"):
+        scales(target, old, 2)
+    with pytest.raises(ValueError, match="overflow"):
+        encode(torch.tensor([[float("inf")]]), old)
