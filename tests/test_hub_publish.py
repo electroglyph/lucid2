@@ -263,17 +263,17 @@ def test_upload_failure_prints_recovery_command(tmp_path,capsys):
     with (
         patch(
             "lucid2.auto.run_search",
-            return_value=SimpleNamespace(output=tmp_path / "export dir"),
+            return_value=SimpleNamespace(output=tmp_path / "export dir", artifact={"lora": {}}),
         ),
         patch("lucid2.auto.push_model_to_hub", side_effect=OSError("offline")),
     ):
         with pytest.raises(OSError):
             lucid2.realign(
-                tmp_path, push_to_hub="org/model", hub_private=True, hub_token="secret"
+                tmp_path, push_to_hub="org/model", hub_private=True, hub_token="secret", upload_lora=True
             )
     output = capsys.readouterr().out
     assert (
-        "lucid2 upload" in output and "--private" in output and "secret" not in output
+        "lucid2 upload" in output and "--upload-lora" in output and "--private" in output and "secret" not in output
     )
 
 
@@ -384,3 +384,23 @@ def test_incompatible_edit_keeps_merged_upload(tmp_path):
         search.return_value.artifact = {"lora_unavailable": "unsupported fit"}
         lucid2.realign(tmp_path, push_to_hub="org/model", upload_lora=True)
         assert push.call_args.kwargs["upload_lora"] is False
+
+
+def test_adapter_requires_model_destination_and_compatible_options(tmp_path,hub):
+    from lucid2.cli import main
+
+    with pytest.raises(ValueError, match="destination"):
+        lucid2.realign(tmp_path, upload_lora=True)
+    with pytest.raises(ValueError, match="conflicts"):
+        main(["run", "org/model", "--no-lora", "--upload-lora"])
+    with pytest.raises(ValueError, match="merged model"):
+        main(["upload", "export", "org/model", "--archive", "--upload-lora"])
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    with pytest.raises(ValueError, match="S³ export"):
+        main(["reproduce", str(manifest), "--upload-lora"])
+    write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="adapter directory"):
+        lucid2.push_model_to_hub(tmp_path, "org/model", api=hub, upload_lora=True)
+    hub.create_repo.assert_not_called()

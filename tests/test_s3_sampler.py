@@ -343,6 +343,8 @@ def test_resume_preserves_proposals_and_winner(tmp_path, parallel):
         if parallel == "joint":
             session.joint = {(i, j): 1.0 for i in range(10) for j in range(3)}
             session.modes = {"high": {}}
+            session.trace = list(range(12))
+            session.visits = {(1, 0): True}
         session.apply = lambda p: repr(p)
         session.restore = lambda: None
         session.generate = lambda prompts, seed: ["yes"]

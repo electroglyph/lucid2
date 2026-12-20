@@ -59,3 +59,23 @@ def test_dense_writer_with_frozen_experts(tmp_path):
         export_lora(session, tmp_path / "adapter")
     session.codec.formats["0"] = "dense"
     assert export_lora(session, tmp_path / "adapter")["rank"] == 1
+
+
+def test_adapter_requires_matching_weights_and_factors(tmp_path):
+    model = torch.nn.Sequential(torch.nn.Linear(2, 2, bias=False))
+    w = model[0].weight
+    s = NS(
+        local=NS(model=torch.nn.Identity()),
+        original={w: w.detach().clone()},
+        factors={w: (torch.ones(2, 1), torch.ones(1, 2))},
+    )
+    dest = tmp_path / "bad"
+    with pytest.raises(ValueError, match="map every"):
+        export_lora(s, dest)
+    s.local.model = model
+    with pytest.raises(ValueError, match="tolerance"):
+        export_lora(s, dest)
+    s.factors[w] = (torch.ones(2, 1), torch.ones(2, 2))
+    with pytest.raises(ValueError, match="dimensions"):
+        export_lora(s, dest)
+    assert not dest.exists()

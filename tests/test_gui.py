@@ -42,6 +42,7 @@ class TestGuiHelpers(unittest.TestCase):
                 "budget": "fast",
                 "push_to_hub": "alice/Qwen3-8B-Lucid2",
                 "private": True,
+                "upload_lora": True,
                 "batch_size": "2",
             }
         )
@@ -51,6 +52,7 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIn("--budget fast", cmd)
         self.assertIn("--push-to-hub alice/Qwen3-8B-Lucid2", cmd)
         self.assertIn("--private", cmd)
+        self.assertIn("--upload-lora", cmd)
         self.assertIn("--batch-size 2", cmd)
 
     def test_build_run_argv_rejects_missing_model_or_bad_inputs(self) -> None:
@@ -69,6 +71,7 @@ class TestGuiHelpers(unittest.TestCase):
                 "flavor": "l4x1",
                 "budget": "balanced",
                 "private": True,
+                "upload_lora": True,
             },
             dry_run=True,
         )
@@ -76,6 +79,7 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIn("lucid2 hf-job run Qwen/Qwen3-8B alice/Qwen3-8B-Lucid2", cmd)
         self.assertIn("--flavor l4x1", cmd)
         self.assertIn("--private", cmd)
+        self.assertIn("--upload-lora", cmd)
         self.assertIn("--dry-run", cmd)
 
     def test_parse_trial_line(self) -> None:
