@@ -103,7 +103,7 @@ def test_stream_protocol_rejects_old_search_but_allows_replay(tmp_path):
     assert run(tmp_path, model, None) is None
 
 
-def test_kl_controls_are_ordered_diagnostics_only(tmp_path):
+def test_kl_controls_are_ordered_and_replayable(tmp_path):
     from types import SimpleNamespace
     from lucid2.search.study import ranking
 
@@ -134,7 +134,7 @@ def test_kl_controls_are_ordered_diagnostics_only(tmp_path):
 
     study(1)
     best = study(3)
-    assert best.number == 1 and best.value == 1
+    assert best.number == 1 and best.values[0] == 1
     assert best.user_attrs["kl_by_prompt"] == pytest.approx(
         [0.12011450696, 0, 0.12011450696]
     )
@@ -156,3 +156,51 @@ def test_kl_controls_must_be_disjoint(tmp_path):
     source.write_text("")
     with pytest.raises(ValueError, match="empty"):
         control_prompts(source, [])
+
+
+def test_balanced_ranking_reacts_to_observed_kl_without_fixed_cutoff():
+    from types import SimpleNamespace
+    from lucid2.search.balance import observations
+
+    def ranked(kls):
+        trials = [
+            SimpleNamespace(number=i, values=[score, kl], user_attrs={"mean_kl": kl})
+            for i, (score, kl) in enumerate(zip([1.0, 0.875, 0.125, 0.875], kls))
+        ]
+        return sorted(observations(trials), key=lambda t: -t.value)
+
+    assert ranked([10.0, 0.01, 0.001, 0.01])[0].number == 1
+    assert ranked([10000.0, 10.0, 1.0, 10.0])[0].number == 1
+    assert ranked([0.01, 10.0, 0.001, 10.0])[0].number == 0
+    assert ranked([0.0, 0.0, 0.0, 0.0])[0].number == 0
+    assert ranked([1.0, 1.0, 1.0, 1.0])[0].number == 0
+
+
+def test_default_controls_exclude_calibration_and_preserve_order():
+    from lucid2.search.runner import control_prompts
+
+    controls = control_prompts(None, [])
+    assert len(controls) > 1
+    assert control_prompts(None, ["  " + controls[0].upper()]) == controls[1:]
+    with pytest.raises(ValueError, match="empty"):
+        control_prompts(None, controls)
+
+
+def test_kl_monitor_handles_masks_and_rejects_invalid_comparisons():
+    from types import SimpleNamespace
+    from lucid2.search.study import first_token_monitor
+
+    torch = pytest.importorskip("torch")
+    logits = torch.tensor([[0.0, -torch.inf]])
+    local = SimpleNamespace(
+        settings=SimpleNamespace(batch_size=1, system_prompt=""),
+        get_logits=lambda batch: logits,
+    )
+    measure = first_token_monitor(local, ("control",))
+    assert measure() == [0.0]
+    logits = torch.tensor([[-torch.inf, 0.0]])
+    with pytest.raises(ValueError, match="Nonfinite"):
+        measure()
+    logits = torch.zeros(1, 3)
+    with pytest.raises(ValueError, match="vocabulary"):
+        measure()

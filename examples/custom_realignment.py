@@ -32,7 +32,10 @@ def main():
     report = ranking(result.work_dir)
     print(f"Stock match rate {report['baseline']:.1%}")
     for row in report["trials"]:
-        print(f"Trial {row['trial']}  {row['parameters']['fit']}  {row['score']:.1%}")
+        print(
+            f"Trial {row['trial']}  {row['parameters']['fit']}  matches {row['score']:.1%}"
+            f"  KL {row['mean_kl']:.5g}  balance {row['balance']:.3f}"
+        )
     if result.selected_trial is None:
         raise SystemExit("No completed trial to select")
     print(f"Selected trial {result.selected_trial}")

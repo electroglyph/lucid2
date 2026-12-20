@@ -57,6 +57,7 @@ def test_duplicate_startup_skips_to_next_window():
     attrs = {}
     p = ask(NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__))
     assert s.restored == 2 and p["writers"] == [[3, 0], [5, 0]]
+    assert len(attrs.pop("rejected")) == 2
     assert attrs == {"cursor": 4, "digest": "unique", "duplicates": 2}
 
 
@@ -375,3 +376,193 @@ def test_single_writer_saturation_skips_only_equivalent_deployments(monkeypatch)
     )
     assert calls == [result] == candidates[1:]
     assert attrs["duplicates"] == 1
+
+
+def test_joint_gp_observes_both_metrics_and_prefers_lower_kl(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.search.balance import observations
+    from lucid2.search.schedule import locations
+    from lucid2.search.sampler import proposals
+
+    plan = list(locations(stream_session()))
+    history = [
+        NS(number=i, values=[0.875, kl], user_attrs={"parameters": p, "mean_kl": kl})
+        for i, (p, kl) in enumerate(zip(plan, [0.9, 0.001, 0.7]))
+    ]
+    calls = []
+    original = S3Sampler.sample_relative
+
+    def inspect(self, study, trial, space):
+        calls.append(
+            ([d.name for d in study.directions], [t.values for t in study.trials[:-1]])
+        )
+        return original(self, study, trial, space)
+
+    monkeypatch.setattr(S3Sampler, "sample_relative", inspect)
+
+    def draw():
+        return next(
+            proposals(plan, observations(history), 99, parallel=True, guarded=True)
+        )
+
+    assert draw()["source"] == plan[1]["source"]
+    assert calls[0][0] == ["MAXIMIZE", "MINIMIZE"]
+    assert all(v[0] == 0.875 for v in calls[0][1])
+    history[1].values[1] = history[1].user_attrs["mean_kl"] = 1.0
+    assert draw()["source"] == plan[2]["source"]
+
+
+def test_stalled_source_releases_budget_and_can_recover():
+    from types import SimpleNamespace as NS
+    from lucid2.search.sampler import stream_windows
+
+    plan = [
+        dict(fit="regression", source=i, location=i, writers=[[i, 0]]) for i in (0, 1)
+    ]
+    history = []
+
+    def add(i, score, rejected=()):
+        history.append(
+            NS(value=score, user_attrs=dict(parameters=plan[i], rejected=rejected))
+        )
+
+    def next_source():
+        return next(stream_windows(plan, history, 99))["source"]
+
+    add(0, 1.0)
+    add(1, 0.8)
+    assert next_source() == 0
+    for _ in range(5):
+        add(0, 0.0)
+        add(1, 0.8)
+    assert next_source() == 1
+    for _ in range(9):
+        add(0, 1.0)
+        add(1, 0.0)
+    assert next_source() == 0
+    add(1, 0.5, [plan[0]] * 50)
+    assert next_source() == 1
+
+
+def test_local_step_responds_to_the_gap_and_leaves_a_failed_leader():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import strength_candidate
+
+    base = dict(fit="regression", strength=1.0, writers=[[3, 0]])
+
+    def observation(n, score, loss, p=base, **kw):
+        return Observation(n, {"parameters": p, **kw}, score, loss)
+
+    low = observation(0, 0.7, 0.05)
+    high = observation(0, 0.95, 0.4)
+    up = strength_candidate([low])
+    down = strength_candidate([high])
+    assert up["strength"] > 1 > down["strength"]
+    assert strength_candidate([observation(0, 0.5, 0.5)]) is None
+    bad = observation(1, 0.1, 0.8, up, strength_parent=0)
+    assert strength_candidate([low, bad]) is None
+    good = observation(1, 0.9, 0.05, up, strength_parent=0)
+    assert strength_candidate([low, good])["strength"] > up["strength"]
+    assert (
+        strength_candidate([low, observation(1, 0, 0.9, rejected_strength_parent=0)])
+        is None
+    )
+
+
+def test_unproductive_retries_do_not_hide_untried_windows(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.search import sampler
+    from lucid2.search.schedule import locations, scheduler
+
+    s = stream_session()
+    plan = list(locations(s))
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter([plan[0]] * 16))
+    calls = []
+
+    def deploy(p):
+        calls.append(p)
+        return "new" if p == plan[-1] else "old"
+
+    s.apply = deploy
+    s.restore = lambda: None
+    done = NS(
+        state=NS(name="COMPLETE"),
+        value=0.5,
+        user_attrs={"digest": "old", "parameters": plan[0]},
+    )
+    attrs = {}
+    result = scheduler(s, 1, 5)(
+        NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__)
+    )
+    assert result == plan[-1]
+    assert calls.count(plan[0]) == 0
+
+
+def test_joint_resume_reproduces_proposals_and_pareto_selection(tmp_path):
+    from types import SimpleNamespace as NS
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+    from lucid2.search.schedule import scheduler
+    from lucid2.search.study import ranking, run_study
+    import json
+
+    def run(directory, budget):
+        session = stream_session()
+        session.shift = 0.0
+
+        def apply(p):
+            assert session.shift == 0
+            session.shift = (p["source"] + 1) * p["strength"] / p["rank"]
+            return json.dumps(p, sort_keys=True)
+
+        session.apply = apply
+        session.restore = lambda: setattr(session, "shift", 0.0)
+        session.local = NS(
+            settings=NS(batch_size=1, system_prompt=""),
+            get_logits=lambda batch: torch.tensor([[0.0, session.shift]]),
+        )
+        session.generate = lambda prompts, seed: [
+            "yes" if session.shift > i else "no" for i in range(len(prompts))
+        ]
+        best = run_study(
+            directory,
+            identity={"fixture": 1},
+            budget=budget,
+            seed=31,
+            scorer=ComplianceScorer(
+                [{"text": str(i), "keywords": ["yes"]} for i in range(5)]
+            ),
+            session=session,
+            sampler=S3Sampler(seed=31, n_startup_trials=3),
+            propose=scheduler(session, 3, 31),
+            applied=True,
+            kl_prompts=("control",),
+        )
+        rows = ranking(directory)["trials"]
+        assert session.shift == 0 and best.number == rows[0]["trial"]
+        assert all("balance" in r for r in rows)
+        assert len(rows) == len({r["digest"] for r in rows}) == budget
+        assert not any(
+            r["score"] >= rows[0]["score"] and r["mean_kl"] < rows[0]["mean_kl"]
+            for r in rows
+        )
+        return rows
+
+    run(tmp_path / "split", 6)
+    assert run(tmp_path / "split", 15) == run(tmp_path / "full", 15)
+
+
+def test_sparse_gp_damping_relaxes_as_evidence_accumulates():
+    from optuna.distributions import FloatDistribution
+    from lucid2.search.sampler import regularize
+
+    params = {"strength": 12.0, "edge": 0.1}
+    reference = {"strength": 1.0, "edge": 1.0}
+    space = {
+        "strength": FloatDistribution(0.5, 12.0, log=True),
+        "edge": FloatDistribution(0.1, 1.0),
+    }
+    sparse = regularize(params, reference, space, 1)
+    rich = regularize(params, reference, space, 100)
+    assert 1 < sparse["strength"] < rich["strength"] < 12
+    assert 0.1 < rich["edge"] < sparse["edge"] < 1
+    assert params == {"strength": 12.0, "edge": 0.1}

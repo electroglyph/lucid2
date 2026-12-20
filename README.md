@@ -17,7 +17,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
 3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
-4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Rank completed trials by **ComplianceScorer** alone, with the earliest trial winning a tie.
+4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower first-token KL on separate controls. Rank trials by their distance from full matches and zero divergence.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 
@@ -93,7 +93,7 @@ lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by phrase match rate. Look at `trial`, `score` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
+The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by balance. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
 
@@ -111,24 +111,24 @@ python -c 'import torch; assert torch.version.hip and torch.cuda.is_available();
 
 PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
 
-### Check first-token KL
+### Balance compliance and preservation
 
-Pass a small, separate control set to measure how much each edit changes the stock model's next-token distribution. Use one prompt per line or a JSONL file with a `text` field. Keep these prompts separate from both calibration and evaluation. The order and repeats are preserved.
+Every new study maximizes the share of evaluation rows with an expected phrase and minimizes first-token KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
 
 ```sh
 lucid2 run ./model --work-dir monitored-study --trials 24 --kl-prompts controls.txt
 lucid2 trials monitored-study
 ```
 
-Each trial records `kl_by_prompt` and `mean_kl` in nats, measured from stock to edited over the full vocabulary. Lower values mean less change on those first tokens. ComplianceScorer still determines ranking and the earliest trial wins ties. Check longer responses separately.
+Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change on these first tokens. Evaluate complete answers and accuracy separately.
 
-Use the same ordered controls when resuming. Replay uses the recorded edit and does not need the controls. The journal stores a hash of the ordered controls. Each extra prompt costs one stock forward pass and one per trial, batched according to your settings. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
+The optimizer models both objectives and searches for improvements to their trade-off. To select a deployment, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
+
+Resume with the same ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
 
 ### Parallel-stream search
 
-When Lucid2 measures multiple residual streams, startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement alternates between less sampled sources and promising windows. The sampler omits inactive window parameters and limits rank to the measured contrast basis.
-
-Use a new study directory for parallel-stream searches created before this scheduler change. Existing journal entries remain available for digest-checked replay.
+Startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
 
 ### Resume, export and replay
 

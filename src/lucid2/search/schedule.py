@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Deterministic matched windows and compliance-only Gaussian process refinement."""
+"""Evidence-driven selection across fits, source layers and writer windows."""
 
-from itertools import chain, islice
+import json
+from collections import Counter, defaultdict
+from itertools import chain, zip_longest
+from math import exp
+
+from .balance import Observation, observations, confidence, uncertainty
 
 
 def locations(session):
@@ -17,9 +22,6 @@ def locations(session):
 
 def stream_locations(session):
     """Round-robin screened sources before expanding any one source's windows."""
-    from collections import defaultdict
-    from itertools import zip_longest
-
     from lucid2.modifiers.shared_subspace_steering.streams import stream_basis
 
     groups = defaultdict(list)
@@ -84,7 +86,7 @@ def _locations(session):
 
 
 def memory_candidate(done):
-    """Alternate compliance leaders with unseen spans, using completed trials only."""
+    """Share uncertainty across parents that edit the same span."""
     parents = {}
     tried = {}
     scores = {}
@@ -95,23 +97,32 @@ def memory_candidate(done):
             continue
         if "parent" not in p:
             parents[trial.number] = p
-            scores[trial.number] = trial.value
+            scores[trial.number] = [trial.value]
             continue
         number = p["parent"]
         gain = (p["read"], p["write"])
         tried.setdefault(number, set()).add((*gain, p["balance"]))
-        scores[number] = max(scores.get(number, trial.value), trial.value)
+        scores[number].append(trial.value)
         gains[number, gain] = max(gains.get((number, gain), trial.value), trial.value)
 
     def span(number):
         p = parents[number]
         return tuple(sorted({i for i, _ in p["writers"]}))
 
-    seen = {span(n) for n in tried if n in parents}
-    explore = sum(map(len, tried.values())) % 2 == 1
+    visits = Counter()
+    for n, attempts in tried.items():
+        visits[span(n)] += len(attempts)
+    for t in done:
+        for p in t.user_attrs.get("rejected", ()):
+            if "parent" in p:
+                n = p["parent"]
+                visits[span(n)] += 1
+                tried.setdefault(n, set()).add((p["read"], p["write"], p["balance"]))
 
     def priority(n):
-        return (explore and span(n) in seen, -scores[n], len(tried.get(n, ())), n)
+        score = sum(scores[n]) / len(scores[n])
+        bonus = uncertainty(1 + visits[span(n)], len(done))
+        return -(score + bonus), n
 
     for n in sorted(parents, key=priority):
         choices = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)]
@@ -140,16 +151,54 @@ def saturated_single(p, completed):
     return False
 
 
+def strength_candidate(done):
+    """Take one log-strength step toward the larger normalized shortfall."""
+    from .sampler import STRENGTH
+
+    if not done or not isinstance(done[0], Observation):
+        return None
+    leader = max(done, key=lambda t: (t.value, -t.number))
+    p = leader.user_attrs["parameters"]
+    if p["fit"] != "regression" or "parent" in p:
+        return None
+    for t in done:
+        if leader.number in (
+            t.user_attrs.get("strength_parent"),
+            t.user_attrs.get("rejected_strength_parent"),
+        ):
+            return None
+    gap = (1 - leader.score) - leader.loss
+    proposed = p["strength"] * exp(gap)
+    step = dict(p, strength=min(STRENGTH.high, max(STRENGTH.low, proposed)))
+    if any(t.user_attrs["parameters"] == step for t in done):
+        return None
+    return step
+
+
+def prefer_memory(done):
+    """Compare empirical returns and uncertainty instead of alternating by trial ID."""
+    memory, other = [], []
+    rejected = 0
+    for t in done:
+        (memory if "parent" in t.user_attrs["parameters"] else other).append(t.value)
+        rejected += sum("parent" in p for p in t.user_attrs.get("rejected", ()))
+    return confidence(memory, len(done), rejected) > confidence(other, len(done))
+
+
 def scheduler(session, startup, seed):
     plan = list(locations(session))
 
     def propose(trial):
         done = [t for t in trial.study.trials if t.state.name == "COMPLETE"]
+        done = observations(done)
         i = trial.number
         cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
         options = plan[cursor : cursor + 12] if i < startup else []
         count = len(options)
-        if session.memory and i >= startup and (i - startup) % 2 == 0:
+        step = strength_candidate(done) if i >= startup else None
+        if step is not None:
+            options.append(step)
+        elif session.memory and i >= startup and prefer_memory(done):
             candidate = memory_candidate(done)
             if candidate is not None:
                 options.append(candidate)
@@ -190,12 +239,28 @@ def scheduler(session, startup, seed):
                     yield from refinements()
                     return
 
-        candidates = chain(options, refinements())
+        # A run of duplicate GP proposals does not exhaust untested windows.
+        candidates = chain(options, refinements(), plan)
+
+        def signature(p):
+            return json.dumps(p, sort_keys=True)
+
+        tried = {signature(t.user_attrs.get("parameters")) for t in done}
+        tried.update(
+            signature(p) for t in done for p in t.user_attrs.get("rejected", ())
+        )
         seen = {t.user_attrs["digest"] for t in done}
         duplicates = 0
-        for attempt, p in enumerate(islice(candidates, 16)):
+        rejected = []
+        for attempt, p in enumerate(candidates):
             if disabled and p["fit"] == "redirection":
                 continue
+            key = signature(p)
+            if key in tried:
+                duplicates += 1
+                continue
+            tried.add(key)
+            rejected.append(p)
             if getattr(session, "injection", None) and saturated_single(p, done):
                 duplicates += 1
                 continue
@@ -213,9 +278,18 @@ def scheduler(session, startup, seed):
                 trial.set_user_attr("redirect_unavailable", disabled)
                 continue
             if digest and digest not in seen:
+                if step is not None:
+                    name = (
+                        "strength_parent" if p is step else "rejected_strength_parent"
+                    )
+                    trial.set_user_attr(
+                        name, max(done, key=lambda t: (t.value, -t.number)).number
+                    )
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)
+                if rejected[:-1]:
+                    trial.set_user_attr("rejected", rejected[:-1])
                 if getattr(session, "writer_stats", None):
                     trial.set_user_attr("writer_stats", session.writer_stats)
                 if getattr(session, "projection_stats", None):

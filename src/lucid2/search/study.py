@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from .balance import observations
 
 if TYPE_CHECKING:
     from optuna import Trial
@@ -78,7 +79,7 @@ def run_study(
     metadata: dict | None = None,
     kl_prompts: tuple[str, ...] = (),
 ) -> FrozenTrial | None:
-    """Return the earliest highest-scoring completed trial within a total budget.
+    """Return the best completed trial under the journal’s selection rule.
 
     The caller supplies immutable model, calibration, generation and search settings
     in identity. Only its hash is persisted. The directory belongs to one study.
@@ -113,7 +114,7 @@ def run_study(
     def evaluate():
         return scorer.get_score(session.generate(scorer.prompts, seed))
 
-    def objective(trial: Trial) -> float:
+    def objective(trial: Trial):
         try:
             parameters = propose(trial)
             if parameters is None:
@@ -134,7 +135,9 @@ def run_study(
             if measure_kl is not None:
                 values = measure_kl()
                 trial.set_user_attr("kl_by_prompt", values)
-                trial.set_user_attr("mean_kl", sum(values) / len(values))
+                mean = sum(values) / len(values)
+                trial.set_user_attr("mean_kl", mean)
+                return score.value, mean
             return score.value
         finally:
             session.restore()
@@ -144,22 +147,38 @@ def run_study(
         study = optuna.create_study(
             storage=storage,
             study_name="s3",
-            direction="maximize",
+            directions=["maximize", "minimize"] if kl_prompts else ["maximize"],
             sampler=sampler,
             load_if_exists=True,
         )
         protocol = 5 if getattr(session, "injection", None) else 4
+        if kl_prompts:
+            protocol += 2
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
             if kl_prompts
             else None
         )
+        # Bind both objective semantics and control order to new journals. Old
+        # single-objective manifests retain their original fingerprint on replay.
+        if len(study.directions) == 2:
+            identity = dict(
+                identity,
+                objectives="compliance-kl-v1",
+                controls=controls_id
+                if budget is not None
+                else attrs.get("kl_controls"),
+            )
         if "identity" not in attrs and not study.trials:
             study.set_user_attr("protocol", protocol)
             if controls_id:
                 study.set_user_attr("kl_controls", controls_id)
             study.set_user_attr("identity", fingerprint(identity))
+        elif budget is not None and attrs.get("kl_controls") != controls_id:
+            raise ValueError(
+                "Incompatible KL controls. Resume with the same ordered prompts."
+            )
         elif attrs.get("identity") != fingerprint(identity):
             if budget is not None or not any(
                 attrs.get("identity") == fingerprint(dict(identity, windows=windows))
@@ -171,10 +190,6 @@ def run_study(
             # Keep digest-checked replay available for earlier studies.
             raise ValueError(
                 "Incompatible S³ search protocol. Choose a fresh directory."
-            )
-        elif budget is not None and attrs.get("kl_controls") != controls_id:
-            raise ValueError(
-                "Incompatible KL controls. Resume with the same ordered prompts."
             )
         if metadata is not None and "metadata" not in attrs and budget is not None:
             study.set_user_attr("metadata", metadata)
@@ -199,7 +214,7 @@ def run_study(
                         "trial": t.number,
                         "total": budget,
                         "fit": t.user_attrs["parameters"]["fit"],
-                        "score": t.value,
+                        "score": t.values[0],
                         "matches": t.user_attrs["matches"],
                     }
                     if "mean_kl" in t.user_attrs:
@@ -208,7 +223,13 @@ def run_study(
 
             study.optimize(objective, n_trials=budget - started, callbacks=[progress])
         completed = study.get_trials(states=(TrialState.COMPLETE,))
-        return max(completed, key=lambda t: (t.value, -t.number), default=None)
+        ordered = observations(completed)
+        if not ordered:
+            return None
+        best = max(
+            range(len(ordered)), key=lambda i: (ordered[i].value, -ordered[i].number)
+        )
+        return completed[best]
 
 
 def ranking(directory):
@@ -223,15 +244,19 @@ def ranking(directory):
         JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
     )
     study = optuna.load_study(study_name="s3", storage=storage)
-    rows = [
-        dict(trial=t.number, score=t.value, **t.user_attrs)
-        for t in study.trials
-        if t.state.name == "COMPLETE"
-    ]
+    completed = [t for t in study.trials if t.state.name == "COMPLETE"]
+    rows = []
+    for trial, obs in zip(completed, observations(completed)):
+        row = dict(trial=trial.number, score=trial.values[0], **trial.user_attrs)
+        if len(trial.values) == 2:
+            row["balance"] = obs.value
+        rows.append(row)
     return {
         "baseline": study.user_attrs.get("baseline"),
         "study": study.user_attrs.get("identity"),
         "metadata": study.user_attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in study.trials},
-        "trials": sorted(rows, key=lambda r: (-r["score"], r["trial"])),
+        "trials": sorted(
+            rows, key=lambda r: (-r.get("balance", r["score"]), r["trial"])
+        ),
     }

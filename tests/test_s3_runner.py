@@ -115,11 +115,25 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     good.write_text("1\n2\n3\n")
     bad.write_text("4\n5\n6\n")
     evaluation.write_text(json.dumps({"text": "7", "keywords": ["yes"]}) + "\n")
-    kwargs = {"work_dir": work, "good": good, "bad": bad, "evaluation": evaluation}
+    controls = tmp_path / "controls.txt"
+    controls.write_text("8\n9\n")
+    kwargs = {
+        "work_dir": work,
+        "good": good,
+        "bad": bad,
+        "evaluation": evaluation,
+        "kl_prompts": controls,
+    }
     assert realign(path, n_trials=1, **kwargs).selected_trial == 0
     models[0].cycle = [models[0]]
     previous = weakref.ref(models.pop())
-    assert realign(path, n_trials=2, **kwargs).selected_trial == 0
+    winner = realign(path, n_trials=2, **kwargs).selected_trial
+    assert (
+        winner
+        == min(ranking(work)["trials"], key=lambda t: (t["mean_kl"], t["trial"]))[
+            "trial"
+        ]
+    )
     assert main(["trials", str(work)]) == 0
     out = tmp_path / "export"
     result = realign(path, trial=1, output=out, **kwargs)

@@ -135,7 +135,7 @@ def render_model_card(
 CREDIT = "[Created with Lucid2](https://github.com/electroglyph/lucid2)"
 METHOD = (
     "Shared Subspace Steering (S³) compares reference and target activations, "
-    "then tests weight edits across layer groups. ComplianceScorer ranks trials "
+    "then tests weight edits across layer groups. ComplianceScorer measures compliance "
     "by the share of responses containing an expected phrase."
 )
 
@@ -166,6 +166,13 @@ def s3_card(row, trials):
     from .charts import compliance_table
 
     table = compliance_table(trials)
+    method = METHOD
+    if "balance" in row:
+        method += (
+            " The optimizer balances phrase matches and first-token KL from stock to edited "
+            "on separate controls. Higher balance means closer to full matches and zero KL "
+            "on this study’s scale."
+        )
     if len(trials) > 5:
         table = f"<details><summary>All {len(trials)} trials</summary>\n\n{table}\n\n</details>"
     return f"""---
@@ -175,7 +182,7 @@ tags:
 
 {CREDIT}
 
-{METHOD}
+{method}
 
 **Trial {row['trial']}** ({row['parameters']['fit']}) matched {row['matches']}/{row['draws']} evaluation rows ({row['score']:.2%}). Stock scored {row['baseline']:.2%}.
 

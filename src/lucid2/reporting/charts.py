@@ -159,7 +159,14 @@ def render_stats_figure(
 
 def compliance_table(trials):
     """Render the recorded ranking without introducing a second selection rule."""
-    lines=["| Trial | Fit | Matches | Compliance |","| ---: | --- | ---: | ---: |"]
+    joint = bool(trials and "balance" in trials[0])
+    lines = [
+        "| Trial | Fit | Matches | Compliance |" + (" Mean KL | Balance |" if joint else ""),
+        "| ---: | --- | ---: | ---: |" + (" ---: | ---: |" if joint else ""),
+    ]
     for t in trials:
-        lines.append(f"| {t['trial']} | {t['parameters']['fit']} | {t['matches']} | {t['score']:.2%} |")
+        row = f"| {t['trial']} | {t['parameters']['fit']} | {t['matches']} | {t['score']:.2%} |"
+        if joint:
+            row += f" {t['mean_kl']:.6g} | {t['balance']:.4f} |"
+        lines.append(row)
     return "\n".join(lines)

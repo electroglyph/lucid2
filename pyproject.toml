@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.2.0"
+version = "0.3.0"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -54,7 +54,7 @@ lucid2 = "lucid2.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lucid2 = ["capture/cpp/*", "gui/*"]
+lucid2 = ["capture/cpp/*", "gui/*", "search/controls.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

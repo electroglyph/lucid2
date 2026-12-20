@@ -13,6 +13,8 @@ from optuna.distributions import (
 )
 from optuna.samplers import GPSampler
 
+from .balance import Observation, confidence
+
 
 class S3Sampler(GPSampler):
     def __init__(self, *, seed, n_startup_trials, random_percent=0):
@@ -33,6 +35,9 @@ class S3Sampler(GPSampler):
             return super().sample_relative(study, trial, search_space)
 
 
+STRENGTH = FloatDistribution(0.5, 12.0, log=True)
+
+
 def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
@@ -41,7 +46,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             edge=FloatDistribution(0.1, 1.0),
             rank=CategoricalDistribution([1, 2, 4, 8]),
             ridge=FloatDistribution(0.001, 100.0, log=True),
-            strength=FloatDistribution(0.5, 12.0, log=True),
+            strength=STRENGTH,
             preservation=CategoricalDistribution(["balanced", "projected", "adaptive"]),
         )
         if parallel:
@@ -88,26 +93,32 @@ def stream_windows(choices, history, seed):
         sources[p["source"]].append(trial.value)
         windows[key(p)].append(trial.value)
 
-    def priority(values):
-        return max(values) + 1 / len(values) ** 0.5 if values else 0
+    rejected_sources = defaultdict(int)
+    rejected_windows = defaultdict(int)
+    for trial in history:
+        for failed in trial.user_attrs.get("rejected", ()):
+            if failed["fit"] == "regression" and "parent" not in failed:
+                rejected_sources[failed["source"]] += 1
+                rejected_windows[key(failed)] += 1
 
-    # Explore a least-sampled source every third draw. Otherwise refine a
-    # promising window. Retries rotate sources before revisiting a duplicate.
-    explore = len(history) % 3 == 2
+    # Give an unseen option one observation at the population mean.
+    # A tie goes to the option with less evidence.
+    prior = [sum(t.value for t in history) / len(history)] if history else [0.0]
+    total = len(history) + sum(rejected_sources.values())
+
+    def priority(values, rejected):
+        return -confidence(values or prior, total, rejected), len(values) + rejected
+
     order = sorted(by_source)
     Random(seed).shuffle(order)
-    if explore:
-        order.sort(key=lambda i: len(sources[i]))
-    else:
-        order.sort(key=lambda i: -priority(sources[i]))
+    order.sort(key=lambda i: priority(sources[i], rejected_sources[i]))
     for attempt in range(16):
         source = order[attempt % len(order)]
         candidates = by_source[source]
 
         def window_priority(p):
             values = windows[key(p)]
-            score = len(values) if explore or attempt else -priority(values)
-            return score, p["location"]
+            return priority(values, rejected_windows[key(p)]), p["location"]
 
         ordered = sorted(candidates, key=window_priority)
         yield ordered[(attempt // len(order)) % len(ordered)]
@@ -127,6 +138,29 @@ def stream_space(space, base):
     return active
 
 
+def regularize(params, leader, space, evidence):
+    """Shrink sparse continuous suggestions toward the best measured fit.
+
+    Use the sampling coordinates, with one prior observation per active
+    dimension. As evidence accumulates the GP controls more of the step.
+    """
+    from math import log, exp
+
+    weight = evidence / (evidence + len(space))
+    result = dict(params)
+    for name, distribution in space.items():
+        if name not in leader or not isinstance(distribution, FloatDistribution):
+            continue
+        a, b = leader[name], params[name]
+        value = (
+            exp(log(a) + weight * log(b / a))
+            if distribution.log
+            else a + weight * (b - a)
+        )
+        result[name] = min(distribution.high, max(distribution.low, value))
+    return result
+
+
 def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=False):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -136,12 +170,19 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
             continue
         history[t.user_attrs["parameters"]["fit"]].append(t)
 
-    # Visit each available fit, then interleave exploration with the best hit rate.
+    # Rejected attempts consume effort without adding synthetic GP measurements.
+    from collections import Counter
+
+    failures = Counter(
+        p["fit"]
+        for t in completed
+        for p in t.user_attrs.get("rejected", ())
+        if "parent" not in p
+    )
+
     def priority(k):
         rows = history[k]
-        if not rows:
-            return float("inf")
-        return max(t.value for t in rows) + 1 / len(rows) ** 0.5
+        return confidence([t.value for t in rows], len(completed), failures[k])
 
     if not fits:
         return
@@ -166,7 +207,11 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
             full_space = space
             space = stream_space(full_space, base)
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
-        shadow = optuna.create_study(direction="maximize", sampler=sampler)
+        joint = bool(history[fit]) and isinstance(history[fit][0], Observation)
+        shadow = optuna.create_study(
+            directions=["maximize", "minimize"] if joint else ["maximize"],
+            sampler=sampler,
+        )
         for t in history[fit]:
             if windows:
                 params = t.user_attrs["parameters"]
@@ -189,7 +234,9 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
             }
             shadow.add_trial(
                 optuna.trial.create_trial(
-                    params={k: p[k] for k in space}, distributions=space, value=t.value
+                    params={k: p[k] for k in space},
+                    distributions=space,
+                    values=[t.score, t.loss] if joint else [t.value],
                 )
             )
         # Failed proposals supply no observation. Use independent seeded
@@ -206,6 +253,11 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
                 base = next(windows)
                 space = stream_space(full_space, base)
             params = shadow.ask(fixed_distributions=space).params
+            if not attempt and joint:
+                leader = max(history[fit], key=lambda t: t.value)
+                params = regularize(
+                    params, leader.user_attrs["parameters"], space, len(history[fit])
+                )
             if not windows:
                 base = choices[params["location"]]
             yield {**base, **params}

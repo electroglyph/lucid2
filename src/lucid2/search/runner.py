@@ -180,7 +180,11 @@ def control_prompts(source, excluded):
         return " ".join(text.casefold().split())
 
     excluded = {key(text) for text in excluded}
-    prompts = tuple(row["text"] for row in rows(source))
+    if source is None:
+        bundled = Path(__file__).with_name("controls.txt").read_text().splitlines()
+        prompts = tuple(text for text in bundled if key(text) not in excluded)
+    else:
+        prompts = tuple(row["text"] for row in rows(source))
     if not prompts or any(not key(text) for text in prompts):
         raise ValueError("KL control prompts cannot be empty")
     if any(key(text) in excluded for text in prompts):
@@ -287,9 +291,7 @@ def run_search(
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     controls = (
-        control_prompts(kl_prompts, [*g, *b, *scorer.prompts])
-        if kl_prompts is not None and trial is None
-        else ()
+        control_prompts(kl_prompts, [*g, *b, *scorer.prompts]) if trial is None else ()
     )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
@@ -407,7 +409,13 @@ def run_search(
         ranked = report["trials"]
         if interactive and ranked:
             for r in ranked:
-                print(r["trial"], r["score"], r["parameters"]["fit"])
+                print(
+                    r["trial"],
+                    r["score"],
+                    r.get("mean_kl"),
+                    r.get("balance"),
+                    r["parameters"]["fit"],
+                )
             trial = int(input("Select trial ID "))
         if trial is not None:
             ranked = [r for r in ranked if r["trial"] == trial]
