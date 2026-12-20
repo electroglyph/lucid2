@@ -55,7 +55,9 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
             return messages[-1]["content"].splitlines()[-1]
 
         def __call__(self, texts, **kwargs):
-            return Batch(input_ids=torch.tensor([[int(x)] for x in texts]))
+            return Batch(
+                input_ids=torch.tensor([[int(x) if x.isdigit() else 0] for x in texts])
+            )
 
         def batch_decode(self, ids, **kwargs):
             return ["yes"] * len(ids)
@@ -128,6 +130,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         json.loads((out / "s3.json").read_text())["digest"] == result.artifact["digest"]
     )
     assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
+    assert len(result.artifact["kl_by_prompt"]) == 8
+    assert result.artifact["max_kld"] == 0.1
     assert ranking(work)["trials"][0]["writer_stats"]
     replay = tmp_path / "replayed"
     assert (
@@ -160,6 +164,30 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         realign(path, trial=1, output=out, **kwargs)
     with pytest.raises(ValueError, match="not complete"):
         realign(path, trial=12, **kwargs)
+
+    from lucid2.search import study
+
+    # Reject the second trial even when explicitly requested for export.
+    measurements = iter([0.05, 0.1])
+    monkeypatch.setattr(
+        study, "first_token_monitor", lambda *_: lambda: [next(measurements)]
+    )
+    kwargs["work_dir"] = tmp_path / "limited"
+    assert realign(path, n_trials=2, **kwargs).selected_trial == 0
+    rejected = tmp_path / "rejected"
+    with pytest.raises(ValueError, match="max_kld"):
+        realign(path, trial=1, output=rejected, **kwargs)
+    kwargs["work_dir"] = tmp_path / "none"
+    measurements = iter([0.1])
+    with pytest.raises(ValueError, match="No completed trial"):
+        realign(path, n_trials=1, output=rejected, **kwargs)
+    assert not rejected.exists()
+
+
+@pytest.mark.parametrize("limit", [0, -1, float("nan"), float("inf"), None, True])
+def test_invalid_max_kld_before_download(limit):
+    with pytest.raises(ValueError, match="max_kld"):
+        realign("org/model", max_kld=limit)
 
 
 def test_dataset_specs_preserve_order_prefixes_and_fields(tmp_path, monkeypatch):

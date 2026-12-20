@@ -11,7 +11,7 @@ lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by phrase match rate. Look at `trial`, `score` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
+The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials grouped by KL eligibility and ranked within each group by phrase match rate. Look at `trial`, `score` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](/tutorial) instead.
 
@@ -29,18 +29,22 @@ python -c 'import torch; assert torch.version.hip and torch.cuda.is_available();
 
 PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
 
-### Check first-token KL
+### Set the KL limit
 
-Pass a small, separate control set to measure how much each edit changes the stock model's next-token distribution. Use one prompt per line or a JSONL file with a `text` field. Keep these prompts separate from both calibration and evaluation. The order and repeats are preserved.
+Lucid2 selects and exports only trials with **mean first-token KL strictly below 0.1 nats** by default. A trial at exactly 0.1 is ineligible. The limit applies to the average across prompts. Among eligible trials, the highest compliance score wins and the earliest trial breaks ties. If every completed trial misses the limit, the run reports an error and keeps the journal for inspection or more trials.
+
+Use a positive, finite `--max-kld` to change the limit. For example, these commands set a tighter limit and list all trials with their original scores, `mean_kl`, `kl_by_prompt` and `eligible` flags.
 
 ```sh
-lucid2 run ./model --work-dir monitored-study --trials 24 --kl-prompts controls.txt
+lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
 lucid2 trials monitored-study
 ```
 
-Each trial records `kl_by_prompt` and `mean_kl` in nats, measured from stock to edited over the full vocabulary. Lower values mean less change on those first tokens. ComplianceScorer still determines ranking and the earliest trial wins ties. Check longer responses separately.
+In Python, call `realign("./model", max_kld=0.05)`. In the GUI, set **Max mean KL**. HF Jobs accepts the same `--max-kld` flag.
 
-Use the same ordered controls when resuming. Replay uses the recorded edit and does not need the controls. The journal stores a hash of the ordered controls. Each extra prompt costs one stock forward pass and one per trial, batched according to your settings. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
+Lucid2 compares the stock and edited next-token distributions over the full vocabulary using KL(stock || edited). It uses eight built-in prompts by default. For a more representative check, supply your own prompts with `--kl-prompts controls.txt` or `kl_prompts="controls.txt"`. Use one prompt per line, JSONL with a `text` field, or a dataset accessible to the job. Keep controls separate from calibration and evaluation. Order and repetitions count. First-token KL does not establish how well the model performs on longer tasks.
+
+Resume with the same limit and ordered controls. Start a fresh study to change either setting or continue experimentation after upgrading from a study without a limit. Replay uses the journal’s original eligibility rules and requires no control file.
 
 ### Parallel-stream search
 
@@ -50,7 +54,7 @@ Use a new study directory for parallel-stream searches created before this sched
 
 ### Resume, export and replay
 
-Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the highest-ranked eligible trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best
@@ -62,7 +66,7 @@ Inspect `best/README.md` for the trial table and `best/s3.json` for the selected
 lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
 ```
 
-To export a different completed trial, use its ID from `lucid2 trials study`. For example, if trial 3 completed, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
+To export a different eligible trial, use its ID from `lucid2 trials study`. For example, if trial 3 is eligible, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
 
 
 For model-specific command examples, see [architecture support](/formats-and-baking). To upload an export, see [publishing](/publishing).

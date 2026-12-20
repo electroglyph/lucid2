@@ -290,6 +290,8 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
             argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
     if payload.get("bad_file") or payload.get("good_file"):
         raise ValueError("Use good and bad dataset fields")
+    if payload.get("max_kld") not in (None, ""):
+        argv.extend(["--max-kld", str(float(payload["max_kld"]))])
     for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
         value=_clean_str(payload.get(key))
         if value:
@@ -337,6 +339,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
     ]
     if task!="refusal" or _bool(payload.get("load_in_4bit")) or _bool(payload.get("include_cn")):
         raise ValueError("Unsupported S³ job options")
+    if payload.get("max_kld") not in (None, ""):
+        argv.extend(["--max-kld", str(float(payload["max_kld"]))])
     if controls := _clean_str(payload.get("kl_prompts")):
         argv.extend(["--kl-prompts", controls])
     if _bool(payload.get("upload_diagnostics")):

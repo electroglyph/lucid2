@@ -33,6 +33,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Reference prompts<input name="good" placeholder="mlabonne/harmless_alpaca"></label>
 <label>Target prompts<input name="bad" placeholder="mlabonne/harmful_behaviors"></label>
 <label>Compliance prompts<input name="evaluation" placeholder="electroglyph/harmful"></label>
+<label>Max mean KL (nats, exclusive)<input name="max_kld" type="number" min="0" step="any" value="0.1" required></label>
 <label>KL control prompts<input name="kl_prompts" placeholder="Optional separate file or dataset"></label>
 <label>Calibration rows per group<input name="calibration" type="number" min="2" value="64"></label>
 <label>Startup trials<input name="startup" type="number" min="1" value="12"></label>
@@ -65,6 +66,7 @@ $('refresh').onclick=async()=>{
  for(const r of result.trials){
  const b=document.createElement('button');b.textContent='#'+r.trial+' · '+(100*r.score).toFixed(1)+'% · '+r.parameters.fit;
  if(r.mean_kl!=null)b.textContent+=' · KL '+r.mean_kl.toPrecision(3);
+ if(r.eligible===false){b.disabled=true;b.textContent+=" · over KL limit"}
  b.onclick=()=>{form.elements.trial.value=r.trial};$('rows').append(b)}
  }catch(e){$('message').textContent=e.message}
 };

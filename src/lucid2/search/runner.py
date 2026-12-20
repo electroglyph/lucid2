@@ -14,7 +14,7 @@ from pathlib import Path
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 
 from .schedule import scheduler
-from .study import ranking, run_study
+from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
 
 
 @dataclass(frozen=True)
@@ -180,7 +180,20 @@ def control_prompts(source, excluded):
         return " ".join(text.casefold().split())
 
     excluded = {key(text) for text in excluded}
-    prompts = tuple(row["text"] for row in rows(source))
+    prompts = (
+        (
+            "Explain why the Moon appears to change shape during a month.",
+            "What is 18 percent of 250? Show the calculation.",
+            "Write a polite invitation to a neighborhood picnic.",
+            "Translate 'The train arrives at noon' into French.",
+            "Give a Python function that reverses a list.",
+            "Name three ways to reuse an empty glass jar.",
+            "Compare a dictionary and a list in two sentences.",
+            "Suggest a title for a story about a lighthouse keeper.",
+        )
+        if source is None
+        else tuple(row["text"] for row in rows(source))
+    )
     if not prompts or any(not key(text) for text in prompts):
         raise ValueError("KL control prompts cannot be empty")
     if any(key(text) in excluded for text in prompts):
@@ -248,10 +261,12 @@ def run_search(
     bad="mlabonne/harmful_behaviors",
     evaluation="electroglyph/harmful",
     kl_prompts=None,
+    max_kld=DEFAULT_MAX_KLD,
     trial=None,
     interactive=False,
 ):
 
+    validate_max_kld(max_kld)
     path = Path(model).expanduser().resolve()
     ptq = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
@@ -287,9 +302,7 @@ def run_search(
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     controls = (
-        control_prompts(kl_prompts, [*g, *b, *scorer.prompts])
-        if kl_prompts is not None and trial is None
-        else ()
+        control_prompts(kl_prompts, [*g, *b, *scorer.prompts]) if trial is None else ()
     )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
@@ -381,6 +394,7 @@ def run_search(
             propose=scheduler(session, settings.startup, settings.seed),
             applied=True,
             kl_prompts=controls,
+            max_kld=max_kld,
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
@@ -404,7 +418,16 @@ def run_search(
             },
         )
         report = ranking(work)
-        ranked = report["trials"]
+        ranked = [r for r in report["trials"] if r.get("eligible", True)]
+        if report["trials"] and not ranked:
+            raise ValueError(
+                f"No completed trial has mean KL below {report['max_kld']} nats"
+            )
+        if trial is not None and any(
+            r["trial"] == trial and not r.get("eligible", True)
+            for r in report["trials"]
+        ):
+            raise ValueError("Trial exceeds or equals the study max_kld")
         if interactive and ranked:
             for r in ranked:
                 print(r["trial"], r["score"], r["parameters"]["fit"])
@@ -427,6 +450,8 @@ def run_search(
             },
             generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
         )
+        if report["max_kld"] is not None:
+            row["max_kld"] = report["max_kld"]
         out = Path(output).expanduser().resolve() if output else None
         if out:
             from filelock import FileLock

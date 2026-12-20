@@ -50,7 +50,7 @@ from lucid2.search.adapters import build_rank1_adapters
 from lucid2.search.client import LlamaServerClient, preflight_check_lora_routing
 from lucid2.search.interactive import run_chat_repl
 from lucid2.search.kernels import build_lora_scales_for_params
-from lucid2.search.study import ranking
+from lucid2.search.study import DEFAULT_MAX_KLD, ranking
 from lucid2.search.runner import Settings
 from lucid2.search.verify import verify_run
 
@@ -61,7 +61,7 @@ def _cmd_run(args):
         startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
         calibration=args.calibration,custom_code=args.custom_code)
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
-        budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts,
+        budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
         hub_private=args.private,upload_diagnostics=args.upload_diagnostics,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
@@ -87,7 +87,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         batch_size=args.batch_size,
         winsorize=args.winsorize,
         dataset=args.dataset,
-        kl_prompts=args.kl_prompts,
+        kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         revision=args.revision,
         private=args.private,upload_diagnostics=args.upload_diagnostics,
         image=args.image,
@@ -641,7 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
     sp.add_argument("--evaluation",default="electroglyph/harmful")
-    sp.add_argument("--kl-prompts", help="Separate text file, JSONL or dataset for first-token KL diagnostics")
+    sp.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
+    sp.add_argument("--kl-prompts", help="Separate text file, JSONL or dataset for first-token KL measurement")
     sp.add_argument("--custom-code",action="store_true",help="Execute trusted Python from the model directory")
     sp.add_argument("--trial",type=int,help="Replay an existing completed trial without searching")
     sp.add_argument("--interactive",action="store_true")
@@ -668,7 +669,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
     sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
     sp_hfr.add_argument("--batch-size", type=int,default=8)
-    sp_hfr.add_argument("--kl-prompts", help="Control dataset for first-token KL diagnostics")
+    sp_hfr.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
+    sp_hfr.add_argument("--kl-prompts", help="Control dataset for first-token KL measurement")
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
