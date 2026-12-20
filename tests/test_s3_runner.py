@@ -136,6 +136,11 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     }
     first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
     assert first.selected_trial == 0
+    assert first.archive_url is None
+    assert first.archive_path.is_file() and first.archive_path.parent == work
+    local = tmp_path / "local-restore"
+    assert main(["restore-study", str(first.archive_path), "--work-dir", str(local)]) == 0
+    assert ranking(local) == ranking(work)
     assert ranking(work)["metadata"]["settings"]["batch_size"] == 8
     # A different amount of free memory must not change seeded generation.
     monkeypatch.setattr("lucid2.search.runner.auto_batch_size", lambda *_: 2)
@@ -197,6 +202,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     out = tmp_path / "export"
     result = realign(path, trial=1, output=out, **kwargs)
     assert result.selected_trial == 1
+    assert result.archive_path is None
     assert result.artifact["verification"]["rows"] == 1
     corrupt = True
     with pytest.raises(ValueError, match="generation mismatch"):
@@ -239,6 +245,10 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     from lucid2.reporting.reproduce import replay_s3
 
     (work / "run.json").write_text('{"format": 1}')
+    restored_run = replay_s3(json.loads((local / "s3.json").read_text()), model=path, work_dir=local)
+    assert restored_run.artifact["digest"] == first.artifact["digest"]
+    assert restored_run.archive_path is None
+    assert realign(path, n_trials=2, archive=False, **kwargs).archive_path is None
     original = replay_s3(first.artifact, model=path, **kwargs)
     assert original.artifact["selection"] == first.artifact["selection"]
     with pytest.raises(ValueError, match="manifest"):

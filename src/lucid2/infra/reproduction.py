@@ -1,4 +1,4 @@
-"""Opt-in private study bundles. Never recursively upload a user's work directory."""
+"""Reproducible study bundles. Never recursively upload a user's work directory."""
 
 import hashlib
 import json
@@ -147,7 +147,7 @@ def unpack(bundle, destination):
     return target
 
 
-def publish(bundle, repo, *, token=None, api=None):
+def publish(bundle, repo, *, token=None, api=None, private=False):
     """One upload commit, independent of the model repository and visibility."""
     bundle = Path(bundle)
     if (
@@ -159,10 +159,10 @@ def publish(bundle, repo, *, token=None, api=None):
         from huggingface_hub import HfApi
 
         api = HfApi(token=token or os.getenv("HF_TOKEN") or None)
-    api.create_repo(repo_id=repo, repo_type="dataset", exist_ok=True, private=True)
-    if api.repo_info(repo_id=repo, repo_type="dataset").private is not True:
+    api.create_repo(repo_id=repo, repo_type="dataset", exist_ok=True, private=private)
+    if private and api.repo_info(repo_id=repo, repo_type="dataset").private is not True:
         raise ValueError(
-            "Reproducibility archives require a private dataset repository"
+            "Requested a private archive but the destination is public"
         )
     name = Path(bundle).name
     api.upload_file(

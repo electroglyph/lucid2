@@ -66,6 +66,7 @@ def _cmd_run(args):
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
@@ -85,7 +86,7 @@ def _cmd_upload(args):
     if args.archive:
         from lucid2.infra.reproduction import publish
 
-        print(publish(Path(args.export), args.repo_id))
+        print(publish(Path(args.export), args.repo_id, private=args.private))
         return 0
 
     from lucid2.infra.hub import push_model_to_hub
@@ -108,6 +109,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         flavor=args.flavor,
@@ -692,12 +694,12 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("repo_id", help="Destination model repository")
     upload.add_argument("--private", action="store_true", help="Require a private destination")
     upload.add_argument("--upload-diagnostics", action="store_true", help="Include replay diagnostics")
-    upload.add_argument("--archive", action="store_true", help="Retry a private study ZIP upload to a dataset")
+    upload.add_argument("--archive", action="store_true", help="Retry a study ZIP upload to a dataset")
     upload.set_defaults(func=_cmd_upload)
 
     restore = sub.add_parser("restore-study", help="Verify and unpack a study archive")
     restore.add_argument("bundle", help="Local ZIP or filename in --repo")
-    restore.add_argument("--repo", help="Private Hugging Face dataset ID")
+    restore.add_argument("--repo", help="Hugging Face dataset ID")
     restore.add_argument("--work-dir", required=True, help="Fresh study directory")
     restore.set_defaults(func=_cmd_restore_study)
 
@@ -724,7 +726,9 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--ram-limit-gib", type=float, help="Process RAM threshold in GiB. Clean caches and pause if still over before another trial.")
         command.add_argument("--min-improvement", type=float, help="Negligible compliance gain in [0,1] for early stopping")
         command.add_argument("--holdout", type=str, help="Separate held-out evaluation JSONL or dataset")
-        command.add_argument("--archive-repo", type=str, help="Private HF dataset for study inputs, code, journal and results")
+        archives = command.add_mutually_exclusive_group()
+        archives.add_argument("--no-archive", dest="archive", action="store_false", help="Skip the default local study ZIP containing inputs and results")
+        archives.add_argument("--archive-repo", type=str, help="HF dataset for study inputs, code, journal and results (public by default)")
         command.add_argument("--finalist-count", type=int, help="Top distinct eligible edits plus method leaders (default 10)")
         command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 5)")
         command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 20)")

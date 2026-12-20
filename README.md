@@ -179,18 +179,22 @@ Long generation batches report row progress every 15 seconds. Trial summaries sh
 
 Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
 
-### Archive a study privately on Hugging Face
+### Reproduce a study
 
-Use `--archive-repo org/private-studies` on a normal run or resume, or pass `archive_repo="org/private-studies"` to `realign`. HF Jobs and the GUI use the same option. This is separate from model publication. Lucid2 creates or verifies a **private dataset** and uploads one checksummed ZIP at the end of the run. It keeps a local copy in the study directory. Before enabling it, make sure you can share the system prompt, actual input rows and installed Lucid2 sources with everyone who can access that dataset.
+Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
 
-The ZIP includes the journal, selected edit and digest, generation settings, calibration inputs, evaluation phrases, KL controls, held-out rows, recorded results, runtime package versions and Lucid2 sources. It excludes model weights. Keep the original checkpoint available. For Hub sources the archive records the repository and resolved snapshot revision when available. Restore into a new directory using the filename reported at upload.
+The ZIP contains the system prompt, input rows, journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
+
+Replace the ZIP path with the one printed at the end of your run.
 
 ```sh
-lucid2 restore-study study-DIGEST.zip --repo org/private-studies --work-dir restored
+lucid2 restore-study ./lucid2_work/study-DIGEST.zip --work-dir restored
 lucid2 reproduce restored/s3.json --work-dir restored --model ./model -o rebuilt
 ```
 
-Replace `study-DIGEST.zip` with the actual ZIP filename. For a local ZIP, omit `--repo`. Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/private-studies --archive`.
+To persist the ZIP on Hugging Face, set `--archive-repo org/studies` or `archive_repo="org/studies"`. New archive datasets are public by default. Use `--private` or `hub_private=True` to require private destinations for the model and archive. Existing repositories keep their visibility. Use this option for HF Jobs if you need the ZIP after the worker exits. Restore with `lucid2 restore-study study-DIGEST.zip --repo org/studies --work-dir restored`.
+
+Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/studies --archive`.
 
 ### Retry a failed upload
 

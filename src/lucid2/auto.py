@@ -341,6 +341,7 @@ def realign(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    archive=True,
     archive_repo=None,
     finalist_count=None,
     final_passes=None,
@@ -377,8 +378,12 @@ def realign(
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
         )
-        if archive_repo:
-            archive_source = dict(repo=repo,revision=model.name if model.parent.name=="snapshots" else hub_revision)
+        if archive:
+            snapshot = Path(model)
+            archive_source = dict(
+                repo=repo,
+                revision=snapshot.name if snapshot.parent.name == "snapshots" else hub_revision,
+            )
     result = run_search(
         model,
         work_dir=work_dir,
@@ -389,8 +394,10 @@ def realign(
         ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
         holdout=holdout,
+        archive=archive,
         archive_repo=archive_repo,
         _archive_source=archive_source,
+        archive_private=hub_private,
         finalist_count=finalist_count,
         final_passes=final_passes,
         max_final_passes=max_final_passes,

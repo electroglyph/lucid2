@@ -4,7 +4,7 @@ from zipfile import ZipFile
 import pytest
 
 
-def test_archive_private_and_verified(tmp_path):
+def test_archive_visibility_and_verification(tmp_path):
     from lucid2.infra.reproduction import build, publish, unpack
 
     (tmp_path / "s3.journal").write_text("journal")
@@ -17,12 +17,15 @@ def test_archive_private_and_verified(tmp_path):
     )
     hub = Mock()
     hub.repo_info.return_value.private = False
-    with pytest.raises(ValueError, match="private"):
-        publish(bundle, "org/study", api=hub)
-    hub.upload_file.assert_not_called()
-    hub.repo_info.return_value.private = True
     publish(bundle, "org/study", api=hub)
+    assert hub.create_repo.call_args.kwargs["private"] is False
+    with pytest.raises(ValueError, match="private"):
+        publish(bundle, "org/study", api=hub, private=True)
     assert hub.upload_file.call_count == 1
+    hub.repo_info.return_value.private = True
+    publish(bundle, "org/study", api=hub, private=True)
+    assert hub.create_repo.call_args.kwargs["private"] is True
+    assert hub.upload_file.call_count == 2
     assert hub.upload_file.call_args.kwargs["repo_type"] == "dataset"
     dest = tmp_path / "verified"
     unpack(bundle, dest)
@@ -63,3 +66,16 @@ def test_checkout_archive_excludes_untracked_python(tmp_path, monkeypatch):
     with ZipFile(reproduction.build(tmp_path, {}, {}, {})) as archive:
         assert "source/lucid2/module.py" in archive.namelist()
         assert "source/lucid2/notes.py" not in archive.namelist()
+
+
+def test_archive_defaults_and_opt_out():
+    from lucid2.cli import build_parser
+    from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
+
+    parser = build_parser()
+    assert parser.parse_args(["run", "model"]).archive
+    job = HFJobSpec("org/source", "org/target", archive=False)
+    args = _lucid2_run_cli_args(job, use_env=False)
+    assert not parser.parse_args(args[1:]).archive
+    with pytest.raises(SystemExit):
+        parser.parse_args(["run", "model", "--no-archive", "--archive-repo", "org/repo"])

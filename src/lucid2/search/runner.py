@@ -105,6 +105,7 @@ class RealignResult:
     backend: str = "hf_torch"
     pushed_repo_url: str | None = None
     archive_url: str | None = None
+    archive_path: Path | None = None
 
 
 def rows(source, *, hub_token=None):
@@ -380,7 +381,9 @@ def run_search(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    archive=True,
     archive_repo=None,
+    archive_private=False,
     finalist_count=None,
     final_passes=None,
     max_final_passes=None,
@@ -392,6 +395,8 @@ def run_search(
 
     validate_max_kld(max_kld)
     validate_ram_limit(ram_limit_gib)
+    if archive_repo and not archive:
+        raise ValueError("archive_repo requires archive=True")
     if archive_repo and trial is not None:
         raise ValueError(
             "Archive the study with a normal run or resume so all input panels are available"
@@ -651,7 +656,8 @@ def run_search(
             finally:
                 session.restore()
         archive_url = None
-        if archive_repo:
+        bundle = None
+        if archive and trial is None:
             from lucid2.infra.reproduction import build, publish
 
             def labeled(panel):
@@ -679,24 +685,27 @@ def run_search(
                 trial=row["trial"],
             )
             bundle = build(work, row, config, inputs, token=hub_token)
-            print(f"[lucid2] Saved private study archive {bundle.name}", flush=True)
+            print(f"[lucid2] Saved local study archive {bundle}", flush=True)
+        if archive_repo:
             try:
-                archive_url = publish(bundle, archive_repo, token=hub_token)
+                archive_url = publish(bundle, archive_repo, token=hub_token, private=archive_private)
             except (Exception, KeyboardInterrupt):
                 import shlex
 
-                retry = shlex.join(
-                    ["lucid2", "upload", str(bundle), archive_repo, "--archive"]
-                )
-                print(f"[lucid2] Retry private archive upload with {retry}", flush=True)
+                command = ["lucid2", "upload", str(bundle), archive_repo, "--archive"]
+                if archive_private:
+                    command.append("--private")
+                retry = shlex.join(command)
+                print(f"[lucid2] Retry archive upload with {retry}", flush=True)
                 raise
-            print(f"[lucid2] Private archive {archive_url}", flush=True)
+            print(f"[lucid2] Study archive {archive_url}", flush=True)
         return RealignResult(
             work,
             row["trial"],
             row,
             out,
             archive_url=archive_url,
+            archive_path=bundle,
             backend="ptq1_0" if ptq else "consolidated" if native else "hf_torch",
         )
 

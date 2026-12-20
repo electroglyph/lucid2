@@ -96,6 +96,7 @@ class HFJobSpec:
     min_improvement: Optional[float] = None
     early_stop_patience: Optional[int] = None
     holdout: Optional[str] = None
+    archive: bool = True
     archive_repo: Optional[str] = None
     finalist_count: Optional[int] = None
     final_passes: Optional[int] = None
@@ -144,6 +145,8 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.append("--upload-diagnostics")
     if spec.private:
         args.append("--private")
+    if not spec.archive:
+        args.append("--no-archive")
     if spec.n_trials is not None:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
@@ -487,6 +490,7 @@ def run_hf_job(
     min_improvement: Optional[float] = None,
     early_stop_patience: Optional[int] = None,
     holdout: Optional[str] = None,
+    archive: bool = True,
     archive_repo: Optional[str] = None,
     finalist_count: Optional[int] = None,
     final_passes: Optional[int] = None,
@@ -524,6 +528,7 @@ def run_hf_job(
         min_improvement=min_improvement,
         early_stop_patience=early_stop_patience,
         holdout=holdout,
+        archive=archive,
         archive_repo=archive_repo,
         finalist_count=finalist_count,
         final_passes=final_passes,

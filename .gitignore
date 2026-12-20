@@ -24,6 +24,7 @@ htmlcov/
 .nox/
 
 # Model artifacts / outputs
+study-*.zip
 *.safetensors
 *.gguf
 *.bin

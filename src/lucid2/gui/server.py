@@ -299,6 +299,8 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
     if payload.get("holdout") not in (None, ""):
         argv.extend(["--holdout", str(payload["holdout"])])
+    if _bool(payload.get("no_archive")):
+        argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
     if payload.get("max_kld") not in (None, ""):
@@ -358,6 +360,8 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
     if payload.get("holdout") not in (None, ""):
         argv.extend(["--holdout", str(payload["holdout"])])
+    if _bool(payload.get("no_archive")):
+        argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
     if payload.get("max_kld") not in (None, ""):
