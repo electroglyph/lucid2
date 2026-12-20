@@ -127,3 +127,36 @@ def test_direct_answer_uses_only_template_control_tokens():
     assert direct_answer_prefix(tok) == "<reply><text>"
     tok.all_special_ids = [1]
     assert direct_answer_prefix(tok) == ""
+
+
+@pytest.mark.parametrize("kind", ["parameter", "view", "buffer"])
+def test_inventory_rejects_writer_storage_shared_with_nonwriter(kind):
+    layers = [Block(), Block()]
+    writer = layers[0].self_attn.o_proj.linear.weight
+    other = layers[1].self_attn
+    if kind == "buffer":
+        other.register_buffer("frozen", writer.detach().view(-1))
+    else:
+        other.q_proj = nn.Linear(3, 3, bias=False)
+        other.q_proj.weight = writer if kind == "parameter" else nn.Parameter(writer.T)
+    with pytest.raises(ValueError, match="shared"):
+        inventory(layers)
+
+
+def test_branch_probe_rejects_missing_repeat_and_restores_hooks():
+    from lucid2.modifiers.shared_subspace_steering import joint
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    layer = Block()
+    calls = iter([2, 1])
+
+    def run(rows):
+        x = torch.ones(1, 1, 3)
+        for _ in range(next(calls)):
+            x = layer(x)
+        return x
+
+    local = SimpleNamespace(get_layers=lambda: [layer], get_logits=run)
+    with pytest.raises(IneligibleFit, match="Unstable decoder visits"):
+        joint.active_paths(local, inventory([layer]), [0])
+    assert not any(m._forward_hooks for m in layer.modules())

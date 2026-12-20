@@ -59,6 +59,10 @@ def active_paths(local, writers, rows):
                     )
                     stack.enter_context(layers[i].register_forward_hook(reset(i)))
             local.get_logits(rows)
+        if any(
+            count[i] != len(saved[i]) for i, group in writers.items() if j < len(group)
+        ):
+            raise IneligibleFit("Unstable decoder visits during writer probe")
     return gains
 
 

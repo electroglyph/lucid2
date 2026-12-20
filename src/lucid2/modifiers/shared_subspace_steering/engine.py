@@ -3,7 +3,7 @@
 """Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from typing import NamedTuple
@@ -51,7 +51,28 @@ class Prompt(NamedTuple):
     user: str
 
 
-def inventory(layers):
+def _storage_key(tensor):
+    return tensor.device, tensor.untyped_storage().data_ptr()
+
+
+def _storage_counts(roots):
+    counts = Counter()
+    for root in roots:
+        if not isinstance(root, torch.nn.Module):
+            continue
+        for named in (root.named_parameters, root.named_buffers):
+            counts.update(
+                _storage_key(t)
+                for _, t in named(remove_duplicate=False)
+                if not t.is_meta and t.layout == torch.strided and t.numel()
+            )
+    return counts
+
+
+def inventory(layers, *, storage_counts=None):
+    if storage_counts is None:
+        layers = list(layers)
+        storage_counts = _storage_counts(layers)
     result = {}
     seen = set()
     for i, layer in enumerate(layers):
@@ -78,10 +99,11 @@ def inventory(layers):
             if (
                 w.is_meta
                 or (not w.is_floating_point() and not hasattr(m, "s3_deploy"))
-                or w.untyped_storage().data_ptr() in seen
+                or _storage_key(w) in seen
+                or storage_counts[_storage_key(w)] > 1
             ):
                 raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
-            seen.add(w.untyped_storage().data_ptr())
+            seen.add(_storage_key(w))
     if not result:
         raise ValueError("No supported output writers")
     return result
@@ -248,7 +270,8 @@ class Session:
         if getattr(raw, "is_quantized", False):
             raise ValueError("Dense floating-point model required")
         layers = local.get_layers()
-        self.writers = inventory(layers)
+        storage_counts = _storage_counts([raw])
+        self.writers = inventory(layers, storage_counts=storage_counts)
         self.codec = getattr(raw, "s3_codec", None)
         if self.codec is not None and any(
             not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
@@ -260,6 +283,17 @@ class Session:
         if self.codec is not None:
             self.codec.record = True
             self.memory = {}
+        for i, module in list(self.memory.items()):
+            value = getattr(module, "recurrent_value", None)
+            if value is None:
+                value = getattr(module, "in_proj_qkv", None) or getattr(
+                    module, "v_proj", None
+                )
+            if value is not None and storage_counts[_storage_key(value.weight)] > 1:
+                print(
+                    f"[lucid2] Skipping memory refinement at layer {i} due to shared value storage"
+                )
+                del self.memory[i]
         self.memory_cache = None
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
