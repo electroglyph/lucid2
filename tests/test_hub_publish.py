@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -8,6 +9,9 @@ from unittest.mock import Mock, patch
 import pytest
 
 import lucid2
+from lucid2.edit.gguf_io import write_gguf
+from lucid2.edit.safetensors_io import write_safetensors_file
+from lucid2.infra.weight_format import fingerprint
 from lucid2.cli import build_parser
 from lucid2.infra.hf_jobs import HFJobSpec, build_hf_job_command, render_hf_uv_script
 
@@ -15,6 +19,7 @@ from lucid2.infra.hf_jobs import HFJobSpec, build_hf_job_command, render_hf_uv_s
 @pytest.fixture
 def hub():
     api = Mock()
+    api.list_repo_files.return_value = []
     api.create_repo.return_value = "https://huggingface.co/org/model"
     api.model_info.return_value.private = True
 
@@ -28,6 +33,10 @@ def hub():
 
     api.upload_folder.side_effect = upload
     return api
+
+
+def record_format(root, model):
+    (root / "s3.json").write_text(json.dumps({"source_weight_format": fingerprint(model)}))
 
 
 @pytest.mark.parametrize("diagnostics", [False, True])
@@ -59,6 +68,9 @@ def test_export_contents(tmp_path, hub, diagnostics):
     (tmp_path / "pack.json").write_text(
         '{"files":["model.safetensors"],"lookup":{"k":"lookup/table.dat"}}'
     )
+    (tmp_path / "config.json").write_text("{}")
+    write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
     card = tmp_path / "README.md"
     card.write_text("Trial 10 scored 50%")
     opts = {"upload_diagnostics": True} if diagnostics else {}
@@ -77,13 +89,14 @@ def test_export_contents(tmp_path, hub, diagnostics):
 
 def test_single_file_and_private_destination(tmp_path, hub):
     model = tmp_path / "model.gguf"
-    model.touch()
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    record_format(tmp_path, model)
     (tmp_path / "other.gguf").touch()
     hub.model_info.return_value.private = False
     with pytest.raises(ValueError, match="public"):
         lucid2.push_model_to_hub(model, "org/model", private=True, api=hub)
     hub.upload_folder.assert_not_called()
-    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
+    lucid2.push_model_to_hub(model, "org/model", api=hub)
     assert set(hub.files) == {"model.gguf", "README.md"}
     assert hub.files["README.md"].startswith(b"[Created with Lucid2]")
 
@@ -110,6 +123,7 @@ def test_notebook_export(tmp_path):
             "org/model",
             private=True,
             token=None,
+            source_model=tmp_path,
             upload_diagnostics=True,
         )
         again = lucid2.realign(
@@ -143,7 +157,8 @@ def test_trial_card_on_every_export_upload(tmp_path, hub):
     (tmp_path / "README.md").write_text(card)
     (tmp_path / "s3.json").write_text("{}")
     model = tmp_path / "model.gguf"
-    model.touch()
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    record_format(tmp_path, model)
     for source in (tmp_path, model):
         lucid2.push_model_to_hub(source, "org/model", api=hub)
         text = hub.files["README.md"].decode()
@@ -157,12 +172,13 @@ def test_trial_card_on_every_export_upload(tmp_path, hub):
 
 def test_single_gguf_diagnostics_require_export_manifest(tmp_path, hub):
     model = tmp_path / "model.gguf"
-    model.touch()
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    original = write_gguf(tmp_path / "original.gguf", {}, {"w": (0, [1], bytes(4))})
     (tmp_path / "stats.png").write_bytes(b"stats")
     (tmp_path / "other.gguf").touch()
-    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
+    lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True, source_model=original)
     assert set(hub.files) == {"model.gguf", "README.md"}
-    (tmp_path / "s3.json").write_text("{}")
+    record_format(tmp_path, model)
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
     assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png"}
 
@@ -215,8 +231,8 @@ def test_uv_script_forwards_job_arguments(monkeypatch):
 def test_recover_upload_without_model_load(tmp_path,hub,monkeypatch,capsys):
     from lucid2.cli import main
     monkeypatch.setenv("HF_TOKEN","mock")
-    (tmp_path/"model.safetensors").touch()
-    (tmp_path/"s3.json").write_text("{}")
+    write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
     (tmp_path/"s3.journal").write_text("private")
     with patch("huggingface_hub.HfApi",return_value=hub) as api, patch("lucid2.auto.run_search") as search:
         assert main(["upload",str(tmp_path),"org/model","--private","--upload-diagnostics"])==0

@@ -91,7 +91,7 @@ def _cmd_upload(args):
 
     from lucid2.infra.hub import push_model_to_hub
 
-    print(push_model_to_hub(args.export, args.repo_id, private=args.private,
+    print(push_model_to_hub(args.export, args.repo_id, private=args.private, source_model=args.source,
                             upload_diagnostics=args.upload_diagnostics))
     return 0
 
@@ -692,6 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload = sub.add_parser("upload", help="Publish an existing export without running search")
     upload.add_argument("export", help="Export directory or GGUF file")
     upload.add_argument("repo_id", help="Destination model repository")
+    upload.add_argument("--source", help="Original local checkpoint for exports without a recorded weight format")
     upload.add_argument("--private", action="store_true", help="Require a private destination")
     upload.add_argument("--upload-diagnostics", action="store_true", help="Include replay diagnostics")
     upload.add_argument("--archive", action="store_true", help="Retry a study ZIP upload to a dataset")

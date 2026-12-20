@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
+
 _MODEL_FILES = {
     "config.json",
     "generation_config.json",
@@ -30,13 +32,14 @@ _MODEL_FILES = {
     "NOTICE",
     "NOTICE.md",
 }
-_WEIGHTS = (".safetensors", ".gguf", ".bin")
 _DIAGNOSTICS = {"s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
 
 
 def _model_file(relative):
     name = relative.name
-    if any(part.startswith(".") for part in relative.parts):
+    if name == "realignment-lora.gguf" or any(
+        part.startswith(".") for part in relative.parts
+    ):
         return False
     if len(relative.parts) > 1:
         return relative.parts[0] == "chat_templates" and relative.suffix == ".jinja"
@@ -45,7 +48,7 @@ def _model_file(relative):
         or name.startswith("LICENSE")
         or name.endswith(
             (
-                *_WEIGHTS,
+                *WEIGHTS,
                 ".py",
                 ".model",
                 ".jinja",
@@ -84,7 +87,7 @@ def _stage(source, stage, diagnostics):
                 or any(p.startswith(".") for p in relative.parts)
                 or name in _DIAGNOSTICS
                 or name in {"README.md", "s3.journal"}
-                or relative.suffix not in _WEIGHTS
+                or relative.suffix not in WEIGHTS
                 and relative.parts[0] != "lookup"
             ):
                 raise ValueError(f"Invalid weight shard: {name}")
@@ -105,7 +108,7 @@ def _stage(source, stage, diagnostics):
             raise ValueError(f"Refusing to publish a symlink: {relative}")
         if not path.is_file():
             continue
-        weights |= path.suffix in _WEIGHTS
+        weights |= path.suffix in WEIGHTS
         target = stage / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -136,6 +139,7 @@ def push_model_to_hub(
     commit_message=None,
     api=None,
     upload_diagnostics=False,
+    source_model=None,
 ) -> str:
     """Publish an export or one GGUF. Opt in to include the raw diagnostic files."""
     if api is None:
@@ -148,11 +152,29 @@ def push_model_to_hub(
     # Stage beside the export so even large models can use hard links.
     with TemporaryDirectory(dir=source.parent) as tmp:
         _stage(source, Path(tmp), upload_diagnostics)
+        verify_staged(source, Path(tmp), source_model)
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True
         )
         if private and not api.model_info(repo_id).private:
             raise ValueError(f"Destination {repo_id} is public")
+        staged = {
+            p.relative_to(tmp).as_posix() for p in Path(tmp).rglob("*") if p.is_file()
+        }
+        stale = [
+            name
+            for name in api.list_repo_files(repo_id=repo_id, repo_type="model")
+            if name not in staged
+            and (
+                name.endswith(WEIGHTS + INDEXES)
+                or name in PACKING
+                or name == "config.json"
+            )
+        ]
+        if stale:
+            raise ValueError(
+                f"Destination contains conflicting weight files: {stale[:3]}"
+            )
         api.upload_folder(
             folder_path=tmp,
             repo_id=repo_id,

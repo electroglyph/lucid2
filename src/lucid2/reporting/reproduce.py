@@ -371,6 +371,7 @@ def reproduce_from_manifest(
             token=hub_token,
             upload_diagnostics=upload_diagnostics,
             commit_message="Upload Lucid2 reproduced model",
+            source_model=src_p,
         )
 
     fp = edit.fingerprint()

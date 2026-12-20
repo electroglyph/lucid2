@@ -413,6 +413,7 @@ def realign(
                 push_to_hub,
                 private=hub_private,
                 token=hub_token,
+                source_model=model,
                 upload_diagnostics=upload_diagnostics,
             )
         except (Exception, KeyboardInterrupt):

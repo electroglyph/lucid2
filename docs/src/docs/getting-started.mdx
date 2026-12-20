@@ -109,6 +109,8 @@ Replay runs the installed Lucid2 package. Check `restored/run.json` for the orig
 
 Run `lucid2 upload ./best org/model --private` to publish an existing export using your Hugging Face login or `HF_TOKEN`. The CLI accepts a directory or GGUF file and skips search, model loading and export. Omit `--private` for a public destination. Add `--upload-diagnostics` to include the replay manifest. A failed automatic model upload prints the retry command with the retained export path.
 
+Lucid2 compares staged weights with the original checkpoint format before publishing. Keep the local `s3.json` for this check even when diagnostics are disabled. For an older export without a recorded format, run `lucid2 upload ./best org/model --source ./original` or pass `source_model="./original"` to `push_model_to_hub`. Use a fresh destination if old weight files would remain alongside the export.
+
 ### Parallel-stream search
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.

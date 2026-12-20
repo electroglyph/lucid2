@@ -638,6 +638,12 @@ def run_search(
                     raise FileExistsError(out)
                 with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
                     stage = Path(tmp) / "model"
+                    from lucid2.infra.weight_format import INDEXES, WEIGHTS, fingerprint
+
+                    if ptq or (path / "pack.json").exists() or any(
+                        p.name.endswith(WEIGHTS + INDEXES) for p in path.iterdir()
+                    ):
+                        row["source_weight_format"] = fingerprint(path)
                     stage_export(session, path, stage, row, scorer)
                     stack.close()
                     generate = type(session).generate_loaded

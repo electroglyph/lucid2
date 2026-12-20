@@ -46,6 +46,8 @@ When improving the scorer, collect concrete false positives and false negatives 
 
 ## Engineering and verification
 
+- Every model upload must preserve the original checkpoint’s weight format, tensor dtypes, quantization metadata and shard layout. Verify staged weights against the source or its recorded layout before publishing. Stop if the original format cannot be verified.
+
 - Reproduce each bug with a focused failing regression test, fix the underlying cause and keep the test. Add positive and unsupported cases for new capabilities. Prefer small deterministic fixtures that run offline.
 - Keep shared logic in `src/lucid2`. Keep notebooks and command handlers thin. Route Hub publishing through the package, keep diagnostics opt-in and mock uploads in tests.
 - For model changes, check stock restoration, resume, replay, export and reload. For packed or recurrent backends, check untouched bytes and incremental decoding where applicable. Distinguish synthetic coverage from tests on real checkpoints in the README and docs.
