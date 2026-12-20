@@ -392,6 +392,7 @@ def run_search(
     interactive=False,
     _replay_screened=None,
     _archive_source=None,
+    diagnostics=None,
 ):
 
     validate_max_kld(max_kld)
@@ -529,6 +530,7 @@ def run_search(
             ),
             propose=propose,
             applied=True,
+            diagnostics=diagnostics,
             kl_prompts=controls,
             max_kld=max_kld,
             finalists=finalists,

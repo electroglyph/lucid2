@@ -305,6 +305,8 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
+    if payload.get("diagnostics_interval") not in (None, ""):
+        argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
     for key in ("good","bad","evaluation","kl_prompts","push_to_hub"):
         value=_clean_str(payload.get(key))
         if value:
@@ -366,7 +368,7 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
     if payload.get("max_kld") not in (None, ""):
         argv.extend(["--max-kld", str(float(payload["max_kld"]))])
-    for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes"):
+    for key in ("trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), str(int(payload[key]))])
     if controls := _clean_str(payload.get("kl_prompts")):

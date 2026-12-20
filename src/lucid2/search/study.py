@@ -163,6 +163,7 @@ def run_study(
     early_stop_patience=None,
     min_improvement=None,
     ram_limit_gib=None,
+    diagnostics=None,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -375,6 +376,8 @@ def run_study(
                 for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
             ]
 
+            previous_completed = len(screening)
+
             def stopped():
                 if not plateau(
                     screening,
@@ -465,6 +468,8 @@ def run_study(
                     previous = now
                     print("[s3] " + json.dumps(fields), flush=True)
 
+                if diagnostics is not None and t.state == TrialState.COMPLETE:
+                    diagnostics(study, len(screening))
                 if not stop_now and started + attempts < budget and t.state == TrialState.COMPLETE:
                     check_ram(session, ram_limit_gib)
 
@@ -473,6 +478,8 @@ def run_study(
                 study.optimize(
                     objective, n_trials=budget - started, callbacks=[progress]
                 )
+            if diagnostics is not None and len(screening) > previous_completed:
+                diagnostics(study, len(screening), final=True)
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
@@ -511,7 +518,12 @@ def ranking(directory, *, screened=None):
         JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
     )
     study = optuna.load_study(study_name="s3", storage=storage)
-    completed = [t for t in study.trials if t.state.name == "COMPLETE"]
+    return _ranking(study, screened=screened)
+
+
+def _ranking(study, *, screened=None):
+    trials = study.get_trials(deepcopy=False)
+    completed = [t for t in trials if t.state.name == "COMPLETE"]
     if screened is not None:
         if type(screened) is not int or not 1 <= screened <= len(completed):
             raise ValueError("Invalid screened count in replay manifest")
@@ -545,7 +557,7 @@ def ranking(directory, *, screened=None):
         "baseline": attrs.get("baseline"),
         "study": attrs.get("identity"),
         "metadata": attrs.get("metadata", {}),
-        "states": {t.number: t.state.name for t in study.trials},
+        "states": {t.number: t.state.name for t in trials},
         "trials": sorted(
             rows,
             key=lambda r: (

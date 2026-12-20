@@ -10,7 +10,7 @@ from uuid import uuid4
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
 
-from lucid2.infra.hub import push_model_to_hub
+from lucid2.infra.hub import PeriodicDiagnostics, push_model_to_hub
 from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld, validate_ram_limit
 from lucid2.search.runner import RealignResult, Settings, run_search
 from lucid2.config import (
@@ -353,6 +353,7 @@ def realign(
     hub_private=False,
     hub_revision=None,
     upload_diagnostics=False,
+    diagnostics_interval=10,
     **kwargs,
 ) -> RealignResult:
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
@@ -384,6 +385,11 @@ def realign(
                 repo=repo,
                 revision=snapshot.name if snapshot.parent.name == "snapshots" else hub_revision,
             )
+    diagnostics = None
+    if push_to_hub and upload_diagnostics:
+        diagnostics = PeriodicDiagnostics(
+            push_to_hub, interval=diagnostics_interval, token=hub_token, private=hub_private
+        )
     result = run_search(
         model,
         work_dir=work_dir,
@@ -397,6 +403,7 @@ def realign(
         archive=archive,
         archive_repo=archive_repo,
         _archive_source=archive_source,
+        diagnostics=diagnostics,
         archive_private=hub_private,
         finalist_count=finalist_count,
         final_passes=final_passes,

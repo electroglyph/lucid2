@@ -314,7 +314,11 @@ url = lucid2.push_model_to_hub("best", "your-account/steered", private=True)
 print(url)
 ```
 
-New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json`. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
+New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json` with the final model.
+
+When diagnostics are enabled, Lucid2 also updates `diagnostics/progress.json` in the destination model repository every 10 completed trials and after a partial interval at the end of screening. This makes results visible before model export. It includes cumulative trial scores, KL, parameters, writer statistics and convergence. Prompts, generated text, per-row results and the journal stay out of these snapshots. A failed progress upload leaves the search running.
+
+Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
 
 ## License
 

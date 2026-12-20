@@ -182,3 +182,88 @@ def push_model_to_hub(
             commit_message=commit_message or "Upload Lucid2 realigned model",
         )
     return str(repo or f"https://huggingface.co/{repo_id}")
+
+
+class PeriodicDiagnostics:
+    """Upload cumulative screening results, keeping prompts and the journal local."""
+
+    def __init__(self, repo_id, *, interval=10, private=False, token=None):
+        if type(interval) is not int or interval < 0:
+            raise ValueError("diagnostics_interval must be a nonnegative integer")
+        self.interval = interval
+        self.repo_id = repo_id
+        self.private = private
+        self.token = token
+        self.api = None
+
+    def __call__(self, study, completed, *, final=False):
+        if not self.interval or not completed:
+            return
+        # At the end, flush only a partial interval.
+        if final != bool(completed % self.interval):
+            return
+        try:
+            from huggingface_hub import HfApi
+
+            from lucid2.search.study import _ranking
+
+            ranking = _ranking(study)
+            payload = {
+                k: ranking[k]
+                for k in ("study", "baseline", "max_kld", "convergence", "early_stop")
+            }
+            fields = (
+                "trial",
+                "score",
+                "matches",
+                "mean_kl",
+                "eligible",
+                "balance",
+                "parameters",
+                "phase",
+                "phase_reason",
+                "writer_stats",
+                "encoded_projections",
+                "packed_action",
+                "packed_parents",
+                "digest",
+            )
+            payload["completed"] = completed
+            payload["budget"] = study.user_attrs.get("budget")
+            payload["trials"] = [
+                {k: t[k] for k in fields if k in t} for t in ranking["trials"]
+            ]
+            if self.api is None:
+                api = HfApi(token=self.token or os.environ.get("HF_TOKEN") or None)
+                api.create_repo(
+                    repo_id=self.repo_id,
+                    repo_type="model",
+                    private=self.private,
+                    exist_ok=True,
+                )
+                self.api = api
+            if self.private and not self.api.model_info(self.repo_id).private:
+                print(
+                    "[lucid2] Skipping diagnostics because the destination is public",
+                    flush=True,
+                )
+                return
+            self.api.upload_file(
+                path_or_fileobj=json.dumps(
+                    payload, allow_nan=False, separators=(",", ":")
+                ).encode(),
+                path_in_repo="diagnostics/progress.json",
+                repo_id=self.repo_id,
+                repo_type="model",
+                commit_message=f"update lucid2 diagnostics after {completed} completed trials",
+            )
+            print(
+                f"[lucid2] Uploaded diagnostics for {completed} completed trials",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not interrupt a study
+            # Hub errors can contain credentials and private request details.
+            print(
+                f"[lucid2] Diagnostics upload failed at {completed} trials ({type(exc).__name__}). Search will continue.",
+                flush=True,
+            )

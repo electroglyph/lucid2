@@ -101,6 +101,7 @@ class HFJobSpec:
     finalist_count: Optional[int] = None
     final_passes: Optional[int] = None
     max_final_passes: Optional[int] = None
+    diagnostics_interval: int = 10
 
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
@@ -142,7 +143,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         "$LUCID2_DEST_REPO" if use_env else spec.dest_repo,
     ]
     if spec.upload_diagnostics:
-        args.append("--upload-diagnostics")
+        args.extend(["--upload-diagnostics", "--diagnostics-interval", str(spec.diagnostics_interval)])
     if spec.private:
         args.append("--private")
     if not spec.archive:
@@ -507,6 +508,7 @@ def run_hf_job(
     revision: Optional[str] = None,
     private: bool = False,
     upload_diagnostics: bool = False,
+    diagnostics_interval: int = 10,
     image: str = DEFAULT_HF_JOB_IMAGE,
     lucid2_source: Optional[str] = None,
     namespace: Optional[str] = None,
@@ -545,6 +547,7 @@ def run_hf_job(
         revision=revision,
         private=private,
         upload_diagnostics=upload_diagnostics,
+        diagnostics_interval=diagnostics_interval,
         image=image,
         lucid2_source=lucid2_source or os.environ.get("LUCID2_PACKAGE_SOURCE", DEFAULT_LUCID2_PACKAGE),
         namespace=namespace,

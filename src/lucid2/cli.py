@@ -70,7 +70,7 @@ def _cmd_run(args):
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count, final_passes=args.final_passes, max_final_passes=args.max_final_passes,
         trial=args.trial,interactive=args.interactive,push_to_hub=args.push_to_hub,
-        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,hub_revision=args.revision)
+        hub_private=args.private,upload_diagnostics=args.upload_diagnostics,diagnostics_interval=args.diagnostics_interval,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
     return 0 if result.artifact else 1
 
@@ -126,6 +126,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         revision=args.revision,
         private=args.private,upload_diagnostics=args.upload_diagnostics,
+        diagnostics_interval=args.diagnostics_interval,
         image=args.image,
         lucid2_source=args.lucid2_source or os.environ.get("LUCID2_PACKAGE_SOURCE", "lucid2-toolkit"),
         namespace=args.namespace,
@@ -685,7 +686,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive",action="store_true")
     sp.add_argument("--push-to-hub")
     sp.add_argument("--private",action="store_true")
-    sp.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
+    sp.add_argument("--upload-diagnostics", action="store_true", help="Publish trial progress and the final replay manifest")
+    sp.add_argument("--diagnostics-interval", type=int, default=10, help="Completed trials per progress upload (0 for final diagnostics only)")
     sp.add_argument("--revision")
     sp.set_defaults(func=_cmd_run)
 
@@ -739,7 +741,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
     sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
     sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
-    sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Include the replay manifest on the Hub")
+    sp_hfr.add_argument("--upload-diagnostics", action="store_true", help="Publish trial progress and the final replay manifest")
+    sp_hfr.add_argument("--diagnostics-interval", type=int, default=10, help="Completed trials per progress upload (0 for final diagnostics only)")
     sp_hfr.add_argument("--image", default=DEFAULT_HF_JOB_IMAGE, help="Docker image for the HF Job")
     sp_hfr.add_argument("--lucid2-source", help="Pip package or git+https URL to install Lucid2 from inside the job")
     sp_hfr.add_argument("--namespace", help="Optional Hugging Face organization/user namespace to bill the job to")
