@@ -103,11 +103,13 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     previous = None
 
     corrupt = False
+    kernels = False
 
     def load(path):
         if previous is not None:
             assert previous() is None, "Previous checkpoint retained during reload"
         model = Model()
+        model.use_kernels = kernels
         tokenizer = Tokenizer()
         if (path / "weights").exists():
             model.load_state_dict(torch.load(path / "weights", weights_only=True))
@@ -204,6 +206,10 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert result.selected_trial == 1
     assert result.archive_path is None
     assert result.artifact["verification"]["rows"] == 1
+    kernels = True
+    with pytest.raises(ValueError, match="Hub kernel"):
+        realign(path, n_trials=3, **kwargs)
+    kernels = False
     corrupt = True
     with pytest.raises(ValueError, match="generation mismatch"):
         realign(path, trial=1, output=tmp_path / "bad-reload", **kwargs)

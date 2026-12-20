@@ -41,13 +41,16 @@ def _adapt_hybrid_cache(model):
 
 
 def local_device_options():
+    from huggingface_hub import constants
     from transformers import PreTrainedModel
 
     gpu = torch.cuda.is_available()
     options = {"device_map": "cuda" if gpu else "cpu"}
     # Transformers can fetch optional Hub kernels even with local_files_only.
-    # Keep ROCm on native PyTorch operations, including for offline checkpoints.
-    if gpu and torch.version.hip and hasattr(PreTrainedModel, "set_use_kernels"):
+    # Offline kernel resolution can fail even for a complete local checkpoint.
+    if (constants.HF_HUB_OFFLINE or (gpu and torch.version.hip)) and hasattr(
+        PreTrainedModel, "set_use_kernels"
+    ):
         options["use_kernels"] = False
     return options
 

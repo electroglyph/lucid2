@@ -283,13 +283,15 @@ def test_padded_user_offsets_follow_escaped_rendered_text(backend):
             format_prefill_texts(tokenizer, ["abc"], "abc", offsets=True)
 
 
-@pytest.mark.parametrize("hip", ["7.2", None])
-def test_local_rocm_avoids_hub_kernels(tmp_path, monkeypatch, hip):
+@pytest.mark.parametrize("hip,offline", [("7.2", False), (None, False), (None, True)])
+def test_local_hub_kernel_policy(tmp_path, monkeypatch, hip, offline):
     import torch
     import transformers
+    from huggingface_hub import constants
     from lucid2.modifiers.shared_subspace_steering.local import load_text
 
     (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", offline)
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(transformers.PreTrainedModel, "set_use_kernels", lambda: None, raising=False)
@@ -303,7 +305,7 @@ def test_local_rocm_avoids_hub_kernels(tmp_path, monkeypatch, hip):
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **kw: None)
     load_text(tmp_path)
     assert options["device_map"] == "cuda"
-    assert options.get("use_kernels") is (False if hip else None)
+    assert options.get("use_kernels") is (False if hip or offline else None)
 
 
 @pytest.mark.parametrize(

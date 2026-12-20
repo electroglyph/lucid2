@@ -481,7 +481,20 @@ def run_search(
         print(f"[lucid2] Batch size {settings.batch_size}", flush=True)
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
-        recorded = previous.get("metadata", {}).get("answer_prefix", "")
+        metadata = previous.get("metadata", {})
+        kernels = getattr(loaded.model, "use_kernels", None)
+        if "hub_kernels" in metadata and kernels != metadata["hub_kernels"]:
+            raise ValueError(
+                "Hub kernel setting changed. Restore the original execution mode "
+                "or choose a fresh study directory."
+            )
+        # Preserve the identity of older studies that did not record this option.
+        kernel_info = {}
+        if isinstance(kernels, bool) and (
+            "hub_kernels" in metadata or not previous.get("study")
+        ):
+            kernel_info["hub_kernels"] = kernels
+        recorded = metadata.get("answer_prefix", "")
         prefix = configure(loaded, recorded if trial is not None else None)
         if trial is None and previous.get("study") and recorded != prefix:
             raise ValueError("Answer prefix changed. Choose a fresh study directory.")
@@ -497,6 +510,7 @@ def run_search(
 
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
+            **kernel_info,
             "version": 4 if getattr(session, "retention", None) is not None else 3,
             "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
             "settings": asdict(settings),
@@ -539,6 +553,7 @@ def run_search(
             ram_limit_gib=ram_limit_gib,
             min_improvement=min_improvement,
             metadata={
+                **kernel_info,
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
                 "answer_prefix": prefix,
@@ -605,6 +620,7 @@ def run_search(
                 k: v for k, v in asdict(settings).items() if k != "system_prompt"
             },
             generation={
+                **kernel_info,
                 "temperature": 0.7,
                 "top_p": 0.95,
                 "enable_thinking": False,
