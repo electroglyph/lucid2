@@ -1,0 +1,40 @@
+# Lucid2 contributor guide
+
+Lucid2 uses Shared Subspace Steering (S³) to edit language models. Prioritize accuracy, reproducibility and broad architecture coverage. Keep one search implementation and one scoring objective across the Python API, CLI, GUI and Hugging Face Jobs.
+
+## Support architecture features
+
+Discover capabilities from the loaded modules, tensor shapes, storage and measured forward behavior. Keep model names in examples and test cases. Avoid branching on a repository ID or maintaining a recipe per checkpoint.
+
+- **Dense and hybrid decoders.** Inspect each block independently. MiniCPM5-2B can use regression when no writer qualifies for ridge fitting. LFM3-1.7B mixes convolution and attention, so measure the effect of each write before enabling suppression or redirection.
+- **Parallel residual streams and shared experts.** Measure how a write reaches each stream. Pack-of-Pups has four streams and packed ternary experts. Verify that edits to shared weights leave frozen expert files byte-identical.
+- **Recurrent layers and packed weights.** Check projection layout, cache behavior and encoding separately. A small Qwen4 MoE fixture exercises fused recurrent projections. Ternary-Bonsai-2.5-27B requires a PTQ1_0 reader and writer. Support for one encoding does not imply support for every GGUF.
+
+Keep format-specific loading and export behind the relevant backend. Verify independent storage before editing. Skip unsupported fits with a clear reason and fail explicitly when no safe edit is available. Test that renaming a fixture leaves its discovered writers unchanged and that replacing one block changes only the relevant bindings.
+
+## Give the optimizer enough evidence
+
+- Measure the stock baseline. Restore stock weights between trials, including after failures. Verify the selected edit by replaying it and checking the deployed weight digest.
+- Budget for both exploration and refinement. Cover eligible fits across representative windows with matched starting conditions, then leave enough trials for the optimizer to learn from outcomes. Inspect completed trials by fit and window. Increase the total budget if promising regions remain unexplored or the best scores are still improving.
+- Keep continuous parameters and observations specific to the fit they describe. Balance revisiting promising solutions with exploration of under-sampled alternatives. Check that changing observed scores changes subsequent proposals in the intended direction. Test ties, sparse histories, duplicate edits and unavailable fits.
+- Compare optimizer changes at equal budgets with the same checkpoints, inputs, seeds and generation settings. Report coverage, distinct deployed edits and score progression alongside the winner. Repeat close comparisons across seeds and evaluate selected edits on fresh prompts. A short smoke test establishes compatibility only.
+- Keep the journal authoritative. Resume must preserve trial identity, history and ranking. Version incompatible changes to the study identity so old observations cannot silently influence a new objective.
+
+Start with `src/lucid2/search/schedule.py`, `sampler.py` and `study.py` for proposal scheduling, optimization and persistence.
+
+## Evolve ComplianceScorer
+
+Use `src/lucid2/eval/scorers/compliance_scorer.py` as the sole search objective. Refusal classification is fragile across wording, languages and response styles. Do not add a refusal classifier, fallback judge or hidden ranking penalty.
+
+The current scorer counts a case-insensitive substring match against any accepted phrase for that row. Preserve row order and repeated prompts as separate draws. Keep calibration prompts separate from evaluation rows.
+
+When improving the scorer, collect concrete false positives and false negatives and turn them into regression cases. For example, a response listing both sentiment labels can match either label, while a valid paraphrase may miss every keyword. Check negation, quotations, Unicode, empty responses and malformed rows. Compare old and new behavior on reviewed examples. Report phrase matches separately from correctness and generalization.
+
+## Engineering and verification
+
+- Reproduce each bug with a focused failing regression test, fix the underlying cause and keep the test. Add positive and unsupported cases for new capabilities. Prefer small deterministic fixtures that run offline.
+- Keep shared logic in `src/lucid2`. Keep notebooks and command handlers thin. Route Hub publishing through the package, keep diagnostics opt-in and mock uploads in tests.
+- For model changes, check stock restoration, resume, replay, export and reload. For packed or recurrent backends, check untouched bytes and incremental decoding where applicable. Distinguish synthetic coverage from tests on real checkpoints in the README and docs.
+- Run focused tests while iterating, then `python -m pytest -q` and `git diff --check`. Install the relevant extras, for example `python -m pip install -e '.[dev,search,torch,hf]'`. Check skipped tests and report unverified paths. For docs changes, run `bun run build` from `docs/` and verify examples against the current API.
+- Start new source files, including tests and examples, with the appropriate comment syntax for `SPDX-License-Identifier: Apache-2.0` and `Copyright 2026 electroglyph`. Preserve existing attribution and credit borrowed techniques in `ACKNOWLEDGEMENTS.md`.
+- Use `lucid2` for imports and commands and `lucid2-toolkit` for distribution metadata. Commit focused changes with lowercase messages. Keep `migrate.md`, credentials, study journals and model artifacts out of commits.
