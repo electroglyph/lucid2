@@ -24,26 +24,40 @@ def backends(model):
     ):
         return ()
 
-    modules = {}
+    try:
+        from torch.utils._triton import has_triton
+
+        if not has_triton():
+            return ()
+        from .conv_step import step
+        from .delta_kernel import decode
+    except (ImportError, OSError):
+        return ()
+
+    targets = {}
     for layer in model.modules():
-        if fused_delta_writer(layer) and layer.head_k_dim == layer.head_v_dim == 128:
-            module = unwrap(layer.forward).__module__
-            if callable(
-                getattr(
-                    sys.modules.get(module), "torch_recurrent_gated_delta_rule", None
-                )
-            ):
-                try:
-                    from torch.utils._triton import has_triton
+        if not fused_delta_writer(layer):
+            continue
+        module = sys.modules.get(unwrap(layer.forward).__module__)
+        if module is None:
+            continue
+        key = "torch_recurrent_gated_delta_rule"
+        if layer.head_k_dim == layer.head_v_dim == 128 and callable(
+            getattr(module, key, None)
+        ):
+            targets[module, key] = dispatch(getattr(module, key), decode)
+        key = "causal_conv1d_update"
+        if callable(getattr(module, key, None)):
+            targets[module, key] = fallback(getattr(module, key), step)
+    return tuple(targets.items())
 
-                    if not has_triton():
-                        return ()
-                    from .delta_kernel import decode
-                except (ImportError, OSError):
-                    return ()
 
-                modules[module] = decode
-    return tuple(modules.items())
+def fallback(original, kernel):
+    def run(*args, **kwargs):
+        result = kernel(*args, **kwargs)
+        return original(*args, **kwargs) if result is None else result
+
+    return run
 
 
 def dispatch(original, decode):
@@ -89,10 +103,6 @@ def accelerated(backends):
         yield
         return
     with _lock, ExitStack() as stack:
-        for name, decode in backends:
-            module = sys.modules[name]
-            key = "torch_recurrent_gated_delta_rule"
-            original = getattr(module, key, None)
-            if callable(original):
-                stack.enter_context(override(module, key, dispatch(original, decode)))
+        for (target, key), replacement in backends:
+            stack.enter_context(override(target, key, replacement))
         yield
