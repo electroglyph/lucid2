@@ -471,7 +471,7 @@ def test_stream_edit_and_rollback(layout):
 
     def logits(rows):
         x = torch.tensor([float(p.user) for p in rows]).view(-1, 1, 1)
-        return raw.layers[0](x.expand(-1, 2, 4))
+        return raw.layers[0](x.expand(-1, 8, 4))
 
     local = NS(
         model=raw,
@@ -488,6 +488,13 @@ def test_stream_edit_and_rollback(layout):
     assert digest and not torch.equal(w, stock)
     session.restore()
     assert torch.equal(w, stock)
+    local.batch = lambda rows: {"attention_mask": torch.ones(len(rows), 8)}
+    guarded = Session(local, ["1", "2"], ["5", "6"])
+    assert guarded.guards[0, 0][:, 0].tolist() == [1, 2, 5, 6]
+    local.batch = lambda rows: {
+        "attention_mask": torch.tensor([[int(r.user != "6")] + [1] * 7 for r in rows])
+    }
+    assert not Session(local, ["1", "2"], ["5", "6"]).guards
     raw.config.hc_count = 3
     with pytest.raises(ValueError, match="stream count"):
         Session(local, ["1", "2"], ["5", "6"])

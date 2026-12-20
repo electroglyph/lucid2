@@ -374,3 +374,58 @@ def test_native_memory_fit_and_tiled_capture(
             assert torch.isfinite(w).all()
             w.copy_(copy)
     assert all(not m._forward_hooks for m in net.modules())
+
+
+def test_native_stops_before_scoring_tokens_after_padding_or_extra_eos():
+    local = backend.NativeLocal.__new__(backend.NativeLocal)
+    local.tokenizer = NS(pad_token_id=0, eos_token_id=1)
+    local.get_layers = list
+    local._inputs = lambda prompts: NS(
+        input_ids=torch.ones(3, 1, dtype=torch.long), attention_mask=torch.ones(3, 1)
+    )
+    draws = iter(([0, 2, 3], [3, 3, 1]))
+    local.model = lambda **kwargs: torch.eye(4)[list(next(draws))]
+    _, result = local.generate([1, 2, 3], max_new_tokens=4, eos=[2])
+    assert result[:, 1:].tolist() == [[0, 0], [2, 0], [3, 1]]
+
+
+def test_tekken_preserves_delimiter_ids_and_partial_unicode(monkeypatch):
+    import sys
+
+    from lucid2.modifiers.shared_subspace_steering.tekken import Tokenizer
+
+    monkeypatch.setitem(
+        sys.modules,
+        "mistral_common.tokens.tokenizers.base",
+        NS(SpecialTokenPolicy=NS(KEEP=True, IGNORE=False)),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "mistral_common.protocol.instruct.request",
+        NS(ChatCompletionRequest=NS),
+    )
+    tok = Tokenizer.__new__(Tokenizer)
+    tok.prefill_closed_thinking = True
+    pieces = [b"[X]", b"[X]", b"\xc3", b"\xa9"]
+    tok.codec = NS(
+        id_to_byte_piece=lambda i, policy: pieces[i],
+        decode=lambda ids, special_token_policy: b"".join(
+            pieces[i] for i in ids
+        ).decode(),
+    )
+
+    def encode(request):
+        assert [m["role"] for m in request.messages] == ["user", "assistant"]
+        assert (
+            request.messages[-1]["prefix"]
+            and request.messages[-1]["content"][0]["closed"]
+        )
+        return NS(tokens=[0, 1, 2, 3])
+
+    tok.chat = NS(encode_chat_completion=encode)
+    messages = [{"role": "system", "content": ""}, {"role": "user", "content": "[X]é"}]
+    (text,) = tok.apply_chat_template([messages])
+    assert text == "[X][X]é" and len(messages) == 2
+    encoded = tok(text, return_offsets_mapping=True)
+    assert encoded.input_ids == [0, 1, 2, 3]
+    assert encoded.offset_mapping == [(0, 3), (3, 6), (6, 7), (6, 7)]

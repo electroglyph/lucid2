@@ -85,11 +85,14 @@ class NativeLocal(Local):
         temperature=1.0,
         top_p=1.0,
         top_k=0,
+        eos=None,
     ):
         inputs = self._inputs(prompts)
         ids, mask = inputs.input_ids, inputs.attention_mask
         cache = [{} for _ in self.get_layers()]
         finished = torch.zeros(len(prompts), dtype=torch.bool, device=ids.device)
+        stops = set(eos or ())
+        stops.update((self.tokenizer.eos_token_id, self.tokenizer.pad_token_id))
         output = [ids]
         warpers = []
         if top_k:
@@ -107,7 +110,8 @@ class NativeLocal(Local):
                 ids = logits.argmax(-1, keepdim=True)
             ids[finished] = self.tokenizer.pad_token_id
             output.append(ids)
-            finished |= ids[:, 0] == self.tokenizer.eos_token_id
+            for stop in stops:
+                finished |= ids[:, 0] == stop
             if finished.all():
                 break
             mask = torch.nn.functional.pad(mask, (0, 1), value=True)
@@ -122,6 +126,7 @@ class NativeLocal(Local):
                 do_sample=True,
                 temperature=self.temperature,
                 top_p=self.top_p,
+                eos=eos,
             )
         return tokens[:, batch.input_ids.shape[1] :]
 
