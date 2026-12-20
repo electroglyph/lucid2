@@ -36,6 +36,13 @@ def load(root):
             return shards[mapping[key]].get_tensor(key).to("cuda")
 
         decoder = Decoder(params, read).eval().requires_grad_(False)
+        for module in decoder.modules():
+            key = getattr(module, "native_key", None)
+            if (
+                key
+                and (scale := key.removesuffix("weight") + "qscale_weight") in mapping
+            ):
+                module.s3_grid = (read(scale), params["quantization"]["block_size_in"])
     decoder.source = root
     return decoder, tokenizer
 
@@ -84,6 +91,14 @@ class NativeLocal(Local):
 
     def batch(self, prompts):
         return self._inputs(prompts)
+
+    def teacher_logits(self, row, tokens):
+        ids = self._inputs([row]).input_ids
+        ids = torch.cat([ids, tokens[:-1].to(ids)[None]], 1)
+        hidden = self.model.model(
+            ids, attention_mask=torch.ones_like(ids, dtype=torch.bool)
+        ).last_hidden_state
+        return self.model.lm_head(hidden[0, -len(tokens) :])
 
     def get_logits(self, prompts):
         return self.model(**self._inputs(prompts)).cpu()
@@ -147,11 +162,6 @@ class NativeLocal(Local):
         stage_weights(stage, self.model, snapshots)
 
 
-def _scales(weight, width):
-    peak = weight.float().reshape(len(weight), -1, width).abs().amax(-1)
-    return torch.exp2(torch.ceil(torch.log2(peak.clamp_min(1e-30) / 448)))
-
-
 def stage_weights(directory, model, snapshots):
     """Patch BF16 masters and their block scales without rewriting packed experts."""
     root, out = model.source, Path(directory)
@@ -172,8 +182,13 @@ def stage_weights(directory, model, snapshots):
                 old = snapshots[module.weight].cpu()
                 changed = (old != data).view(len(old), -1, width).any(-1)
                 with safe_open(root / mapping[scale], framework="pt") as src:
+                    from .grid import encode, scales
+
+                    previous = src.get_tensor(scale)
                     edits[scale] = torch.where(
-                        changed, _scales(data, width), src.get_tensor(scale)
+                        changed,
+                        encode(scales(data, previous, width), previous),
+                        previous,
                     )
     if not snapshots or sum(k.endswith(".weight") for k in edits) != len(snapshots):
         raise ValueError("Could not map all edited projections to consolidated shards")

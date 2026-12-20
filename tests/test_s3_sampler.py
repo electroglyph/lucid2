@@ -329,7 +329,7 @@ def test_stream_exploration_favors_unseen_sources_after_ties():
     assert p["source"] == plan[2]["source"]
 
 
-@pytest.mark.parametrize("parallel", [True, False])
+@pytest.mark.parametrize("parallel", [True, False, "joint"])
 def test_resume_preserves_proposals_and_winner(tmp_path, parallel):
     from types import SimpleNamespace
     from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -340,6 +340,9 @@ def test_resume_preserves_proposals_and_winner(tmp_path, parallel):
         session = stream_session() if parallel else SimpleNamespace(
             windows=[(1, [0, 1])], eligible={(1, 0)}, convolutions={(1, 0)}, memory={}
         )
+        if parallel == "joint":
+            session.joint = {(i, j): 1.0 for i in range(10) for j in range(3)}
+            session.modes = {"high": {}}
         session.apply = lambda p: repr(p)
         session.restore = lambda: None
         session.generate = lambda prompts, seed: ["yes"]

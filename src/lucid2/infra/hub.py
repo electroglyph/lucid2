@@ -32,7 +32,7 @@ _MODEL_FILES = {
     "NOTICE",
     "NOTICE.md",
 }
-_DIAGNOSTICS = {"s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
+_DIAGNOSTICS = {"lucid2-edit.zip", "s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
 
 
 def _model_file(relative):

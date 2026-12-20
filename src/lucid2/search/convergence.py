@@ -8,11 +8,14 @@ def summary(rows, limit, metadata):
     last = None
     locations = set()
     fits = Counter()
+    branches = Counter()
     duplicates = attempts = 0
     for index, row in enumerate(rows):
         p = row.get("parameters", {})
         if "fit" in p:
             fits[p["fit"]] += 1
+            if p["fit"] == "joint" and "branches" in p:
+                branches[p["branches"]] += 1
             if "location" in p:
                 locations.add((p["fit"], p["location"]))
         skipped = row.get("duplicates", 0)
@@ -28,6 +31,7 @@ def summary(rows, limit, metadata):
         locations_seen=len(locations),
         locations_total=sum(metadata.get("plan_counts", {}).values()) or None,
         by_fit=dict(fits),
+        **({"by_writer_group": dict(branches)} if branches else {}),
     )
 
 

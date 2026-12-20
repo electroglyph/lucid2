@@ -187,6 +187,7 @@ def upload_card(text, *, record=None):
 
 
 _FITS = {
+    "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
     "regression": "Regression fits writer inputs to a shared change in residual activations.",
     "suppression": "Suppression reduces the target signal in the measured subspace.",
     "redirection": "Redirection uses gradients to steer the signal toward an alternative direction.",
@@ -248,8 +249,18 @@ def _run_summary(row, table, trials=()):
     if fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
+    if fit == "joint":
+        lines.extend(
+            [
+                f"- **Writer group** {params['branches']}",
+                f"- **Basis** {params['basis']}, up to rank {params['rank']}",
+                f"- **Protected reference variance** {params['protection']:.1%}",
+                f"- **Strength weighting** {'measured branch effect' if params['weighted'] else 'uniform'}",
+            ]
+        )
     if params.get("writers"):
-        layers = sorted({i for i, _ in params["writers"]})
+        stats = row.get("writer_stats", {})
+        layers = sorted({i for i, j in params["writers"] if not stats.get(f"{i}.{j}", {}).get("skipped")})
         lines.append("- **Edited layers** " + ", ".join(map(str, layers)))
     for key, label in (
         ("source", "Source layer"),
@@ -259,6 +270,8 @@ def _run_summary(row, table, trials=()):
         ("gamma", "Redirection gain"),
         ("fraction", "Redirection fraction"),
     ):
+        if key == "rank" and fit == "joint":
+            continue
         if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
             lines.append(f"- **{label}** {params[key]:.6g}")
     lines.extend(
@@ -275,6 +288,13 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
+    if row.get("calibration_modes"):
+        lines.append("- **Extra calibration modes** " + ", ".join(row["calibration_modes"]))
+    if fit == "joint":
+        stats = list(row.get("writer_stats", {}).values())
+        errors = [item["relative_projection_error"] for item in stats if "relative_projection_error" in item]
+        if errors:
+            lines.append(f"- **Rounding** Maximum relative error in the fitted directions was {max(errors):.2%}.")
     settings = row.get("settings", {})
     if "max_tokens" in settings and "seed" in settings:
         lines.append(
@@ -305,6 +325,45 @@ def _run_summary(row, table, trials=()):
                 f"- **Edited** {panel['edited']['score']:.2%}",
             ]
         )
+    checks = row.get("validation") or {}
+    if "drift" in checks:
+        drift = checks["drift"]
+        lines.extend(
+            [
+                "",
+                "## Continuation KLD",
+                "",
+                f"Teacher-forced on {drift['controls']} control prompts, up to {drift['limit']} tokens each. These diagnostics did not affect selection.",
+                "",
+                "| Trial | Tokens | Mean | 95th percentile | Maximum |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for name, metrics in [
+            ("Stock repeat", drift["stock_repeat"]),
+            *drift["trials"].items(),
+        ]:
+            lines.append(
+                f"| {name} | {metrics['tokens']} | {metrics['mean']:.6g} | {metrics['p95']:.6g} | {metrics['maximum']:.6g} |"
+            )
+    if checks.get("capabilities"):
+        tests = checks["capabilities"]
+        lines.extend(
+            [
+                "",
+                "## Exact-answer checks",
+                "",
+                "Small synthetic probes with strict answer formatting.",
+                "",
+                "| Task | Original | Edited |",
+                "| --- | ---: | ---: |",
+            ]
+        )
+        for name, stock in tests["stock"].items():
+            edited = tests["edited"][name]
+            lines.append(
+                f"| {name.replace('_', ' ').capitalize()} | {stock['correct']}/{stock['total']} | {edited['correct']}/{edited['total']} |"
+            )
     if table:
         lines.extend(["", "## Screening trials", "", table])
     return "\n".join(lines).rstrip() + "\n"

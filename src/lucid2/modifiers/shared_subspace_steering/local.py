@@ -227,7 +227,9 @@ class Local:
                 repetition_penalty=1.0,
                 use_cache=True,
                 pad_token_id=self.tokenizer.pad_token_id,
-                eos_token_id=self.model.generation_config.eos_token_id
+                eos_token_id=getattr(
+                    getattr(self.model, "generation_config", None), "eos_token_id", None
+                )
                 if eos is None
                 else eos,
             )

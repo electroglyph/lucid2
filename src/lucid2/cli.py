@@ -59,7 +59,10 @@ def _cmd_run(args):
     from dataclasses import asdict
     settings=Settings.load(args.config,batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
         startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
-        calibration=args.calibration,custom_code=args.custom_code)
+        calibration=args.calibration,custom_code=args.custom_code,
+        joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
+        drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
+        compact_edit=args.compact_edit)
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
@@ -73,6 +76,13 @@ def _cmd_run(args):
         hub_private=args.private,upload_diagnostics=args.upload_diagnostics,diagnostics_interval=args.diagnostics_interval,hub_revision=args.revision)
     print(json.dumps(asdict(result),default=str,indent=2))
     return 0 if result.artifact else 1
+
+
+def _cmd_apply_edit(args):
+    from lucid2.infra.compact import apply_compact_edit
+
+    print(apply_compact_edit(args.model, args.edit, args.out))
+    return 0
 
 
 def _cmd_restore_study(args):
@@ -666,6 +676,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lucid2", description="Lucid2: automated low-rank subspace LLM realignment")
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    restore_edit = sub.add_parser("apply-edit", help="Rebuild weights from stock and a compact Lucid2 edit")
+    restore_edit.add_argument("model")
+    restore_edit.add_argument("edit")
+    restore_edit.add_argument("-o", "--out", required=True)
+    restore_edit.set_defaults(func=_cmd_apply_edit)
+
     sp=sub.add_parser("run",aliases=["search"],help="Search or replay Shared Subspace Steering (S³)")
     sp.add_argument("model")
     sp.add_argument("-o","--out",help="Directory for the edited model")
@@ -674,6 +690,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
     sp.add_argument("--config",help="S³ TOML settings")
     sp.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
+    sp.add_argument("--drift-tokens", type=int, help="Stock continuation length for finalist KLD (default 32, 0 disables)")
+    for name, help_text in (
+        ("joint-writers", "Search measured combinations of residual writers"),
+        ("reasoning-calibration", "Probe additional reasoning modes for the joint fit"),
+        ("capability-checks", "Compare exact answers from stock and the winner"),
+        ("compact-edit", "Save a reconstructable edit with compatible exports"),
+    ):
+        sp.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None, help=help_text)
     for flag in ("seed","batch-size","calibration","max-tokens"):
         sp.add_argument("--"+flag,type=int)
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")

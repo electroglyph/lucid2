@@ -175,12 +175,15 @@ def test_single_gguf_diagnostics_require_export_manifest(tmp_path, hub):
     write_gguf(model, {}, {"w": (0, [1], bytes(4))})
     original = write_gguf(tmp_path / "original.gguf", {}, {"w": (0, [1], bytes(4))})
     (tmp_path / "stats.png").write_bytes(b"stats")
+    (tmp_path / "lucid2-edit.zip").write_bytes(b"edit")
     (tmp_path / "other.gguf").touch()
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True, source_model=original)
     assert set(hub.files) == {"model.gguf", "README.md"}
     record_format(tmp_path, model)
+    lucid2.push_model_to_hub(model, "org/model", api=hub)
+    assert set(hub.files) == {"model.gguf", "README.md"}
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
-    assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png"}
+    assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png", "lucid2-edit.zip"}
 
 
 def test_local_job_uses_bundled_cli(tmp_path):

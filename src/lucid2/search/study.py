@@ -374,7 +374,7 @@ def run_study(
                 return dict(
                     trial=t.number,
                     score=t.values[0],
-                    parameters={k: params[k] for k in ("fit", "location") if k in params},
+                    parameters={k: params[k] for k in ("fit", "location", "branches") if k in params},
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 
@@ -449,6 +449,10 @@ def run_study(
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
                         fields["eligible"] = eligible(t.user_attrs, limit)
+                    label = fields["fit"]
+                    if "branches" in t.user_attrs["parameters"]:
+                        fields["branches"] = t.user_attrs["parameters"]["branches"]
+                        label += f" ({fields['branches']})"
                     phase = fields.get("phase", "")
                     if phase:
                         phase += f" ({fields['phase_reason']}) | "
@@ -464,7 +468,7 @@ def run_study(
                             best += f" KL {leader['mean_kl']:.5f}"
                     print(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
-                        f"{phase}{fields['fit']} | {fields['matches']}/{len(scorer.prompts)} "
+                        f"{phase}{label} | {fields['matches']}/{len(scorer.prompts)} "
                         f"({fields['score']:.2%}){kl} | screening best {best} | "
                         f"since gain {stats['since_improvement'] if leader is not None else '-'} | "
                         f"duplicates {stats['duplicate_rate']:.1%} | "
@@ -506,6 +510,29 @@ def run_study(
                         seed + (finalists.maximum + 1) * len(scorer.prompts),
                     )
                     study.set_user_attr(key, evaluation)
+            settings = getattr(getattr(session, "local", None), "settings", None)
+            key = f"validation_v1/{len(completed)}"
+            if getattr(settings, "drift_tokens", None) is not None and key not in attrs:
+                from .verification import verify
+
+                excluded = (
+                    set(scorer.prompts)
+                    | set(kl_prompts)
+                    | set(getattr(held_out, "prompts", ()))
+                    | set(getattr(session, "good", ()))
+                    | set(getattr(session, "bad", ()))
+                )
+                study.set_user_attr(
+                    key,
+                    verify(
+                        session,
+                        completed,
+                        result,
+                        kl_prompts,
+                        seed + (finalists.maximum + 2) * len(scorer.prompts),
+                        excluded,
+                    ),
+                )
             return winner
         leader = _leader(completed, limit)
         if leader is None:
@@ -556,6 +583,7 @@ def _ranking(study, *, screened=None):
         if (attrs.get("early_stop") or {}).get("completed") == len(completed)
         else None,
         "selection": selection,
+        "validation": attrs.get(f"validation_v1/{len(completed)}"),
         "holdout": attrs.get(f"holdout_v1/{selection['winner']}")
         if selection
         else None,

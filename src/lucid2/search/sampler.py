@@ -62,6 +62,13 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
         if projections:
             space["projection"] = CategoricalDistribution(projections)
+    elif fit == "joint":
+        space.update(
+            strength=FloatDistribution(0.1, 2.0, log=True),
+            protection=FloatDistribution(0.0, 0.99),
+            weighted=CategoricalDistribution([False, True]),
+            basis=CategoricalDistribution(["local", "shared"]),
+        )
     elif fit == "convolution":
         space["strength"] = FloatDistribution(0.1, 4.0, log=True)
     else:
@@ -83,24 +90,28 @@ def stream_windows(choices, history, seed):
     from collections import defaultdict
 
     def key(p):
-        return p["source"], tuple(i for i, _ in p["writers"])
+        return (
+            (p["branches"] if p["fit"] == "joint" else p["source"]),
+            tuple(map(tuple, p["writers"])),
+            p["source"],
+        )
 
     sources = defaultdict(list)
     windows = defaultdict(list)
     by_source = defaultdict(list)
     for p in choices:
-        by_source[p["source"]].append(p)
+        by_source[key(p)[0]].append(p)
     for trial in history:
         p = trial.user_attrs["parameters"]
-        sources[p["source"]].append(trial.value)
+        sources[key(p)[0]].append(trial.value)
         windows[key(p)].append(trial.value)
 
     rejected_sources = defaultdict(int)
     rejected_windows = defaultdict(int)
     for trial in history:
         for failed in trial.user_attrs.get("rejected", ()):
-            if failed["fit"] == "regression" and "parent" not in failed:
-                rejected_sources[failed["source"]] += 1
+            if failed["fit"] == choices[0]["fit"] and "parent" not in failed:
+                rejected_sources[key(failed)[0]] += 1
                 rejected_windows[key(failed)] += 1
 
     # Give an unseen option one observation at the population mean.
@@ -132,7 +143,11 @@ def stream_space(space, base):
     del active["location"]
     for name in ("decay", "edge"):
         if name not in base:
-            del active[name]
+            active.pop(name, None)
+    if base["fit"] == "joint":
+        if len(base["writers"]) == 1:
+            active.pop("weighted", None)
+        return active
     rank = base["rank"]
     active["rank"] = CategoricalDistribution(
         [r for r in space["rank"].choices if r < rank] + [rank]
@@ -207,7 +222,7 @@ def proposals(
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
         windows = None
-        if parallel and fit == "regression":
+        if fit == "joint" or (parallel and fit == "regression"):
             windows = stream_windows(choices, history[fit], seed)
         space = space_for(
             fit,
@@ -216,6 +231,12 @@ def proposals(
             projections=projections,
             guarded=guarded,
         )
+        if fit == "joint":
+            if choices[0]["modes"]:
+                space["modes"] = CategoricalDistribution([False, True])
+            capacity = max(p["rank"] for p in choices)
+            if capacity > 1:
+                space["rank"] = CategoricalDistribution(list(range(1, capacity + 1)))
         if fit == "regression" and measured and not projections:
             space["normalize"] = CategoricalDistribution([False, True])
             space["independent"] = CategoricalDistribution([False, True])
@@ -230,7 +251,7 @@ def proposals(
             sampler=sampler,
         )
         for t in history[fit]:
-            if windows:
+            if windows and fit != "joint":
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices

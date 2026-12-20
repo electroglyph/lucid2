@@ -13,11 +13,61 @@ from .balance import Observation, observations, confidence, uncertainty
 def locations(session):
     counters = {}
     parallel = bool(getattr(session, "injection", None))
-    for p in stream_locations(session) if parallel else _locations(session):
+    existing = stream_locations(session) if parallel else _locations(session)
+    for p in chain.from_iterable(zip_longest(existing, joint_locations(session))):
+        if p is None:
+            continue
         fit = p["fit"]
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p
+
+
+def joint_locations(session):
+    """Compare screened spans with broad coverage and branch-only alternatives."""
+    sites = sorted(getattr(session, "joint", {}))
+    if not sites:
+        return
+    anchor = session.windows[0][0]
+    windows = [
+        session.windows[0],
+        (anchor, sorted({i for i, j in sites})),
+        *session.windows[1:],
+    ]
+    modes = bool(session.modes)
+    streams = session.g[anchor].shape[1] if session.injection else 1
+    capacity = streams * (len(session.modes) + 1)
+    seen = set()
+    groups = {
+        "all": {0, 1, 2},
+        "attention": {0},
+        "feed_forward": {1, 2},
+        "routed": {2},
+        "shared": {1},
+    }
+    for index, (source, window) in enumerate(windows):
+        available = [(i, j) for i, j in sites if i in window]
+        if not available:
+            continue
+        for name, slots in groups.items():
+            if name == "all" and len({j for i, j in available}) < 2:
+                continue
+            writers = tuple(k for k in available if k[1] in slots)
+            if not writers or (source, writers) in seen:
+                continue
+            seen.add((source, writers))
+            yield dict(
+                source=source,
+                writers=list(map(list, writers)),
+                fit="joint",
+                branches=name,
+                basis="shared" if index % 2 else "local",
+                rank=capacity if index % 2 else 1,
+                strength=1.0,
+                protection=0.0 if index % 2 else 0.5,
+                weighted=False,
+                modes=modes,
+            )
 
 
 def stream_locations(session):
@@ -231,8 +281,11 @@ def stream_probe(done, plan, max_kld):
         probe = dict(step, source=source, rank=min(step["rank"], sources[source]))
         probe.pop("location", None)
         for entry in plan:
-            if (entry["fit"] == "regression" and entry["source"] == source
-                    and entry["writers"] == p["writers"]):
+            if (
+                entry["fit"] == "regression"
+                and entry["source"] == source
+                and entry["writers"] == p["writers"]
+            ):
                 probe["location"] = entry["location"]
                 break
         if probe not in tested and probe not in rejected:
@@ -326,6 +379,18 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 if not disabled or p["fit"] != "redirection"
             }
             reason = startup_decision(done, remaining)
+            # Compare matched branch subsets before handing those decisions to the GP.
+            def coverage_key(p):
+                return p.get("branches"), p.get("basis")
+
+            tried = {coverage_key(t.user_attrs["parameters"]) for t in done}
+            tried.update(coverage_key(p) for t in done for p in t.user_attrs.get("rejected", ()))
+            if reason not in ("refining", "exhausted") and any(
+                coverage_key(p) not in tried
+                for p in plan[cursor:]
+                if p["fit"] == "joint"
+            ):
+                reason = "coverage"
             planned = reason in ("coverage", "improving")
         else:
             reason = "manual"

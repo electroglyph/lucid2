@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: Apache-2.0
+from types import SimpleNamespace as NS
+
+import pytest
+
+torch = pytest.importorskip("torch")
+from lucid2.modifiers.shared_subspace_steering import joint
+from lucid2.modifiers.shared_subspace_steering.grid import deploy, scales
+from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+from lucid2.search.schedule import locations
+from lucid2.search.verification import drift
+
+
+def test_reference_variance_and_mode_rank():
+    g = torch.tensor([[1.0, -2, 0, 0], [1.0, 2, 0, 0]])
+    b = g + torch.tensor([0.0, 2, 1, 0])
+    modes = [(g.mean(0), torch.tensor([1.0, 0, 0, 3]))]
+    axes, n = joint.basis(g, b, modes, 0.9)
+    assert n == 1 and axes.shape == (4, 2)
+    torch.testing.assert_close(axes.T @ axes, torch.eye(2))
+    assert not axes[:2].count_nonzero()
+    with pytest.raises(IneligibleFit):
+        joint.basis(g, g, [], 0)
+
+
+def test_branch_discovery_excludes_disconnected_and_restores_hooks():
+    class Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = torch.nn.Identity()
+            self.other = torch.nn.Identity()
+
+        def forward(self, x):
+            self.other(x)
+            return x + self.first(x)
+
+    layers = [Layer(), Layer()]
+
+    def run(rows):
+        x = torch.ones(len(rows), 2, 3)
+        return layers[1](layers[0](x))
+
+    local = NS(get_layers=lambda: layers, get_logits=run)
+    writers = {i: [m.first, m.other] for i, m in enumerate(layers)}
+    assert joint.active_paths(local, writers, [0]) == {(0, 0): 0.5, (1, 0): 0.5}
+    assert run([0]).eq(4).all()
+    assert not any(
+        module._forward_hooks for layer in layers for module in layer.modules()
+    )
+
+
+def test_explore_branch_subsets_and_widths():
+    sess = NS(
+        joint={(i, j): 1.0 for i in range(3) for j in range(3)},
+        windows=[(2, [1, 2]), (0, [0])],
+        eligible=set(),
+        injection={},
+        g={2: torch.ones(4, 8)},
+        modes={"high": {}},
+    )
+    plans = [p for p in locations(sess) if p["fit"] == "joint"]
+    assert {p["branches"] for p in plans[:5]} == {
+        "all",
+        "attention",
+        "feed_forward",
+        "shared",
+        "routed",
+    }
+    assert max(len(p["writers"]) for p in plans) == 9
+    assert {p["basis"] for p in plans} == {"local", "shared"}
+    assert {p["rank"] for p in plans} == {1, 2}
+    assert [p["location"] for p in plans] == list(range(len(plans)))
+
+
+def test_mode_restoration_on_failure():
+    tok = NS(
+        reasoning_effort="low",
+        prefill_closed_thinking=True,
+        _lucid2_answer_prefix="prefix",
+    )
+    local = NS(tokenizer=tok, template_options={}, cache={"key": 1})
+    with pytest.raises(RuntimeError), joint.mode(local, {"reasoning_effort": "high"}):
+        assert not local.cache and tok.reasoning_effort == "high"
+        raise RuntimeError
+    assert tok.prefill_closed_thinking and tok.reasoning_effort == "low"
+    assert tok._lucid2_answer_prefix == "prefix" and local.cache == {"key": 1}
+
+
+def test_rounded_projection_keeps_representable_scales_and_improves_error():
+    torch.manual_seed(1)
+    w = torch.randn(32, 64).bfloat16()
+    target = w.float() + torch.randn_like(w.float()) * 0.3
+    target[0, 0] = 500.0
+    old = torch.ones(32, 2)
+    old[1] = 2.0
+    new = scales(target, old, 32)
+    assert new[0, 0] == 2 and torch.equal(old[1:], new[1:])
+    q = torch.linalg.qr(torch.randn(32, 3)).Q
+    nearest, _ = deploy(w, target, old, 32, None)
+    corrected, stats = deploy(w, target, old, 32, q)
+    assert stats["expanded_blocks"] == 1 and stats["corrected_columns"] > 0
+    assert (q.T @ (corrected - target)).norm() < (q.T @ (nearest - target)).norm()
+    assert torch.equal(deploy(w, corrected.float(), old, 32, q)[0], corrected)
+    with pytest.raises(ValueError, match="scale"):
+        deploy(w, target, old.zero_(), 32, q)
+
+
+def test_drift_catches_later_change_and_uses_stock_tokens():
+    seen = []
+
+    class Local:
+        settings = NS(system_prompt="")
+        model = NS()
+        tokenizer = NS(eos_token_id=3, pad_token_id=0)
+        edited = False
+
+        def draw(self, *args):
+            assert not self.edited
+            return torch.tensor([[1, 2, 3, 0]])
+
+        def teacher_logits(self, row, tokens):
+            seen.append(tokens.tolist())
+            logits = torch.zeros(3, 4)
+            if self.edited:
+                logits[1, 2] = 5
+            return logits
+
+    local = Local()
+
+    def edit(p):
+        local.edited = True
+        return "digest"
+
+    session = NS(
+        local=local, apply=edit, restore=lambda: setattr(local, "edited", False)
+    )
+    trial = NS(number=2, user_attrs={"digest": "digest", "parameters": {}})
+    report = drift(session, [trial], ["test"], 42, 4)
+    assert seen == [[1, 2, 3]] * 3 and not local.edited
+    assert report["stock_repeat"]["maximum"] == 0
+    result = report["trials"]["2"]
+    assert result["maximum"] > result["mean"] > 0
+    trial.user_attrs["digest"] = "wrong"
+    with pytest.raises(ValueError, match="mismatch"):
+        drift(session, [trial], ["test"], 42, 4)
+    assert not local.edited
+
+
+def test_empty_local_contrast_only_skips_that_layer():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+
+    s=Session.__new__(Session)
+    s.joint_cache={}
+    s.g={i:torch.tensor([[1.,0.,0.],[1.,0.,0.]]) for i in range(2)}
+    s.b={0:s.g[0],1:s.g[1]+torch.tensor([0.,1.,0.])}
+    s.writers={i:[torch.nn.Linear(3,3,bias=False).requires_grad_(False)] for i in s.g}
+    s.joint={(0,0):1.,(1,0):1.}
+    s.original={}
+    s.codec=None
+    params={"fit":"joint","basis":"local","rank":1,"strength":1.,"source":1,
+            "writers":[[0,0],[1,0]],"weighted":False,"modes":False,"protection":0.}
+    assert s.apply(params)
+    assert "skipped" in s.writer_stats["0.0"]
+    assert list(s.original)==[s.writers[1][0].weight]
+    s.restore()
+    with pytest.raises(IneligibleFit):
+        s.apply(dict(params,source=0,basis="shared"))
+    assert not s.original

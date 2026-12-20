@@ -70,6 +70,7 @@ from lucid2.eval import (
     evaluate_models,
 )
 from lucid2.gui import Lucid2GuiServer, serve_gui
+from lucid2.infra.compact import apply_compact_edit
 from lucid2.infra import (
     HF_JOB_FLAVORS,
     HFJobHandle,
@@ -175,6 +176,7 @@ __all__ = [
     "VLLMInferenceClient",
     "VerifyConfig",
     "__version__",
+    "apply_compact_edit",
     "audit_verify_results",
     "auto_basis_spec",
     "bake_safetensors",

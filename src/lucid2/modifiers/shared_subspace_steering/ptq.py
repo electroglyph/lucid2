@@ -62,6 +62,17 @@ class _Bonsai:
             rows.append(self.tokens[key])
         return rows
 
+    def teacher_logits(self, row, tokens):
+        import torch
+        from bonsai_trainer.graph import rms
+
+        ids = self.sequences([row])[0]
+        ids = torch.cat([ids, tokens[:-1].to(ids)])
+        hidden = self.model._backbone(ids, torch.arange(len(ids), device=ids.device))
+        return self.model.lm_head(
+            rms(hidden[-len(tokens) :], self.model.final_norm, self.model.spec.eps)
+        )
+
     def get_logits(self, prompts):
         import torch
         from bonsai_trainer.graph import rms

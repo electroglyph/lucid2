@@ -303,6 +303,15 @@ def test_native_token_batches_and_stream_edit():
     )
     session = Session(model, ["12", "3"], ["45", "6"])
     stock = [w.detach().clone() for w in net.parameters()]
+    joint = [p for p in locations(session) if p["fit"] == "joint"]
+    assert joint and any([1, 2] in p["writers"] for p in joint)
+    assert len({tuple(map(tuple, p["writers"])) for p in joint}) > 1
+    wide = max(joint, key=lambda p: len(p["writers"]))
+    digest = session.apply(wide)
+    assert digest and len(session.original) == len(wide["writers"])
+    session.restore()
+    assert session.apply(wide) == digest
+    session.restore()
     p = next(locations(session))
     assert session.apply(p)
     session.restore()

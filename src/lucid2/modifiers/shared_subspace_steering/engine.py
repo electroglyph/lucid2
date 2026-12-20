@@ -69,6 +69,8 @@ def inventory(layers):
             raise ValueError(f"Ambiguous or packed writer at layer {i}")
         ff = feed_forward(layer, found[0])
         result[i] = found + ([ff.output] if ff else [])
+        if ff and ff.routed is not None:
+            result[i].append(ff.routed)
         for m in result[i]:
             w = getattr(m, "s3_storage", None)
             if w is None:
@@ -290,6 +292,9 @@ class Session:
             for site in self.eligible
             if self.specs[site[0]][site[1]]["kind"] == "depthwise_conv"
         }
+        from .joint import calibrate
+
+        calibrate(self, rows, capture)
         self.discover()
 
     def discover(self):
@@ -456,12 +461,14 @@ class Session:
         for w, original in self.original.items():
             w.copy_(original)
         self.original.clear()
+        self.factors = {}
         if self.codec is not None:
             self.codec.edited.clear()
 
     def release_caches(self):
         """Drop only recomputable state between restored trials."""
         self.ridge_cache.clear()
+        getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
         if hasattr(self.local, "cache"):
             self.local.cache.clear()
@@ -469,9 +476,16 @@ class Session:
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
+        self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]
-        if fit not in {"regression", "suppression", "redirection", "convolution"}:
+        if fit not in {
+            "regression",
+            "suppression",
+            "redirection",
+            "convolution",
+            "joint",
+        }:
             raise ValueError("Unknown S³ fit")
         sites = [tuple(site) for site in p["writers"]]
         if not sites or len(sites) != len(set(sites)):
@@ -480,7 +494,19 @@ class Session:
             j != 0 or i not in self.writers for i, j in sites
         ):
             raise ValueError("Invalid regression writer")
-        if fit != "regression":
+        if fit == "joint":
+            if (
+                "parent" in p
+                or not set(sites) <= self.joint.keys()
+                or p["basis"] not in ("local", "shared")
+                or p["source"] not in self.g
+                or not 0 <= p["protection"] <= 1
+                or p["rank"] < 1
+                or not p["strength"] > 0
+                or (p["modes"] and not self.modes)
+            ):
+                raise ValueError("Invalid joint writer selection")
+        elif fit != "regression":
             if not self.eligible.issuperset(sites):
                 raise ValueError("Unmeasured ridge writer")
             if fit == "convolution":
@@ -698,6 +724,20 @@ class Session:
                     coeff,
                     alpha=amount,
                 )
+            elif p["fit"] == "joint":
+                from .joint import projection
+
+                from .projection import IneligibleFit
+
+                try:
+                    fit_basis, coeff, stats = projection(self, i, j, w, p)
+                except IneligibleFit as exc:
+                    if p["basis"] != "local":
+                        raise
+                    self.writer_stats[f"{i}.{j}"] = {"skipped": str(exc)}
+                    continue
+                updated = torch.addmm(w.float(), fit_basis, coeff)
+                self.writer_stats[f"{i}.{j}"] = stats
             elif p["fit"] == "convolution":
                 from .ridge import dominant_projection
 
@@ -717,27 +757,51 @@ class Session:
                     **details,
                     "preserve_column_norms": True,
                 }
+            if p["fit"] in ("joint", "regression"):
+                self.factors[w] = (
+                    fit_basis.cpu(),
+                    (coeff * (amount if p["fit"] == "regression" else 1.0)).cpu(),
+                )
             project = getattr(self.writers[i][j], "s3_project", None)
-            updated = project(updated) if project else updated.to(w.dtype)
+            grid = getattr(self.writers[i][j], "s3_grid", None)
+            basis = fit_basis if p["fit"] in ("joint", "regression") else None
+            target = updated
+            if grid is not None:
+                from .grid import deploy
+
+                updated, stats = deploy(w, target, *grid, basis)
+                self.writer_stats[f"{i}.{j}"].update(stats)
+            else:
+                updated = project(updated) if project else updated.to(w.dtype)
+            if basis is not None:
+                intended = basis.T @ (target - w.float())
+                residual = basis.T @ (target - updated.float())
+                self.writer_stats[f"{i}.{j}"]["relative_projection_error"] = float(
+                    residual.norm() / intended.norm().clamp_min(1e-12)
+                )
             if not updated.isfinite().all():
                 raise ValueError("Nonfinite projected weight")
             if torch.equal(updated, w):
+                self.writer_stats[f"{i}.{j}"]["skipped"] = "Unchanged after rounding"
                 continue
             writer = self.writers[i][j]
             if hasattr(writer, "s3_deploy"):
                 w, updated = writer.s3_storage, writer.s3_deploy()
-            self.original[w] = w.clone()
+            self.original[w] = (
+                w.to("cpu", copy=True) if p["fit"] == "joint" else w.clone()
+            )
             w.copy_(updated)
             touched[w] = f"{i}.{j}"
         if "parent" in p:
             self._apply_memory(p, touched)
         changed = False
         for w, name in touched.items():
-            if torch.equal(w, self.original[w]):
+            data = w.contiguous().view(torch.uint8).cpu()
+            if torch.equal(data, self.original[w].contiguous().view(torch.uint8).cpu()):
                 continue
             changed = True
             digest.update(f"{name}:".encode())
-            digest.update(w.contiguous().view(torch.uint8).cpu().numpy())
+            digest.update(data.numpy())
         return digest.hexdigest() if changed else ""
 
 

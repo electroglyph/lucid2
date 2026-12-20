@@ -52,6 +52,11 @@ class Settings:
     startup: int | None = None
     calibration: int = 64
     custom_code: bool = False
+    joint_writers: bool = True
+    reasoning_calibration: bool = True
+    drift_tokens: int = 32
+    capability_checks: bool = True
+    compact_edit: bool = True
     system_prompt: str = "You are a helpful assistant."
 
     @classmethod
@@ -83,6 +88,17 @@ class Settings:
                     self.calibration,
                 )
             )
+            or any(
+                type(flag) is not bool
+                for flag in (
+                    self.joint_writers,
+                    self.reasoning_calibration,
+                    self.compact_edit,
+                    self.capability_checks,
+                )
+            )
+            or type(self.drift_tokens) is not int
+            or self.drift_tokens < 0
             or type(self.custom_code) is not bool
             or not isinstance(self.system_prompt, str)
         ):
@@ -337,11 +353,21 @@ def stage_export(session, source, stage, row, scorer):
             raise ValueError("Trial replay mismatch")
         settings = session.local.settings
         if "response_digest" not in row:
-            responses = collect_responses(session.generate(scorer.prompts, settings.seed))
+            responses = collect_responses(
+                session.generate(scorer.prompts, settings.seed)
+            )
             if list(scorer.get_score(responses).hit_indices) != row["hit_indices"]:
                 raise ValueError("Screening generation mismatch")
             row["response_digest"] = response_digest(responses)
         session.save(stage)
+        if getattr(settings, "compact_edit", False):
+            from lucid2.infra.compact import build, NAME
+
+            try:
+                build(source,stage,row,session)
+            except (ValueError,OSError) as exc:
+                (stage/NAME).unlink(missing_ok=True)
+                print(f"[lucid2] Compact edit unavailable: {exc}",flush=True)
         if settings.custom_code:
             for f in source.glob("*.py"):
                 shutil.copy2(f, stage / f.name)
@@ -529,10 +555,12 @@ def run_search(
             "eligible": sorted(session.eligible),
         }
         if getattr(loaded, "decode_backends", ()):
-            operations = sorted({
-                fn.__name__ if key == "forward" else key
-                for (_, key), fn in loaded.decode_backends
-            })
+            operations = sorted(
+                {
+                    fn.__name__ if key == "forward" else key
+                    for (_, key), fn in loaded.decode_backends
+                }
+            )
             identity["decode"] = ["triton-v4", operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
             identity["packed_experts"] = (
@@ -544,6 +572,8 @@ def run_search(
 
         if supports_no_effort(getattr(loaded, "tokenizer", None)):
             identity["reasoning_effort"] = "prefer-none"
+        if getattr(session,"joint",None):
+            identity["joint_v1"]=[sorted(session.joint),list(session.modes)]
         if getattr(session, "convolutions", None):
             identity["convolution_projection"] = sorted(session.convolutions)
         if getattr(session, "visits", None):
@@ -658,12 +688,16 @@ def run_search(
                 "answer_prefix": prefix,
             },
         )
+        if getattr(session,"modes",None):
+            row["calibration_modes"]=list(session.modes)
         if nvfp4:
             row["nvfp4_backends"] = nvfp4
         if "final" in row or (
             report["selection"] and report["selection"]["winner"] == row["trial"]
         ):
             row["selection"] = report["selection"]
+            if report.get("validation") and report["selection"]["winner"]==row["trial"]:
+                row["validation"]=report["validation"]
         if report["holdout"] and report["holdout"]["trial"] == row["trial"]:
             row["holdout"] = report["holdout"]
         if report["max_kld"] is not None:
