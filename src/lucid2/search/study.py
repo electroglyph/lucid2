@@ -273,6 +273,9 @@ def run_study(
             protocol += 4
             if getattr(session, "memory", None):
                 protocol += 2
+            # KL-aware stream and memory proposals change the resume sequence.
+            if getattr(session, "injection", None) or getattr(session, "memory", None):
+                protocol += 64
         if getattr(session, "measured_regression", False):
             protocol += 16
         attrs = study.user_attrs

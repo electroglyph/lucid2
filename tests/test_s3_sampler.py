@@ -665,3 +665,47 @@ def test_scheduler_releases_history_without_cyclic_gc():
     finally:
         if enabled:
             gc.enable()
+
+
+def test_stream_probes_revisit_weak_span_then_test_next_supported_source():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import stream_probe
+
+    def trial(n, p, hits, kl, phase="startup"):
+        attrs = dict(parameters=p, mean_kl=kl, phase=phase)
+        return Observation(n, attrs, hits / 8, 0.5)
+
+    base = dict(fit="regression", writers=[[2, 0], [3, 0]], source=3,
+                rank=4, strength=1.0, location=0)
+    other = dict(base, source=5, writers=[[5, 0]], rank=2, location=1)
+    plan = [base, other]
+    weak = trial(0, base, 0, 0.02)
+    leader = trial(1, other, 2, 0.01)
+    history = [weak, leader]
+    step = dict(base, strength=2.0)
+    assert stream_probe(history, plan, 0.1) == step
+    assert stream_probe([trial(0, base, 0, 0.03), leader], plan, 0.1) is None
+    assert stream_probe(history, plan, None) is None
+    for hits, kl in [(0, 0.02), (6, 0.1)]:
+        assert stream_probe(history + [trial(2, step, hits, kl, phase="refinement")], plan, 0.1) is None
+    history.append(trial(2, step, 5, 0.04, phase="refinement"))
+    neighbor = dict(step, source=5, rank=2)
+    del neighbor["location"]
+    assert stream_probe(history, plan, 0.1) == neighbor
+    assert stream_probe(history, [base], 0.1) is None
+    history.append(trial(3, neighbor, 4, 0.04, phase="refinement"))
+    assert stream_probe(history, plan, 0.1) is None
+
+
+def test_over_limit_memory_hits_do_not_earn_exploration_credit():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import prefer_memory
+
+    def row(n, score, kl, **params):
+        return Observation(n, dict(parameters=params, mean_kl=kl), score, 0.4)
+
+    parents = [row(i, 0, 0.02) for i in range(6)]
+    misses = [row(i + 6, 1, 0.1, parent=i) for i in range(3)]
+    assert not prefer_memory(parents + misses, 0.1)
+    assert prefer_memory(parents + misses, None)
+    assert prefer_memory(parents + [row(6, 1, 0.05, parent=1)], 0.1)

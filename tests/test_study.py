@@ -104,7 +104,8 @@ def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability)
     assert run(tmp_path, model, None) is None
 
 
-def test_kl_controls_are_ordered_and_replayable(tmp_path):
+@pytest.mark.parametrize("capability", ["injection", "memory"])
+def test_kl_controls_are_ordered_and_replayable(tmp_path, capability):
     from types import SimpleNamespace
     from lucid2.search.study import ranking
 
@@ -116,6 +117,7 @@ def test_kl_controls_are_ordered_and_replayable(tmp_path):
             [[0.0, float(bool(model.edit) and p.user == "first")] for p in batch]
         )
 
+    setattr(model, capability, True)
     model.local = SimpleNamespace(
         settings=SimpleNamespace(batch_size=2, system_prompt=""), get_logits=logits
     )
@@ -145,6 +147,15 @@ def test_kl_controls_are_ordered_and_replayable(tmp_path):
         study(4, ("second", "first", "first"))
     assert study(None, ()) is None
     assert model.edit is None
+
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    )
+    journal = optuna.load_study(storage=storage, study_name="s3")
+    journal.set_user_attr("protocol", 9 if capability == "injection" else 10)
+    with pytest.raises(ValueError, match="protocol"):
+        study(4)
+    assert study(None, ()) is None
 
 
 def test_kl_controls_must_be_disjoint(tmp_path):

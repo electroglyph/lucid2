@@ -190,15 +190,70 @@ def strength_candidate(done):
     return step
 
 
-def prefer_memory(done):
+def stream_probe(done, plan, max_kld):
+    """Give screened spans a second scale, then vary source after a gain."""
+    from .sampler import STRENGTH
+
+    if max_kld is None or not done or not isinstance(done[0], Observation):
+        return None
+    sources = {p["source"]: p["rank"] for p in plan if p["fit"] == "regression"}
+    tested = [t.user_attrs["parameters"] for t in done]
+    rejected = [p for t in done for p in t.user_attrs.get("rejected", ())]
+    pending = []
+    neighbors = []
+    for t in done:
+        p = t.user_attrs["parameters"]
+        if (
+            t.user_attrs.get("phase") != "startup"
+            or p["fit"] != "regression"
+            or len(p["writers"]) < 2
+            or t.score >= 1
+            or "parent" in p
+        ):
+            continue
+        # Local KL is approximately quadratic in step size. Use this only
+        # to screen proposals, always measure the deployed edit separately.
+        if 4 * t.user_attrs.get("mean_kl", float("inf")) >= max_kld:
+            continue
+        step = dict(p, strength=2 * p["strength"])
+        if step["strength"] > STRENGTH.high or step in rejected:
+            continue
+        if step not in tested:
+            pending.append((t.value, -t.number, step))
+            continue
+        result = done[tested.index(step)]
+        if result.score <= t.score or result.user_attrs["mean_kl"] >= max_kld:
+            continue
+        end = max(i for i, _ in p["writers"])
+        source = min((i for i in sources if i > end), default=None)
+        if source is None or source == p["source"]:
+            continue
+        probe = dict(step, source=source, rank=min(step["rank"], sources[source]))
+        probe.pop("location", None)
+        for entry in plan:
+            if (entry["fit"] == "regression" and entry["source"] == source
+                    and entry["writers"] == p["writers"]):
+                probe["location"] = entry["location"]
+                break
+        if probe not in tested and probe not in rejected:
+            neighbors.append((result.value, -result.number, probe))
+    if neighbors or pending:
+        return max(neighbors or pending)[2]
+    return None
+
+
+def prefer_memory(done, max_kld=None):
     """Compare empirical returns and uncertainty instead of alternating by trial ID."""
     memory, other = [], []
-    rejected = 0
+    rejected = over_limit = 0
     by_number = {t.number: t for t in done}
     for t in done:
         parent = by_number.get(t.user_attrs["parameters"].get("parent"))
         if parent is None:
             other.append(t.value)
+        elif max_kld is not None and t.user_attrs.get("mean_kl", 0) >= max_kld:
+            rejected += 1
+            over_limit += 1
         elif (
             isinstance(t, Observation)
             and t.score <= parent.score
@@ -209,7 +264,14 @@ def prefer_memory(done):
         else:
             memory.append(t.value)
         rejected += sum("parent" in p for p in t.user_attrs.get("rejected", ()))
-    return confidence(memory, len(done), rejected) > confidence(other, len(done))
+    if not over_limit:
+        return confidence(memory, len(done), rejected) > confidence(other, len(done))
+    # Discount only the exploration bonus by observed feasibility, with
+    # one optimistic observation so this family can recover after misses.
+    count = len(memory) + rejected
+    feasible = 1 - over_limit / (len(done) - len(other) + 1)
+    bound = sum(memory) / count + feasible * uncertainty(count, len(done))
+    return bound > confidence(other, len(done))
 
 
 def startup_decision(done, remaining):
@@ -276,12 +338,19 @@ def scheduler(session, startup, seed, *, max_kld=None):
             from .packed import candidate as packed_candidate
 
             special, details = packed_candidate(done, session.projections, max_kld)
-        step = strength_candidate(done) if not planned and not packed else None
+        probe = None
+        if not planned and not packed and getattr(session, "injection", None):
+            probe = stream_probe(done, plan, max_kld)
+        step = None
+        if not planned and not packed and probe is None:
+            step = strength_candidate(done)
         if special is not None:
             options.append(special)
+        elif probe is not None:
+            options.append(probe)
         elif step is not None:
             options.append(step)
-        elif session.memory and not planned and prefer_memory(done):
+        elif session.memory and not planned and prefer_memory(done, max_kld):
             candidate = memory_candidate(done)
             if candidate is not None:
                 options.append(candidate)
