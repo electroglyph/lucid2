@@ -264,7 +264,19 @@ class Session:
             if (anchor, tuple(window)) not in original:
                 extra[tuple(window)] = (anchor, window)
         self.windows.extend(extra.values())
+        previous = {(i, tuple(w)) for i, w in self.windows}
+        # Every contiguous interval of eligible writers can be evaluated
+        # with the same source, even across gaps in the decoder stack.
+        layers = sorted(self.writers)
+        for start in range(len(layers)):
+            for stop in range(start + 1, len(layers) + 1):
+                window = layers[start:stop]
+                if (anchor, tuple(window)) not in previous:
+                    self.windows.append((anchor, window))
         self.screen()
+        self.previous_windows = shortlist(
+            [(i, w) for i, w in self.windows if (i, tuple(w)) in previous], anchor
+        )
         self.legacy_windows = [
             (i, w) for i, w in self.windows if (i, tuple(w)) in original
         ]

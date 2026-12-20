@@ -109,17 +109,16 @@ def run_study(
         )
         attrs = study.user_attrs
         if "identity" not in attrs and not study.trials:
-            study.set_user_attr("protocol", 3)
+            study.set_user_attr("protocol", 4)
             study.set_user_attr("identity", fingerprint(identity))
         elif attrs.get("identity") != fingerprint(identity):
-            if (
-                budget is not None
-                or not hasattr(session, "legacy_windows")
-                or attrs.get("identity")
-                != fingerprint(dict(identity, windows=session.legacy_windows))
+            if budget is not None or not any(
+                attrs.get("identity") == fingerprint(dict(identity, windows=windows))
+                for name in ("previous_windows", "legacy_windows")
+                if (windows := getattr(session, name, None)) is not None
             ):
                 raise ValueError("Incompatible S³ study. Choose a fresh directory.")
-        elif budget is not None and attrs.get("protocol") != 3:
+        elif budget is not None and attrs.get("protocol") != 4:
             # Keep digest-checked replay available for earlier studies.
             raise ValueError(
                 "Incompatible S³ search protocol. Choose a fresh directory."

@@ -212,3 +212,32 @@ def test_only_redirection_uses_orientation_and_ranking():
     space = space_for("redirection", 3)
     assert set(space["orientation"].choices) == {"projection", "contrast", "unsigned"}
     assert set(space["ranking"].choices) == {"power", "efficiency"}
+
+
+def test_all_window_widths_and_sparse_layer_centers():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.search.schedule import locations
+
+    session = Session.__new__(Session)
+    layers = [0, 1, 2, 3, 4, 5, 6, 7, 10, 14, 18]
+    session.writers = dict.fromkeys(layers)
+    session.eligible = {(i, 0) for i in layers}
+    session.good = session.bad = ["a", "b", "c"]
+    session.g = {i: torch.zeros(3, 2) for i in layers}
+    session.b = {i: torch.ones(3, 2) for i in layers}
+    session.x = {(i, 0): torch.eye(6) for i in layers}
+    session.injection = {}
+    session.discover()
+    intervals = {tuple(window) for source, window in session.windows}
+    assert intervals == {
+        tuple(layers[i:j])
+        for i in range(len(layers))
+        for j in range(i + 1, len(layers) + 1)
+    }
+    plan = list(locations(session))
+    assert sum(p["fit"] == "suppression" for p in plan) == len(intervals)
+    wide = next(
+        p for p in plan if p["fit"] == "regression" and len(p["writers"]) == len(layers)
+    )
+    assert wide["center"] == 10
+    assert max(len(w) for _, w in session.previous_windows) == 8

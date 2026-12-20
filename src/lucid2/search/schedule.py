@@ -25,7 +25,7 @@ def _locations(session):
             "preservation": "balanced",
             "ridge": 1.0,
             "strength": 4.0,
-            "center": window[len(window) // 2],
+            "center": min(window, key=lambda i: abs(2 * i - window[0] - window[-1])),
             "decay": 1.0,
             "edge": 1.0,
         }
