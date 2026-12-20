@@ -492,3 +492,69 @@ def test_stream_edit_and_rollback(layout):
     with pytest.raises(ValueError, match="stream count"):
         Session(local, ["1", "2"], ["5", "6"])
     assert all(not m._forward_hooks for m in raw.modules())
+
+
+def test_scaled_displacement_matches_direct_reduced_rank_regression():
+    from lucid2.modifiers.shared_subspace_steering.streams import StreamFit
+
+    gen = torch.Generator().manual_seed(11)
+    x = torch.randn(9, 2, 6, generator=gen, dtype=torch.double)
+    x[:, :, 0] = 0
+    y = torch.randn(5, 3, 4, generator=gen, dtype=torch.double)
+    fit = StreamFit.__new__(StreamFit)
+    fit.scaled = {}
+    fit.displacements = y
+    fit.fit_scaled_inputs(0, x, 4, 0.2)
+    mix = torch.tensor([0.5, 1.0, -0.2], dtype=torch.double)
+    flat = x.flatten(0, 1)
+    rms = flat.square().mean(0).sqrt()
+    rms = rms.clamp_min(0.1 * rms.square().mean().sqrt())
+    target = x.new_zeros(18, 4)
+    target[8::2] = mix @ y
+    weights = torch.tensor([0.5 / 8] * 8 + [0.5 / 10] * 10, dtype=torch.double).sqrt()[
+        :, None
+    ]
+    X = flat / rms * weights
+    Y = target * weights
+    reg = 0.2 * X.square().sum() / len(X)
+    gram = X.T @ X + reg * torch.eye(6, dtype=X.dtype)
+    b = torch.linalg.solve(gram, X.T @ Y)
+    for rank in (1, 2, 4):
+        v = torch.linalg.eigh(Y[:, :rank].T @ X @ b[:, :rank]).eigenvectors[:, -1:]
+        expected = (b[:, :rank] @ v @ v.T / rms[:, None]).T
+        actual = fit.displaced(0, NS(rank=rank, ridge=0.2), mix)
+        torch.testing.assert_close(actual, expected.float())
+
+
+@pytest.mark.parametrize(
+    "mode", ["gate", "scaled_gate", "scaled_displacement", "displacement"]
+)
+def test_guard_fit_and_held_out_responses(mode):
+    from lucid2.modifiers.shared_subspace_steering.streams import stream_coefficients
+
+    x = torch.eye(6)[:4]
+    guard = torch.eye(6)[[4, 5, 4, 5]]
+    target = torch.tensor([[0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [1.0, 1.0]])
+    p = dict(input_fit=mode, ridge=0.2, preservation="projected")
+    coeff = stream_coefficients(x, target, 2, p, guard)
+    assert not (guard @ coeff.T).count_nonzero()
+    assert not (x[:2] @ coeff.T).count_nonzero()
+    assert (x[2:] @ coeff.T > 0).all()
+    torch.testing.assert_close(coeff, stream_coefficients(x, target, 2, p, guard))
+
+
+def test_stream_screen_compares_joint_writes_on_held_out_rows():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+
+    session = Session.__new__(Session)
+    session.good = session.bad = list(range(6))
+    session.writers = {0: None, 1: None}
+    session.g = {i: torch.zeros(6, 2, 3) for i in session.writers}
+    session.b = {i: torch.ones(6, 2, 3) for i in session.writers}
+    session.injection = {i: torch.ones(12, 2) for i in session.writers}
+    x = torch.cat([torch.zeros(6, 3), torch.ones(6, 3)])
+    session.x = {(0, 0): x.clone(), (1, 0): x.clone()}
+    session.x[0, 0][-2:] *= -1
+    session.windows = [(1, [0]), (1, [1])]
+    session.screen()
+    assert session.windows == [(1, [1]), (1, [0])]

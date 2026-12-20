@@ -102,6 +102,7 @@ def scheduler(session, startup, seed):
                 active,
                 history,
                 seed + i,
+                guarded=bool(getattr(session, "guards", None)),
                 parallel=bool(getattr(session, "injection", None)),
                 projections=getattr(session, "projections", ()),
             ):

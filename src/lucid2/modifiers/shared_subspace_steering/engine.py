@@ -13,7 +13,7 @@ from . import scan, targets
 from .geometry import fit_coefficients, residual_contrasts, shared_targets
 from .properties import WRITER_PATHS, attention_streams, feed_forward, stream_count
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
-from .streams import stream_targets
+from .streams import stream_coefficients, stream_targets
 
 
 class Prompt(NamedTuple):
@@ -48,7 +48,7 @@ def inventory(layers):
 
 
 @torch.no_grad()
-def capture(local, writers, rows):
+def capture(local, writers, rows, *, guards=None):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
     connections = attention_streams(local, writers)
@@ -94,6 +94,11 @@ def capture(local, writers, rows):
 
     def hook(key):
         def record(m, args, out):
+            if guards is not None and connections and key[1] == 0 and valid_guard:
+                values = args[0].reshape(len(batch), -1, args[0].shape[-1])
+                if values.shape[1] != mask.shape[1]:
+                    raise ValueError("Misaligned stream guard positions")
+                guards[key].append(values[:, -8].detach().cpu().clone())
             save(inputs, key, args[0])
             save(outputs, key, out)
 
@@ -113,6 +118,16 @@ def capture(local, writers, rows):
                 stack.enter_context(m.register_forward_hook(hook((i, j))))
         for start in range(0, len(rows), local.batch_size):
             batch = rows[start : start + local.batch_size]
+            valid_guard = False
+            if (
+                connections
+                and guards is not None
+                and callable(getattr(local, "batch", None))
+            ):
+                mask = local.batch(batch).get("attention_mask")
+                valid_guard = (
+                    mask is not None and mask.shape[1] >= 8 and bool(mask[:, -8].all())
+                )
             local.get_logits(batch)
 
     def join(group):
@@ -168,7 +183,17 @@ class Session:
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
-        planes, self.x, y, self.injection = capture(local, self.writers, rows)
+        guard_rows = defaultdict(list)
+        planes, self.x, y, self.injection = capture(
+            local, self.writers, rows, guards=guard_rows
+        )
+        self.guards = {
+            key: torch.cat(parts)
+            for key, parts in guard_rows.items()
+            if sum(map(len, parts)) == len(rows)
+        }
+        if len(self.guards) != len(self.writers):
+            self.guards.clear()
         n = len(good)
         self.g = {i: t[:n].float() for i, t in planes.items()}
         self.b = {i: t[n:].float() for i, t in planes.items()}
@@ -208,8 +233,7 @@ class Session:
                 window = [i for i in self.writers if i <= source][-width:]
                 if window and (source, window) not in self.windows:
                     self.windows.append((source, window))
-        if not self.injection:
-            self.screen()
+        self.screen()
         if not self.windows:
             raise ValueError("No calibrated windows")
 
@@ -226,6 +250,48 @@ class Session:
         b = {i: x[:-k] for i, x in self.b.items()}
         contrasts, _ = residual_contrasts(g, b)
         self.windows = [pair for pair in self.windows if pair[0] in contrasts]
+
+        if self.injection:
+            from .streams import allocation, stream_basis
+
+            # Evaluate the joint response on disjoint held-out input rows.
+            gates = {}
+            for i in self.writers:
+                x = self.x[i, 0].float()
+                labels = x.new_zeros(len(train), 1)
+                labels[n - k :] = 1
+                coef = fit_coefficients(
+                    x[train], labels, n - k, x.shape[1] / len(train)
+                )
+                gates[i] = (x[probe] @ coef.T) * self.injection[i][probe]
+
+            def stream_loss(pair):
+                source, window = pair
+                if source not in predictions:
+                    basis = stream_basis(contrasts[source], 4)
+                    goals = (g[source].mean(0) - self.b[source][-k:]) @ basis
+                    predictions[source] = (goals, contrasts[source] @ basis)
+                goals, coords = predictions[source]
+                changes = (
+                    torch.stack([g[i].mean(0) - b[i].mean(0) for i in window])
+                    .diff(dim=0)
+                    .norm(dim=(1, 2))
+                )
+                first = changes.median() if len(changes) else changes.new_tensor(1.0)
+                mix = torch.stack([self.injection[i][n:-k].mean(0) for i in window])
+                weights = allocation(mix, torch.cat([first[None], changes]))
+                result = torch.einsum(
+                    "wbs,wr->bsr",
+                    torch.stack([gates[i] for i in window]),
+                    weights @ coords,
+                )
+                return float(
+                    (result[:k].square().sum() + (result[k:] - goals).square().sum())
+                    / goals.square().sum().clamp_min(1e-12)
+                )
+
+            self.windows.sort(key=stream_loss)
+            return
 
         def loss(pair):
             source, window = pair
@@ -353,6 +419,11 @@ class Session:
 
         n = len(self.good)
         basis = basis.to(x.device)
+        if self.injection and (
+            p.get("guard") or p.get("input_fit", "displacement") != "displacement"
+        ):
+            guard = self.guards[i, 0].to(x) if p.get("guard") else None
+            return basis, stream_coefficients(x, targets_.to(x), n, p, guard), None
         coeff = regression_coefficients(x, targets_.to(x.device), n, p)
         if p.get("local_fraction"):
             axis, local_request = local_displacement(self.g[i], self.b[i])

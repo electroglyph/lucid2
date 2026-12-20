@@ -33,7 +33,7 @@ class S3Sampler(GPSampler):
             return super().sample_relative(study, trial, search_space)
 
 
-def space_for(fit, size, *, parallel=False, projections=()):
+def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
         space.update(
@@ -42,7 +42,13 @@ def space_for(fit, size, *, parallel=False, projections=()):
             strength=FloatDistribution(0.5, 12.0, log=True),
             preservation=CategoricalDistribution(["balanced", "projected", "adaptive"]),
         )
-        if not parallel:
+        if parallel:
+            space["input_fit"] = CategoricalDistribution(
+                ["displacement", "gate", "scaled_gate", "scaled_displacement"]
+            )
+            if guarded:
+                space["guard"] = CategoricalDistribution([False, True])
+        else:
             space["geometry"] = CategoricalDistribution(
                 ["centroid", "translation", "quantile", "covariance", "excess"]
             )
@@ -59,7 +65,7 @@ def space_for(fit, size, *, parallel=False, projections=()):
     return space
 
 
-def proposals(plan, completed, seed, *, parallel=False, projections=()):
+def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=False):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
     history = {k: [] for k in fits}
@@ -83,11 +89,19 @@ def proposals(plan, completed, seed, *, parallel=False, projections=()):
 
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
-        space = space_for(fit, len(choices), parallel=parallel, projections=projections)
+        space = space_for(
+            fit,
+            len(choices),
+            parallel=parallel,
+            projections=projections,
+            guarded=guarded,
+        )
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
         shadow = optuna.create_study(direction="maximize", sampler=sampler)
         for t in history[fit]:
             p = {
+                "input_fit": "displacement",
+                "guard": False,
                 "geometry": "centroid",
                 "local_fraction": 0.0,
                 "projection": "stochastic",
