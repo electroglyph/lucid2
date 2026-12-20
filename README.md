@@ -12,7 +12,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 
 ## How S³ works
 
-1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream models also screen windows on held-out examples when the calibration set is large enough.
+1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
 3. Where the scan measures leakage, try suppression and gradient-guided redirection on the same window. Suppression needs no gradients. Each trial deploys one fit.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Rank completed trials by **ComplianceScorer** alone, with the earliest trial winning a tie.
@@ -32,9 +32,11 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
 | Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4 MoE (small test configuration) |
 
-**Checkpoint tests on an RTX 3090 Ti.** Short runs verified regression, replay and export reload on MiniCPM5-2B, LFM3-1.7B, Pack-of-Pups and Ternary-Bonsai-2.5-27B. Both dense runs also verified resume. LFM3 exercised suppression and redirection. Each packed run used one trial. The Bonsai checks included GGUF byte comparisons and incremental decoding after reload.
+**Checkpoint tests on an RTX 3090 Ti.** Short runs verified regression, replay and export reload on MiniCPM5-2B, LFM3-1.7B, Pack-of-Pups and Ternary-Bonsai-2.5-27B. MiniCPM5 and LFM3 each produced identical ranked records across a continuous 15-trial study and a seven-trial study extended to 15. LFM3 exercised suppression and redirection. Pack-of-Pups resumed from four to nine trials and Bonsai from two to five. Only `shared.safetensors` changed among the files in the Pack-of-Pups checksum manifest. The Bonsai checks included GGUF byte comparisons and incremental decoding after reload.
 
 **Component tests and limits.** The Qwen4 MoE tests use a two-layer model with random weights. Synthetic tests also cover parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips. Full fractional Q4 search requires memory for BF16 expansion. Lucid2 does not support distributed search or arbitrary GGUF formats.
+
+See the [port coverage report](docs/port-coverage.md) for test mappings, verification commands and remaining limits.
 
 ## Optional backends
 
@@ -115,6 +117,12 @@ To adapt the example, put one prompt per line in each calibration file. For `--e
 ```
 
 A response containing both labels would still match. Use fresh prompts to check whether the model returns just one correct label. For longer responses, raise `--max-tokens` in a new study. See [examples/s3.toml](examples/s3.toml) for settings you can pass with `--config`.
+
+In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. Each source can be a path or a dataset specification. For example, use `good=[{"dataset": "./saved-prompts", "split": "train[:128]", "column": "question", "prefix": "Answer briefly."}, "./extra.txt"]` with a saved Hugging Face dataset and a text file. Hub datasets also accept a `revision` in the specification. Lucid2 removes duplicate calibration prompts and excludes evaluation prompts from calibration.
+
+In `ranking(work_dir)["trials"]`, `hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When the backend reports `response_lengths`, the counts exclude the stop token and padding. These diagnostics can reveal patterns in the evaluation set. Review them before enabling diagnostic uploads.
+
+Use a fresh work directory when the search protocol changes. Earlier studies can still be replayed by trial ID when the inputs, checkpoint, original plan and edited weight digest verify.
 
 ## Publish from a notebook
 

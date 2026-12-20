@@ -37,3 +37,11 @@ lucid2 reproduce labels-export/s3.json --model ./model --work-dir labels-study \
 ```
 
 For a custom system prompt, pass its original value with `--system-prompt`. The manifest omits that text.
+
+## Data sources and trial diagnostics
+
+In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. Each source can be a path or a dataset specification. For example, use `good=[{"dataset": "./saved-prompts", "split": "train[:128]", "column": "question", "prefix": "Answer briefly."}, "./extra.txt"]` with a saved Hugging Face dataset and a text file. Hub datasets also accept a `revision` in the specification. Lucid2 removes duplicate calibration prompts and excludes evaluation prompts from calibration.
+
+In `ranking(work_dir)["trials"]`, `hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When the backend reports `response_lengths`, the counts exclude the stop token and padding. These diagnostics can reveal patterns in the evaluation set. Review them before enabling diagnostic uploads.
+
+Use a fresh work directory when the search protocol changes. Earlier studies can still be replayed by trial ID when the inputs, checkpoint, original plan and edited weight digest verify.

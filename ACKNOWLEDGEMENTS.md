@@ -2,6 +2,8 @@
 
 These credits cover Lucid2 and the Shared Subspace Steering (S³) migration. The research notes use the earlier name Raven. Historical model and study names remain unchanged.
 
+The port uses electroglyph’s Heretic2 `ternary` branch at `3c24d48c93d53421c47931a23aa6823cc68cdb53`. Adapted code and tests include chat rendering and cache handling, structural discovery, regression and ridge fitting, stream allocation, recurrent memory, packed projection and decoded-weight measurements. The [coverage report](docs/port-coverage.md) maps the source suites to their replacements.
+
 ## Methods and software
 
 - [Arditi et al.](https://arxiv.org/abs/2406.11717) studied the role of a refusal direction. [Maxime Labonne](https://huggingface.co/blog/mlabonne/abliteration) documented abliteration, and Jim Lai described [projected](https://huggingface.co/blog/grimjim/projected-abliteration) and [norm-preserving biprojected](https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration) variants. Heretic credits these works as influences.
