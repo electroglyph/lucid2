@@ -8,10 +8,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _decode(data, scale, ratio, steps, signs, out, start, width: tl.constexpr):
-    # Shards start on byte boundaries, individual experts generally don't.
-    group = tl.program_id(0) * 256 + tl.arange(0, 256)
-    offset = start + group * 4
+def _groups(data, scale, ratio, steps, offset):
     byte = offset // 5
     lo = tl.load(data + byte).to(tl.int32)
     hi = tl.load(data + byte + 1, mask=offset % 5 >= 2, other=0).to(tl.int32)
@@ -27,9 +24,18 @@ def _decode(data, scale, ratio, steps, signs, out, start, width: tl.constexpr):
     c = packed // 9 % 3 - 1
     d = packed // 27 % 3 - 1
     used = a * a + b * b + c * c + d * d
-    code = (tl.load(ratio + offset // 16).to(tl.int32) >> ((group % 4) * 2)) & 3
+    code = (tl.load(ratio + offset // 16).to(tl.int32) >> ((offset // 4 % 4) * 2)) & 3
     step = tl.load(steps + code * 5 + used)
     factor = tl.load(scale + offset // 256).to(tl.float32) * step
+    return a, b, c, d, factor
+
+
+@triton.jit
+def _decode(data, scale, ratio, steps, signs, out, start, width: tl.constexpr):
+    # Shards start on byte boundaries, individual experts generally don't.
+    group = tl.program_id(0) * 256 + tl.arange(0, 256)
+    offset = start + group * 4
+    a, b, c, d, factor = _groups(data, scale, ratio, steps, offset)
     digits = (a, b, c, d)
     for i in tl.static_range(4):
         pos = group * 4 + i

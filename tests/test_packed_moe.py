@@ -104,3 +104,78 @@ def test_closed_archive_drops_shared_parameters_and_buffers():
     model.register_buffer("rotation", torch.eye(5))
     release_archive(model)
     assert model.weight.is_meta and model.rotation.is_meta
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_routed_packed_experts(monkeypatch):
+    from types import SimpleNamespace
+
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.packed_decode import decode
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import (
+        ExpertWeights,
+        can_fuse,
+        fused_forward,
+        single_token_forward,
+    )
+
+    if torch.cuda.get_device_capability()[0] < 8 or torch.version.hip:
+        pytest.skip("Requires native CUDA BF16")
+    monkeypatch.delenv("LUCID2_TRITON_EXPERTS", raising=False)
+    gen = torch.Generator(device="cuda").manual_seed(42)
+
+    def rand(n):
+        return torch.rand(n, device="cuda", generator=gen)
+
+    def packed(rows):
+        w = object.__new__(ExpertWeights)
+        w.shape = (7, rows, 256)
+        w.sign = rand(256).round() * 2 - 1
+        w.rotation = torch.ones(1, 1)
+        while w.rotation.size(0) < 128:
+            w.rotation = torch.kron(w.rotation, torch.tensor([[1.0, 1.0], [1.0, -1.0]]))
+        w.rotation = w.rotation.cuda() / 128**0.5
+        w.decode = decode
+        w.steps = rand(20).view(4, 5) + 0.5
+        w.parts = []
+        for end, count in [(4, 4), (7, 3)]:
+            size = count * rows * 256
+            w.parts.append(
+                (
+                    end,
+                    (rand((size + 4) // 5) * 243).byte(),
+                    (rand(size // 256) * 0.1).half(),
+                    (rand(size // 16) * 256).byte(),
+                )
+            )
+        return w
+
+    m = SimpleNamespace(
+        gate_up_proj=packed(512),
+        down_proj=packed(256),
+        num_experts=7,
+        act_fn=torch.nn.SiLU(),
+        forward=lambda *_: None,
+    )
+    assert can_fuse(m)
+    fast = fused_forward(m)
+    eager = single_token_forward(m)
+    ids = torch.tensor([[6, 1], [1, 1], [7, 4], [7, 7]], device="cuda")
+    x = rand((4, 256)).bfloat16()
+    weights = rand((4, 2)).bfloat16()
+    with torch.enable_grad():
+        assert fast(x, ids, weights) is None
+    with torch.inference_mode():
+        ref = torch.cat(
+            [
+                eager(a[None], b[None], c[None])
+                for a, b, c in zip(x, ids, weights, strict=True)
+            ]
+        )
+        for n in (1, 4):
+            y = fast(x[:n], ids[:n], weights[:n])
+            assert (ref[:n].float() - y.float()).norm() < 0.015 * ref[:n].float().norm()
+        assert not y[-1].any()
+        assert fast(x.float(), ids, weights) is None
+    monkeypatch.setenv("LUCID2_TRITON_EXPERTS", "0")
+    assert not can_fuse(m)

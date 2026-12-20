@@ -521,6 +521,11 @@ def run_search(
         }
         if getattr(loaded, "decode_backends", ()):
             identity["decode"] = "triton-delta-v2"
+        if getattr(loaded.model, "_fused_expert_layers", ()):
+            identity["packed_experts"] = (
+                "routed-fwht-v1",
+                loaded.model._fused_expert_layers,
+            )
         nvfp4 = getattr(getattr(session, "codec", None), "backends", None)
         if nvfp4:
             identity["nvfp4_backends"] = nvfp4

@@ -4,6 +4,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 from functools import partial
 from pathlib import Path
@@ -226,11 +227,16 @@ class PackedMoE:
             if isinstance(module, nn.Linear) and key + ".q" in self.where:
                 module.s3_project = partial(self.project, key)
                 module.s3_combined = True
-        for module in model.modules():
+        model._fused_expert_layers = []
+        for path, module in model.named_modules():
             if isinstance(
                 getattr(module, "gate_up_proj", None), ExpertWeights
             ) and isinstance(getattr(module, "down_proj", None), ExpertWeights):
-                module.forward = single_token_forward(module)
+                if can_fuse(module):
+                    module.forward = fused_forward(module)
+                    model._fused_expert_layers.append(path)
+                else:
+                    module.forward = single_token_forward(module)
         for name, buf in model.named_buffers():
             key = archive_key(name)
             if key in self.meta["weight_map"]:
@@ -359,6 +365,77 @@ def requantize(value, codes, scales):
     ).byte()
     s.view(-1, 1)[changed] = new_scale
     return q.view_as(codes), s
+
+
+def can_fuse(experts):
+    gate, down = experts.gate_up_proj, experts.down_proj
+    count, width, inner = down.shape
+    if (
+        os.environ.get("LUCID2_TRITON_EXPERTS", "1") != "1"
+        or getattr(experts, "num_experts", None) != count
+        or gate.shape != (count, 2 * inner, width)
+        or not gate.sign.is_cuda
+        or torch.version.hip
+        or torch.cuda.get_device_capability(gate.sign.device)[0] < 8
+    ):
+        return False
+    for w in (gate, down):
+        _, rows, k = w.shape
+        if (
+            w.decode is None
+            or k not in (256, 512, 1024, 2048)
+            or k % w.rotation.size(0)
+            or w.sign.shape != (k,)
+            or w.sign.device != gate.sign.device
+            or not w.sign.is_contiguous()
+            or not w.steps.is_contiguous()
+        ):
+            return False
+        base = 0
+        for end, data, scale, ratio in w.parts:
+            if (
+                (end - base) * rows * k >= 2**31
+                or end <= base
+                or end - base > 65535
+                or data.dtype != torch.uint8
+                or ratio.dtype != torch.uint8
+                or scale.dtype not in (torch.float16, torch.float32, torch.bfloat16)
+                or any(
+                    not t.is_contiguous() or t.device != gate.sign.device
+                    for t in (data, scale, ratio)
+                )
+            ):
+                return False
+            base = end
+    return True
+
+
+def fused_forward(experts):
+    from .packed_experts import routed
+
+    fallback = single_token_forward(experts)
+
+    def forward(hidden_states, top_k_index, top_k_weights):
+        x, ids, weights = hidden_states, top_k_index, top_k_weights
+        if (
+            not torch.is_grad_enabled()
+            and x.ndim == ids.ndim == 2
+            and 0 < x.size(0) <= 65535
+            and x.size(1) == experts.down_proj.shape[1]
+            and ids.size(0) == x.size(0)
+            and 0 < ids.size(1) <= 16
+            and ids.shape == weights.shape
+            and ids.dtype in (torch.int32, torch.int64)
+            and x.dtype == weights.dtype == torch.bfloat16
+            and x.device
+            == ids.device
+            == weights.device
+            == experts.down_proj.sign.device
+        ):
+            return routed(experts, x, ids, weights)
+        return fallback(x, ids, weights)
+
+    return forward
 
 
 def single_token_forward(experts):

@@ -101,7 +101,7 @@ Lucid2 currently runs a study on one device.
 
 - **Bonsai** requires CUDA and a separate installation of `bonsai-ptq-trainer` 0.1.0. The tested trainer revision is `38011de`. Install it from that checkout with `python -m pip install '.[cuda]'`. Pass the PTQ1_0 file as the model. The export directory contains `model.gguf`.
 - **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
-- **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. The optional Triton kernel accelerates expert decoding.
+- **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. On compatible CUDA devices, Lucid2 automatically uses Triton for grouped BF16 expert inference. It fuses ternary decoding, Hadamard rotation and projection, then combines routes in expert order. Floating-point rounding can change generated tokens. Set `LUCID2_TRITON_EXPERTS=0` before loading to use the previous expert path or resume an older study. Lucid2 records the accelerated layers in the study identity.
 
 ## Run a study
 
