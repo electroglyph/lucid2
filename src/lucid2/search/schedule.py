@@ -25,6 +25,9 @@ def _locations(session):
             "preservation": "balanced",
             "ridge": 1.0,
             "strength": 4.0,
+            "center": window[len(window) // 2],
+            "decay": 1.0,
+            "edge": 1.0,
         }
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
         # Ridge uses the local direction, independent of the regression source.
@@ -166,6 +169,8 @@ def scheduler(session, startup, seed):
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)
+                if getattr(session, "writer_stats", None):
+                    trial.set_user_attr("writer_stats", session.writer_stats)
                 if getattr(session, "projection_stats", None):
                     trial.set_user_attr("encoded_projections", session.projection_stats)
                 return p

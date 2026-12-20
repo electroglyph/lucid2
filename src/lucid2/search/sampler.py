@@ -37,6 +37,8 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
         space.update(
+            decay=FloatDistribution(0.1, 1.0),
+            edge=FloatDistribution(0.1, 1.0),
             rank=CategoricalDistribution([1, 2, 4, 8]),
             ridge=FloatDistribution(0.001, 100.0, log=True),
             strength=FloatDistribution(0.5, 12.0, log=True),
@@ -108,6 +110,8 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
                 "orientation": "contrast",
                 "ranking": "power",
                 "guard": False,
+                "decay": 1.0,
+                "edge": 1.0,
                 "geometry": "centroid",
                 "local_fraction": 0.0,
                 "projection": "stochastic",

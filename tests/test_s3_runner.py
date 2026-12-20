@@ -126,6 +126,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         json.loads((out / "s3.json").read_text())["digest"] == result.artifact["digest"]
     )
     assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
+    assert ranking(work)["trials"][0]["writer_stats"]
     replay = tmp_path / "replayed"
     assert (
         main(

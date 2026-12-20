@@ -58,6 +58,7 @@ def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(
             and torch.equal(q, repeat[0])
             and torch.equal(d, repeat[1])
         )
+        assert 0 <= stats["deployed_relative_norm"] <= 0.10001
         assert torch.equal(q[0, 0], codes[0, 0]) and not d[0, 0]
         if method == "block_carry":
             assert carry.shape == (6, 8)

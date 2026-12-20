@@ -5,12 +5,18 @@
 import hashlib
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from functools import cached_property
 from typing import NamedTuple
 
 import torch
 
 from . import scan, targets
-from .geometry import fit_coefficients, residual_contrasts, shared_targets
+from .geometry import (
+    fit_coefficients,
+    residual_contrasts,
+    shared_targets,
+    window_amounts,
+)
 from .layout import WRITER_PATHS
 from .properties import attention_streams, feed_forward, stream_count
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
@@ -394,7 +400,25 @@ class Session:
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
-        if p["fit"] == "redirection" and self.gradients is None:
+        self.writer_stats = {}
+        fit = p["fit"]
+        if fit not in {"regression", "suppression", "redirection"}:
+            raise ValueError("Unknown S³ fit")
+        sites = [tuple(site) for site in p["writers"]]
+        if not sites or len(sites) != len(set(sites)):
+            raise ValueError("Duplicate or empty writer selection")
+        if fit == "regression" and any(
+            j != 0 or i not in self.writers for i, j in sites
+        ):
+            raise ValueError("Invalid regression writer")
+        if fit != "regression":
+            if not self.eligible.issuperset(sites):
+                raise ValueError("Unmeasured ridge writer")
+            if (fit == "suppression") != (p["gamma"] == 0):
+                raise ValueError("Inconsistent ridge fit and gamma")
+            if "parent" in p:
+                raise ValueError("Memory refinement requires a regression fit")
+        if fit == "redirection" and self.gradients is None:
             self.gradients = self.redirect()
         try:
             return self._edit(p)
@@ -465,12 +489,40 @@ class Session:
             coeff, guards = adaptive_protect(x[:n], coeff, basis)
         return basis, coeff, guards
 
+    @cached_property
+    def ridge_cache(self):
+        return {}
+
+    def ridge_stats(self, i, j, p):
+        # The session owns one immutable calibration and one stock model.
+        redirect = p["fit"] == "redirection"
+        orientation = p.get("orientation", "contrast") if redirect else None
+        ranking = p.get("ranking", "power") if redirect else None
+        key = i, j, redirect, orientation, ranking
+        if key not in self.ridge_cache:
+            w = self.writers[i][j].weight
+            direction = self.d[i + 1].to(w.device)
+            span = build_leak_span(direction, [self.specs[i][j]])
+            x = self.x[i, j].to(w.device).float()
+            n = len(self.good)
+            self.ridge_cache[key] = prepare_s_ridge(
+                w,
+                span,
+                x[:n],
+                x[n:],
+                self.gradients[i].to(w.device) if redirect else None,
+                direction=direction,
+                orientation=orientation or "contrast",
+                ranking=ranking or "power",
+            )
+        return self.ridge_cache[key]
+
     @torch.no_grad()
     def _edit(self, p):
         digest = hashlib.sha256()
         touched = {}
-        n = len(self.good)
         if p["fit"] == "regression":
+            amounts = window_amounts(p, parallel=bool(self.injection))
             if self.injection:
                 basis, allocated = stream_targets(
                     self.g,
@@ -490,40 +542,38 @@ class Session:
                 )
         for i, j in p["writers"]:
             w = self.writers[i][j].weight
-            x = self.x[i, j].to(w.device).float()
             if p["fit"] == "regression":
+                x = self.x[i, j].to(w.device).float()
                 if self.injection:
                     targets_ = allocated[i]
                 fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
+                amount = amounts[i]
+                if "center" in p:
+                    amount = min(
+                        amount,
+                        float(0.4 * w.float().norm() / coeff.norm().clamp_min(1e-12)),
+                    )
+                self.writer_stats[f"{i}.{j}"] = {
+                    "requested": amounts[i],
+                    "applied": amount,
+                    "rank": fit_basis.shape[1],
+                    "clipped": amount < amounts[i],
+                }
                 updated = torch.addmm(
                     w.float(),
                     fit_basis,
                     coeff,
-                    alpha=p["strength"] / (1 if self.injection else len(p["writers"])),
+                    alpha=amount,
                 )
             else:
-                if (i, j) not in self.eligible:
-                    raise ValueError("Unmeasured ridge writer")
-                direction = self.d[i + 1].to(w.device)
-                span = build_leak_span(direction, [self.specs[i][j]])
-                target = (
-                    self.gradients[i].to(w.device)
-                    if p["fit"] == "redirection"
-                    else None
-                )
-                stats = prepare_s_ridge(
-                    w,
-                    span,
-                    x[:n],
-                    x[n:],
-                    target,
-                    direction=direction,
-                    orientation=p.get("orientation", "contrast"),
-                    ranking=p.get("ranking", "power"),
-                )
-                updated, _ = apply_prepared_ridge(
+                stats = self.ridge_stats(i, j, p)
+                updated, details = apply_prepared_ridge(
                     w, stats, p["gamma"], p["fraction"], p["preserve"]
                 )
+                self.writer_stats[f"{i}.{j}"] = {
+                    **details,
+                    "preserve_column_norms": True,
+                }
             project = getattr(self.writers[i][j], "s3_project", None)
             updated = project(updated) if project else updated.to(w.dtype)
             if not updated.isfinite().all():

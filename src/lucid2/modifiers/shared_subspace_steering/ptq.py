@@ -11,7 +11,7 @@ import torch
 
 from . import block_projection, packed_projection
 from .engine import Prompt, Session
-from .geometry import shared_targets
+from .geometry import shared_targets, window_amounts
 from .targets import render_prefill_texts
 
 
@@ -229,7 +229,9 @@ def encode_projection(writer, codes, scales, delta, method, seed, carry=None):
     d = torch.where(scales == 0, scales.half(), d)
     q = torch.where((d == 0)[..., None], codes, q)
     actual = q * d.float()[..., None] - base
-    if not actual.isfinite().all() or actual.norm() > limit * (1 + 1e-5):
+    norm = actual.norm()
+    stats["deployed_relative_norm"] = float(norm / (limit * 10).clamp_min(1e-12))
+    if not actual.isfinite().all() or norm > limit * (1 + 1e-5):
         raise ValueError("Invalid deployed PTQ displacement")
     if method == "block_carry":
         x = writer.matrix.rotate(writer.examples.to(base.device))
@@ -325,6 +327,7 @@ class PackedSession(Session):
         )
         method = p.get("projection", "stochastic")
         carry = None
+        amounts = window_amounts(p)
         self.projection_stats = {}
         digest = hashlib.sha256()
         source = self.local.model.source
@@ -342,9 +345,7 @@ class PackedSession(Session):
             )
             writer.preservation = p.get("preservation", "balanced")
             rotated = matrix.rotate(coeff.to(device))
-            change = (fit_basis.to(device) @ rotated).view_as(codes) * (
-                p["strength"] / len(p["writers"])
-            )
+            change = (fit_basis.to(device) @ rotated).view_as(codes) * amounts[i]
             if not change.isfinite().all():
                 raise ValueError("Invalid packed update")
             rounded, updated, stats, carry = encode_projection(
@@ -357,6 +358,11 @@ class PackedSession(Session):
                 carry,
             )
             self.projection_stats[name] = stats["selected"]
+            self.writer_stats[name] = {
+                "requested": amounts[i],
+                "rank": fit_basis.shape[1],
+                "deployed_relative_norm": stats["deployed_relative_norm"],
+            }
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 continue
             trits = rounded.cpu().to(torch.int8).numpy()

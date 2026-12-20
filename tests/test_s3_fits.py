@@ -102,3 +102,134 @@ def test_source_selection_and_rank_collapse():
     assert source == 1 and basis.shape == (2, 1)
     with pytest.raises(ValueError, match="source layer"):
         geometry.shared_targets(good, bad, 4, 42)
+
+
+def test_wide_window_endpoint_decay_and_legacy_replay():
+    p = {"writers": [[i, 0] for i in range(3, 40)], "strength": 1.0}
+    assert set(geometry.window_amounts(p).values()) == {1 / 37}
+    p.update(center=36, decay=0.526947, edge=1.0)
+    weights = geometry.window_amounts(p)
+    assert weights[3] / weights[36] == pytest.approx(p["decay"])
+    assert weights[39] == pytest.approx(weights[3])
+    assert sum(w * w for w in weights.values()) == pytest.approx(1.0)
+    p.update(writers=[[3, 0], [36, 0], [39, 0]], edge=0.5)
+    assert geometry.window_amounts(p, parallel=True) == pytest.approx(
+        {3: p["decay"], 36: 1.0, 39: p["decay"] / 2}
+    )
+
+
+def test_ridge_session_cache_rollback_and_replay(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import engine
+
+    session = engine.Session.__new__(engine.Session)
+    session.original = {}
+    session.gradients = session.codec = None
+    session.good = ["a", "b"]
+    session.writers = {0: [torch.nn.Linear(5, 4, bias=False) for _ in range(2)]}
+    session.specs = {0: {j: {"taps": [[1, 2, 3, 4]]} for j in range(2)}}
+    session.eligible = {(0, 0), (0, 1)}
+    session.d = torch.eye(4)[:2]
+    session.x = {(0, j): torch.randn(4, 5) for j in range(2)}
+    stock = [m.weight.detach().clone() for m in session.writers[0]]
+    calls = []
+
+    def redirect():
+        calls.append(1)
+        return {0: torch.eye(4)[2]}
+
+    monkeypatch.setattr(session, "redirect", redirect)
+    p = {
+        "fit": "suppression",
+        "writers": [[0, 0], [0, 1]],
+        "gamma": 0.0,
+        "fraction": 0.0,
+        "preserve": 1.0,
+    }
+    a = session.apply(p)
+    session.restore()
+    assert not calls
+    with pytest.raises(ValueError, match="fit"):
+        session.apply(dict(p, fit="unknown"))
+    with pytest.raises(ValueError, match="Duplicate"):
+        session.apply(dict(p, writers=[[0, 0], [0, 0]]))
+    q = dict(p, fit="redirection", gamma=1.0, fraction=0.5)
+    b = session.apply(q)
+    assert a != b
+    session.restore()
+    assert session.apply(dict(q, orientation="unsigned", ranking="efficiency"))
+    session.restore()
+    assert session.apply(q) == b
+    session.restore()
+    assert session.apply(p) == a
+    session.restore()
+    assert calls == [1]
+    assert len(session.ridge_cache) == 6
+    for m, w in zip(session.writers[0], stock, strict=True):
+        assert torch.equal(m.weight, w)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("orientation", ["contrast", "projection", "unsigned"])
+@pytest.mark.parametrize("ranking", ["power", "efficiency"])
+def test_deployed_ridge_against_direct_solution(dtype, orientation, ranking):
+    """Check the full session edit against the column equations without its cache."""
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+
+    gen = torch.Generator().manual_seed(137)
+    session = Session.__new__(Session)
+    session.good = ["a", "b", "c"]
+    session.original = {}
+    session.codec = None
+    layer = torch.nn.Linear(7, 4, bias=False, dtype=dtype)
+    stock = torch.randn(4, 7, generator=gen).to(dtype)
+    with torch.no_grad():
+        layer.weight.copy_(stock)
+    session.writers = {2: [layer]}
+    session.eligible = {(2, 0)}
+    session.specs = {2: {0: {"taps": [[1.0, -1.0, 0.0, 0.0]]}}}
+    direction = torch.tensor([1.0, 1.0, 0.0, 0.0]) / 2**0.5
+    session.d = torch.zeros(4, 4)
+    session.d[3] = direction
+    session.gradients = {2: torch.tensor([1.0, 0.0, 2.0, 0.0])}
+    x = torch.randn(8, 7, generator=gen)
+    session.x = {(2, 0): x}
+    base = stock.float()
+    good = x[:3].square().mean(0)
+    bad = x[3:].square().mean(0)
+    rho = bad / (bad + 0.7 * good + 1e-8)
+    contrast = x[3:].mean(0) - x[:3].mean(0)
+    alpha = direction @ base
+    signs = {
+        "unsigned": torch.ones(7),
+        "contrast": contrast.sign(),
+        "projection": alpha.sign(),
+    }
+    power = base[:2].norm(dim=0)
+    score = (
+        power * bad.sqrt()
+        if ranking == "power"
+        else contrast * alpha / (alpha.abs() * good.sqrt()).clamp_min(1e-10)
+    )
+    chosen = score.argsort(descending=True, stable=True)[:3]
+    for gamma in (0.0, 0.8):
+        expected = base.clone()
+        expected[:2] -= base[:2] * rho
+        expected[2, chosen] += (gamma * rho * power * signs[orientation])[chosen]
+        expected *= base.norm(dim=0) / expected.norm(dim=0)
+        session.apply(
+            {
+                "fit": "redirection" if gamma else "suppression",
+                "gamma": gamma,
+                "fraction": 3 / 7,
+                "preserve": 0.7,
+                "orientation": orientation,
+                "ranking": ranking,
+                "writers": [[2, 0]],
+            }
+        )
+        torch.testing.assert_close(
+            layer.weight, expected.to(dtype), atol=1e-6, rtol=1e-6
+        )
+        assert session.writer_stats["2.0"]["redirect_atoms"] == (3 if gamma else 0)
+        session.restore()
+        assert torch.equal(layer.weight, stock)

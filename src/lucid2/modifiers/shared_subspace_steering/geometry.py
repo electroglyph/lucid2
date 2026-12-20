@@ -176,3 +176,21 @@ def mix_local(basis, coefficients, axis, local, fraction):
     return local_basis(basis, axis), torch.cat(
         [coefficients * math.sqrt(1 - fraction), scaled], 0
     )
+
+
+def window_amounts(p, *, parallel=False):
+    """Normalize squared energy unless stream allocation already did so."""
+    layers = [i for i, _ in p["writers"]]
+    if "center" not in p:
+        return dict.fromkeys(layers, p["strength"] / (1 if parallel else len(layers)))
+    center = p["center"]
+    if center not in layers:
+        raise ValueError("Invalid window center")
+    lo, hi = min(layers), max(layers)
+    weights = {}
+    for i in layers:
+        span = center - lo if i < center else hi - center
+        edge = p["edge"] if i == hi and hi > center else 1.0
+        weights[i] = p["decay"] ** (abs(i - center) / max(1, span)) * edge
+    norm = 1.0 if parallel else math.sqrt(sum(w * w for w in weights.values()))
+    return {i: p["strength"] * w / norm for i, w in weights.items()}
