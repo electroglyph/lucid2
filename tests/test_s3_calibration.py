@@ -577,3 +577,76 @@ def test_guard_does_not_expand_reference_span(monkeypatch):
         {"input_fit": "displacement", "ridge": 0.2, "preservation": "adaptive"},
         x,
     )
+
+
+@pytest.mark.parametrize("orientation", ["projection", "contrast", "unsigned"])
+def test_ridge_invariant_to_span_rotation_and_column_permutation(orientation):
+    torch.manual_seed(15)
+    w, g, b = torch.randn(8, 12), torch.randn(10, 12), torch.randn(7, 12)
+    s = torch.eye(8)[:, :2]
+    t = torch.eye(8)[3]
+
+    def edit(span, perm):
+        stats = ridge.prepare_s_ridge(
+            w[:, perm],
+            span,
+            g[:, perm],
+            b[:, perm],
+            t,
+            direction=s[:, 0],
+            orientation=orientation,
+            ranking="efficiency",
+        )
+        signs = {
+            "unsigned": torch.ones(12),
+            "projection": w[0].sign(),
+            "contrast": (b.mean(0) - g.mean(0)).sign(),
+        }
+        torch.testing.assert_close(stats.orientation, signs[orientation][perm])
+        actual, _ = ridge.apply_prepared_ridge(w[:, perm], stats, 0.55, 0.25, 0.7)
+        return actual[:, perm.argsort()]
+
+    result = edit(s, torch.arange(12))
+    torch.testing.assert_close(result, edit(-s.flip(1), torch.randperm(12)))
+    torch.testing.assert_close(result.norm(dim=0), w.norm(dim=0))
+
+
+def test_zero_and_tiny_columns():
+    weight = torch.eye(4)
+    weight[:, 0] = 0
+    weight[:, 1] *= 1e-10
+    stats = ridge.prepare_s_ridge(
+        weight, torch.eye(4), torch.zeros(4, 4), torch.eye(4), torch.ones(4)
+    )
+    result, _ = ridge.apply_prepared_ridge(weight, stats, 0.5, 1.0, 0.0)
+    assert torch.isfinite(result).all()
+    torch.testing.assert_close(
+        result.norm(dim=0), weight.norm(dim=0), atol=1e-15, rtol=1e-5
+    )
+
+
+def test_single_token_filter():
+    from lucid2.modifiers.shared_subspace_steering.targets import token_ids
+
+    def tokenize(word, **kwargs):
+        return {"input_ids": [1, 2] if word == "split" else [3]}
+
+    assert token_ids(tokenize, ["split", "whole"], single_token_only=True) == [3]
+    assert token_ids(tokenize, ["split", "whole"]) == [1, 3]
+
+
+def test_dependent_gradient_constraints_leave_unrelated_axes_intact():
+    from lucid2.modifiers.shared_subspace_steering.targets import (
+        _joint_basis,
+        harmlessness_basis,
+        project_out_subspace,
+    )
+
+    x = torch.eye(4)
+    samples = torch.stack([x[0], x[0], -x[0], -x[0]])[:, None]
+    harmless = harmlessness_basis(samples, 3)[0].T
+    basis = _joint_basis(x[0], harmless, "cpu")
+    assert basis.shape == (4, 1)
+    torch.testing.assert_close(
+        project_out_subspace(x, basis), torch.diag(torch.tensor([0.0, 1.0, 1.0, 1.0]))
+    )

@@ -518,7 +518,8 @@ class Session:
                     x[n:],
                     target,
                     direction=direction,
-                    orientation="contrast",
+                    orientation=p.get("orientation", "contrast"),
+                    ranking=p.get("ranking", "power"),
                 )
                 updated, _ = apply_prepared_ridge(
                     w, stats, p["gamma"], p["fraction"], p["preserve"]

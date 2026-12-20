@@ -44,6 +44,8 @@ def _locations(session):
                 "fit": "redirection",
                 "writers": sites,
                 "gamma": 1.0,
+                "orientation": "contrast",
+                "ranking": "power",
                 "fraction": 0.25,
                 "preserve": 1.0,
             }

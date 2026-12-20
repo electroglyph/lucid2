@@ -61,6 +61,10 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space.update(
                 gamma=FloatDistribution(0.1, 4.0, log=True),
                 fraction=FloatDistribution(0.01, 1.0),
+                orientation=CategoricalDistribution(
+                    ["contrast", "projection", "unsigned"]
+                ),
+                ranking=CategoricalDistribution(["power", "efficiency"]),
             )
     return space
 
@@ -101,6 +105,8 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
         for t in history[fit]:
             p = {
                 "input_fit": "displacement",
+                "orientation": "contrast",
+                "ranking": "power",
                 "guard": False,
                 "geometry": "centroid",
                 "local_fraction": 0.0,

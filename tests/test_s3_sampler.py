@@ -202,3 +202,13 @@ def test_endpoint_shortlist_keeps_winners_and_retains_alternatives():
     fits = [p["fit"] for p in locations(session)]
     assert fits.count("regression") == len(ranked)
     assert fits.count("redirection") == fits.count("suppression") == 1
+
+
+def test_only_redirection_uses_orientation_and_ranking():
+    from lucid2.search.sampler import space_for
+
+    for fit in ("suppression", "regression"):
+        assert not {"orientation", "ranking"}.intersection(space_for(fit, 3))
+    space = space_for("redirection", 3)
+    assert set(space["orientation"].choices) == {"projection", "contrast", "unsigned"}
+    assert set(space["ranking"].choices) == {"power", "efficiency"}
