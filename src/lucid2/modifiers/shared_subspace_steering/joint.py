@@ -250,7 +250,9 @@ def projection(session, i, j, w, p):
         )
     axes, protected, meta = session.joint_cache[key]
     u = axes[:, : p["rank"]].to(w.device)
-    strength = p["strength"]
+    repeated = getattr(session, "visits", {}).get((i, j))
+    count = repeated.size(1) if repeated is not None else 1
+    strength = p["strength"] / count ** p.get("attenuation", 0.0)
     if p["weighted"]:
         peak = max(session.joint[a, b] for a, b in p["writers"] if a == i)
         strength *= session.joint[i, j] / peak
@@ -260,6 +262,7 @@ def projection(session, i, j, w, p):
         coeff,
         {
             **meta,
+            "executions": count,
             "rank": u.size(1),
             "protected": protected,
             "applied": strength,

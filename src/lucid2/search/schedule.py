@@ -67,6 +67,7 @@ def joint_locations(session):
             )
             yield dict(
                 **({"start": 1.0, "width": 0.5} if depth else {}),
+                **({"attenuation": 0.5} if getattr(session, "visits", {}) else {}),
                 source=source,
                 writers=list(map(list, writers)),
                 fit="joint",
@@ -454,6 +455,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 active,
                 history,
                 seed + i,
+                max_kld=max_kld,
                 measured=getattr(session, "measured_regression", False),
                 guarded=bool(getattr(session, "guards", None)),
                 parallel=bool(getattr(session, "injection", None)),

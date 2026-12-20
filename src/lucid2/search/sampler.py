@@ -178,12 +178,29 @@ def regularize(params, leader, space, evidence):
     return result
 
 
+def strength_range(history, limit):
+    """Expand only around a competitive, eligible boundary observation."""
+    high = max([2.0, *(t.user_attrs["parameters"]["strength"] for t in history)])
+    eligible = [
+        t
+        for t in history
+        if limit is None or t.user_attrs.get("mean_kl", float("inf")) < limit
+    ]
+    if eligible:
+        leader = max(eligible, key=lambda t: t.value)
+        strength = leader.user_attrs["parameters"]["strength"]
+        if strength >= high * 0.8:
+            high = strength * 2
+    return FloatDistribution(0.1, high, log=True)
+
+
 def proposals(
     plan,
     completed,
     seed,
     *,
     measured=False,
+    max_kld=None,
     parallel=False,
     projections=(),
     guarded=False,
@@ -232,6 +249,9 @@ def proposals(
             guarded=guarded,
         )
         if fit == "joint":
+            space["strength"] = strength_range(history[fit], max_kld)
+            if "attenuation" in choices[0]:
+                space["attenuation"] = FloatDistribution(0.0, 1.0)
             if "width" in choices[0]:
                 space.update(
                     basis=CategoricalDistribution(

@@ -190,3 +190,38 @@ def test_execution_window_uses_order_and_modes():
     trace[-1] = (2, torch.zeros(4), -eye[2])
     pairs, _ = joint.depth_vectors(s, dict(p, basis="agreement"))
     assert len(pairs) == 2
+
+
+def test_repeated_writer_attenuation():
+    g = torch.tensor([[1.0, 0.0]])
+    s = NS(
+        visits={(0, 0): torch.ones(2, 4, 2)},
+        g={0: g},
+        b={0: g + 1},
+        joint_cache={},
+        writers=[0],
+        joint={(0, 0): 1.0},
+    )
+    p = dict(
+        basis="local",
+        strength=4.0,
+        attenuation=0.5,
+        rank=1,
+        modes=False,
+        weighted=False,
+        protection=0.0,
+    )
+    assert joint.projection(s, 0, 0, torch.eye(2), p)[2]["applied"] == 2.0
+    s.visits.clear()
+    assert joint.projection(s, 0, 0, torch.eye(2), p)[2]["applied"] == 4.0
+
+
+def test_strength_expansion_follows_eligible_leader():
+    from lucid2.search.sampler import strength_range
+
+    a = NS(value=0.9, user_attrs=dict(mean_kl=0.01, parameters=dict(strength=1.9)))
+    b = NS(value=0.5, user_attrs=dict(mean_kl=0.01, parameters=dict(strength=0.7)))
+    assert strength_range([a, b], 0.1).high == 3.8
+    assert strength_range([a, b], 0.005).high == 2
+    b.value = 1.0
+    assert strength_range([a, b], 0.1).high == 2

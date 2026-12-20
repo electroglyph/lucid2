@@ -528,6 +528,7 @@ class Session:
                 "parent" in p
                 or not set(sites) <= self.joint.keys()
                 or p["basis"] not in ("local", "shared", "depth", "agreement")
+                or not 0 <= p.get("attenuation", 0) <= 1
                 or not 0 <= p.get("start", 0) <= 1
                 or not 0 < p.get("width", 1) <= 1
                 or p["source"] not in self.g
