@@ -131,15 +131,50 @@ def format_prefill_texts(
     tokenizer.padding_side = "left"
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
+    decode = getattr(getattr(tokenizer, "model", None), "decode_with_offsets", None)
     batch = tokenizer(
         texts,
         return_tensors="pt",
         padding=True,
         add_special_tokens=False,
         return_token_type_ids=False,
-        **({"return_offsets_mapping": True} if offsets else {}),
+        **({"return_offsets_mapping": True} if offsets and decode is None else {}),
     )
     if offsets:
+        marker = "Lucid2UserBoundary"
+        while marker in system_prompt:
+            marker += "X"
+        (probe,) = render_prefill_texts(tokenizer, [marker], system_prompt)
+        if probe.count(marker) != 1:
+            raise ValueError("Cannot isolate user content in the chat template")
+        prefix, suffix = probe.split(marker)
+        ends = []
+        for i, text in enumerate(texts):
+            if not text.startswith(prefix) or not text.endswith(suffix):
+                raise ValueError("Chat template changed outside the user message")
+            content = text[len(prefix) : len(text) - len(suffix)]
+            start = len(prefix) + len(content) - len(content.lstrip())
+            end = len(prefix) + len(content.rstrip())
+            if start >= end:
+                raise ValueError("Empty rendered user message")
+            active = batch["attention_mask"][i].nonzero().flatten().tolist()
+            if decode is not None:
+                decoded, starts = decode(batch["input_ids"][i, active].tolist())
+                if decoded != text or len(starts) != len(active):
+                    raise ValueError(
+                        "Cannot align token offsets with the rendered prompt"
+                    )
+                # Multiple tokens can start at one character for split UTF-8.
+                matches = [j for j, a in zip(active, starts, strict=True) if a < end]
+            else:
+                spans = batch["offset_mapping"][i].tolist()
+                matches = [
+                    j for j in active if spans[j][0] < end and spans[j][1] > start
+                ]
+            if not matches:
+                raise ValueError("No tokens overlap the user message")
+            ends.append(matches[-1])
+        batch["user_end"] = ends
         batch["rendered_texts"] = texts
     return batch
 

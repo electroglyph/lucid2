@@ -228,3 +228,55 @@ def test_capture_and_gradients_use_identical_rendering(template):
 def test_prefill_closes_existing_reasoning_opener():
     tok = SimpleNamespace(apply_chat_template=lambda *a, **kw: "Hi<think>\n")
     assert render_prefill_texts(tok, ["Hi"], "") == ["Hi<think>\n</think>\n"]
+
+
+@pytest.mark.parametrize("backend", [False, True])
+def test_padded_user_offsets_follow_escaped_rendered_text(backend):
+    import torch
+    from lucid2.modifiers.shared_subspace_steering.targets import format_prefill_texts
+
+    class Tokenizer:
+        pad_token_id = 0
+
+        def apply_chat_template(self, messages, **kwargs):
+            system, user = messages
+            return (
+                system["content"]
+                + "["
+                + user["content"].replace("&", "&amp;")
+                + "] answer"
+            )
+
+        def __call__(self, texts, **kwargs):
+            width = max(map(len, texts))
+            ids = torch.tensor(
+                [[0] * (width - len(t)) + list(map(ord, t)) for t in texts]
+            )
+            batch = {"input_ids": ids, "attention_mask": ids.ne(0)}
+            if kwargs.get("return_offsets_mapping"):
+                batch["offset_mapping"] = torch.tensor(
+                    [
+                        [(0, 0)] * (width - len(t))
+                        + [(i, i + 1) for i in range(len(t))]
+                        for t in texts
+                    ]
+                )
+            return batch
+
+    tokenizer = Tokenizer()
+    if backend:
+        tokenizer.model = SimpleNamespace(
+            decode_with_offsets=lambda ids: (
+                "".join(map(chr, ids)),
+                list(range(len(ids))),
+            )
+        )
+    batch = format_prefill_texts(tokenizer, ["abc", " x& "], "abc", offsets=True)
+    assert [chr(batch["input_ids"][i, j]) for i, j in enumerate(batch["user_end"])] == [
+        "c",
+        ";",
+    ]
+    if backend:
+        tokenizer.model.decode_with_offsets = lambda ids: ("wrong", [])
+        with pytest.raises(ValueError, match="align"):
+            format_prefill_texts(tokenizer, ["abc"], "abc", offsets=True)
