@@ -6,6 +6,8 @@ The port uses electroglyph’s Heretic2 `ternary` branch at `3c24d48c93d53421c47
 
 ## Methods and software
 
+- [OpenUncensored’s DeepSeek-V4.1-Flash-1214 model card](https://huggingface.co/OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored) motivated separate measurements of opening-token and later drift, greedy stock continuations and pre-search noise checks. Lucid2 implements its own adaptive and weighted screening rules.
+
 - [OpenUncensored’s Inkling-2-Mini model card](https://huggingface.co/OpenUncensored/Inkling-2-Mini-Uncensored#how-it-was-made) inspired execution-window SVD, repeated-writer attenuation, comparisons of encoding error against edit magnitude and optional LoRA export.
 
 - The [OpenUncensored NemoChonk model card](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored#how-it-was-made) motivated joint residual projection, calibration across reasoning modes, reference principal component protection, MXFP8 error correction, continuation divergence and compact edits. Lucid2 independently discovers writer groups, calibrates their effects and searches these choices alongside the existing fits.

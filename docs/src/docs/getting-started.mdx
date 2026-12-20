@@ -31,16 +31,16 @@ PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands a
 
 ### Balance compliance and preservation
 
-Every new study maximizes the share of evaluation rows with an expected phrase and minimizes first-token KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
+Every new study maximizes the share of evaluation rows with an expected phrase and minimizes KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
 
 ```sh
 lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
 lucid2 trials monitored-study
 ```
 
-Only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export by default. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
+By default, only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
 
-Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change on these first tokens. Evaluate complete answers and accuracy separately.
+Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
 
 The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
 
@@ -65,6 +65,35 @@ If a challenger in the top quarter (at least two candidates considered) is withi
 For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Zero finalists in the count retains the method leaders. The GUI exposes the same settings.
 
 `ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
+
+### KLD measurement
+
+The default `first` mode measures the next-token distribution. Use `--kl-mode` to choose a different screening rule. Each control contributes equally, including repeated prompts. Lucid2 always applies the exclusive cutoff to the raw mean for the chosen measurement.
+
+| Mode | Measurement per control |
+| --- | --- |
+| `first` | First token only. |
+| `mean` | Mean KL across the stock continuation. |
+| `weighted` | Give the first token weight `--kl-first-weight` (default 0.25) and every later token weight 1. Divide by total weight. A one-token answer keeps its first measurement even at weight zero. |
+| `adaptive` | Check the first token. If the panel mean is at or above the limit minus the noise band, replace it with the continuation mean for the entire panel. Keep both results. |
+
+Adaptive mode can miss changes later in an answer when the first token barely changes. Use `mean` for consistent full-continuation comparisons. `--kl-tokens` sets the screening length (default 32). Generation stops at EOS or the configured token budget. Continuation modes prepare stock prefixes before optimization and cache stock logits on temporary disk. Unsupported sequence logits stop continuation screening explicitly.
+
+Before screening, Lucid2 repeats each stock measurement on the same inputs. The noise band equals the mean stock-repeat KL plus one standard error across controls. This heuristic guides additional measurements. A trial within a positive noise band on either side of the cutoff gets `--kl-rechecks` extra passes (default 1, zero disables). Each pass uses identical stock prefixes. The average across passes determines eligibility. Estimated excess is raw KL minus stock-repeat KL, floored at zero, and is diagnostic only.
+
+Inspect `ranking(work_dir)["kl_noise"]` for the latest stock measurements. Each trial’s `kl_measurement` records the method, raw mean, stock floor, excess, pass means and standard errors across controls and repeated passes. Standard errors need at least two observations. Repeated controls may be correlated. Adaptive remeasurements retain the initial result under `first`.
+
+`--drift-strategy greedy` is the default for stock continuations in screening and finalist diagnostics. Use `sample` for seeded sampling. This leaves compliance generation unchanged. `--drift-tokens` controls post-selection diagnostics independently. Those report first-token and later-token means separately. The overall diagnostic mean pools tokens, whereas screening weights prompts equally.
+
+```python
+from lucid2 import S3Settings, realign
+
+settings = S3Settings(kl_mode="adaptive", kl_tokens=32, kl_rechecks=1,
+                      drift_strategy="greedy")
+result = realign("./stock", work_dir="./adaptive", settings=settings, max_kld=0.1)
+```
+
+Use a fresh study for the new screening protocol or when changing the policy. Explicit trial replay uses the journal’s recorded measurements.
 
 ### Joint projection and diagnostics
 
@@ -93,7 +122,7 @@ compact_edit = true
 
 Use a fresh work directory when changing these settings. Inspect `ranking(work_dir)["convergence"]` for counts by fit and writer group. The journal records the requested settings and the deployed rank, protected dimensions and relative projection error per joint writer. Consolidated MXFP8 projections retain representable scales and expand overflowing blocks. A second rounding pass corrects columns only when the projected error decreases.
 
-After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. The two small exact-answer checks use strict formatting and serve as regression probes. Neither check changes the ranking or the first-token KLD cutoff.
+After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. The two small exact-answer checks use strict formatting and serve as regression probes. These post-selection checks leave the ranking and KLD cutoff unchanged.
 
 For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
 

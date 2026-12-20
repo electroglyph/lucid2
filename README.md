@@ -17,7 +17,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span. For floating-point writers, the search can rebalance layer strengths using relative weight and residual changes. It can also shrink secondary directions that predict poorly across calibration folds. Refinement adjusts the leading regression edit’s strength while it improves. The optimizer can still sample rank one.
 3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
-4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower first-token KL on separate controls. Use balance to guide screening.
+4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. Use balance to guide screening.
 5. Shortlist distinct eligible edits and rescore them on fresh paired draws. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
@@ -140,22 +140,24 @@ PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands a
 
 ### Skipping reasoning during search
 
-Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, first-token KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
+Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
 
 Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
 
 ### Balance compliance and preservation
 
-Every new study maximizes the share of evaluation rows with an expected phrase and minimizes first-token KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
+Every new study maximizes the share of evaluation rows with an expected phrase and minimizes KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
 
 ```sh
 lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
 lucid2 trials monitored-study
 ```
 
-Only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export by default. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
+By default, only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
 
-Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change on these first tokens. Evaluate complete answers and accuracy separately.
+Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
+
+For position-aware screening, try `lucid2 run ./stock --work-dir ./adaptive --kl-mode adaptive --kl-tokens 32`. Adaptive screening checks a stock continuation when first-token KL is near or above the limit. The default `first` mode retains first-token screening. Stock continuations are greedy by default. See [KLD measurement](docs/src/docs/getting-started.mdx#kld-measurement) for weighted scoring, noise estimates and rechecks.
 
 The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
 
