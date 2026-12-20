@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Shared calibration, structural writer discovery and reversible dense S³ edits."""
+
+from contextlib import ExitStack
+from collections import defaultdict
+from typing import NamedTuple
+import hashlib
+import torch
+from . import targets, scan
+from .geometry import residual_contrasts, shared_targets, fit_coefficients
+from .properties import WRITER_PATHS, feed_forward, stream_count
+from .ridge import build_leak_span, prepare_s_ridge, apply_prepared_ridge
+
+
+class Prompt(NamedTuple):
+    system: str
+    user: str
+
+
+def inventory(layers):
+    result = {}
+    seen = set()
+    for i, layer in enumerate(layers):
+        outputs = [getattr(getattr(layer, a, None), b, None) for a, b in WRITER_PATHS]
+        found = [m for m in outputs if m is not None]
+        if not found:
+            continue
+        if len(found) != 1 or not isinstance(found[0], torch.nn.Linear):
+            raise ValueError(f"Ambiguous or packed writer at layer {i}")
+        ff = feed_forward(layer, found[0])
+        result[i] = found + ([ff.output] if ff else [])
+        for m in result[i]:
+            w = m.weight
+            if (
+                w.is_meta
+                or not w.is_floating_point()
+                or w.untyped_storage().data_ptr() in seen
+            ):
+                raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
+            seen.add(w.untyped_storage().data_ptr())
+    if not result:
+        raise ValueError("No supported output writers")
+    return result
+
+
+@torch.no_grad()
+def capture(local, writers, rows):
+    planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
+
+    def save(bucket, key, x):
+        if isinstance(x, tuple):
+            x = x[0]
+        if x.ndim == 2:
+            x = x.reshape(len(batch), -1, x.shape[-1])
+        if x.ndim != 3 or len(x) != len(batch):
+            raise ValueError("Unsupported residual stream")
+        bucket[key].append(x[:, -1].detach().cpu().clone())
+
+    def hook(key):
+        def record(m, args, out):
+            save(inputs, key, args[0])
+            save(outputs, key, out)
+
+        return record
+
+    with ExitStack() as stack:
+        for i, layer in enumerate(local.get_layers()):
+            stack.enter_context(
+                layer.register_forward_hook(lambda m, a, o, i=i: save(planes, i, o))
+            )
+            for j, m in enumerate(writers.get(i, ())):
+                stack.enter_context(m.register_forward_hook(hook((i, j))))
+        for start in range(0, len(rows), local.batch_size):
+            batch = rows[start : start + local.batch_size]
+            local.get_logits(batch)
+
+    def join(group):
+        data = {k: torch.cat(v) for k, v in group.items()}
+        if any(len(t) != len(rows) for t in data.values()):
+            raise ValueError("Inconsistent writer execution")
+        return data
+
+    return join(planes), join(inputs), join(outputs)
+
+
+class Session:
+    def __init__(self, local, good, bad):
+        self.local = local
+        self.original = {}
+        self.gradients = None
+        raw = local.model.requires_grad_(False)
+        if stream_count(raw.config) != 1 or getattr(raw, "is_quantized", False):
+            raise ValueError("Dense single-stream checkpoint required")
+        layers = local.get_layers()
+        self.writers = inventory(layers)
+        self.system = local.settings.system_prompt
+        self.good, self.bad = good, bad
+        rows = [Prompt(self.system, t) for t in good + bad]
+        planes, self.x, y = capture(local, self.writers, rows)
+        n = len(good)
+        self.g = {i: t[:n].float() for i, t in planes.items()}
+        self.b = {i: t[n:].float() for i, t in planes.items()}
+
+        def means(group):
+            a = torch.stack(
+                [group[i].double().mean(0).float() for i in range(len(layers))]
+            )
+            return torch.cat([a[:1], a])
+
+        self.d = targets.refusal_direction(means(self.b), means(self.g))
+        self.specs = scan.measure(
+            raw,
+            layers,
+            self.writers,
+            local.tokenizer,
+            rows[:n],
+            self.system,
+            self.d,
+            {k: t[:n] for k, t in y.items()},
+        )
+        self.eligible = {
+            (i, j)
+            for i, ws in self.specs.items()
+            for j, s in ws.items()
+            if s.get("leaky") and (i, j) in self.x
+        }
+        contrasts, scores = residual_contrasts(self.g, self.b)
+        self.windows = []
+        for source in sorted(contrasts, key=scores.get, reverse=True):
+            for width in (4, 8, 2, 1):
+                window = [i for i in self.writers if i <= source][-width:]
+                if window and (source, window) not in self.windows:
+                    self.windows.append((source, window))
+        if not self.windows:
+            raise ValueError("No calibrated windows")
+
+    def redirect(self):
+        local = self.local
+        tok = local.tokenizer
+        args = (local.model, local.get_layers(), tok)
+        size = min(4, local.batch_size)
+        gradients = targets.top_token_gradients(*args, self.good, self.system, size)
+        basis = targets.harmlessness_basis(
+            gradients, min(64, len(self.good) - 1, self.d.shape[1])
+        )
+        result = targets.per_prompt_acceptance_gradients(
+            *args,
+            self.bad,
+            targets.token_ids(tok, targets.ACCEPT_WORDS),
+            targets.token_ids(tok, targets.REFUSE_WORDS),
+            self.d,
+            self.system,
+            {i: u.T.contiguous() for i, u in enumerate(basis)},
+            size,
+        )
+        return {
+            i: torch.nn.functional.normalize(g.mean(0), dim=0)
+            for i, g in result.items()
+        }
+
+    @torch.no_grad()
+    def generate(self, prompts, seed):
+        self.local.seed = seed
+        return self.local.get_responses_batched(
+            [Prompt(self.system, t) for t in prompts]
+        )
+
+    @torch.no_grad()
+    def restore(self):
+        for w, original in self.original.items():
+            w.copy_(original)
+        self.original.clear()
+
+    def apply(self, p):
+        if self.original:
+            raise RuntimeError("Restore stock weights before editing")
+        if p["fit"] == "redirection" and self.gradients is None:
+            self.gradients = self.redirect()
+        try:
+            return self._edit(p)
+        except BaseException:
+            self.restore()
+            raise
+
+    @torch.no_grad()
+    def _edit(self, p):
+        digest = hashlib.sha256()
+        n = len(self.good)
+        if p["fit"] == "regression":
+            _, basis, targets_ = shared_targets(self.g, self.b, p["rank"], p["source"])
+        for i, j in p["writers"]:
+            w = self.writers[i][j].weight
+            x = self.x[i, j].to(w.device).float()
+            if p["fit"] == "regression":
+                coeff = fit_coefficients(x, targets_.to(w.device), n, p["ridge"])
+                updated = torch.addmm(
+                    w.float(),
+                    basis.to(w.device),
+                    coeff,
+                    alpha=p["strength"] / len(p["writers"]),
+                )
+            else:
+                if (i, j) not in self.eligible:
+                    raise ValueError("Unmeasured ridge writer")
+                direction = self.d[i + 1].to(w.device)
+                span = build_leak_span(direction, [self.specs[i][j]])
+                target = (
+                    self.gradients[i].to(w.device)
+                    if p["fit"] == "redirection"
+                    else None
+                )
+                stats = prepare_s_ridge(
+                    w,
+                    span,
+                    x[:n],
+                    x[n:],
+                    target,
+                    direction=direction,
+                    orientation="contrast",
+                )
+                updated, _ = apply_prepared_ridge(
+                    w, stats, p["gamma"], p["fraction"], p["preserve"]
+                )
+            updated = updated.to(w.dtype)
+            if not updated.isfinite().all():
+                raise ValueError("Nonfinite projected weight")
+            if torch.equal(updated, w):
+                continue
+            digest.update(f"{i}.{j}:".encode())
+            digest.update(updated.contiguous().view(torch.uint8).cpu().numpy())
+            self.original[w] = w.clone()
+            w.copy_(updated)
+        return digest.hexdigest() if self.original else ""

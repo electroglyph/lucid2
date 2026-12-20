@@ -3,6 +3,7 @@
 """S³ suppression and redirection adapted from Heretic 3c24d48c93d5, modifiers/liber_conv.py."""
 
 from dataclasses import dataclass
+
 import torch
 from torch import Tensor
 
