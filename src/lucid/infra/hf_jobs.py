@@ -180,6 +180,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> Lis
         "numpy>=1.24",
         "jinja2>=3.1.6",
         "optuna~=5.0","filelock>=3.12","datasets>=3",
+        "scipy>=1.11",
         "transformers>=4.45",
         "safetensors>=0.4",
         "accelerate>=0.34",

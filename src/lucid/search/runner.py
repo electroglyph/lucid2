@@ -134,7 +134,7 @@ def run_search(
     trial=None,
     interactive=False,
 ):
-    import optuna
+    from .sampler import S3Sampler
     from lucid.modifiers.shared_subspace_steering import engine, local
 
     path = Path(model).expanduser().resolve()
@@ -162,7 +162,7 @@ def run_search(
     )
     session = engine.Session(loaded, g, b)
     identity = dict(
-        version=1,
+        version=2,
         checkpoint=checkpoint_id(path),
         settings=asdict(settings),
         good=g,
@@ -181,7 +181,7 @@ def run_search(
         seed=settings.seed,
         scorer=scorer,
         session=session,
-        sampler=optuna.samplers.RandomSampler(seed=settings.seed),
+        sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
         propose=scheduler(session, settings.startup, settings.seed),
         applied=True,
     )

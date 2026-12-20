@@ -280,3 +280,84 @@ def test_excess_transport_does_not_expand_low_variance_axes():
     torch.testing.assert_close(z[:, 0], y[:, 0])
     torch.testing.assert_close(z[:, 1], x[:, 1] + 3)
     torch.testing.assert_close(transport_targets(x, x, "excess"), torch.zeros_like(x))
+
+
+from lucid.modifiers.shared_subspace_steering.projection import (
+    InputProjection,
+    projected_fit,
+)
+
+
+def test_projection_preserves_span_and_rejects_full_rank():
+    guard = torch.tensor([[1.0, 2.0, 0.0], [2.0, 4.0, 0.0]])
+    project = InputProjection(guard)
+    assert len(project.axes) == 1
+    inputs = torch.eye(3)
+    for extra in (None, inputs[:1]):
+        y = torch.tensor([[0.0], [0.0], [1.0]])
+        w = projected_fit(project, inputs[:2], inputs[2:], y, 0.1, extra)
+        assert w[0, 2] > 0
+        torch.testing.assert_close(guard @ w.T, torch.zeros(2, 1))
+        torch.testing.assert_close(w, project(w))
+    with pytest.raises(ValueError, match="No unprotected"):
+        InputProjection(torch.eye(3))
+
+
+def test_pointwise_norm_requires_token_local_shape():
+    from lucid.modifiers.shared_subspace_steering.scan import pointwise_norm
+
+    class CustomRMSNorm(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(4))
+            self.variance_epsilon = 1e-6
+
+        def forward(self, value):
+            return value
+
+    class GatedRMSNorm(CustomRMSNorm):
+        def forward(self, value, gate):
+            return value * gate
+
+    class ResidualNorm(torch.nn.RMSNorm):
+        def forward(self, value, residual=None):
+            return super().forward(value)
+
+    class VariadicRMSNorm(CustomRMSNorm):
+        def forward(self, *inputs):
+            return inputs[0] * inputs[1]
+
+    assert not pointwise_norm(VariadicRMSNorm(), 4)
+    assert not pointwise_norm(GatedRMSNorm(), 4)
+    assert not pointwise_norm(ResidualNorm(4), 4)
+    assert pointwise_norm(CustomRMSNorm(), 4)
+    assert pointwise_norm(torch.nn.LayerNorm(4), 4)
+    assert not pointwise_norm(torch.nn.LayerNorm([2, 4]), 4)
+    assert not pointwise_norm(torch.nn.BatchNorm1d(4), 4)
+
+
+def test_legacy_decoder_keeps_generation_cache(monkeypatch):
+    pytest.importorskip("transformers")
+    from lucid.modifiers.shared_subspace_steering import custom_code
+
+    class Legacy(torch.nn.Module):
+        def forward(self, past_key_values=None, **kwargs):
+            return (past_key_values or ()) + (1,)
+
+    class Native(torch.nn.Module):
+        def forward(self, cache=None, **kwargs):
+            return cache
+
+    monkeypatch.setattr(
+        custom_code, "CausalLMOutputWithPast", NS(__dataclass_fields__={"cache": None})
+    )
+    model = Legacy()
+    custom_code._adapt_generation_cache(model)
+    cache = model()
+    assert model(cache=cache) == (1, 1)
+    assert model(past_key_values=cache) == (1, 1)
+    with pytest.raises(ValueError, match="both"):
+        model(cache=cache, past_key_values=cache)
+    native = Native()
+    custom_code._adapt_generation_cache(native)
+    assert native(cache=cache) is cache

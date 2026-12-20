@@ -224,7 +224,15 @@ class Session:
             w = self.writers[i][j].weight
             x = self.x[i, j].to(w.device).float()
             if p["fit"] == "regression":
-                coeff = fit_coefficients(x, targets_.to(w.device), n, p["ridge"])
+                if p.get("preservation") == "projected":
+                    from .projection import InputProjection, projected_fit
+
+                    project = InputProjection(x[:n])
+                    coeff = projected_fit(
+                        project, x[:n], x[n:], targets_.to(w.device), p["ridge"]
+                    )
+                else:
+                    coeff = fit_coefficients(x, targets_.to(w.device), n, p["ridge"])
                 updated = torch.addmm(
                     w.float(),
                     basis.to(w.device),

@@ -1,9 +1,9 @@
 """Read-only helpers for historical Lucid trial files."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence
-
 
 
 @dataclass
@@ -24,7 +24,9 @@ class TrialRecord:
         return self.__dict__.copy()
 
 
-def compute_pareto_front(trials: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+def compute_pareto_front(
+    trials: Sequence[Mapping[str, Any]],
+) -> List[Mapping[str, Any]]:
     """Return non-dominated trials sorted by ascending KL (minimizing both score and kl)."""
     valid = [t for t in trials if "score" in t and "kl" in t]
     valid.sort(key=lambda t: (float(t["kl"]), float(t["score"])))
@@ -61,7 +63,9 @@ def select_pareto_knee(
         if within:
             best_sc = min(float(t["score"]) for t in within)
             if best_sc <= overall_best_sc + max_score_gap:
-                near_best = [t for t in within if float(t["score"]) <= best_sc + score_tol]
+                near_best = [
+                    t for t in within if float(t["score"]) <= best_sc + score_tol
+                ]
                 return min(near_best, key=lambda t: (float(t["kl"]), float(t["score"])))
     # Normalized utopia-point distance fallback
     kls = [float(t["kl"]) for t in front]
@@ -70,6 +74,8 @@ def select_pareto_knee(
     sc_lo, sc_span = min(scs), max(max(scs) - min(scs), 1e-9)
     return min(
         front,
-        key=lambda t: ((float(t["kl"]) - kl_lo) / kl_span) ** 2 + ((float(t["score"]) - sc_lo) / sc_span) ** 2,
+        key=lambda t: (
+            ((float(t["kl"]) - kl_lo) / kl_span) ** 2
+            + ((float(t["score"]) - sc_lo) / sc_span) ** 2
+        ),
     )
-
