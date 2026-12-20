@@ -45,6 +45,48 @@ def _locations(session):
             }
 
 
+def memory_candidate(done):
+    """Alternate compliance leaders with unseen spans, using completed trials only."""
+    parents = {}
+    tried = {}
+    scores = {}
+    gains = {}
+    for trial in done:
+        p = trial.user_attrs["parameters"]
+        if p["fit"] != "regression":
+            continue
+        if "parent" not in p:
+            parents[trial.number] = p
+            scores[trial.number] = trial.value
+            continue
+        number = p["parent"]
+        gain = (p["read"], p["write"])
+        tried.setdefault(number, set()).add((*gain, p["balance"]))
+        scores[number] = max(scores.get(number, trial.value), trial.value)
+        gains[number, gain] = max(gains.get((number, gain), trial.value), trial.value)
+
+    def span(number):
+        p = parents[number]
+        return tuple(sorted({i for i, _ in p["writers"]}))
+
+    seen = {span(n) for n in tried if n in parents}
+    explore = sum(map(len, tried.values())) % 2 == 1
+
+    def priority(n):
+        return (explore and span(n) in seen, -scores[n], len(tried.get(n, ())), n)
+
+    for n in sorted(parents, key=priority):
+        choices = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)]
+        choices.sort(key=lambda pair: -gains.get((n, pair), -1.0))
+        for balance in (0.0, 1.0):
+            for read, write in choices:
+                if (read, write, balance) not in tried.get(n, ()):
+                    return dict(
+                        parents[n], parent=n, read=read, write=write, balance=balance
+                    )
+    return None
+
+
 def scheduler(session, startup, seed):
     plan = list(locations(session))
 
@@ -55,25 +97,9 @@ def scheduler(session, startup, seed):
         options = plan[cursor : cursor + 12] if i < startup else []
         count = len(options)
         if session.memory and i >= startup and (i - startup) % 2 == 0:
-            parents = [
-                t
-                for t in done
-                if t.user_attrs["parameters"]["fit"] == "regression"
-                and "parent" not in t.user_attrs["parameters"]
-            ]
-            if parents:
-                leader = max(parents, key=lambda t: t.value)
-                turn = (i - startup) // 2
-                read, write = ((1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5))[turn % 4]
-                options.append(
-                    dict(
-                        leader.user_attrs["parameters"],
-                        parent=leader.number,
-                        read=read,
-                        write=write,
-                        balance=float(turn // 4 % 2),
-                    )
-                )
+            candidate = memory_candidate(done)
+            if candidate is not None:
+                options.append(candidate)
         from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
         from lucid2.modifiers.shared_subspace_steering.targets import (
             GradientUnavailable,

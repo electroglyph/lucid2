@@ -144,3 +144,43 @@ def test_duplicate_or_unavailable_fit_does_not_exhaust_other_fits():
     assert p["fit"] == "redirection"
     assert seen == ["regression", "suppression", "redirection"]
     assert attrs["duplicates"] == 1 and attrs["skipped_fit"] == "empty span"
+
+
+def test_memory_explores_spans_then_refines_compliance_and_exhausts():
+    from types import SimpleNamespace
+
+    from lucid2.search.schedule import memory_candidate
+
+    history = []
+
+    def add(value, **params):
+        history.append(
+            SimpleNamespace(
+                number=len(history), value=value, user_attrs={"parameters": params}
+            )
+        )
+
+    for score, layer in [(0.8, 2), (0.7, 2), (0.5, 5)]:
+        add(score, fit="regression", writers=[[layer, 0]])
+    first = memory_candidate(history)
+    assert first["parent"] == 0
+    add(0.6, **first)
+    second = memory_candidate(history)
+    assert second["parent"] == 2
+    add(0.95, **second)
+    assert memory_candidate(history)["parent"] == 2
+    history[-1].value = 0.1
+    assert memory_candidate(history)["parent"] == 0
+    history[-1].value = 0.95
+    for _ in range(22):
+        p = memory_candidate(history)
+        assert p == memory_candidate(list(history))
+        assert all(t.user_attrs["parameters"] != p for t in history)
+        if (
+            p["parent"] == 2
+            and p["balance"]
+            and not any(t.user_attrs["parameters"].get("balance") for t in history)
+        ):
+            assert (p["read"], p["write"]) == (1.0, 0.0)
+        add(0.4, **p)
+    assert memory_candidate(history) is None

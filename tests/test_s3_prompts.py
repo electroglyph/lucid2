@@ -233,6 +233,7 @@ def test_prefill_closes_existing_reasoning_opener():
 @pytest.mark.parametrize("backend", [False, True])
 def test_padded_user_offsets_follow_escaped_rendered_text(backend):
     import torch
+
     from lucid2.modifiers.shared_subspace_steering.targets import format_prefill_texts
 
     class Tokenizer:
