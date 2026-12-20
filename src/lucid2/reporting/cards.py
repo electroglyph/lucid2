@@ -301,8 +301,11 @@ def _run_summary(row, table, trials=()):
         ("gamma", "Redirection gain"),
         ("fraction", "Redirection fraction"),
     ):
-        if key == "rank" and fit == "joint":
-            continue
+        if fit == "joint":
+            if key == "rank" or (key == "source" and params["basis"] == "local"):
+                continue
+            if key == "source" and params["basis"] in ("depth", "agreement"):
+                label = "Reference layer"
         if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
             lines.append(f"- **{label}** {params[key]:.6g}")
     lines.extend(
@@ -319,7 +322,7 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
-    if row.get("calibration_modes"):
+    if fit == "joint" and params.get("modes") and row.get("calibration_modes"):
         lines.append("- **Extra calibration modes** " + ", ".join(row["calibration_modes"]))
     if fit == "joint":
         stats = list(row.get("writer_stats", {}).values())

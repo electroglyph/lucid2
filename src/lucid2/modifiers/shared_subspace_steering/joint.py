@@ -212,7 +212,10 @@ def depth_vectors(session, p):
             torch.stack([(b - a).flatten() for a, b in vectors])
         )
         similarity = x @ x.T
-        center = similarity[similarity.mean(1).argmax()]
+        # Equal opposing visits can have the same mean similarity as an
+        # inactive visit. A zero contrast cannot represent either group.
+        scores = similarity.mean(1).masked_fill(similarity.diagonal() == 0, -torch.inf)
+        center = similarity[scores.argmax()]
         vectors = [
             pair
             for pair, score in zip(vectors, center)

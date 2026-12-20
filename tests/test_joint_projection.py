@@ -312,3 +312,49 @@ def test_single_branch_per_layer_has_no_weight_coordinate():
     assert "weighted" not in stream_space(space, p)
     p["writers"].append([1, 1])
     assert "weighted" in stream_space(space, p)
+
+
+def test_agreement_ignores_zero_contrast_visits():
+    zero, axis = torch.eye(2)[0] * 0, torch.eye(2)[1]
+    session = NS(trace=[(0, zero, zero), (1, zero, axis), (2, zero, -axis)])
+    params = dict(width=1.0, start=0.0, modes=False, basis="agreement")
+    pairs, _ = joint.depth_vectors(session, params)
+    assert len(pairs) == 1 and torch.equal(pairs[0][1], axis)
+    session.trace = session.trace[:1]
+    with pytest.raises(IneligibleFit):
+        joint.depth_vectors(session, params)
+
+
+def test_joint_card_describes_reference_separately_from_extraction():
+    from lucid2.reporting.cards import s3_card
+
+    row = dict(
+        trial=0,
+        baseline=0.0,
+        score=1.0,
+        matches=1,
+        draws=1,
+        calibration_modes=["high"],
+        parameters=dict(
+            fit="joint",
+            basis="depth",
+            branches="attention",
+            source=2,
+            weighted=False,
+            rank=2,
+            protection=0.4,
+            attenuation=0.5,
+            modes=False,
+            writers=[[1, 0]],
+        ),
+        writer_stats={
+            "1.0": dict(
+                visit_start=4, visit_stop=8, encoding_noise_ratio=0.12, mode_cosine=None
+            )
+        },
+    )
+    card = s3_card(row, [])
+    assert "Calibration visits** 5–8" in card
+    assert "Source layer" not in card
+    assert "Reference layer** 2" in card
+    assert "Extra calibration modes" not in card
