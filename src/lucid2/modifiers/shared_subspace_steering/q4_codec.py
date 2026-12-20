@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Materialize a fractional Q4 model for dense S³ edits."""
+"""Load and edit fractional Q4 checkpoints in their original packing."""
 
 import json
 import shutil
@@ -11,7 +11,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from .local import local_device_options
+from .q4_linear import FractionalLinear, FrozenGroupLinear
 
 
 def _expand(name, get, keys):
@@ -224,6 +224,15 @@ class PackedQ4:
             ):
                 module.s3_project = partial(self.project, name)
 
+    storage_version = "fractional-q4-v1"
+
+    def deploy(self, name, device):
+        parts = [
+            self.edited[name + suffix]
+            for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
+        ]
+        return FractionalLinear.pack(parts, device)
+
     def project(self, name, target):
         keys = [
             name + suffix
@@ -245,6 +254,11 @@ class PackedQ4:
             if self.record:
                 for key, value in zip(keys, values, strict=True):
                     self.edited[key][part].copy_(value)
+        if self.record and all(
+            torch.equal(self.edited[k], v) for k, v in zip(keys, src, strict=True)
+        ):
+            for key in keys:
+                del self.edited[key]
         return result
 
     def export(self, output, model, snapshots):
@@ -254,6 +268,9 @@ class PackedQ4:
         output = Path(output)
         output.mkdir(exist_ok=True, parents=True)
         changed = {name: w for name, w in model.named_parameters() if w in snapshots}
+        for name, module in model.named_modules():
+            if isinstance(module, FractionalLinear) and module.s3_storage in snapshots:
+                changed[name + ".weight"] = module
         needed = {
             name + suffix
             for name in changed
@@ -272,11 +289,17 @@ class PackedQ4:
             "processor_config.json",
             "tokenizer_config.json",
             "tokenizer.json",
+            "tokenizer.model",
+            "special_tokens_map.json",
+            "added_tokens.json",
+            "merges.txt",
+            "vocab.json",
             "chat_template.jinja",
             "LICENSE",
             "USAGE_POLICY.md",
         ):
-            shutil.copyfile(self.source / name, output / name)
+            if (self.source / name).is_file():
+                shutil.copyfile(self.source / name, output / name)
         for shard in self.files:
             dest = output / shard
             # Do not modify the Hub snapshot, even for unchanged shards.
@@ -309,44 +332,127 @@ class PackedQ4:
                 return staged[self.index[key]].get_tensor(key)
 
             for name, w in changed.items():
+                if isinstance(w, FractionalLinear):
+                    w = w.weight
                 if not torch.equal(_expand(name, get, self.index), w.detach().cpu()):
                     raise RuntimeError(
                         f"Exported INT4 differs from scored weights for {name}"
                     )
 
 
-def load_fractional(path, stack):
-    """Expand once in scratch storage and keep the packed originals open for replay."""
-    from tempfile import TemporaryDirectory
-
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
-
+def packed_size(path):
     index = json.loads((path / "model.safetensors.index.json").read_text())[
         "weight_map"
     ]
     if any(Path(n).name != n for n in index.values()):
         raise ValueError("Invalid shard path")
-    # The edit session requires resident writers. Check the lower bound before expansion.
     size = 0
     for shard in set(index.values()):
         with safe_open(path / shard, framework="pt") as f:
             for key in f.keys():  # noqa: SIM118
                 if key.endswith(".weight_packed"):
                     rows, columns = f.get_slice(key).get_shape()
-                    size += rows * columns * 4
-    if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < size:
+                    size += rows * columns
+    return size
+
+
+def load_fractional(path, stack):
+    """Build the native architecture without allocating a dense checkpoint."""
+    from functools import partial
+
+    from accelerate import init_empty_weights
+    from transformers import (
+        AutoConfig,
+        AutoModelForCausalLM,
+        AutoModelForImageTextToText,
+        AutoTokenizer,
+        GenerationConfig,
+    )
+
+    from .local import _adapt_hybrid_cache
+
+    size = packed_size(path)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda" and torch.cuda.mem_get_info()[0] < size:
         raise ValueError(
-            f"Expanded fractional Q4 requires at least {size / (1 << 30):.1f} GiB free GPU memory"
+            f"Packed Q4 codes alone require {size / (1 << 30):.1f} GiB free GPU memory"
         )
-    expanded = Path(stack.enter_context(TemporaryDirectory(prefix="lucid2-bf16-")))
-    if shutil.disk_usage(expanded).free < size:
-        raise OSError("Insufficient space for fractional Q4 expansion")
-    expand_checkpoint(path, expanded)
-    raw = AutoModelForImageTextToText.from_pretrained(
-        expanded,
-        local_files_only=True,
-        dtype=torch.bfloat16,
-        **local_device_options(),
-    ).eval()
-    raw.s3_codec = PackedQ4(path, raw, stack)
-    return raw, AutoTokenizer.from_pretrained(expanded, local_files_only=True)
+    config = AutoConfig.from_pretrained(path, local_files_only=True)
+    quant = getattr(config, "quantization_config", {})
+    if (
+        quant.get("quant_method") != "fractional_q4"
+        or quant.get("bits") != 4
+        or quant.get("group_size") != 256
+    ):
+        raise ValueError("Unsupported fractional Q4 quantization layout")
+    del config.quantization_config
+    loader = (
+        AutoModelForImageTextToText
+        if getattr(config, "vision_config", None)
+        else AutoModelForCausalLM
+    )
+    with init_empty_weights():
+        model = loader.from_config(config, dtype=torch.bfloat16)
+    codec = PackedQ4(path, model, stack)
+
+    def get(key):
+        return codec.files[codec.index[key]].get_tensor(key)
+
+    for key, param in list(model.named_parameters()):
+        name, _, attr = key.rpartition(".")
+        module = model.get_submodule(name)
+        if (
+            attr == "weight"
+            and name + ".weight_offset" in codec.index
+            and type(module) is torch.nn.Linear
+        ):
+            parts = [
+                get(name + suffix)
+                for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
+            ]
+            linear = FractionalLinear(module, parts, device)
+            linear.s3_project = partial(codec.project, name)
+            linear.s3_deploy = partial(codec.deploy, name, device)
+            model.set_submodule(name, linear)
+            continue
+        if (
+            attr == "weight"
+            and key + "_scale" in codec.index
+            and type(module) is torch.nn.Linear
+        ):
+            packed = key + "_packed" in codec.index
+            linear = FrozenGroupLinear(
+                module,
+                get(key + "_packed" if packed else key),
+                get(key + "_scale"),
+                get(key + "_min") if packed else None,
+                device,
+            )
+            model.set_submodule(name, linear)
+            continue
+        value = (
+            _expand(key, get, codec.index)
+            if key + "_scale" in codec.index
+            else get(key)
+        )
+        if value.shape != param.shape or not value.is_floating_point():
+            raise ValueError(f"Invalid fractional Q4 parameter {key}")
+        setattr(
+            module,
+            attr,
+            torch.nn.Parameter(
+                value.to(device=device, dtype=param.dtype), requires_grad=False
+            ),
+        )
+    for name, buf in model.named_buffers():
+        if name in codec.index:
+            buf.copy_(get(name))
+    if (path / "generation_config.json").is_file():
+        model.generation_config = GenerationConfig.from_pretrained(
+            path, local_files_only=True
+        )
+    model.s3_codec = codec
+    _adapt_hybrid_cache(model)
+    return model.to(device).eval(), AutoTokenizer.from_pretrained(
+        path, local_files_only=True
+    )

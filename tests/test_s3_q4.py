@@ -234,11 +234,124 @@ def test_fractional_checks_memory_from_shard_keys(tmp_path, monkeypatch):
     from lucid2.modifiers.shared_subspace_steering.q4_codec import load_fractional
 
     key = "layer.weight_packed"
-    save_file({key: torch.zeros((1, 128), dtype=torch.uint8)}, tmp_path / "a.safetensors")
+    save_file(
+        {key: torch.zeros((1, 128), dtype=torch.uint8)}, tmp_path / "a.safetensors"
+    )
     (tmp_path / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {key: "a.safetensors"}})
     )
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (511, 1024))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (127, 1024))
     with ExitStack() as stack, pytest.raises(ValueError, match="free GPU memory"):
         load_fractional(tmp_path, stack)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_packed_linear_and_input_gradient(device):
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import (
+        FractionalLinear,
+        FrozenGroupLinear,
+    )
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    base = torch.nn.Linear(512, 4, bias=False, device="meta")
+    codes = torch.arange(1024).byte().view(4, -1)
+    scale = torch.linspace(0.01, 0.2, 8).half().view(4, 2)
+    offset = torch.linspace(-9, -7, 8).half().view(4, 2)
+    layer = FractionalLinear(base, [codes, scale, offset], device)
+    q = torch.stack((codes % 16, codes // 16), -1).reshape(4, 2, 256)
+    expected = (
+        ((q.float() + offset.float()[..., None]) * scale.float()[..., None])
+        .flatten(1)
+        .bfloat16()
+        .to(device)
+    )
+    assert torch.equal(expected, layer.weight)
+    x = torch.ones((2, 512), device=device, dtype=torch.bfloat16, requires_grad=True)
+    y = layer(x)
+    assert torch.equal(y, x @ expected.T)
+    y.sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(y) @ expected)
+    with pytest.raises(ValueError, match="linear layout"):
+        FractionalLinear(base, [codes, scale, offset[:1]], device)
+    s = scale.repeat(1, 8)
+    affine = FrozenGroupLinear(base, codes, s, -s, device)
+    symmetric = FrozenGroupLinear(base, q.view(4, 512).to(torch.int8), s, None, device)
+    ref = q.view(4, 16, 32).float() * s[..., None]
+    assert torch.equal(affine.weight.cpu(), (ref - s[..., None]).flatten(1).bfloat16())
+    assert torch.equal(symmetric.weight.cpu(), ref.flatten(1).bfloat16())
+
+
+def test_text_only_fractional_loader_and_replay(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+
+    hf = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    from lucid2 import S3Settings
+    from lucid2.modifiers.shared_subspace_steering.engine import inventory
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import FractionalLinear
+    from lucid2.search.runner import _load
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        hf.AutoTokenizer,
+        "from_pretrained",
+        lambda *a, **kw: SimpleNamespace(pad_token_id=0),
+    )
+    cfg = hf.LlamaConfig(
+        vocab_size=32,
+        hidden_size=256,
+        intermediate_size=256,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        tie_word_embeddings=False,
+    )
+    dense = hf.LlamaForCausalLM(cfg).bfloat16().eval()
+    cfg.quantization_config = {
+        "quant_method": "fractional_q4",
+        "bits": 4,
+        "group_size": 256,
+    }
+    cfg.save_pretrained(tmp_path)
+    tensors = {}
+    for name, w in dense.named_parameters():
+        if w.ndim == 1:
+            tensors[name] = w.detach()
+            continue
+        n = w.shape[0]
+        packed = torch.arange(n * 128).view(n, 128).byte()
+        tensors[name + "_packed"] = packed
+        tensors[name + "_scale"] = torch.full((n, 1), 0.0078125, dtype=torch.float16)
+        tensors[name + "_offset"] = torch.full((n, 1), -7.5, dtype=torch.float16)
+        w.data.copy_(
+            (torch.stack((packed % 16, packed // 16), -1).flatten(1).float() - 7.5)
+            / 128
+        )
+    save_file(tensors, tmp_path / "model.safetensors")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(tensors, "model.safetensors")})
+    )
+    with ExitStack() as stack, torch.no_grad():
+        local = _load(tmp_path, S3Settings(), stack, False, False)
+        writer = inventory(local.get_layers())[0][0]
+        assert isinstance(writer, FractionalLinear)
+        x = torch.tensor([[1, 2, 3]])
+        assert torch.equal(dense(x).logits, local.model(x).logits)
+        codec = local.model.s3_codec
+        codec.record = True
+        stock = writer.s3_storage.clone()
+        writer.s3_project(writer.weight)
+        assert not codec.edited
+        projected = writer.s3_project(writer.weight.float() + 0.01)
+        writer.s3_storage.copy_(writer.s3_deploy())
+        assert torch.equal(projected, writer.weight)
+        assert not torch.equal(stock, writer.s3_storage)
+        out = tmp_path / "export"
+        codec.export(out, local.model, {writer.s3_storage: stock})
+        reloaded = _load(out, S3Settings(), stack, False, False)
+        assert torch.equal(local.model(x).logits, reloaded.model(x).logits)
+        writer.s3_storage.copy_(stock)
+        assert torch.equal(dense(x).logits, local.model(x).logits)

@@ -251,6 +251,14 @@ def checkpoint_id(path):
     return h.hexdigest()
 
 
+def _fractional(path):
+    config = path / "config.json"
+    if not config.is_file():
+        return False
+    quant = json.loads(config.read_text()).get("quantization_config") or {}
+    return isinstance(quant, dict) and quant.get("quant_method") == "fractional_q4"
+
+
 def _load(path, settings, stack, ptq, native):
     import torch
     from lucid2.modifiers.shared_subspace_steering import local
@@ -284,7 +292,7 @@ def _load(path, settings, stack, ptq, native):
             )
 
             loader = load_archive
-        elif (path / "packed_quant_config.json").is_file():
+        elif _fractional(path):
             from lucid2.modifiers.shared_subspace_steering.q4_codec import (
                 load_fractional,
             )
@@ -526,6 +534,9 @@ def run_search(
                 "routed-fwht-v1",
                 loaded.model._fused_expert_layers,
             )
+        storage = getattr(getattr(session, "codec", None), "storage_version", None)
+        if storage:
+            identity["writer_storage"] = storage
         nvfp4 = getattr(getattr(session, "codec", None), "backends", None)
         if nvfp4:
             identity["nvfp4_backends"] = nvfp4

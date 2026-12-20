@@ -86,7 +86,8 @@ Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 
 ### Lucid2 component tests
 
-- **Muse Glimmer** tests cover BF16 expansion, repacking 256-weight groups across shards and preserving vision data.
+- **Fractional INT4** uses indexed Safetensors with `quant_method=fractional_q4`, groups of 256 weights and FP16 scales and offsets. Lucid2 keeps standard linear projections packed, decodes blocks for computation and writes edits back to the packed buffers before scoring. Custom embeddings can still use BF16. Export preserves the original shards, quantization metadata and untouched vision weights. Start a new study when switching from the older dense loader.
+- **Muse Glimmer** passed a local text inference, edit, restore, replay and reload smoke test with matching generation. A separate synthetic text-only model checks the same loader without a vision encoder.
 - **NemoChonk** tests use a five-layer hybrid decoder for cache and export checks. CUDA tests compare MXFP4 routing and projection with unpacked weights.
 - **Qwen4** tests cover fused recurrent projections, caches and weight restoration in two-layer text and multimodal models.
 - **FP8, NVFP4 and MXFP8** tests cover applying edits and converting weights back to their storage formats.

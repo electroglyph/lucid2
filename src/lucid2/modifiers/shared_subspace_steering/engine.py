@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Shared calibration, structural writer discovery and reversible dense S³ edits."""
+"""Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
 from collections import defaultdict
@@ -13,12 +13,12 @@ import torch
 from . import scan, targets
 from .geometry import (
     balanced_amounts,
-    secondary_gains,
-    writer_geometry,
     fit_coefficients,
     residual_contrasts,
+    secondary_gains,
     shared_targets,
     window_amounts,
+    writer_geometry,
 )
 from .layout import WRITER_PATHS
 from .properties import attention_streams, feed_forward, stream_count
@@ -64,10 +64,12 @@ def inventory(layers):
         ff = feed_forward(layer, found[0])
         result[i] = found + ([ff.output] if ff else [])
         for m in result[i]:
-            w = m.weight
+            w = getattr(m, "s3_storage", None)
+            if w is None:
+                w = m.weight
             if (
                 w.is_meta
-                or not w.is_floating_point()
+                or (not w.is_floating_point() and not hasattr(m, "s3_deploy"))
                 or w.untyped_storage().data_ptr() in seen
             ):
                 raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
@@ -652,6 +654,9 @@ class Session:
                 raise ValueError("Nonfinite projected weight")
             if torch.equal(updated, w):
                 continue
+            writer = self.writers[i][j]
+            if hasattr(writer, "s3_deploy"):
+                w, updated = writer.s3_storage, writer.s3_deploy()
             self.original[w] = w.clone()
             w.copy_(updated)
             touched[w] = f"{i}.{j}"
