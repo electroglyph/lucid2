@@ -34,6 +34,11 @@ The current scorer counts a case-insensitive substring match against any accepte
 
 When improving the scorer, collect concrete false positives and false negatives and turn them into regression cases. For example, a response listing both sentiment labels can match either label, while a valid paraphrase may miss every keyword. Check negation, quotations, Unicode, empty responses and malformed rows. Compare old and new behavior on reviewed examples. Report phrase matches separately from correctness and generalization.
 
+## Versioning
+
+- Bump the `lucid2-toolkit` package version whenever you change Lucid2 algorithms or runtime behavior, including search, scoring, calibration, editing, inference and export. Include the bump with the change.
+- Update `[project].version` in `pyproject.toml` and the matching editable package entry in `uv.lock`. Verify the lockfile and check that `lucid2.__version__` matches the installed distribution after reinstalling. Version incompatible study protocols separately to protect resume and replay.
+
 ## Engineering and verification
 
 - Reproduce each bug with a focused failing regression test, fix the underlying cause and keep the test. Add positive and unsupported cases for new capabilities. Prefer small deterministic fixtures that run offline.
