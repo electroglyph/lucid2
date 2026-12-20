@@ -106,9 +106,13 @@ def run_study(
         )
         attrs = study.user_attrs
         if "identity" not in attrs and not study.trials:
+            study.set_user_attr("protocol", 2)
             study.set_user_attr("identity", fingerprint)
         elif attrs.get("identity") != fingerprint:
             raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+        elif budget is not None and attrs.get("protocol") != 2:
+            # Keep digest-checked replay available for earlier studies.
+            raise ValueError("Incompatible S³ search protocol. Choose a fresh directory.")
         if metadata is not None and "metadata" not in attrs and budget is not None:
             study.set_user_attr("metadata", metadata)
         if budget is None:

@@ -558,3 +558,22 @@ def test_stream_screen_compares_joint_writes_on_held_out_rows():
     session.windows = [(1, [0]), (1, [1])]
     session.screen()
     assert session.windows == [(1, [1]), (1, [0])]
+
+
+def test_guard_does_not_expand_reference_span(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import projection, streams
+
+    x = torch.eye(4)
+
+    def protect(rows, coeff, basis):
+        torch.testing.assert_close(rows, x[:2])
+        return coeff, None
+
+    monkeypatch.setattr(projection, "adaptive_protect", protect)
+    streams.stream_coefficients(
+        x,
+        x,
+        2,
+        {"input_fit": "displacement", "ridge": 0.2, "preservation": "adaptive"},
+        x,
+    )

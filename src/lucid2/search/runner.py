@@ -433,11 +433,19 @@ def packed_identity(path):
     from lucid2.modifiers.shared_subspace_steering.packed_moe import file_digest
 
     checks = (path / "SHA256SUMS").read_bytes()
+    names = set()
     for entry in checks.decode().splitlines():
         expected, name = entry.split("  ", 1)
         if Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("Invalid archive path")
+        if name in names:
+            raise ValueError(f"Duplicate packed checksum for {name}")
+        names.add(name)
         with (path / name).open("rb") as stream:
             if file_digest(stream) != expected:
                 raise ValueError(f"Invalid packed checksum for {name}")
+    meta = json.loads((path / "pack.json").read_bytes())
+    required = {"pack.json", *meta["files"], *meta.get("lookup", {}).values()}
+    if missing := required - names:
+        raise ValueError(f"Missing packed checksums for {sorted(missing)}")
     return hashlib.sha256(checks).hexdigest()

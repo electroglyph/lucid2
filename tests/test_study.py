@@ -63,3 +63,16 @@ def test_interrupted_apply_restores_and_consumes_budget(tmp_path):
     assert m.edit is None
     assert run(tmp_path, Model(), 1) is None
     assert run(tmp_path, Model(), 2).number == 1
+
+
+def test_old_search_protocol_is_replay_only(tmp_path):
+    trial = run(tmp_path, Model(), 1)
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    )
+    study = optuna.load_study(storage=storage, study_name="s3")
+    study.set_user_attr("protocol", 1)
+    assert run(tmp_path, Model(), None) is None
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, Model(), 2)
+    assert [t.number for t in study.trials] == [trial.number]

@@ -108,8 +108,8 @@ def stream_coefficients(x, target, n, p, guard=None):
             target = torch.stack([target, torch.zeros_like(target)], dim=1).flatten(
                 0, 1
             )
-            n *= 2
-        coeff = fit_coefficients(design, target, n, p["ridge"])
+        fit_rows = n * (2 if guard is not None else 1)
+        coeff = fit_coefficients(design, target, fit_rows, p["ridge"])
     elif mode == "gate":
         sites = 2 if guard is not None else 1
         flat = design.flatten(0, 1) if sites == 2 else design

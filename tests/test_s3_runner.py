@@ -203,3 +203,28 @@ def test_saved_dataset_slice_preserves_row_order(tmp_path):
     ]
     with pytest.raises(ValueError, match="row slice"):
         list(rows({"dataset": str(tmp_path), "split": "train[5%:]"}))
+
+
+def test_packed_identity_requires_every_declared_file(tmp_path):
+    import hashlib
+
+    pytest.importorskip("torch")
+    pytest.importorskip("safetensors")
+    from lucid2.search.runner import packed_identity
+
+    meta = {"files": ["weights"], "lookup": {"index": "map"}}
+    lines = []
+    for name in ("pack.json", "weights", "map"):
+        data = json.dumps(meta).encode() if name == "pack.json" else b"data"
+        (tmp_path / name).write_bytes(data)
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+    manifest = tmp_path / "SHA256SUMS"
+    manifest.write_text("".join(lines))
+    assert packed_identity(tmp_path)
+    for omitted in lines:
+        manifest.write_text("".join(line for line in lines if line != omitted))
+        with pytest.raises(ValueError, match="Missing"):
+            packed_identity(tmp_path)
+    manifest.write_text("".join(lines + lines[:1]))
+    with pytest.raises(ValueError, match="Duplicate"):
+        packed_identity(tmp_path)
