@@ -153,6 +153,9 @@ class PackedMoE:
             spec["steps"],
         ) != ("pack-of-pups", 2, 256, 4, "2-bit"):
             raise ValueError("Unsupported expert packing")
+        for name in [*self.meta["files"], *self.meta.get("lookup", {}).values()]:
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise ValueError("Invalid packed shard path")
         self.where = {}
         for name in self.meta["files"]:
             f = safe_open(self.folder / name, framework="pt")
@@ -321,7 +324,7 @@ class PackedMoE:
             for name in names:
                 with (target / name).open("rb") as stream:
                     print(
-                        hashlib.file_digest(stream, "sha256").hexdigest(),
+                        file_digest(stream),
                         name,
                         sep="  ",
                         file=out,
@@ -380,3 +383,18 @@ def single_token_forward(experts):
         return output
 
     return forward
+
+
+def file_digest(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(8 << 20), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_archive(path):
+    from transformers import AutoTokenizer
+
+    return PackedMoE.from_pretrained(path), AutoTokenizer.from_pretrained(
+        path, local_files_only=True
+    )

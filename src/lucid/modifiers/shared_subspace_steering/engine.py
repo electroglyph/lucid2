@@ -318,6 +318,9 @@ class Session:
             if w not in self.original:
                 self.original[w] = w.clone()
             apply_delta(w, delta, gain * scales.get((i, name), 1.0))
+            project = getattr(getattr(self.memory[i], name), "s3_project", None)
+            if project:
+                w.copy_(project(w))
             touched.setdefault(w, f"{i}.{name}")
 
     @torch.no_grad()
@@ -382,7 +385,8 @@ class Session:
                 updated, _ = apply_prepared_ridge(
                     w, stats, p["gamma"], p["fraction"], p["preserve"]
                 )
-            updated = updated.to(w.dtype)
+            project = getattr(self.writers[i][j], "s3_project", None)
+            updated = project(updated) if project else updated.to(w.dtype)
             if not updated.isfinite().all():
                 raise ValueError("Nonfinite projected weight")
             if torch.equal(updated, w):

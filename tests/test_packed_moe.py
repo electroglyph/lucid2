@@ -32,7 +32,6 @@ def test_requantize_only_modified_groups():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_fused_expert_decode():
     pytest.importorskip("triton")
-    pytest.importorskip("triton")
     from lucid.modifiers.shared_subspace_steering.packed_decode import decode
     from lucid.modifiers.shared_subspace_steering.packed_moe import ExpertWeights
 

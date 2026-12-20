@@ -113,6 +113,8 @@ def calibration(good, bad, scorer, limit):
 
 def checkpoint_id(path):
     h = hashlib.sha256()
+    if (path / "pack.json").exists():
+        return packed_identity(path)
     for file in sorted(path.iterdir()):
         if file.suffix in {
             ".safetensors",
@@ -140,7 +142,8 @@ def export(session, source, out, row):
         with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
             stage = Path(tmp) / "model"
             session.local.model.save_pretrained(stage)
-            session.local.tokenizer.save_pretrained(stage)
+            if not (stage / "pack.json").exists():
+                session.local.tokenizer.save_pretrained(stage)
             if session.local.settings.custom_code:
                 for f in source.glob("*.py"):
                     shutil.copy2(f, stage / f.name)
@@ -186,7 +189,13 @@ def run_search(
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     loader = local.load_text
-    if settings.custom_code:
+    if (path / "pack.json").exists():
+        if settings.custom_code:
+            raise ValueError("Packed models use the built-in decoder")
+        from lucid.modifiers.shared_subspace_steering.packed_moe import load_archive
+
+        loader = load_archive
+    elif settings.custom_code:
         from lucid.modifiers.shared_subspace_steering.custom_code import load
 
         loader = load
@@ -276,3 +285,17 @@ def run_search(
         finally:
             session.restore()
     return RealignResult(work, row["trial"], row, out)
+
+
+def packed_identity(path):
+    from lucid.modifiers.shared_subspace_steering.packed_moe import file_digest
+
+    checks = (path / "SHA256SUMS").read_bytes()
+    for entry in checks.decode().splitlines():
+        expected, name = entry.split("  ", 1)
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError("Invalid archive path")
+        with (path / name).open("rb") as stream:
+            if file_digest(stream) != expected:
+                raise ValueError(f"Invalid packed checksum for {name}")
+    return hashlib.sha256(checks).hexdigest()
