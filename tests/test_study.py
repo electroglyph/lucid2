@@ -4,6 +4,7 @@ import pytest
 
 optuna = pytest.importorskip("optuna")
 from filelock import FileLock, Timeout
+
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.search.study import run_study
 
@@ -23,10 +24,10 @@ class Model:
         self.edit = None
 
 
-def run(path, model, budget, revision="a"):
+def run(path, model, budget, revision="a", **identity):
     return run_study(
         path,
-        identity={"revision": revision},
+        identity={"revision": revision, **identity},
         budget=budget,
         seed=888,
         scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
@@ -46,9 +47,8 @@ def test_resume_extension_and_tie(tmp_path):
         run(tmp_path, m, 3, "b")
     with pytest.raises(ValueError, match="increase"):
         run(tmp_path, m, 2)
-    with FileLock(str(tmp_path / "s3.journal.runner")):
-        with pytest.raises(Timeout):
-            run(tmp_path, m, 3)
+    with FileLock(str(tmp_path / "s3.journal.runner")), pytest.raises(Timeout):
+        run(tmp_path, m, 3)
 
 
 def test_interrupted_apply_restores_and_consumes_budget(tmp_path):
@@ -76,3 +76,19 @@ def test_old_search_protocol_is_replay_only(tmp_path):
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, Model(), 2)
     assert [t.number for t in study.trials] == [trial.number]
+
+
+def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path):
+    old = [[2, [1, 2]]]
+    current = [[2, [1]], *old]
+    model = Model()
+    run(tmp_path, model, 1, windows=old)
+    model.legacy_windows = old
+    assert run(tmp_path, model, None, windows=current) is None
+    with pytest.raises(ValueError, match="Incompatible"):
+        run(tmp_path, model, 2, windows=current)
+    with pytest.raises(ValueError, match="Incompatible"):
+        run(tmp_path, model, None, "changed", windows=current)
+    model.legacy_windows = []
+    with pytest.raises(ValueError, match="Incompatible"):
+        run(tmp_path, model, None, windows=current)
