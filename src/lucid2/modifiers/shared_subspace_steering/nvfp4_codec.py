@@ -32,6 +32,10 @@ def supported(config, path):
         return False
     _, keys = discover_weight_map(root)
     for key in keys:
+        if key.endswith("_weight_outer_scale_denominator"):
+            base = key.removesuffix("_outer_scale_denominator")
+            if all(base + suffix in keys for suffix in ("", "_scale", "_amax")):
+                return True
         if key.endswith((".weight_scale_2", ".weight_global_scale")):
             prefix = key.rsplit(".", 1)[0]
             if prefix + ".weight_scale" in keys and (
@@ -148,7 +152,7 @@ class Codec:
                 get(name + ".weight_scale"),
                 get(name + ".weight_shape"),
             )
-        w = get(name + ".weight")
+        w = get(self.storage[name])
         if kind == "fp8":
             s = get(name + ".weight_scale").float()
             if (
@@ -302,6 +306,12 @@ class Codec:
         for path in (self.source / "chat_templates").glob("*.jinja"):
             (stage / "chat_templates").mkdir(exist_ok=True)
             shutil.copyfile(path, stage / "chat_templates" / path.name)
+        for file in self.source.glob("*.safetensors"):
+            if file.name not in self.index.values():
+                shutil.copyfile(file, stage / file.name)
+        for file in (self.source / "tiktoken").glob("*.model"):
+            (stage / "tiktoken").mkdir(exist_ok=True)
+            shutil.copyfile(file, stage / "tiktoken" / file.name)
         for file in set(self.index.values()):
             dest = stage / file
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -339,6 +349,15 @@ def load(loader, path, config, options):
         del cfg.quantization_config
     with torch.device("meta"):
         cls = type(loader.from_config(cfg))
+    if any(key.endswith("_weight_outer_scale_denominator") for key in codec.index):
+        from .expert_banks import load_banks
+
+        model = load_banks(codec, cls, cfg, options)
+        if (Path(path) / "generation_config.json").exists():
+            model.generation_config = GenerationConfig.from_pretrained(
+                path, local_files_only=True
+            )
+        return model
     from .nvfp4_linear import install
 
     device = torch.device(options["device_map"])

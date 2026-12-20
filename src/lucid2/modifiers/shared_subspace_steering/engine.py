@@ -56,7 +56,13 @@ def inventory(layers):
     seen = set()
     for i, layer in enumerate(layers):
         outputs = [getattr(getattr(layer, a, None), b, None) for a, b in WRITER_PATHS]
-        found = [m for m in outputs if m is not None]
+        found = [
+            getattr(m, "linear", m)
+            if isinstance(getattr(m, "gate_proj", None), torch.nn.Linear)
+            else m
+            for m in outputs
+            if m is not None
+        ]
         if not found:
             continue
         if len(found) != 1 or not isinstance(found[0], torch.nn.Linear):

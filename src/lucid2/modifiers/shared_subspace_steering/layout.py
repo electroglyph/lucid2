@@ -21,6 +21,7 @@ STACKS = (
 
 WRITER_PATHS = (
     ("self_attn", "o_proj"),
+    ("attn", "wo_ud"),
     ("self_attn", "o_b_proj"),
     ("linear_attn", "out_proj"),
     ("self_attn", "out_proj"),

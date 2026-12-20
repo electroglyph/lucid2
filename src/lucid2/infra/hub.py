@@ -42,7 +42,13 @@ def _model_file(relative):
     ):
         return False
     if len(relative.parts) > 1:
-        return relative.parts[0] == "chat_templates" and relative.suffix == ".jinja"
+        return (
+            relative.parts[0] == "chat_templates" and relative.suffix == ".jinja"
+        ) or (
+            len(relative.parts) == 2
+            and relative.parts[0] == "tiktoken"
+            and relative.suffix == ".model"
+        )
     return (
         name in _MODEL_FILES
         or name.startswith("LICENSE")
@@ -72,6 +78,7 @@ def _stage(source, stage, diagnostics):
     declared = set()
     if not single:
         files.update((source / "chat_templates").glob("*.jinja"))
+        files.update((source / "tiktoken").glob("*.model"))
         for index in source.glob("*.index.json"):
             if not index.is_symlink() and _model_file(Path(index.name)):
                 declared.update(json.loads(index.read_text())["weight_map"].values())
