@@ -118,12 +118,12 @@ def _dataset_rows(dataset, split, revision):
         if revision:
             raise ValueError("Local datasets do not have revisions")
         data = load_from_disk(str(path))
-        name, _, query = (split or "train").partition("[")
+        name, separator, query = (split or "train").partition("[")
         if isinstance(data, DatasetDict):
             data = data[name]
         elif name != "train":
             raise ValueError("Saved dataset has no named splits")
-        if query:
+        if separator:
             import re
 
             match = re.fullmatch(r"(-?\d+)?:(-?\d+)?\]", query)

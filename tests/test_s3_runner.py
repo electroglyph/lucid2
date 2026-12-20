@@ -204,6 +204,8 @@ def test_saved_dataset_slice_preserves_row_order(tmp_path):
     ]
     with pytest.raises(ValueError, match="row slice"):
         list(rows({"dataset": str(tmp_path), "split": "train[5%:]"}))
+    with pytest.raises(ValueError, match="slice"):
+        list(rows({"dataset": str(tmp_path), "split": "train["}))
 
 
 def test_packed_identity_requires_every_declared_file(tmp_path):
