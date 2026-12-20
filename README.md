@@ -55,25 +55,13 @@ Lucid2 discovers the text decoder, checks each block for projections that write 
 | Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
 | PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
 
-See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [end-to-end checks](#models-tested-end-to-end) and [component tests](#lucid2-component-tests) describe what has been verified.
+See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
 
 ### Chat templates and cached decoding
 
 When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
 
 Lucid2 uses cached generation where supported. For direct answers, it recognizes chat-template reasoning controls and native Tekken thinking tokens. See [skipping reasoning during search](#skipping-reasoning-during-search) for how the answer boundary is applied.
-
-### Models tested end to end
-
-Each run checked search, resume, replay, export and loading the edited model. These short runs test compatibility, not response quality.
-
-| Model | Format | What the run verified |
-| --- | --- | --- |
-| MiniCPM5-2B | BF16 | Regression worked without eligible ridge writers. Extending 7 trials to 15 reproduced the uninterrupted ranking and weight digests. |
-| LFM2.5-1.2B-Thinking | BF16 with built-in Transformers support | Detected the thinking prefix, resumed a regression search from two to six trials and verified cached decoding, export and reload offline. |
-| LFM3-1.7B | BF16 with custom model code | Regression, suppression and redirection ran on mixed convolution and attention layers. The same 7-to-15 trial comparison matched. |
-| Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
-| Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
 For offline runs, cache the checkpoint and all evaluation and calibration inputs first. With `HF_HUB_OFFLINE=1`, Lucid2 disables optional Hub kernels on Transformers loaders that support this switch. New studies record the model’s reported Hub kernel setting and require it to match on resume and replay. Older studies lack this check.
 
