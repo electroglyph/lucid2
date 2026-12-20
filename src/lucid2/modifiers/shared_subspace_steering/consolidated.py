@@ -40,6 +40,15 @@ def load(root):
     return decoder, tokenizer
 
 
+def release(model):
+    """Release packed storage even when hooks or tracebacks retain the layers."""
+    for layer in model.model.layers:
+        # Expert tensors are plain nested lists outside the module state dict.
+        if getattr(layer.mlp, "routed", False):
+            layer.mlp.experts.clear()
+    model.to_empty(device="meta")
+
+
 class NativeLocal(Local):
     def get_layers(self):
         return self.model.model.layers

@@ -221,6 +221,8 @@ def run_study(
         protocol = 5 if getattr(session, "injection", None) else 4
         if kl_prompts:
             protocol += 4
+            if getattr(session, "memory", None):
+                protocol += 2
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()

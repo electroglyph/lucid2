@@ -301,7 +301,11 @@ def _load(path, settings, stack, ptq, native):
                 loader=loader,
                 template_options={"enable_thinking": False},
             )
-        if (path / "pack.json").is_file() and not native:
+        if native:
+            from lucid2.modifiers.shared_subspace_steering.consolidated import release
+
+            stack.callback(release, loaded.model)
+        elif (path / "pack.json").is_file():
             from lucid2.modifiers.shared_subspace_steering.packed_moe import (
                 release_archive,
             )

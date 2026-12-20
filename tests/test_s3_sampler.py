@@ -615,3 +615,22 @@ def test_adaptive_startup_responds_to_evidence():
     assert decide([0.2, 0.21], 5) == "leader"
     assert decide([0.2, 0.2]) == "stalled"
     assert decide([0.2, 0.21, 0.2, 0.2]) == "stalled"
+
+
+def test_memory_must_improve_on_its_parent_to_earn_credit():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import prefer_memory
+
+    def trial(number, score, loss, **params):
+        return Observation(number, {"parameters": params}, score, loss)
+
+    parents = [trial(0, 0.8, 0.1), trial(1, 0.8, 0.6), trial(2, 0.7, 0.5)]
+    assert prefer_memory(parents)
+    for score, loss in [(0.8, 0.2), (0.8, 0.1), (0.7, 0.1)]:
+        assert not prefer_memory([*parents, trial(3, score, loss, parent=0)])
+    for score, loss in [(0.9, 0.1), (0.8, 0.05), (0.9, 0.2)]:
+        assert prefer_memory([*parents, trial(3, score, loss, parent=0)])
+    # An early miss should not permanently exclude later exploration.
+    history = parents + [trial(3, 0.8, 0.2, parent=0)]
+    history.extend(trial(i, 0.8, 0.1) for i in range(4, 16))
+    assert prefer_memory(history)

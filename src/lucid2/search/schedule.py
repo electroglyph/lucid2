@@ -179,8 +179,20 @@ def prefer_memory(done):
     """Compare empirical returns and uncertainty instead of alternating by trial ID."""
     memory, other = [], []
     rejected = 0
+    by_number = {t.number: t for t in done}
     for t in done:
-        (memory if "parent" in t.user_attrs["parameters"] else other).append(t.value)
+        parent = by_number.get(t.user_attrs["parameters"].get("parent"))
+        if parent is None:
+            other.append(t.value)
+        elif (
+            isinstance(t, Observation)
+            and t.score <= parent.score
+            and t.loss >= parent.loss
+        ):
+            # Count the attempt, but don't reward a fit for its parent's quality.
+            rejected += 1
+        else:
+            memory.append(t.value)
         rejected += sum("parent" in p for p in t.user_attrs.get("rejected", ()))
     return confidence(memory, len(done), rejected) > confidence(other, len(done))
 

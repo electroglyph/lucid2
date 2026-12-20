@@ -510,3 +510,24 @@ def test_tekken_auto_closes_only_native_controls_and_replays_legacy(monkeypatch)
     assert tok.apply_chat_template(chat_input)[0].ids == [10]
     controls.remove("[/THINK]")
     assert not Tokenizer("fixture").prefill_closed_thinking
+
+
+def test_native_teardown_releases_packed_experts_with_retained_layers(tmp_path):
+    import weakref
+    from contextlib import ExitStack
+    from lucid2.search.runner import Settings, _load
+    from unittest.mock import patch
+
+    net = tiny()
+    layers = list(net.model.layers)
+    packed = [
+        weakref.ref(tensor)
+        for layer in layers
+        for parts in getattr(layer.mlp, "experts", ())
+        for tensor in parts
+    ]
+    assert packed and all(ref() is not None for ref in packed)
+    with patch.object(backend, "load", return_value=(net, NS(pad_token_id=0))):
+        with ExitStack() as stack:
+            _load(tmp_path, Settings(batch_size=1), stack, False, True)
+    assert all(ref() is None for ref in packed)
