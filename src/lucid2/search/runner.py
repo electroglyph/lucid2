@@ -510,7 +510,7 @@ def run_search(
                 raise ValueError("Missing trial journal")
             n_trials = None
         report_progress(f"Found {len(session.windows)} candidate windows")
-        propose = scheduler(session, settings.startup, settings.seed)
+        propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
         run_study(
             work,
             identity=identity,

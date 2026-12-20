@@ -166,7 +166,10 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
     fits = list(dict.fromkeys(p["fit"] for p in plan))
     history = {k: [] for k in fits}
     for t in completed:
-        if "parent" in t.user_attrs["parameters"]:
+        if (
+            "parent" in t.user_attrs["parameters"]
+            or "companion" in t.user_attrs["parameters"]
+        ):
             continue
         history[t.user_attrs["parameters"]["fit"]].append(t)
 
@@ -177,7 +180,7 @@ def proposals(plan, completed, seed, *, parallel=False, projections=(), guarded=
         p["fit"]
         for t in completed
         for p in t.user_attrs.get("rejected", ())
-        if "parent" not in p
+        if "parent" not in p and "companion" not in p
     )
 
     def priority(k):

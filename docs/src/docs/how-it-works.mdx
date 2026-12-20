@@ -17,6 +17,12 @@ A source layer supplies the direction. A window selects which output projections
 
 Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
 
+### Ternary window comparisons
+
+After startup, the PTQ1_0 scheduler can combine two disjoint regression windows when each matched evaluation rows the other missed. Lucid2 measures the combined edit directly. Each window retains its own source, strength and packing method. The journal records the second window in `parameters.companion` and the source trials in `packed_parents`. Paired scores stay out of the single-window optimizer.
+
+The scheduler compares the results of new proposals, paired windows, strength adjustments and packing methods. It can lower both strengths or adjust either one separately. When measured edits straddle the KL limit, it can test an intermediate strength. Over-limit results inform later proposals. Only results strictly below the limit can win.
+
 ## How LiberARA fits into S³
 
 A direct connection to a normalization or depthwise convolution must be observed first. A projection qualifies for ridge fitting when its measured leakage ratio exceeds 0.05. Suppression needs no gradients. Redirection uses acceptance gradients projected away from the measured direction and reference variation. The selected column fraction applies only to the added redirection. Both fits restore column norms before storage rounding.

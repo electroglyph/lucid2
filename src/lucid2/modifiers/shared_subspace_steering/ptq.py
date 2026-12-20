@@ -318,6 +318,35 @@ class PackedSession(Session):
 
     @torch.no_grad()
     def _edit(self, p):
+        windows = [p]
+        if "companion" in p:
+            second = p["companion"]
+            if second.get("fit") != "regression" or "companion" in second:
+                raise ValueError("Expected a single regression companion")
+            sites = [tuple(site) for site in second["writers"]]
+            if (
+                not sites
+                or len(set(sites)) != len(sites)
+                or any(j != 0 or i not in self.writers for i, j in sites)
+            ):
+                raise ValueError("Invalid companion writers")
+            windows.append(second)
+            windows.sort(key=lambda w: min(i for i, _ in w["writers"]))
+            if max(i for i, _ in windows[0]["writers"]) >= min(
+                i for i, _ in windows[1]["writers"]
+            ):
+                raise ValueError("Packed windows must be disjoint")
+        self.projection_stats = {}
+        digest = hashlib.sha256()
+        for window in windows:
+            before = len(self.changes)
+            self._edit_window(window, digest)
+            if len(self.changes) == before:
+                self.restore()
+                return ""
+        return digest.hexdigest()
+
+    def _edit_window(self, p, digest):
         from bonsai_trainer.codec import pack, unpack
 
         _, basis, t = shared_targets(
@@ -330,8 +359,6 @@ class PackedSession(Session):
         method = p.get("projection", "stochastic")
         carry = None
         amounts = window_amounts(p)
-        self.projection_stats = {}
-        digest = hashlib.sha256()
         source = self.local.model.source
         for i, j in p["writers"]:
             matrix = self.writers[i].matrix
@@ -378,7 +405,6 @@ class PackedSession(Session):
             self.changes[name] = packed
             digest.update(name.encode())
             digest.update(packed.numpy())
-        return digest.hexdigest() if self.changes else ""
 
     def restore(self):
         for m, packed in self.original.items():

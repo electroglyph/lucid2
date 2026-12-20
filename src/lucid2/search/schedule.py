@@ -219,7 +219,7 @@ def startup_decision(done, remaining):
     return "leader" if best >= optimistic else "improving"
 
 
-def scheduler(session, startup, seed):
+def scheduler(session, startup, seed, *, max_kld=None):
     plan = list(locations(session))
     if startup is None:
         # Interleave fits without disturbing the screened order within each.
@@ -227,7 +227,8 @@ def scheduler(session, startup, seed):
 
     def propose(trial):
         done = [
-            t for t in trial.study.get_trials(deepcopy=False)
+            t
+            for t in trial.study.get_trials(deepcopy=False)
             if t.state.name == "COMPLETE"
         ]
         done = observations(done)
@@ -254,8 +255,16 @@ def scheduler(session, startup, seed):
             planned = i < startup
         options = plan[cursor:] if planned else []
         count = len(options)
-        step = strength_candidate(done) if not planned else None
-        if step is not None:
+        packed = bool(getattr(session, "projections", ())) and max_kld is not None
+        special, details = None, {}
+        if packed and not planned:
+            from .packed import candidate as packed_candidate
+
+            special, details = packed_candidate(done, session.projections, max_kld)
+        step = strength_candidate(done) if not planned and not packed else None
+        if special is not None:
+            options.append(special)
+        elif step is not None:
             options.append(step)
         elif session.memory and not planned and prefer_memory(done):
             candidate = memory_candidate(done)
@@ -335,6 +344,16 @@ def scheduler(session, startup, seed):
                 trial.set_user_attr("redirect_unavailable", disabled)
                 continue
             if digest and digest not in seen:
+                if packed and not planned:
+                    if p is special:
+                        for name, value in details.items():
+                            trial.set_user_attr(name, value)
+                    else:
+                        trial.set_user_attr("packed_action", "optimizer")
+                        if special is not None:
+                            trial.set_user_attr(
+                                "rejected_packed_action", details["packed_action"]
+                            )
                 if step is not None:
                     name = (
                         "strength_parent" if p is step else "rejected_strength_parent"

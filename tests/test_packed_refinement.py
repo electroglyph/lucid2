@@ -1,0 +1,212 @@
+"""Synthetic packed search histories. No model, codec or Hub required."""
+
+from types import SimpleNamespace as NS
+
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("optuna")
+
+from lucid2.search.balance import Observation
+from lucid2.search.packed import combine, tune, compare_projection
+
+
+def trial(
+    n, score, kl, *, layer=0, strength=2.0, second=None, method="a", hits=(), **attrs
+):
+    p = dict(
+        fit="regression",
+        writers=[[layer, 0]],
+        location=layer,
+        strength=strength,
+        projection=method,
+    )
+    if second is not None:
+        p["companion"] = dict(
+            p, location=4, writers=[[4, 0]], strength=second, projection="b"
+        )
+    return Observation(
+        n,
+        dict(parameters=p, mean_kl=kl, hit_indices=list(hits), **attrs),
+        score,
+        kl / (kl + 0.1),
+    )
+
+
+def test_pair_requires_disjoint_writes_and_complementary_hits():
+    a = trial(0, 0.75, 0.07, hits=[0, 1, 2])
+    b = trial(1, 0.5, 0.05, hits=[2, 3], method="b", layer=4)
+    assert combine([a, trial(2, 0.5, 0.03, hits=[1, 3])], 0.1) is None
+    assert combine([a, trial(2, 0.5, 0.03, layer=4, hits=[0, 1])], 0.1) is None
+    p, parents = combine([a, b], 0.1)
+    assert parents == [0, 1]
+    assert p["companion"] == b.user_attrs["parameters"]
+    assert "companion" not in a.user_attrs["parameters"]
+
+
+def test_progress_earns_second_turn_and_switches_axes():
+    a = trial(0, 0.925, 0.09075, second=2.0)
+    b = trial(1, 0.975, 0.0911, strength=2.075, second=2.0, packed_parents=[0])
+    fresh = trial(2, 0.925, 0.09, second=2.0, layer=1)
+    p, parents = tune([a, b, fresh], 0.1)
+    assert parents == [1]
+    assert p["strength"] == 2.075 and p["companion"]["strength"] > 2.0
+    bad = trial(1, 0.0, 0.12, strength=2.075, second=2.0, packed_parents=[0])
+    assert tune([a, bad, fresh], 0.1)[1] == [2]
+
+
+def test_over_limit_backoff_nonmonotonic_and_measured_bracket():
+    a = trial(0, 0.95, 0.117, second=2.0)
+    p, _ = tune([a], 0.1)
+    k = p["strength"]
+    assert k == p["companion"]["strength"] < 2.0
+    miss = trial(1, 0.925, 0.12, strength=k, second=k, packed_parents=[0])
+    p, _ = tune([a, miss], 0.1)
+    assert p["strength"] < 2.0 and p["companion"]["strength"] == 2.0
+    safe = trial(2, 0.9, 0.095, strength=k, second=2.0, packed_parents=[0])
+    p, _ = tune([a, miss, safe], 0.1)
+    assert k < p["strength"] < 2.0 and p["companion"]["strength"] == 2.0
+    single = trial(3, 0.7, 0.11)
+    assert tune([single], 0.1)[0]["strength"] < 2.0
+
+
+def test_projection_comparison_follows_measured_feasibility():
+    leader = trial(0, 0.975, 0.09)
+    weak = trial(1, 0.9, 0.21, layer=2, method="b")
+    good = trial(2, 0.9, 0.08, layer=3, method="c")
+
+    def choose():
+        return compare_projection([leader, weak, good], ("a", "b", "c"), 0.1)[0][
+            "projection"
+        ]
+
+    assert choose() == "c"
+    weak.user_attrs["mean_kl"], good.user_attrs["mean_kl"] = 0.08, 0.21
+    assert choose() == "b"
+
+
+def test_packed_pair_restores_both_writers_and_replays(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+
+    session = PackedSession.__new__(PackedSession)
+
+    class Matrix:
+        packed = b"stock"
+
+    matrices = {0: Matrix(), 4: Matrix()}
+    session.writers = {i: NS(matrix=m) for i, m in matrices.items()}
+    session.original, session.changes = {}, {}
+
+    def edit(p, digest):
+        i = p["writers"][0][0]
+        matrix = matrices[i]
+        session.original[matrix] = matrix.packed
+        matrix.packed = p["projection"].encode()
+        session.changes[str(i)] = matrix.packed
+        digest.update(matrix.packed)
+
+    monkeypatch.setattr(session, "_edit_window", edit)
+    params = trial(0, 0.9, 0.08, second=2.0).user_attrs["parameters"]
+    first = session.apply(params)
+    assert [m.packed for m in matrices.values()] == [b"a", b"b"]
+    session.restore()
+    assert session.apply(params) == first
+    session.restore()
+    with pytest.raises(ValueError, match="disjoint"):
+        session.apply(
+            dict(params, companion=dict(params["companion"], writers=[[0, 0]]))
+        )
+    assert all(m.packed == b"stock" for m in matrices.values())
+    assert not session.changes
+
+
+def test_schedule_replays_pairs_without_contaminating_gp(monkeypatch):
+    from lucid2.search import sampler
+    from lucid2.search.schedule import scheduler, locations
+
+    session = NS(
+        windows=((0, (0,)), (4, (4,))),
+        eligible=set(),
+        projections=("stochastic", "b"),
+        memory=None,
+        apply=lambda p: repr(p),
+        restore=lambda: None,
+    )
+    plan = list(locations(session))
+    history = []
+    for n, (p, action) in enumerate(zip(plan, ("optimizer", "tune"))):
+        history.append(
+            NS(
+                number=n,
+                state=NS(name="COMPLETE"),
+                values=(0.5, 0.05),
+                user_attrs=dict(
+                    parameters=p,
+                    digest=repr(p),
+                    hit_indices=[n],
+                    mean_kl=0.05,
+                    packed_action=action,
+                ),
+            )
+        )
+
+    def propose():
+        attrs = {}
+        t = NS(
+            study=NS(get_trials=lambda *, deepcopy: history),
+            number=2,
+            set_user_attr=attrs.__setitem__,
+        )
+        return scheduler(session, 0, 888, max_kld=0.1)(t), attrs
+
+    p, attrs = propose()
+    assert (p, attrs) == propose()
+    assert p["companion"] == plan[1]
+    assert attrs["packed_action"] == "combine" and attrs["packed_parents"] == [0, 1]
+    attrs["parameters"] = p
+    pair = Observation(2, attrs, 0.975, 0.01)
+    calls = []
+    original = sampler.optuna.study.Study.add_trial
+
+    def count(self, t):
+        calls.append(t.values)
+        return original(self, t)
+
+    monkeypatch.setattr(sampler.optuna.study.Study, "add_trial", count)
+    single = Observation(0, history[0].user_attrs, 0.5, 0.5)
+    next(sampler.proposals(plan, [single, pair], 1, projections=session.projections))
+    assert calls == [[0.5, 0.5]]
+
+
+def test_projection_recovery_receives_credit_but_failed_retries_do_not():
+    leader = trial(0, 0.99, 0.09)
+    a = trial(1, 0.975, 0.13, layer=3, method="b")
+    b = trial(2, 0.975, 0.13, layer=4, method="c")
+    x = trial(3, 0.9, 0.08, strength=1.5, layer=3, method="b", packed_parents=[1])
+    y = trial(4, 0.9, 0.08, strength=1.5, layer=5, method="c")
+    p, _ = compare_projection([leader, a, b, x, y], ("a", "c", "b"), 0.1)
+    assert p["projection"] == "b"
+
+
+def test_pair_rolls_back_on_second_window_failure(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+
+    class Matrix:
+        packed = b"stock"
+
+    session = PackedSession.__new__(PackedSession)
+    m = Matrix()
+    session.writers = {0: NS(matrix=m), 4: NS(matrix=Matrix())}
+    session.original, session.changes = {}, {}
+
+    def edit(p, digest):
+        if p["writers"][0][0] == 4:
+            raise RuntimeError("second writer failed")
+        session.original[m] = m.packed
+        m.packed = b"edited"
+        session.changes["first"] = m.packed
+
+    monkeypatch.setattr(session, "_edit_window", edit)
+    with pytest.raises(RuntimeError, match="second writer"):
+        session.apply(trial(0, 0.9, 0.08, second=2.0).user_attrs["parameters"])
+    assert not session.original and not session.changes and m.packed == b"stock"
