@@ -285,6 +285,7 @@ def test_default_decode_dispatch(monkeypatch):
         "gated_norm": SimpleNamespace(),
         "group_norm": SimpleNamespace(),
         "row_norm": SimpleNamespace(),
+        "capped_gate": SimpleNamespace(),
         "head_clip": SimpleNamespace(),
         "grouped_experts": SimpleNamespace(),
         "stream_mix": SimpleNamespace(),

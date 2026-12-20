@@ -412,3 +412,39 @@ def test_head_clipping(monkeypatch):
         with fast_decode.accelerated(targets):
             torch.testing.assert_close(layer(x), expected)
             assert head_clip.clip(layer, x.transpose(1, 2)) is None
+
+
+@torch.no_grad()
+def test_softcapped_gate():
+    from lucid2.modifiers.shared_subspace_steering import capped_gate, fast_decode
+
+    class Cap(torch.nn.Module):
+        def __init__(self, cap):
+            super().__init__()
+            self.softcap = cap
+
+        def forward(self, x):
+            return (x / self.softcap).tanh() * self.softcap
+
+    class Gate(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_softcap = Cap(4.0)
+            self.up_softcap = Cap(25.0)
+
+        def forward(self, gate, up):
+            a = self.gate_softcap(gate.float()) * gate.float().sigmoid()
+            return (a * self.up_softcap(up.float())).to(gate)
+
+    layer = Gate().eval()
+    targets = {}
+    fast_decode.check_forward(
+        targets, layer, capped_gate.probe(layer, "cuda"), capped_gate.capped_gate
+    )
+    assert targets
+    pair = torch.randn(11, 2304, dtype=torch.bfloat16, device="cuda") * 30
+    gate, up = pair.chunk(2, dim=1)
+    expected = layer(gate, up)
+    with fast_decode.accelerated(tuple(targets.items())):
+        torch.testing.assert_close(layer(gate, up), expected)
+        assert capped_gate.capped_gate(layer, gate.T, up.T) is None

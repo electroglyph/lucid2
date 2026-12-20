@@ -31,6 +31,7 @@ def backends(model):
         if not has_triton():
             return ()
         from . import (
+            capped_gate,
             gated_norm,
             group_norm,
             grouped_experts,
@@ -60,6 +61,12 @@ def backends(model):
     for layer in model.modules():
         if isinstance(layer, torch.nn.Module) and not layer.training:
             with torch.no_grad():
+                check_forward(
+                    targets,
+                    layer,
+                    capped_gate.probe(layer, device),
+                    capped_gate.capped_gate,
+                )
                 args = head_clip.probe(layer, device)
                 if args is not None:
                     check_forward(
