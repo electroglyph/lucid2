@@ -20,7 +20,12 @@ from .geometry import (
 from .layout import WRITER_PATHS
 from .properties import attention_streams, feed_forward, stream_count
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
-from .streams import stream_coefficients, stream_targets
+from .streams import (
+    stream_coefficients,
+    stream_retention,
+    stream_targets,
+    window_injection,
+)
 
 
 def shortlist(windows, anchor):
@@ -181,6 +186,8 @@ def capture(local, writers, rows, *, guards=None):
 
 
 class Session:
+    retention = None
+
     def __init__(self, local, good, bad):
         self.local = local
         self.original = {}
@@ -209,6 +216,7 @@ class Session:
         planes, self.x, y, self.injection = capture(
             local, self.writers, rows, guards=guard_rows
         )
+        self.retention = stream_retention(layers, self.injection)
         self.guards = {
             key: torch.cat(parts)
             for key, parts in guard_rows.items()
@@ -310,7 +318,7 @@ class Session:
                 coef = fit_coefficients(
                     x[train], labels, n - k, x.shape[1] / len(train)
                 )
-                gates[i] = (x[probe] @ coef.T) * self.injection[i][probe]
+                gates[i] = x[probe] @ coef.T
 
             def stream_loss(pair):
                 source, window = pair
@@ -325,11 +333,12 @@ class Session:
                     .norm(dim=(1, 2))
                 )
                 first = changes.median() if len(changes) else changes.new_tensor(1.0)
-                mix = torch.stack([self.injection[i][n:-k].mean(0) for i in window])
+                injection = window_injection(self.injection, window, self.retention)
+                mix = torch.stack([injection[i][n:-k].mean(0) for i in window])
                 weights = allocation(mix, torch.cat([first[None], changes]))
                 result = torch.einsum(
                     "wbs,wr->bsr",
-                    torch.stack([gates[i] for i in window]),
+                    torch.stack([gates[i] * injection[i][probe] for i in window]),
                     weights @ coords,
                 )
                 return float(
@@ -540,12 +549,13 @@ class Session:
         if p["fit"] == "regression":
             amounts = window_amounts(p, parallel=bool(self.injection))
             if self.injection:
+                window = [i for i, j in p["writers"]]
                 basis, allocated = stream_targets(
                     self.g,
                     self.b,
-                    self.injection,
+                    window_injection(self.injection, window, self.retention),
                     p["source"],
-                    [i for i, j in p["writers"]],
+                    window,
                     p["rank"],
                 )
             else:

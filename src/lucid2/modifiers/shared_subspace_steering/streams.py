@@ -5,6 +5,45 @@ import torch
 from .geometry import fit_coefficients
 
 
+def stream_retention(layers, injection):
+    """Opt in only for decoders exposing fixed diagonal carry on every block."""
+    if not injection:
+        return None
+    readers = [getattr(layer, "s3_stream_retention", None) for layer in layers]
+    if all(reader is None for reader in readers):
+        return None
+    if not all(callable(reader) for reader in readers):
+        raise ValueError("Incomplete stream retention coverage")
+    width = next(iter(injection.values())).shape[-1]
+    values = []
+    for i, reader in enumerate(readers):
+        keep = reader()
+        if (
+            not torch.is_tensor(keep)
+            or not keep.is_floating_point()
+            or keep.shape != (width,)
+        ):
+            raise ValueError(f"Invalid stream retention at block {i}")
+        keep = keep.detach().float().cpu()
+        if not ((keep >= 0) & (keep <= 1)).all():
+            raise ValueError(f"Invalid stream retention at block {i}")
+        values.append(keep)
+    return torch.stack(values)
+
+
+def window_injection(injection, window, retention):
+    """Transport block-exit writes to the last writer's exit, including gaps."""
+    if retention is None or len(window) == 1:
+        return injection
+    end = max(window)
+    # The captured injection already includes the writer block's FFN carry.
+    tail = retention[min(window) + 1 : end + 1].flip(0).cumprod(0)
+    return {
+        i: injection[i] if i == end else injection[i] * tail[end - i - 1]
+        for i in window
+    }
+
+
 def stream_basis(contrast, rank):
     """Keep opposing stream directions even when their average vanishes."""
     _, values, vh = torch.linalg.svd(contrast.double(), full_matrices=False)

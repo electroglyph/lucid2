@@ -484,7 +484,7 @@ def run_search(
 
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
-            "version": 3,
+            "version": 4 if getattr(session, "retention", None) is not None else 3,
             "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
             "settings": asdict(settings),
             "good": g,

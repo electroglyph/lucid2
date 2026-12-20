@@ -353,6 +353,11 @@ class Block(nn.Module):
     def s3_no_ffn(self):
         return self.mlp is None
 
+    def s3_stream_retention(self):
+        """Diagonal carry from block input to exit with branch updates fixed."""
+        keep = self.attn_hc.keep
+        return keep if self.mlp is None else keep * self.mlp_hc.keep
+
     def forward(self, streams, mask, cache):
         x = norm(self.attn_hc.collapse(streams), self.anorm, self.eps)
         update = self.attention(x, mask, cache)
