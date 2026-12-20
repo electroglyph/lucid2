@@ -31,8 +31,13 @@ def backends(model):
             return ()
         from .conv_step import step
         from .delta_kernel import decode
+        from .gated_delta import decode as fused
     except (ImportError, OSError):
         return ()
+
+    def cached(*args):
+        result = fused(*args)
+        return decode(*args) if result is None else result
 
     targets = {}
     for layer in model.modules():
@@ -42,10 +47,12 @@ def backends(model):
         if module is None:
             continue
         key = "torch_recurrent_gated_delta_rule"
-        if layer.head_k_dim == layer.head_v_dim == 128 and callable(
-            getattr(module, key, None)
+        if (
+            layer.head_k_dim in (32, 64, 128)
+            and layer.head_v_dim % 16 == 0
+            and callable(getattr(module, key, None))
         ):
-            targets[module, key] = dispatch(getattr(module, key), decode)
+            targets[module, key] = dispatch(getattr(module, key), cached)
         key = "causal_conv1d_update"
         if callable(getattr(module, key, None)):
             targets[module, key] = fallback(getattr(module, key), step)
