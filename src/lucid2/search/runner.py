@@ -532,7 +532,7 @@ def run_search(
                 fn.__name__ if key == "forward" else key
                 for (_, key), fn in loaded.decode_backends
             })
-            identity["decode"] = ["triton-v3", operations]
+            identity["decode"] = ["triton-v4", operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
             identity["packed_experts"] = (
                 "routed-fwht-v1",

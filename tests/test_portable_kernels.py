@@ -18,11 +18,13 @@ def test_causal_step(channels, taps, bias):
     def rand(*shape):
         return torch.randn(*shape, device="cuda", dtype=torch.bfloat16)
 
-    state = rand(2, channels, taps)
+    torch.manual_seed(0)
+    batch = 32 if bias else 2
+    state = rand(batch, channels, taps)
     w = rand(channels, taps)
     b = rand(channels) if bias else None
     for _ in range(3):
-        x = rand(2, channels, 1)
+        x = rand(batch, channels, 1)
         expected = torch.cat([state[:, :, 1:], x], -1)
         ref = torch.nn.functional.conv1d(expected, w[:, None], b, groups=channels)
         y = step(x, state, w, b, "silu")
@@ -125,10 +127,11 @@ def test_gated_norm_discovery_and_restoration(gate_kind):
         def forward(self, hidden_states, gate):
             return hidden_states + gate
 
+    torch.manual_seed(0)
     model = Norm().eval()
     ops = backends(model)
     assert ops and not backends(Other().eval())
-    x, g = torch.randn(2, 40, 128, device="cuda", dtype=torch.bfloat16)
+    x, g = torch.randn(2, 1024, 128, device="cuda", dtype=torch.bfloat16)
     expected = model(x, g)
     with accelerated(ops):
         assert "forward" in vars(model)
@@ -150,8 +153,9 @@ def test_stream_mixing(streams, combine):
     cfg = SimpleNamespace(
         hc_count=streams, hidden_size=512, hc_lowrank=32, rms_norm_eps=1e-6
     )
+    torch.manual_seed(0)
     layer = hf.Qwen4MoeTextGatedResidual(cfg, combine).eval().cuda().bfloat16()
-    x = torch.randn(2, 3, 512 * streams, device="cuda", dtype=torch.bfloat16)
+    x = torch.randn(2, 32, 512 * streams, device="cuda", dtype=torch.bfloat16)
     expected = layer(x)
     ops = backends(layer)
     assert ops

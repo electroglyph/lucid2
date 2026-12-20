@@ -8,7 +8,17 @@ import triton.language as tl
 
 @triton.jit
 def _step(
-    X, State, W, Bias, Y, C, N, T: tl.constexpr, K: tl.constexpr, SILU: tl.constexpr
+    X,
+    State,
+    W,
+    Bias,
+    Y,
+    C,
+    N,
+    T: tl.constexpr,
+    K: tl.constexpr,
+    SILU: tl.constexpr,
+    ROUND_BIAS: tl.constexpr,
 ):
     i = tl.program_id(0) * 256 + tl.arange(0, 256)
     ch = i % C
@@ -26,6 +36,9 @@ def _step(
                 tl.float32
             )
     if Bias is not None:
+        # Grouped ROCm convolution rounds the convolution before adding bias.
+        if ROUND_BIAS:
+            acc = acc.to(X.dtype.element_ty).to(tl.float32)
         acc += tl.load(Bias + ch, valid, 0.0).to(tl.float32)
     if SILU:
         acc = acc.to(X.dtype.element_ty).to(tl.float32)
@@ -70,5 +83,6 @@ def step(hidden_states, conv_state, weight, bias=None, activation=None):
             s.size(2),
             w.size(1),
             activation is not None,
+            bool(torch.version.hip),
         )
         return out

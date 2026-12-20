@@ -13,7 +13,8 @@ def _mix(X, G, Y, H: tl.constexpr, D: tl.constexpr):
     i = (row * H + tl.arange(0, H)[:, None]) * D + col[None, :]
     x = tl.load(X + i)
     gate = tl.sigmoid(tl.load(G + i).to(tl.float32)).to(X.dtype.element_ty)
-    y = tl.sum((x * gate).to(tl.float32), 0) / H
+    product = (x.to(tl.float32) * gate.to(tl.float32)).to(X.dtype.element_ty)
+    y = tl.sum(product.to(tl.float32), 0) / H
     tl.store(Y + row * D + col, y)
 
 

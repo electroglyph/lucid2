@@ -14,7 +14,12 @@ def _norm(X, G, W, Y, eps, D: tl.constexpr, SILU: tl.constexpr):
     gate = tl.load(G + i).to(tl.float32)
     normalized = x * tl.rsqrt(tl.sum(x * x, 0) / D + eps)
     # Round twice to preserve low-precision normalization and weight scaling.
-    scaled = (normalized.to(X.dtype.element_ty) * tl.load(W + col)).to(tl.float32)
+    rounded = normalized.to(X.dtype.element_ty).to(tl.float32)
+    scaled = (
+        (rounded * tl.load(W + col).to(tl.float32))
+        .to(X.dtype.element_ty)
+        .to(tl.float32)
+    )
     factor = tl.sigmoid(gate)
     if SILU:
         factor *= gate
