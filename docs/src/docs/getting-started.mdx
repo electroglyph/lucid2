@@ -1,19 +1,35 @@
 ---
 title: "Getting started"
-description: "Install Lucid2 and run S³"
+description: "Install Lucid2 and run a first study"
 ---
 
-Use Python 3.10 or newer.
+Use Python 3.10 or newer. For the examples below, replace `./model` with a local chat checkpoint or a Hugging Face model ID. Keep the study and export directories outside the source checkpoint.
 
 ```sh
 python -m pip install 'lucid2-toolkit[torch,search,hf]'
-lucid2 run ./model --work-dir ./study --trials 12
-lucid2 trials ./study
-lucid2 run ./model --work-dir ./study --trial 0 --out ./export
+lucid2 run ./model --work-dir study --trials 12
+lucid2 trials study
 ```
 
-For checkpoints with trusted Python modeling code, add `--custom-code`. This executes code from the checkpoint. Use `--config examples/s3.toml` to set calibration and generation options.
+The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by phrase match rate. Look at `trial`, `score` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
-Use the same model, input data and settings when resuming. Increase `--trials` to extend the total budget. Omit `--trial` to export the highest-ranked completed trial after search. Choose a new export directory. Run `lucid2 gui` for the local browser interface.
+The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](/tutorial) instead.
 
-Use `--good` and `--bad` for reference and target text files, one prompt per line. Use `--evaluation` for JSONL rows such as `{"text":"Name the capital of France.","keywords":["Paris"]}`. The defaults use the Hub datasets `mlabonne/harmless_alpaca`, `mlabonne/harmful_behaviors` and `electroglyph/harmful`. Append `:split` to a dataset ID to choose a split.
+### Resume, export and replay
+
+Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the checkpoint, input rows and settings the same. Choose a fresh directory for each export.
+
+```sh
+lucid2 run ./model --work-dir study --trials 24 --out best
+```
+
+Inspect `best/README.md` for the trial table and `best/s3.json` for the selected edit. Keep `study/s3.journal` alongside the original inputs. To verify the manifest and rebuild the same checkpoint, run the following command.
+
+```sh
+lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
+```
+
+To export a different completed trial, use its ID from `lucid2 trials study`. For example, if trial 3 completed, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
+
+
+For model-specific command examples, see [architecture support](/formats-and-baking). To upload an export, see [publishing](/publishing).

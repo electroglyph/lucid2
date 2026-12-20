@@ -1,21 +1,45 @@
 ---
-title: "Checkpoint formats"
-description: "Decoder layouts and export checks"
+title: "Architecture support and checkpoint formats"
+description: "Feature detection, example models and backend requirements"
 ---
 
-The dense path loads resident Transformers decoders in BF16. It recognizes attention, linear-attention and convolution output projections and several dense and shared feed-forward outputs. It checks that writers have independent storage. On parallel residual streams, S³ uses the measured injection weights to allocate changes across layers. On supported recurrent layers it can refine a measured regression trial by changing the memory readout or value projection.
+Lucid2 checks each decoder block for output projections that write into the residual stream. It verifies that the weights have independent storage and measures how the block transforms each write. These checks determine which edits S³ can try. The standard Transformers path keeps the decoder in memory in BF16.
 
-| Checkpoint tested | Features exercised | Verified on an RTX 3090 Ti |
+| Architecture feature | How S³ handles it | Example model |
 | --- | --- | --- |
-| LFM3-1.7B | Hybrid convolution and attention, local modeling code, measured post-write leakage | Regression, suppression, redirection, resume, replay and export reload |
-| MiniCPM5-2B | Dense decoder with no qualifying ridge writers in the scan | Regression, resume, replay and export reload |
-| Pack-of-Pups | Four residual streams, ternary experts, grouped shared weights | Regression, replay and reload. Expert files stayed byte-identical |
-| Ternary-Bonsai-2.5-27B PTQ1_0 | Alternating attention and state-space outputs, rotated ternary weights | Regression, replay, GGUF byte checks and incremental decoding after reload |
+| Dense attention and feed-forward layers | Fits regression edits to output projections even when no writer qualifies for a ridge fit. | MiniCPM5-2B |
+| Interleaved convolution and attention | Measures how much of a direction returns after each write. Eligible layers can use suppression or redirection alongside regression. | LFM3-1.7B |
+| Parallel residual streams | Measures how strongly each layer writes to each stream and uses those weights to distribute the edit. | Pack-of-Pups (four streams) |
+| Mixture of experts with grouped shared weights and ternary experts | Edits shared weights while preserving the packed expert files byte for byte. | Pack-of-Pups |
+| Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
+| Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4 MoE (small test configuration) |
 
-These are workflow checks with short prompts. They establish compatibility for the listed checkpoints. The two packed runs each exercised one trial. Parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips also have synthetic test coverage. Full fractional Q4 search requires enough memory for BF16 expansion. Distributed search and arbitrary GGUF formats are unsupported.
+**Checkpoint tests on an RTX 3090 Ti.** Short runs verified regression, replay and export reload on MiniCPM5-2B, LFM3-1.7B, Pack-of-Pups and Ternary-Bonsai-2.5-27B. Both dense runs also verified resume. LFM3 exercised suppression and redirection. Each packed run used one trial. The Bonsai checks included GGUF byte comparisons and incremental decoding after reload.
+
+**Component tests and limits.** The Qwen4 MoE tests use a two-layer model with random weights. Synthetic tests also cover parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips. Full fractional Q4 search requires memory for BF16 expansion. Lucid2 does not support distributed search or arbitrary GGUF formats.
 
 ## Optional backends
 
 - **Bonsai** requires CUDA and a separate installation of `bonsai-ptq-trainer` 0.1.0. The tested trainer revision is `38011de`. Install it from that checkout with `python -m pip install '.[cuda]'`. Pass the PTQ1_0 file as the model. The export directory contains `model.gguf`.
 - **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
 - **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. The optional Triton kernel accelerates expert decoding.
+
+
+
+Lucid2 detects the layout from the checkpoint. These examples assume local copies and use separate study directories.
+
+```sh
+# Dense Transformers decoder
+lucid2 run ./MiniCPM5-2B --work-dir studies/minicpm --trials 8 --out exports/minicpm
+
+# Hybrid decoder with trusted Python modeling code
+lucid2 run ./LFM3-1.7B --custom-code --work-dir studies/lfm --trials 8 --out exports/lfm
+
+# Packed archive with pack.json and SHA256SUMS
+lucid2 run ./Pack-of-Pups --work-dir studies/pups --trials 1 --out exports/pups
+
+# PTQ1_0 file with the optional Bonsai backend installed
+lucid2 run ./bonsai-ptq1_0.gguf --work-dir studies/bonsai --trials 1 --out exports/bonsai
+```
+
+Review checkpoint Python before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. See the optional backends above for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.

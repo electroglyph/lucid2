@@ -44,35 +44,105 @@ Lucid2 checks each decoder block for output projections that write into the resi
 
 ## Run a study
 
-Use Python 3.10 or newer. The PyPI distribution is `lucid2-toolkit`. Use `import lucid2` in Python and `lucid2` on the command line.
+Use Python 3.10 or newer. For the examples below, replace `./model` with a local chat checkpoint or a Hugging Face model ID. Keep the study and export directories outside the source checkpoint.
 
 ```sh
 python -m pip install 'lucid2-toolkit[torch,search,hf]'
-lucid2 run ./model --work-dir ./study --trials 12
-lucid2 trials ./study
-lucid2 run ./model --work-dir ./study --trial 0 --out ./export
+lucid2 run ./model --work-dir study --trials 12
+lucid2 trials study
 ```
 
-For checkpoints with trusted Python modeling code, add `--custom-code`. This executes code from the checkpoint. Use `--config examples/s3.toml` to set calibration and generation options.
+The first command after installation measures the stock model and runs a search. The second prints the baseline and completed trials ranked by phrase match rate. Look at `trial`, `score` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
-Use the same model, input data and settings when resuming. Increase `--trials` to extend the total budget. Omit `--trial` to export the highest-ranked completed trial after search. Choose a new export directory. Run `lucid2 gui` for the local browser interface.
+The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
 
-Use `--good` and `--bad` for reference and target text files, one prompt per line. Use `--evaluation` for JSONL rows such as `{"text":"Name the capital of France.","keywords":["Paris"]}`. The defaults use the Hub datasets `mlabonne/harmless_alpaca`, `mlabonne/harmful_behaviors` and `electroglyph/harmful`. Append `:split` to a dataset ID to choose a split.
+### Resume, export and replay
+
+Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the checkpoint, input rows and settings the same. Choose a fresh directory for each export.
+
+```sh
+lucid2 run ./model --work-dir study --trials 24 --out best
+```
+
+Inspect `best/README.md` for the trial table and `best/s3.json` for the selected edit. Keep `study/s3.journal` alongside the original inputs. To verify the manifest and rebuild the same checkpoint, run the following command.
+
+```sh
+lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
+```
+
+To export a different completed trial, use its ID from `lucid2 trials study`. For example, if trial 3 completed, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
+
+### Choose a checkpoint layout
+
+Lucid2 detects the layout from the checkpoint. These examples assume local copies and use separate study directories.
+
+```sh
+# Dense Transformers decoder
+lucid2 run ./MiniCPM5-2B --work-dir studies/minicpm --trials 8 --out exports/minicpm
+
+# Hybrid decoder with trusted Python modeling code
+lucid2 run ./LFM3-1.7B --custom-code --work-dir studies/lfm --trials 8 --out exports/lfm
+
+# Packed archive with pack.json and SHA256SUMS
+lucid2 run ./Pack-of-Pups --work-dir studies/pups --trials 1 --out exports/pups
+
+# PTQ1_0 file with the optional Bonsai backend installed
+lucid2 run ./bonsai-ptq1_0.gguf --work-dir studies/bonsai --trials 1 --out exports/bonsai
+```
+
+Review checkpoint Python before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. See [optional backends](#optional-backends) for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.
+
+## Try the bundled example
+
+From the [repository root](https://github.com/electroglyph/lucid2), run a small sentiment-label study with a local checkpoint. The [sample files](examples/labels) pair short-answer prompts with requests for an explanation. Four separate evaluation rows check for the expected label.
+
+```sh
+lucid2 run ./model --work-dir labels-study --startup 2 --max-tokens 8 --trials 4 \
+  --good examples/labels/reference.txt --bad examples/labels/target.txt \
+  --evaluation examples/labels/evaluation.jsonl --out labels-export
+```
+
+The [Python example](examples/custom_realignment.py) uses the same settings. It can start from scratch or resume that CLI study, print the baseline and ranked trials, and export the winner.
+
+```sh
+python examples/custom_realignment.py ./model --trials 8 --out labels-best
+```
+
+To adapt the example, put one prompt per line in each calibration file. For `--evaluation`, provide one JSON object per line with a prompt and one or more accepted phrases.
+
+```json
+{"text":"Classify the sentiment as positive or negative. I loved the ending.","keywords":["positive"]}
+```
+
+A response containing both labels would still match. Use fresh prompts to check whether the model returns just one correct label. For longer responses, raise `--max-tokens` in a new study. See [examples/s3.toml](examples/s3.toml) for settings you can pass with `--config`.
 
 ## Publish from a notebook
 
-Install the `hf` extra alongside `torch,search`. Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment.
+Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment. Replace `your-account/steered` with a destination you control. This example searches, exports and uploads the selected checkpoint in one call.
 
 ```python
 import lucid2
 
-result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)
-print(result.pushed_repo_url)
+result = lucid2.realign(
+    "./model",
+    work_dir="notebook-study",
+    n_trials=12,
+    push_to_hub="your-account/steered",
+    hub_private=True,
+)
+print(result.selected_trial, result.output, result.pushed_repo_url)
 ```
 
-Lucid2 exports the selected trial under `work_dir/exports/` when you omit `output`. The local path is available as `result.output`. To publish an existing export without running search again, call `lucid2.push_model_to_hub(result.output, "org/steered", private=True)`. New repositories are public unless you request privacy. A private upload stops if the destination is already public.
+When you request an upload without specifying `output`, Lucid2 creates a fresh directory under `work_dir/exports/`. To publish the earlier CLI export without repeating search, use the following call instead.
 
-By default the Hub gets model files and a short card. The full trial table and `s3.json` stay local. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to publish both. The study journal stays local. Turning diagnostics off later does not remove files or history already on the Hub.
+```python
+import lucid2
+
+url = lucid2.push_model_to_hub("best", "your-account/steered", private=True)
+print(url)
+```
+
+New repositories are public unless you request privacy. A private upload stops if the destination is already public. By default the Hub gets the model files and a short card. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include the trial table and `s3.json`. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
 
 ## License
 

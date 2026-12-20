@@ -15,6 +15,14 @@ seed = 888
 system_prompt = "You are a helpful assistant."
 ```
 
+Save this as `s3.toml`. The following run overrides the batch size for a smaller device.
+
+```sh
+lucid2 run ./model --config s3.toml --batch-size 2 --work-dir small-study --trials 16
+```
+
+Repeat the same settings on resume. Use a new study directory when changing the seed, system prompt, calibration limit, generation settings or inputs. For Hub datasets, append `:split` to a dataset ID to select a split. The default is `train`.
+
 ## Moving a study
 
 | Previous setting | S³ equivalent |

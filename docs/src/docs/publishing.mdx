@@ -1,0 +1,30 @@
+---
+title: "Publish to Hugging Face"
+description: "Upload a checkpoint with optional diagnostics"
+---
+
+Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment. Replace `your-account/steered` with a destination you control. This example searches, exports and uploads the selected checkpoint in one call.
+
+```python
+import lucid2
+
+result = lucid2.realign(
+    "./model",
+    work_dir="notebook-study",
+    n_trials=12,
+    push_to_hub="your-account/steered",
+    hub_private=True,
+)
+print(result.selected_trial, result.output, result.pushed_repo_url)
+```
+
+When you request an upload without specifying `output`, Lucid2 creates a fresh directory under `work_dir/exports/`. To publish an existing CLI export named `best` without repeating search, use the following call instead.
+
+```python
+import lucid2
+
+url = lucid2.push_model_to_hub("best", "your-account/steered", private=True)
+print(url)
+```
+
+New repositories are public unless you request privacy. A private upload stops if the destination is already public. By default the Hub gets the model files and a short card. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include the trial table and `s3.json`. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.

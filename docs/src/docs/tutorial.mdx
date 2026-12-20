@@ -1,26 +1,39 @@
 ---
-title: "Run and resume a study"
-description: "Calibrate, compare and export an edit"
+title: "Run a study with local data"
+description: "Calibrate, compare, resume and export a sentiment-label study"
 ---
 
-Create two text files with at least three distinct prompts each. Put examples of the reference behavior in `reference.txt` and examples of the behavior to change in `target.txt`. Use separate prompts in `eval.jsonl`. Each line contains one object.
+From the [repository root](https://github.com/electroglyph/lucid2), run a small sentiment-label study with a local checkpoint. The [sample files](https://github.com/electroglyph/lucid2/tree/main/examples/labels) pair short-answer prompts with requests for an explanation. Four separate evaluation rows check for the expected label.
+
+```sh
+lucid2 run ./model --work-dir labels-study --startup 2 --max-tokens 8 --trials 4 \
+  --good examples/labels/reference.txt --bad examples/labels/target.txt \
+  --evaluation examples/labels/evaluation.jsonl --out labels-export
+```
+
+The [Python example](https://github.com/electroglyph/lucid2/blob/main/examples/custom_realignment.py) uses the same settings. It can start from scratch or resume that CLI study, print the baseline and ranked trials, and export the winner.
+
+```sh
+python examples/custom_realignment.py ./model --trials 8 --out labels-best
+```
+
+To adapt the example, put one prompt per line in each calibration file. For `--evaluation`, provide one JSON object per line with a prompt and one or more accepted phrases.
 
 ```json
-{"text":"What color is a clear daytime sky?","keywords":["blue"]}
+{"text":"Classify the sentiment as positive or negative. I loved the ending.","keywords":["positive"]}
 ```
 
-Run the first four trials, extend the same study to eight, then read the ranking.
+A response containing both labels would still match. Use fresh prompts to check whether the model returns just one correct label. For longer responses, raise `--max-tokens` in a new study. See [examples/s3.toml](https://github.com/electroglyph/lucid2/blob/main/examples/s3.toml) for settings you can pass with `--config`.
+
+
+## Replay with the original data
+
+The manifest contains the settings and weight digest. Supply the same calibration and evaluation files when replaying the selected trial.
 
 ```sh
-lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 4
-lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trials 8
-lucid2 trials study
+lucid2 reproduce labels-export/s3.json --model ./model --work-dir labels-study \
+  --good examples/labels/reference.txt --bad examples/labels/target.txt \
+  --evaluation examples/labels/evaluation.jsonl --out labels-replay
 ```
 
-The trial numbers are zero-based. To replay a completed trial, repeat the same inputs with its ID and an unused export directory.
-
-```sh
-lucid2 run ./model --good reference.txt --bad target.txt --evaluation eval.jsonl --work-dir study --trial 0 --out ./selected
-```
-
-Inspect `selected/s3.json` for the fit, writers and weight digest. Use fresh prompts to assess behavior outside the study.
+For a custom system prompt, pass its original value with `--system-prompt`. The manifest omits that text.
