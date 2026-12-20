@@ -222,7 +222,12 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert len(result.artifact["kl_by_prompt"]) == 8
     assert result.artifact["max_kld"] == 0.1
     assert result.artifact["final"]["draws"] == 40
+    from lucid2 import __version__
+
+    assert result.artifact["lucid2_version"] == __version__
+    assert f"**Lucid2 version** `{__version__}`" in (out / "README.md").read_text()
     assert "Paired selection" in (out / "README.md").read_text()
+    monkeypatch.setattr("lucid2.__version__", "99.0.0")
     assert ranking(work)["trials"][0]["writer_stats"]
     replay = tmp_path / "replayed"
     assert (

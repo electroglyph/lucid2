@@ -299,6 +299,7 @@ def test_readable_run_card_and_recovery(tmp_path, hub):
     lucid2.push_model_to_hub(model, "org/model", api=hub)
     uploaded = hub.files["README.md"].decode()
     assert uploaded.startswith("---\ntags: [lucid2]\n---")
+    assert "**Lucid2 version** Not recorded" in uploaded
     assert "## Winning method" in uploaded and "| Trial | Fit |" in uploaded
     assert uploaded.count(CREDIT) == 1 and "**Trial 4** old" not in uploaded
     assert (tmp_path / "README.md").read_text() == old

@@ -229,6 +229,10 @@ def run_study(
                     )
                 study.stop()
                 raise optuna.TrialPruned("No unique deployment")
+            # A resumed study may span releases. Preserve the version that ran each trial.
+            from lucid2 import __version__
+
+            trial.set_user_attr("lucid2_version", __version__)
             trial.set_user_attr("parameters", parameters)
             if not applied:
                 session.apply(parameters)

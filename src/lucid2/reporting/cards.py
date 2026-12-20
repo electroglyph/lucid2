@@ -140,6 +140,12 @@ METHOD = (
 )
 
 
+def _version_line(record):
+    version = record.get("lucid2_version")
+    value = f"`{version}`" if version and version != "0+uninstalled" else "Not recorded"
+    return f"**Lucid2 version** {value}"
+
+
 def upload_card(text, *, record=None):
     """Keep Hub YAML first and attribution at the top of the rendered card."""
     header = ""
@@ -165,6 +171,8 @@ def upload_card(text, *, record=None):
                     )
                     break
             body = _run_summary(record, table)
+    if record and body.startswith(CREDIT + "\n\n| Metric | Result |"):
+        body = body.replace(CREDIT, CREDIT + "\n\n" + _version_line(record), 1)
     if body.startswith(CREDIT):
         return header + "\n" + body if header else body
     # Update reports from exports made before the attribution was added.
@@ -194,6 +202,8 @@ def _run_summary(row, table, trials=()):
     kld = "Not measured" if kl is None else f"{kl:.6g}"
     lines = [
         CREDIT,
+        "",
+        _version_line(row),
         "",
         "| Metric | Result |",
         "| --- | ---: |",

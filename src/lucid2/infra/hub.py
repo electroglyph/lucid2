@@ -219,6 +219,7 @@ class PeriodicDiagnostics:
             }
             fields = (
                 "trial",
+                "lucid2_version",
                 "score",
                 "matches",
                 "mean_kl",
