@@ -54,6 +54,26 @@ def scheduler(session, startup, seed):
         cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
         options = plan[cursor : cursor + 12] if i < startup else []
         count = len(options)
+        if session.memory and i >= startup and (i - startup) % 2 == 0:
+            parents = [
+                t
+                for t in done
+                if t.user_attrs["parameters"]["fit"] == "regression"
+                and "parent" not in t.user_attrs["parameters"]
+            ]
+            if parents:
+                leader = max(parents, key=lambda t: t.value)
+                turn = (i - startup) // 2
+                read, write = ((1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5))[turn % 4]
+                options.append(
+                    dict(
+                        leader.user_attrs["parameters"],
+                        parent=leader.number,
+                        read=read,
+                        write=write,
+                        balance=float(turn // 4 % 2),
+                    )
+                )
         from .sampler import proposals
 
         candidates = chain(options, proposals(plan, done, seed + i))

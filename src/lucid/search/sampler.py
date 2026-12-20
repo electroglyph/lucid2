@@ -57,6 +57,8 @@ def proposals(plan, completed, seed):
     fits = list(dict.fromkeys(p["fit"] for p in plan))
     history = {k: [] for k in fits}
     for t in completed:
+        if "parent" in t.user_attrs["parameters"]:
+            continue
         history[t.user_attrs["parameters"]["fit"]].append(t)
 
     # Visit each available fit, then interleave exploration with the best hit rate.

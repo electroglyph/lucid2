@@ -2,7 +2,7 @@
 # Copyright 2026 electroglyph
 """Shared calibration, structural writer discovery and reversible dense S³ edits."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from collections import defaultdict
 from typing import NamedTuple
 import hashlib
@@ -151,6 +151,10 @@ class Session:
             raise ValueError("Dense floating-point checkpoint required")
         layers = local.get_layers()
         self.writers = inventory(layers)
+        from .properties import delta_writers
+
+        self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}
+        self.memory_cache = None
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
@@ -279,9 +283,47 @@ class Session:
             self.restore()
             raise
 
+    @contextmanager
+    def stock(self):
+        current = {w: w.clone() for w in self.original}
+        try:
+            for w, x in self.original.items():
+                w.copy_(x)
+            yield
+        finally:
+            for w, x in current.items():
+                w.copy_(x)
+
+    def _apply_memory(self, p, touched):
+        from .memory import MemoryFit, allocation, apply_delta
+
+        parent = p["parent"]
+        if self.memory_cache is None or self.memory_cache[0] != parent:
+            fitter = MemoryFit(self.memory)
+
+            def prompts(group):
+                return [Prompt(self.system, t) for t in group]
+
+            updates = fitter.fit(
+                self.local, prompts(self.good), prompts(self.bad), self.stock
+            )
+            self.memory_cache = (parent, updates, fitter.costs)
+        _, updates, costs = self.memory_cache
+        scales = allocation(costs, p["balance"])
+        for (i, name), delta in updates.items():
+            gain = p["read"] if name in ("o_proj", "out_proj") else p["write"]
+            if not gain:
+                continue
+            w = getattr(self.memory[i], name).weight
+            if w not in self.original:
+                self.original[w] = w.clone()
+            apply_delta(w, delta, gain * scales.get((i, name), 1.0))
+            touched.setdefault(w, f"{i}.{name}")
+
     @torch.no_grad()
     def _edit(self, p):
         digest = hashlib.sha256()
+        touched = {}
         n = len(self.good)
         if p["fit"] == "regression":
             if self.injection:
@@ -345,8 +387,18 @@ class Session:
                 raise ValueError("Nonfinite projected weight")
             if torch.equal(updated, w):
                 continue
-            digest.update(f"{i}.{j}:".encode())
-            digest.update(updated.contiguous().view(torch.uint8).cpu().numpy())
             self.original[w] = w.clone()
             w.copy_(updated)
-        return digest.hexdigest() if self.original else ""
+            touched[w] = f"{i}.{j}"
+        if "parent" in p:
+            self._apply_memory(p, touched)
+        for w, name in touched.items():
+            if torch.equal(w, self.original[w]):
+                continue
+            digest.update(f"{name}:".encode())
+            digest.update(w.contiguous().view(torch.uint8).cpu().numpy())
+        return (
+            digest.hexdigest()
+            if any(not torch.equal(w, self.original[w]) for w in touched)
+            else ""
+        )

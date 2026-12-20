@@ -1,0 +1,424 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+"""Fit permanent delta-memory and readout edits from an on-policy teacher."""
+
+import copy
+import inspect
+import math
+from contextlib import ExitStack, contextmanager
+
+
+import torch
+from torch.nn import functional as F
+
+
+def _cache(output):
+    return output.cache if hasattr(output, "cache") else output.past_key_values
+
+
+def _supported(fn, **options):
+    params = inspect.signature(fn).parameters
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return options
+    return {key: value for key, value in options.items() if key in params}
+
+
+def _forward(decoder, batch, cache=None):
+    ids, mask = batch["input_ids"], batch["attention_mask"]
+    kwargs = _supported(
+        decoder.forward,
+        position_ids=(mask.cumsum(1) - 1).clamp_min(0)[:, -ids.size(1) :],
+        return_dict=True,
+    )
+    if cache is not None:
+        name = (
+            "cache"
+            if "cache" in inspect.signature(decoder.forward).parameters
+            else "past_key_values"
+        )
+        kwargs[name] = cache
+    return _cache(decoder(input_ids=ids, attention_mask=mask, use_cache=True, **kwargs))
+
+
+def _state(cache, i):
+    if isinstance(cache, list):
+        return cache[i]["state"]
+    getter = getattr(cache, "get_recurrent_state", None)
+    if callable(getter):
+        return getter(i)
+    if hasattr(cache, "recurrent_states"):
+        return cache.recurrent_states[i]
+    return cache.layers[i].recurrent_states
+
+
+def _output(m):
+    return m.out_proj if hasattr(m, "in_proj_qkv") else m.o_proj
+
+
+def _add(cache, shift):
+    for i, d in shift.items():
+        _state(cache, i).add_(d)
+
+
+def _draw(model, prompts, shift, seed):
+    tokenizer = model.tokenizer
+    eos = list(
+        dict.fromkeys(
+            t for t in (tokenizer.eos_token_id, tokenizer.pad_token_id) if t is not None
+        )
+    )
+
+    applied = False
+
+    def boost(module, args, kw, output):
+        nonlocal applied
+        if shift and not applied:
+            _add(_cache(output), shift)
+            applied = True
+
+    with model.model.model.register_forward_hook(boost, with_kwargs=True):
+        if hasattr(model, "draw"):
+            return model.draw(prompts, seed, min(250, model.max_tokens), eos=eos)
+        with torch.random.fork_rng():
+            torch.manual_seed(seed)
+            inputs, tokens = model.generate(
+                prompts,
+                max_new_tokens=250,
+                do_sample=True,
+                **_supported(model.generate, use_cache=True, eos_token_id=eos),
+            )
+            return tokens[:, inputs["input_ids"].size(1) :]
+
+
+@contextmanager
+def _capture_core(layer, data, i):
+    # The recurrence consumes normalized keys and per-channel log decay.
+    original = layer._core
+
+    def capture(q, k, v, log_alpha, beta, state):
+        data[i, "keys"] = k
+        data[i, "decay"] = log_alpha
+        return original(q, k, v, log_alpha, beta, state)
+
+    local = vars(layer).get("_core")
+    layer._core = capture
+    try:
+        yield
+    finally:
+        if local is None:
+            del layer._core
+        else:
+            layer._core = local
+
+
+@contextmanager
+def _capture_writes(m, data, i):
+    from unittest.mock import patch
+
+    tiles = []
+    with patch.object(
+        m, "capture_writes", lambda *values: tiles.append(values), create=True
+    ):
+        yield
+    for name, chunks in zip(
+        ("input", "raw", "keys", "beta", "decay"), zip(*tiles), strict=True
+    ):
+        data[i, name] = torch.cat(chunks, dim=1) if len(chunks) > 1 else chunks[0]
+
+
+def _capture(model, layers, prompts, ids, shift):
+    data = {}
+    decoder = model.model.model
+    batch = model.batch(prompts)
+    with ExitStack() as handles:
+        for i, m in layers.items():
+            if getattr(m, "recurrent_value", None) is not None:
+                handles.enter_context(_capture_writes(m, data, i))
+                continue
+            if hasattr(m, "in_proj_qkv"):
+                fields = ("in_proj_qkv", "in_proj_a", "in_proj_b")
+            else:
+                handles.enter_context(_capture_core(m, data, i))
+                fields = ("v_proj", "b_proj", "rda_w_proj")
+            for key in fields:
+
+                def save(module, args, out, i=i, key=key):
+                    data[i, key] = out
+                    if key in ("v_proj", "in_proj_qkv"):
+                        data[i, "input"] = args[0]
+
+                handles.enter_context(getattr(m, key).register_forward_hook(save))
+        cache = _forward(decoder, batch)
+    ids = ids[:, :4]
+    mask = ids.new_ones(ids.shape)
+    for token in (model.tokenizer.eos_token_id, model.tokenizer.pad_token_id):
+        if token is not None:
+            mask.masked_fill_(ids == token, 0)
+    mask = mask.cumprod(1)
+    data["mask"] = mask.bool()
+    continuation = {
+        "input_ids": ids,
+        "attention_mask": torch.cat([batch["attention_mask"], mask], 1),
+    }
+    for role in ("student", "teacher") if shift else ("student",):
+        current = copy.deepcopy(cache) if shift and role == "student" else cache
+        if role == "teacher":
+            _add(current, shift)
+        with ExitStack() as handles:
+            for i, m in layers.items():
+
+                def save_input(module, args, i=i):
+                    data[i, role] = args[0]
+
+                handles.enter_context(_output(m).register_forward_pre_hook(save_input))
+            _forward(decoder, continuation, current)
+    return data
+
+
+def _readout(i, m, good, bad, guards):
+    x = bad[i, "student"][bad["mask"]].float()
+    ref = good[i, "student"][good["mask"]].float()
+    if not len(x):
+        return torch.zeros_like(_output(m).weight, dtype=torch.float32)
+    y = (bad[i, "teacher"][bad["mask"]].float() - x) @ _output(m).weight.float().T
+    z = torch.cat([x, ref, *guards])
+    gram = z @ z.T
+    gram.diagonal().add_(0.1 * gram.diag().mean().clamp_min(1e-12))
+    return torch.linalg.solve(gram, F.pad(y, (0, 0, 0, len(z) - len(x)))).T @ z
+
+
+def transport(keys, decay, erase, write):
+    """Propagate each write key through all subsequent decay and erase steps."""
+    result = keys[:, :, :1]
+    for t in range(1, keys.size(2)):
+        key = keys[:, :, t : t + 1]
+        result = result * decay[:, :, t : t + 1]
+        result = torch.cat(
+            [result - erase[:, :, t : t + 1] * (result @ key.mT) @ key, key], 2
+        )
+    return result * write
+
+
+def _fused_inputs(m, qkv, a, b):
+    k = m.num_k_heads * m.head_k_dim
+    kernel = m.conv1d.weight[:, 0].float()
+    key = qkv[..., k : 2 * k].transpose(1, 2)
+    key = (
+        F.silu(
+            F.conv1d(
+                F.pad(key, (kernel.size(1) - 1, 0)), kernel[k : 2 * k, None], groups=k
+            )
+        )
+        .to(m.in_proj_qkv.weight.dtype)
+        .float()
+    )
+    key = key.reshape(len(key), m.num_k_heads, m.head_k_dim, -1).mT
+    key = key * torch.rsqrt(key.square().sum(-1, keepdim=True) + 1e-6)
+    key = key.repeat_interleave(m.num_v_heads // m.num_k_heads, dim=1)
+    decay = (-m.A_log.float().exp() * F.softplus(a + m.dt_bias.float())).exp()
+    beta = (
+        b.to(m.in_proj_b.weight.dtype).sigmoid().float().transpose(1, 2).unsqueeze(-1)
+    )
+    keys = transport(key, decay.transpose(1, 2).unsqueeze(-1), beta, beta)
+    return qkv[..., 2 * k :], kernel[2 * k :], keys
+
+
+def multi_write_keys(keys, beta, decay):
+    """Flatten updates in token order, applying decay only before the first."""
+    steps = keys.shape[3]
+    factors = decay.new_ones((*decay.shape, steps))
+    factors[..., 0] = decay
+
+    def sequence(x):
+        return x.transpose(1, 2).flatten(2, 3)
+
+    gates = sequence(beta).unsqueeze(-1)
+    return transport(sequence(keys), sequence(factors).unsqueeze(-1), gates, gates)
+
+
+def _write(i, m, good, bad, target):
+    multi = getattr(m, "recurrent_value", None) is not None
+    fused = hasattr(m, "in_proj_qkv")
+    lengths = [z[i, "input"].size(1) for z in (bad, good)]
+    length = max(lengths) if fused or multi else min(lengths)
+
+    def pair(name):
+        # Preserve causal convolution history for unequal length panels.
+        chunks = []
+        for group in (bad, good):
+            x = group[i, name].float()
+            pad = (0, 0) * (x.ndim - 2) + (length - x.size(1), 0)
+            chunks.append(F.pad(x, pad) if x.size(1) != length else x)
+        return torch.cat(chunks)
+
+    if multi:
+        keys = multi_write_keys(pair("keys"), pair("beta"), pair("decay"))
+        raw = pair("raw")
+        conv = m.convolution[-raw.size(-1) :].float()
+        return _solve(keys, pair("input"), conv, raw, target)
+    if fused:
+        raw, conv, keys = _fused_inputs(
+            m, pair("in_proj_qkv"), pair("in_proj_a"), pair("in_proj_b")
+        )
+        # Transformers stores [head,key,value]. The shared solver is value-first.
+        return _solve(keys, pair("input"), conv, raw, target.mT)
+    beta = pair("b_proj").transpose(1, 2).unsqueeze(-1)
+    delta = pair("rda_w_proj").transpose(1, 2).unsqueeze(-1)
+    keys = transport(
+        pair("keys").transpose(1, 2),
+        pair("decay").transpose(1, 2).exp(),
+        beta.sigmoid(),
+        (beta + delta).sigmoid(),
+    )
+    return _solve(
+        keys, pair("input"), m.v_conv1d.weight.float(), pair("v_proj"), target
+    )
+
+
+@torch.inference_mode(False)
+@torch.enable_grad()
+def _solve(keys, x, conv, raw, target):
+    # Only optimize the temporary update. The live decoder stays frozen.
+    keys, x, conv, raw, target = (
+        v.detach().clone() for v in (keys, x, conv, raw, target)
+    )
+    n, h, steps, _ = keys.shape
+    t = raw.size(1)
+    updates = steps // t
+    d = raw.shape[-1] // (h * updates)
+
+    def convolve(r):
+        return F.conv1d(
+            F.pad(r.transpose(1, 2), (conv.size(1) - 1, 0)),
+            conv[:, None],
+            groups=len(conv),
+        ).transpose(1, 2)
+
+    pre = convolve(raw)
+    xx = x.flatten(0, 1)
+    gram = xx.T @ xx
+    gram.diagonal().add_(gram.diag().mean().clamp_min(1e-12) * 0.1)
+    chol = torch.linalg.cholesky(gram)
+    sub = torch.linalg.solve_triangular(chol, xx.T, upper=False).T.reshape_as(x)
+    w = x.new_zeros((x.size(-1), raw.size(-1)), requires_grad=True)
+    opt = torch.optim.Adam([w], lr=0.06)
+    norm = target.square().sum().clamp_min(1e-12)
+    for _ in range(25):
+        y = F.silu(pre + convolve(sub @ w)) - F.silu(pre)
+        values = y.reshape(n, t, h, updates, d).transpose(1, 2).flatten(2, 3)
+        shift = values.mT @ keys
+        loss = (
+            (shift[: n // 2] - target).square().sum() + shift[n // 2 :].square().sum()
+        ) / (norm * n / 2) + 0.001 * w.square().mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    return torch.linalg.solve_triangular(chol.T, w.detach(), upper=True).T
+
+
+class MemoryFit:
+    """Calibrate the measured parent's readout and value writes."""
+
+    def __init__(self, layers):
+        self.layers = layers
+        self.costs = {}
+
+    def fit(self, model, good, bad, stock):
+        decoder = model.model.model
+
+        count = min(32, min(len(good), len(bad)) // 3)
+        if count < 1:
+            raise ValueError("Delta memory fitting needs three examples per group")
+        size = min(model.batch_size, count)
+
+        def mean_state(group):
+            sums = {}
+            for start in range(0, 2 * count, size):
+                batch = model.batch(group[start : min(start + size, 2 * count)])
+                states = _forward(decoder, batch)
+                for i in self.layers:
+                    sums[i] = sums.get(i, 0) + _state(states, i).float().sum(0)
+            return sums
+
+        with stock():
+            refs = mean_state(good)
+            targets = mean_state(bad)
+        shift = {i: (refs[i] - targets[i]) / (2 * count) for i in self.layers}
+        del refs, targets
+
+        def features(group, change):
+            # Wide captures retain multiple projections and a cache copy. Limit
+            # only this paired batch, preserving the state and guard panels.
+            wide = any(
+                hasattr(m, "in_proj_qkv")
+                or getattr(m, "recurrent_value", None) is not None
+                for m in self.layers.values()
+            )
+            prompts = group[2 * count : 2 * count + (size if wide else count)]
+            ids = _draw(
+                model,
+                prompts,
+                change,
+                model.settings.seed,
+            )
+            return _capture(model, self.layers, prompts, ids, change)
+
+        student = features(bad, shift)
+        reference = features(good, {})
+        guards = {i: [] for i in self.layers}
+        with ExitStack() as handles:
+            for i, m in self.layers.items():
+
+                def save(module, args, i=i):
+                    guards[i].append(args[0][:, -1].float().clone())
+
+                handles.enter_context(_output(m).register_forward_pre_hook(save))
+            panel = good[3 * count : 7 * count]
+            for start in range(0, len(panel), size):
+                _forward(decoder, model.batch(panel[start : start + size]))
+        updates = {}
+        for i, m in self.layers.items():
+            fused = hasattr(m, "in_proj_qkv")
+            output = "out_proj" if fused else "o_proj"
+            value = "in_proj_qkv" if fused else "v_proj"
+            if getattr(m, "recurrent_value", None) is not None:
+                value = "wv"
+            updates[i, output] = _readout(i, m, reference, student, guards[i]).cpu()
+            updates[i, value] = _write(i, m, reference, student, shift[i]).cpu()
+            for name, x in (
+                (output, reference[i, "student"][reference["mask"]]),
+                (value, reference[i, "input"]),
+            ):
+                # Measure relative perturbation on the reference panel.
+                x = x.float()
+                weight = getattr(m, name).weight[-updates[i, name].size(0) :].float()
+                change = F.linear(x, updates[i, name].to(x.device))
+                self.costs[i, name] = float(
+                    change.norm() / F.linear(x, weight).norm().clamp_min(1e-12)
+                )
+        return updates
+
+
+def allocation(costs, balance):
+    """Redistribute each projection's squared gain toward lower reference drift."""
+    if not balance:
+        return {}
+    scales = {}
+    for name in {name for _, name in costs}:
+        group = sorted((cost, i) for (i, kind), cost in costs.items() if kind == name)
+        median = group[len(group) // 2][0]
+        if median <= 0:
+            continue
+        weights = {i: (1 + cost / median) ** -balance for cost, i in group}
+        rms = math.sqrt(sum(v * v for v in weights.values()) / len(weights))
+        scales.update({(i, name): v / rms for i, v in weights.items()})
+    return scales
+
+
+def apply_delta(weight, delta, gain):
+    """The value block is the tail of a fused QKV projection."""
+    rows = weight[-len(delta) :]
+    updated = (rows.float() + gain * delta.to(weight.device)).to(weight.dtype)
+    if not updated.isfinite().all():
+        raise ValueError("Nonfinite recurrent update")
+    rows.copy_(updated)
