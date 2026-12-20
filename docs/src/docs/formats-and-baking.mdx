@@ -26,6 +26,29 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 | Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
 | Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
+### NVFP4 safetensors
+
+Lucid2 recognizes NVFP4 from the checkpoint metadata and tensors. It can run on a GPU without native FP4 instructions. Search rounds each edit to the original weight grid before scoring. Export patches the original shards, preserves the quantization configuration and scales, then reloads the result. The Hub upload uses those same packed files.
+
+Set `LUCID2_NVFP4` before running the CLI or Python API. Keep the same execution modes when resuming a study.
+
+| Mode | Execution |
+| --- | --- |
+| `auto` | Probe PyTorch FP4 matrix multiplication against a reference calculation. Use native execution on eligible layers. Prefer BF16 on unsupported devices and keep frozen linears packed when the expanded parameters would exhaust free GPU memory. |
+| `bf16` | Expand weights once for ordinary BF16 operations. |
+| `packed` | Keep frozen NVFP4 linear weights packed and decode each matrix when used. This reduces GPU memory at the cost of repeated decoding. |
+| `native` | Require a successful kernel probe and at least one eligible linear layer. Other layers can use fallback arithmetic. |
+
+```bash
+LUCID2_NVFP4=packed lucid2 run ./checkpoint --out ./edited
+```
+
+Native execution uses block-scaled E2M1 matrix multiplication on eligible BF16 inputs with calibrated activation scales. Fallback execution uses floating-point activations. Results can differ between backends. All modes need host RAM for loading the expanded model, and editable projections retain BF16 working weights.
+
+The loader handles 16-value E2M1 blocks with E4M3 scales, compressed-tensors inverse global scales and ModelOpt multiplicative global scales. Supported companion layouts include channel-scaled FP8, symmetric packed INT8 with per-row scales and floating-point weights. It requires a Transformers architecture with identifiable decoder writers and matching tensor names. Stacked experts can be decoded as frozen weights. Unrecognized packing, scale layouts and preprocessing require separate support.
+
+Real checkpoint checks used Gemma-4-E2B-it-NVFP4 on a GPU without native FP4. Both BF16 and packed modes reproduced screening generations after reload. ModelOpt, stacked expert decoding and native dispatch were tested with fixtures. Native FP4 hardware remains unverified.
+
 ### How packed weights are handled
 
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.

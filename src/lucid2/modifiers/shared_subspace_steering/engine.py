@@ -204,7 +204,7 @@ class Session:
         if self.codec is not None and any(
             not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
         ):
-            raise ValueError("Incomplete fractional Q4 writer coverage")
+            raise ValueError("Incomplete packed writer coverage")
         from .properties import delta_writers
 
         self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}

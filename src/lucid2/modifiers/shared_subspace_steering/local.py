@@ -61,6 +61,7 @@ def load_text(model_path):
         from transformers import AutoModelForImageTextToText
 
         loader = AutoModelForImageTextToText
+    from . import nvfp4_codec
     from .ngram import load_sharded, split_table
 
     options = dict(
@@ -68,7 +69,9 @@ def load_text(model_path):
         dtype=torch.bfloat16,
         **local_device_options(),
     )
-    if split_table(model_path) and torch.cuda.is_available():
+    if nvfp4_codec.supported(config, model_path):
+        model = nvfp4_codec.load(loader, model_path, config, options)
+    elif split_table(model_path) and torch.cuda.is_available():
         model = load_sharded(loader, model_path, options)
     else:
         model = loader.from_pretrained(model_path, **options)

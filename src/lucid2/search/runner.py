@@ -506,6 +506,9 @@ def run_search(
         }
         if getattr(loaded, "decode_backends", ()):
             identity["decode"] = "triton-delta-v2"
+        nvfp4 = getattr(getattr(session, "codec", None), "backends", None)
+        if nvfp4:
+            identity["nvfp4_backends"] = nvfp4
         if prefix:
             identity["answer_prefix"] = prefix
         if trial is not None:
@@ -606,6 +609,8 @@ def run_search(
                 "answer_prefix": prefix,
             },
         )
+        if nvfp4:
+            row["nvfp4_backends"] = nvfp4
         if "final" in row or (
             report["selection"] and report["selection"]["winner"] == row["trial"]
         ):

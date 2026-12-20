@@ -53,6 +53,12 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 | Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
 | Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
+### NVFP4 safetensors
+
+Lucid2 recognizes NVFP4 from the checkpoint metadata and tensors. It can run on a GPU without native FP4 instructions. Search rounds each edit to the original weight grid before scoring. Export patches the original shards, preserves the quantization configuration and scales, then reloads the result. The Hub upload uses those same packed files.
+
+Gemma-4-E2B-it-NVFP4 passed local export and reload checks in BF16 and packed modes. ModelOpt layouts and native matrix dispatch have synthetic test coverage. See [NVFP4 execution modes](docs/src/docs/formats-and-baking.mdx#nvfp4-safetensors) for configuration and limits.
+
 ### How packed weights are handled
 
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.
