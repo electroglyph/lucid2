@@ -50,3 +50,6 @@ htmlcov/
 
 # Local migration plan
 /migrate.md
+
+# Local experiment notes
+/chonk.md
