@@ -806,6 +806,13 @@ class Session:
             else:
                 updated = project(updated) if project else updated.to(w.dtype)
             if basis is not None:
+                if project is not None or grid is not None:
+                    noise = (target - updated.float()).norm()
+                    signal = (target - w.float()).norm()
+                    if signal > 0 and torch.isfinite(noise):
+                        self.writer_stats[f"{i}.{j}"]["encoding_noise_ratio"] = float(
+                            noise / signal
+                        )
                 intended = basis.T @ (target - w.float())
                 residual = basis.T @ (target - updated.float())
                 self.writer_stats[f"{i}.{j}"]["relative_projection_error"] = float(

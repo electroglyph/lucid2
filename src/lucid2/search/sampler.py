@@ -96,6 +96,18 @@ def stream_windows(choices, history, seed):
             p["source"],
         )
 
+    # Prefer cleaner writers among equally promising windows. This affects
+    # proposal order only, never trial values or winner selection.
+    noise = defaultdict(list)
+    for trial in history:
+        for site, stats in trial.user_attrs.get("writer_stats", {}).items():
+            if "encoding_noise_ratio" in stats:
+                noise[site].append(stats["encoding_noise_ratio"])
+
+    def damage(p):
+        ratios = [noise.get(f"{i}.{j}", ()) for i, j in p["writers"]]
+        return sum(sum(r) / len(r) for r in ratios if r) / max(1, len(ratios))
+
     sources = defaultdict(list)
     windows = defaultdict(list)
     by_source = defaultdict(list)
@@ -131,7 +143,7 @@ def stream_windows(choices, history, seed):
 
         def window_priority(p):
             values = windows[key(p)]
-            return priority(values, rejected_windows[key(p)]), p["location"]
+            return priority(values, rejected_windows[key(p)]), damage(p), p["location"]
 
         ordered = sorted(candidates, key=window_priority)
         yield ordered[(attempt // len(order)) % len(ordered)]

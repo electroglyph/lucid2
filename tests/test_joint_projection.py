@@ -225,3 +225,20 @@ def test_strength_expansion_follows_eligible_leader():
     assert strength_range([a, b], 0.005).high == 2
     b.value = 1.0
     assert strength_range([a, b], 0.1).high == 2
+
+
+def test_encoding_damage_breaks_window_ties():
+    from lucid2.search.sampler import stream_windows
+
+    a = dict(fit="joint", branches="attention", writers=[[0, 0]], source=0, location=0)
+    b = dict(a, writers=[[1, 0]], location=1)
+    trial = NS(
+        value=0.5,
+        user_attrs=dict(
+            parameters=dict(a, source=2),
+            writer_stats={"0.0": {"encoding_noise_ratio": 2.0}},
+        ),
+    )
+    assert next(stream_windows([a, b], [trial], 1)) == b
+    trial.user_attrs["writer_stats"] = {}
+    assert next(stream_windows([a, b], [trial], 1)) == a
