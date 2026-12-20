@@ -7,14 +7,6 @@ from dataclasses import dataclass
 
 from torch import nn
 
-WRITER_PATHS = (
-    ("self_attn", "o_proj"),
-    ("self_attn", "o_b_proj"),
-    ("linear_attn", "out_proj"),
-    ("self_attn", "out_proj"),
-    ("conv", "out_proj"),
-)
-
 
 def text_config(config):
     getter = getattr(config, "get_text_config", None)

@@ -207,6 +207,8 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     print(f"has_chat_template:  {rep.has_chat_template}")
     print(f"quant_dtypes:       {rep.quant_dtypes}")
     print(f"detected_comps:     {list(rep.detected_components.keys())}")
+    for index, key in rep.s3_writers.items():
+        print(f"s3 writer {index}.0    {key}")
     for w in rep.warnings:
         print(f"WARNING: {w}")
     if args.write_config:

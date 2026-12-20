@@ -1192,6 +1192,7 @@ class InspectionReport:
     ue8m0_scales: Optional[bool] = None
     has_chat_template: bool = False
     suggested_preset: Optional[str] = None
+    s3_writers: Dict[int, str] = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
 
     def to_project_config(self, name: Optional[str] = None) -> ProjectConfig:
@@ -1401,6 +1402,16 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         or 0
     )
 
+    from lucid2.modifiers.shared_subspace_steering.layout import checkpoint_writers, shard_paths
+    list(shard_paths(d, weight_map))
+    s3_writers = {}
+    layout_warning = None
+    if text_cfg.get("num_hidden_layers") and not (d / "packed_quant_config.json").exists():
+        try:
+            s3_writers = checkpoint_writers(cfg_json, weight_map)
+        except ValueError as exc:
+            layout_warning = f"S³ writer inspection failed. {exc}"
+
     # Read first shard header (plus any shard with layer 0) for dtype & scale inference
     shards = sorted(set(weight_map.values()))
     sample_headers: Dict[str, Dict[str, Any]] = {}
@@ -1451,7 +1462,7 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             max_layer = max(max_layer, int(m_layer.group(1)))
 
         if re.search(
-            r"(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.(?:out_proj|o_proj)|mamba\.out_proj|conv\.out_proj|"
+            r"(?:self_attn\.(?:o_proj|o_b_proj|out_proj|dense)|linear_attn\.(?:out_proj|o_proj)|mamba\.out_proj|conv\.out_proj|"
             r"mixer\.(?:o_proj|out_proj)|attn\.attention\.out_proj|attention\.(?:o_proj|dense|wo)|"
             r"self_attention\.dense|attn\.wo_b|attn\.wo_ud)\.weight$",
             name,
@@ -1557,8 +1568,11 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     if "F8_E4M3" in dtypes:
         warnings.append("FP8 E4M3 weights detected: error-diffusion rounding will be used during bake.")
 
+    if layout_warning:
+        warnings.append(layout_warning)
     return InspectionReport(
         source_kind="safetensors",
+        s3_writers=s3_writers,
         path=str(d),
         arch=arch,
         n_layer=n_layer,

@@ -122,7 +122,13 @@ def checkpoint_id(path):
     h = hashlib.sha256()
     if (path / "pack.json").exists():
         return packed_identity(path)
-    for file in sorted(path.iterdir()):
+    from lucid2.modifiers.shared_subspace_steering.layout import shard_paths
+
+    files = set(path.iterdir())
+    for index in path.glob("*.safetensors.index.json"):
+        files.update(shard_paths(path, json.loads(index.read_text())["weight_map"]))
+    files.update((path / "chat_templates").glob("*.jinja"))
+    for file in sorted(files):
         if file.suffix in {
             ".safetensors",
             ".json",
@@ -132,7 +138,7 @@ def checkpoint_id(path):
             ".txt",
             ".bin",
         }:
-            h.update(file.name.encode())
+            h.update(file.relative_to(path).as_posix().encode())
             with file.open("rb") as f:
                 for block in iter(lambda: f.read(8 << 20), b""):
                     h.update(block)
@@ -206,6 +212,7 @@ def run_search(
 
         if find_spec("bonsai_trainer") is None:
             raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
+    checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     # A previous notebook run can leave model hooks and bound save methods
@@ -215,7 +222,10 @@ def run_search(
         if ptq:
             if settings.custom_code:
                 raise ValueError("GGUF uses the built-in decoder")
-            from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession, load
+            from lucid2.modifiers.shared_subspace_steering.ptq import (
+                PackedSession,
+                load,
+            )
 
             loaded = load(path, settings)
             session = PackedSession(loaded, g, b)
@@ -267,7 +277,7 @@ def run_search(
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
             "version": 3,
-            "checkpoint": loaded.model.source.digest() if ptq else checkpoint_id(path),
+            "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
             "settings": asdict(settings),
             "good": g,
             "bad": b,

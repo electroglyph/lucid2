@@ -90,30 +90,9 @@ def _load_causal_or_vlm(model_id: str, config: Any, causal_cls: Any, load_kwargs
 
 def find_decoder_layers(model: Any) -> Any:
     """Locate the transformer decoder layers list across dense, MoE, hybrid, and VLM model wrappers."""
-    for path in (
-        ("model", "language_model", "layers"),
-        ("model", "language_model", "model", "layers"),
-        ("language_model", "model", "layers"),
-        ("language_model", "layers"),
-        ("model", "layers"),
-        ("model", "llm", "layers"),
-        ("backbone", "layers"),
-        ("gpt_neox", "layers"),
-        ("transformer", "encoder", "layers"),
-        ("transformer", "h"),
-        ("layers",),
-    ):
-        cur = model
-        ok = True
-        for attr in path:
-            if hasattr(cur, attr):
-                cur = getattr(cur, attr)
-            else:
-                ok = False
-                break
-        if ok:
-            return cur
-    raise RuntimeError("Could not locate decoder layers module list on Hugging Face model")
+    from lucid2.modifiers.shared_subspace_steering.layout import resolve_stack
+
+    return resolve_stack(model)[1]
 
 
 def get_hidden_size(model: Any) -> int:

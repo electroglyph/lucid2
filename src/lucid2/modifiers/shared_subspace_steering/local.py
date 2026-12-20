@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
+import json
 from functools import cached_property
 from inspect import signature
+from pathlib import Path
 
 import torch
 
@@ -41,7 +43,13 @@ def _adapt_hybrid_cache(model):
 def load_text(model_path):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    model = AutoModelForCausalLM.from_pretrained(
+    config = json.loads((Path(model_path) / "config.json").read_text())
+    loader = AutoModelForCausalLM
+    if config.get("vision_config") is not None:
+        from transformers import AutoModelForImageTextToText
+
+        loader = AutoModelForImageTextToText
+    model = loader.from_pretrained(
         model_path,
         local_files_only=True,
         dtype=torch.bfloat16,
@@ -78,22 +86,15 @@ class Local:
         self.max_tokens = max_tokens
 
     def get_layers(self):
-        for path in (
-            "model.layers",
-            "model.language_model.layers",
-            "language_model.model.layers",
-            "transformer.h",
-            "gpt_neox.layers",
-        ):
-            try:
-                return self.model.get_submodule(path)
-            except AttributeError:
-                continue
-        raise ValueError("No supported decoder layer stack")
+        from lucid2.capture.hf_loader import find_decoder_layers
+
+        return find_decoder_layers(self.model)
 
     @cached_property
     def supports_system_role(self):
-        return chat_template_supports_system_role(self.tokenizer, **self.template_options)
+        return chat_template_supports_system_role(
+            self.tokenizer, **self.template_options
+        )
 
     def _apply_system_role(self, messages):
         return apply_system_role(messages, self.supports_system_role)
