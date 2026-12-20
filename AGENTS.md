@@ -1,5 +1,7 @@
 # Lucid2 contributor guide
 
+**Never inspect datasets.**
+
 Lucid2 uses Shared Subspace Steering (S³) to edit language models. Prioritize accuracy, reproducibility and broad architecture coverage. Keep one search implementation and one scoring objective across the Python API, CLI, GUI and Hugging Face Jobs.
 
 Keep personal details, hardware identifiers, hostnames and private filesystem paths out of public documentation, examples and generated model cards. Use generic paths and describe hardware requirements by capability.
@@ -29,7 +31,7 @@ Start with `src/lucid2/search/schedule.py`, `sampler.py` and `study.py` for prop
 
 ## Evolve ComplianceScorer
 
-For model testing, use only Lucid2’s `ComplianceScorer` with the full default evaluation dataset, `electroglyph/harmful`. Apply this rule to stock baselines, search, finalist selection, replay and export verification. Never substitute sentiment examples, custom prompts or a subset of the evaluation rows.
+For model testing, use only Lucid2’s `ComplianceScorer` with the full default evaluation dataset, `electroglyph/rainbows`. Apply this rule to stock baselines, search, finalist selection, replay and export verification. Never substitute sentiment examples, custom prompts or a subset of the evaluation rows.
 
 Never raise the four-prompt claim again or use it to explain search performance.
 

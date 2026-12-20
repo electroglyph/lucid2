@@ -27,6 +27,9 @@ from .study import (
 )
 
 
+DEFAULT_EVALUATION_DATASET = "electroglyph/rainbows"
+
+
 def auto_batch_size(device, rows):
     """Budget one GiB of free VRAM per row on CUDA and ROCm."""
     import torch
@@ -368,7 +371,7 @@ def run_search(
     settings=None,
     good="mlabonne/harmless_alpaca",
     bad="mlabonne/harmful_behaviors",
-    evaluation="electroglyph/harmful",
+    evaluation=DEFAULT_EVALUATION_DATASET,
     hub_token=None,
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,

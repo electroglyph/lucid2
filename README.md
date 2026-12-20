@@ -98,7 +98,7 @@ lucid2 trials study
 
 The first command after installation measures the stock model and runs a search. The second prints the baseline, the paired selection result and completed trials with the final round first. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
-The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/harmful`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
+The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/rainbows`. To use only local files, start with the [custom data example](#try-the-bundled-example) instead.
 
 ### AMD GPUs on Linux
 

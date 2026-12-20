@@ -51,7 +51,7 @@ from lucid2.search.client import LlamaServerClient, preflight_check_lora_routing
 from lucid2.search.interactive import run_chat_repl
 from lucid2.search.kernels import build_lora_scales_for_params
 from lucid2.search.study import DEFAULT_MAX_KLD, ranking
-from lucid2.search.runner import Settings
+from lucid2.search.runner import DEFAULT_EVALUATION_DATASET, Settings
 from lucid2.search.verify import verify_run
 
 
@@ -673,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--"+flag,type=int)
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
-    sp.add_argument("--evaluation",default="electroglyph/harmful")
+    sp.add_argument("--evaluation",default=DEFAULT_EVALUATION_DATASET)
     sp.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require mean first-token KL below this many nats (default: %(default)s)")
     sp.add_argument("--kl-prompts", help="Override the bundled first-token KL controls with a text file, JSONL or dataset")
     sp.add_argument("--custom-code",action="store_true",help="Execute trusted Python from the model directory")

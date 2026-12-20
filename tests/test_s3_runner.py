@@ -446,3 +446,15 @@ def test_auto_batch_reclaims_loader_cache_before_measuring(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", release_cache)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free << 30, 96 << 30))
     assert auto_batch_size("cuda:0", 100) == 40
+
+
+def test_compliance_dataset_default():
+    from inspect import signature
+    from lucid2.cli import build_parser
+    from lucid2.search.runner import run_search
+
+    expected = "electroglyph/rainbows"
+    assert signature(run_search).parameters["evaluation"].default == expected
+    parser = build_parser()
+    assert parser.parse_args(["run", "model"]).evaluation == expected
+    assert parser.parse_args(["run", "model", "--evaluation", "custom"]).evaluation == "custom"
