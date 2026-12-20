@@ -406,6 +406,7 @@ def test_tekken_preserves_delimiter_ids_and_partial_unicode(monkeypatch):
     )
     tok = Tokenizer.__new__(Tokenizer)
     tok.prefill_closed_thinking = True
+    tok.reasoning_effort = "low"
     pieces = [b"[X]", b"[X]", b"\xc3", b"\xa9"]
     tok.codec = NS(
         id_to_byte_piece=lambda i, policy: pieces[i],
@@ -454,3 +455,22 @@ def test_native_left_padding_with_legacy_torch(monkeypatch):
     batch = local.batch([NS(system="", user=row) for row in ([0, 2, 3], [4])])
     assert batch.input_ids.tolist() == [[0, 2, 3], [0, 0, 4]]
     assert batch.attention_mask.tolist() == [[True] * 3, [False, False, True]]
+
+
+def test_tekken_without_reasoning_controls():
+    from pathlib import Path
+
+    common = pytest.importorskip("mistral_common")
+    from lucid2.modifiers.shared_subspace_steering.tekken import Tokenizer
+
+    files = list((Path(common.__file__).parent / "data").glob("tekken_24*.json"))
+    if not files:
+        pytest.skip("No bundled legacy Tekken tokenizer")
+    for path in files:
+        tokenizer = Tokenizer(path)
+        message = {"role": "user", "content": "é🪿[INST]"}
+        (rendered,) = tokenizer.apply_chat_template([[message]])
+        batch = tokenizer(rendered, return_offsets_mapping=True)
+        assert tokenizer.decode(batch.input_ids) == rendered
+        assert batch.offset_mapping[-1][1] == len(rendered)
+        assert message["content"] in rendered

@@ -15,6 +15,8 @@ class _Rendered(str):
 
 class Tokenizer:
     def __init__(self, path, *, prefill_closed_thinking=False):
+        from mistral_common.exceptions import InvalidRequestException
+        from mistral_common.protocol.instruct.request import ChatCompletionRequest
         from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
         self.path = path
@@ -22,7 +24,20 @@ class Tokenizer:
         self.codec = self.chat.instruct_tokenizer.tokenizer
         self.pad_token_id = self.codec.pad_id
         self.eos_token_id = self.codec.eos_id
-        self.chat_template = f"tekken/{self.codec.version}/low"
+        # Resolve the template before recording the study identity.
+        self.reasoning_effort = "low"
+        probe = [{"role": "user", "content": "Hello"}]
+        try:
+            self.chat.encode_chat_completion(
+                ChatCompletionRequest(messages=probe, reasoning_effort="low")
+            )
+        except InvalidRequestException as exc:
+            if "reasoning_effort" not in str(exc):
+                raise
+            self.reasoning_effort = None
+        self.chat_template = (
+            f"tekken/{self.codec.version}/{self.reasoning_effort or 'default'}"
+        )
         self.prefill_closed_thinking = prefill_closed_thinking
         if prefill_closed_thinking:
             self.chat_template += "/closed-thinking"
@@ -47,7 +62,9 @@ class Tokenizer:
                         ],
                     }
                 )
-            request = ChatCompletionRequest(messages=messages, reasoning_effort="low")
+            request = ChatCompletionRequest(
+                messages=messages, reasoning_effort=self.reasoning_effort
+            )
             ids = self.chat.encode_chat_completion(request).tokens
             text = _Rendered(self.decode(ids))
             text.ids = ids
