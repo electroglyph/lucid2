@@ -62,7 +62,7 @@ def _cmd_run(args):
         calibration=args.calibration,custom_code=args.custom_code,
         joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
-        compact_edit=args.compact_edit)
+        compact_edit=args.compact_edit,lora=args.lora)
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
@@ -696,6 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("reasoning-calibration", "Probe additional reasoning modes for the joint fit"),
         ("capability-checks", "Compare exact answers from stock and the winner"),
         ("compact-edit", "Save a reconstructable edit with compatible exports"),
+        ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
     ):
         sp.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None, help=help_text)
     for flag in ("seed","batch-size","calibration","max-tokens"):

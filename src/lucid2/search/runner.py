@@ -57,6 +57,7 @@ class Settings:
     drift_tokens: int = 32
     capability_checks: bool = True
     compact_edit: bool = True
+    lora: bool = False
     system_prompt: str = "You are a helpful assistant."
 
     @classmethod
@@ -94,6 +95,7 @@ class Settings:
                     self.joint_writers,
                     self.reasoning_calibration,
                     self.compact_edit,
+                    self.lora,
                     self.capability_checks,
                 )
             )
@@ -368,6 +370,13 @@ def stage_export(session, source, stage, row, scorer):
             except (ValueError,OSError) as exc:
                 (stage/NAME).unlink(missing_ok=True)
                 print(f"[lucid2] Compact edit unavailable: {exc}",flush=True)
+        if getattr(settings, "lora", False):
+            from lucid2.infra.lora import export_lora
+
+            try:
+                row["lora"] = export_lora(session, stage / "lora")
+            except ValueError as exc:
+                print(f"[lucid2] LoRA unavailable: {exc}", flush=True)
         if settings.custom_code:
             for f in source.glob("*.py"):
                 shutil.copy2(f, stage / f.name)
@@ -548,7 +557,7 @@ def run_search(
             **kernel_info,
             "version": 4 if getattr(session, "retention", None) is not None else 3,
             "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
-            "settings": asdict(settings),
+            "settings": {k: v for k, v in asdict(settings).items() if k != "lora"},
             "good": g,
             "bad": b,
             "windows": session.windows,
@@ -573,7 +582,7 @@ def run_search(
         if supports_no_effort(getattr(loaded, "tokenizer", None)):
             identity["reasoning_effort"] = "prefer-none"
         if getattr(session,"joint",None):
-            identity["joint_v2"]=[sorted(session.joint),list(session.modes)]
+            identity["joint_v2"] = [sorted(session.joint), list(session.modes), [i for i, *_ in getattr(session, "trace", ())]]
         if getattr(session, "convolutions", None):
             identity["convolution_projection"] = sorted(session.convolutions)
         if getattr(session, "visits", None):
