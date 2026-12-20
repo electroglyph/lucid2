@@ -30,7 +30,14 @@ def backends(model):
 
         if not has_triton():
             return ()
-        from . import gated_norm, group_norm, grouped_experts, row_norm, stream_mix
+        from . import (
+            gated_norm,
+            group_norm,
+            grouped_experts,
+            head_clip,
+            row_norm,
+            stream_mix,
+        )
         from .conv_step import step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
@@ -53,6 +60,14 @@ def backends(model):
     for layer in model.modules():
         if isinstance(layer, torch.nn.Module) and not layer.training:
             with torch.no_grad():
+                args = head_clip.probe(layer, device)
+                if args is not None:
+                    check_forward(
+                        targets,
+                        layer,
+                        args,
+                        head_clip.clip if len(args) == 1 else head_clip.scaled_clip,
+                    )
                 check_forward(
                     targets, layer, row_norm.probe(layer, device), row_norm.rms
                 )

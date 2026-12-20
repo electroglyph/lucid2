@@ -377,3 +377,38 @@ def test_row_norm_dispatch(monkeypatch):
             torch.testing.assert_close(layer(x), expected)
             assert row_norm.rms(layer, x[..., ::2]) is None
         assert "forward" not in vars(layer)
+
+
+@torch.no_grad()
+def test_head_clipping(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, head_clip
+
+    class Clip(torch.nn.Module):
+        threshold = 8.0
+
+        def forward(self, hidden_states):
+            x = hidden_states.float()
+            norm = x.norm(dim=-1, keepdim=True)
+            return (x * (self.threshold / (norm + 1e-6)).clamp(max=1)).to(hidden_states)
+
+    class Scaled(Clip):
+        def forward(self, hidden_states, position_ids=None):
+            return super().forward(hidden_states.float() * self.scale).to(hidden_states)
+
+    class Dynamic(Scaled):
+        def forward(self, hidden_states, position_ids=None):
+            return super().forward(hidden_states) + position_ids[..., None, None]
+
+    layers = torch.nn.ModuleList([Clip(), Scaled(), Dynamic()]).eval()
+    for layer in layers[1:]:
+        layer.scale = torch.nn.Parameter(torch.randn(8, 128, device="cuda"))
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    targets = fast_decode.backends(layers)
+    assert [m for (m, _), _ in targets] == list(layers[:2])
+    x = torch.randn(4, 3, 8, 128, device="cuda", dtype=torch.bfloat16)
+    x[0].zero_()
+    for layer in layers[:2]:
+        expected = layer(x)
+        with fast_decode.accelerated(targets):
+            torch.testing.assert_close(layer(x), expected)
+            assert head_clip.clip(layer, x.transpose(1, 2)) is None
