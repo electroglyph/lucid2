@@ -27,6 +27,10 @@ Names below omit `tests/test_` and `.py`. **Adapted** means the tests exercise t
 | `raven_native`, `raven_packed`, `ternary` | `s3_block_projection`, `s3_packed_projection`, `s3_ptq`, `s3_prompts` | Partial. Test code and scale fits, exchange budgets, rounding, held-out selection, writer intervals, openers and replay. Combined code and scale projection is a storage operation. It does not combine multiple steering fits. The journal replaces the original warm archive and scheduler. |
 | `raven_nemochonk` | `s3_native` | Partial. Hybrid cache, tiled prefill, FP32 logits, MXFP4, recurrent updates and native export. Excludes PEFT and ARA-only routed or FFN combinations. |
 
+## Numerical checks against the source
+
+The audit compared 108 ridge updates directly with Heretic2 across FP32 and BF16 weights, three span sizes, three sign conventions, two column rankings and three strength settings including suppression. All outputs matched exactly. A further 135 comparisons matched for shared targets, dual ridge coefficients, distributional transport, stream bases and allocation. With identical token inputs, the reference gradients, protective basis and acceptance gradients matched at batch sizes 1, 4 and 9. Lucid2 closes an existing reasoning opener and leaves templates without one unchanged. These checks cover the individual calculations. The combined planner uses a different trial sequence.
+
 ## Reproduce the checks
 
 Run the offline suite from the repository root. The release workflow installs CPU PyTorch and the model dependencies. Two kernel checks need CUDA and the packed geometry check needs the optional Bonsai trainer.

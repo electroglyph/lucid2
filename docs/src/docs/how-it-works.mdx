@@ -3,9 +3,21 @@ title: "How S³ works"
 description: "Shared directions, calibration and matched writer windows"
 ---
 
-1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream models also screen windows on held-out examples when the calibration set is large enough.
+1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
-3. Where the scan measures leakage, try suppression and gradient-guided redirection on the same window. Suppression needs no gradients. Each trial deploys one fit.
+3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Rank completed trials by **ComplianceScorer** alone, with the earliest trial winning a tie.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
+
+## How a trial chooses layers
+
+A source layer supplies the direction. A window selects which output projections to change. For the strongest source, the planner considers every contiguous interval of eligible writers, including intervals that span gaps in layer numbering. The startup queue prioritizes different widths. A trial budget limits how many candidates actually run.
+
+Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
+
+## How LiberARA fits into S³
+
+A direct connection to a normalization or depthwise convolution must be observed first. A projection qualifies for ridge fitting when its measured leakage ratio exceeds 0.05. Suppression needs no gradients. Redirection uses acceptance gradients projected away from the measured direction and reference variation. The selected column fraction applies only to the added redirection. Both fits restore column norms before storage rounding.
+
+In the trial journal, `parameters.writers` identifies the projections. `writer_stats` records regression amounts and clipping, packed displacement, or the suppression span rank and redirected column count, depending on the fit. Earlier search protocols require a new directory for further trials. Replay checks the original study identity and deployed weight digest.

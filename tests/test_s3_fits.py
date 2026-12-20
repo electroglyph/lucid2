@@ -233,3 +233,61 @@ def test_deployed_ridge_against_direct_solution(dtype, orientation, ranking):
         assert session.writer_stats["2.0"]["redirect_atoms"] == (3 if gamma else 0)
         session.restore()
         assert torch.equal(layer.weight, stock)
+
+
+def test_liberara_gradients_align_across_batches_and_remove_hooks():
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering import targets
+
+    class Decoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = torch.nn.Embedding(32, 12)
+            self.layers = torch.nn.ModuleList(
+                [
+                    torch.nn.Sequential(torch.nn.Linear(12, 12), torch.nn.Tanh())
+                    for _ in range(3)
+                ]
+            )
+            self.head = torch.nn.Linear(12, 32)
+
+        def forward(self, input_ids, **kwargs):
+            x = self.embed(input_ids)
+            for layer in self.layers:
+                x = layer(x)
+            return SimpleNamespace(logits=self.head(x))
+
+    class Tokenizer:
+        pad_token_id = 0
+
+        def apply_chat_template(self, messages, **kwargs):
+            return messages[0]["content"] + " " + messages[-1]["content"] + "<think>"
+
+        def __call__(self, texts, **kwargs):
+            ids = torch.tensor(
+                [[3, int(text.split()[1].split("<")[0])] for text in texts]
+            )
+            return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(17)
+        model = Decoder().requires_grad_(False)
+        direction = torch.nn.functional.normalize(torch.randn(4, 12), dim=1)
+    args = model, model.layers, Tokenizer(), list(map(str, range(2, 11)))
+    expected = None
+    for size in (9, 4, 1):
+        top = targets.top_token_gradients(*args, "system", size)
+        basis = targets.harmlessness_basis(top, 3)
+        protected = {i: x.T for i, x in enumerate(basis)}
+        gradients = targets.per_prompt_acceptance_gradients(
+            *args, [1, 3], [2, 5], direction, "system", protected, size
+        )
+        assert not any(layer._forward_hooks for layer in model.layers)
+        for i, g in gradients.items():
+            assert (g @ direction[i + 1]).abs().max() < 1e-5
+            assert (g @ protected[i]).abs().max() < 1e-5
+            assert g.norm() > 0
+        if expected is not None:
+            torch.testing.assert_close(gradients, expected, atol=1e-5, rtol=1e-4)
+        expected = gradients
