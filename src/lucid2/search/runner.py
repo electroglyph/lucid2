@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""One S³ study and explicit replay for local and Hub checkpoints."""
+"""One S³ study and explicit replay for local and Hub models."""
 
 import gc
 import hashlib
@@ -244,7 +244,7 @@ def run_search(
         and not ptq
         and (not path.is_dir() or not (path / "config.json").is_file())
     ):
-        raise ValueError("S³ requires a local dense Transformers checkpoint")
+        raise ValueError("S³ requires a local dense Transformers model")
     import torch
 
     from lucid2.modifiers import MODIFIERS
@@ -255,12 +255,12 @@ def run_search(
     if n_trials is None or n_trials < 1:
         raise ValueError("Positive total trial budget required")
     if output and Path(output).expanduser().resolve().is_relative_to(path):
-        raise ValueError("Keep exports outside source checkpoint")
+        raise ValueError("Keep exports outside the source model directory")
     if output and Path(output).expanduser().resolve().exists():
         raise FileExistsError(output)
     work = Path(work_dir).expanduser().resolve()
     if work.is_relative_to(path):
-        raise ValueError("Keep study outside checkpoint")
+        raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
     if ptq:
         from importlib.util import find_spec
@@ -271,7 +271,7 @@ def run_search(
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     # A previous notebook run can leave model hooks and bound save methods
-    # in reference cycles. Reclaim them before allocating a second checkpoint.
+    # in reference cycles. Reclaim them before allocating a second model.
     gc.collect()
     with ExitStack() as stack:
         if ptq:
@@ -410,7 +410,7 @@ def run_search(
             from filelock import FileLock
 
             if out.is_relative_to(path):
-                raise ValueError("Keep exports outside the source checkpoint")
+                raise ValueError("Keep exports outside the source model directory")
             out.parent.mkdir(parents=True, exist_ok=True)
             with FileLock(str(out) + ".lock", timeout=0):
                 export(session, path, out, row, report["trials"])

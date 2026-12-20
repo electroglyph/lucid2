@@ -144,7 +144,7 @@ class RealignmentPipeline:
         return preflight_check_lora_routing(srv, index, [e["chat"] for e in good], test_scale=test_scale)
 
     def search(self, model=None, **kwargs):
-        """Search the stock checkpoint directly. No adapters are required."""
+        """Search the stock model directly. No adapters are required."""
         from lucid2.search.runner import Settings
         cfg=self.cfg.search
         kwargs.setdefault("work_dir",self.work_dir)

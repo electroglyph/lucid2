@@ -3,7 +3,7 @@ title: "Getting started"
 description: "Install Lucid2 and run a first study"
 ---
 
-Use Python 3.10 or newer. For the examples below, replace `./model` with a local chat checkpoint or a Hugging Face model ID. Keep the study and export directories outside the source checkpoint.
+Use Python 3.10 or newer. For the examples below, replace `./model` with a local chat model or a Hugging Face model ID. Keep the study and export directories outside the source model directory.
 
 ```sh
 python -m pip install 'lucid2-toolkit[torch,search,hf]'
@@ -17,13 +17,13 @@ The default run downloads calibration prompts from `mlabonne/harmless_alpaca` an
 
 ### Resume, export and replay
 
-Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the checkpoint, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the highest-ranked completed trial. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best
 ```
 
-Inspect `best/README.md` for the trial table and `best/s3.json` for the selected edit. Keep `study/s3.journal` alongside the original inputs. To verify the manifest and rebuild the same checkpoint, run the following command.
+Inspect `best/README.md` for the trial table and `best/s3.json` for the selected edit. Keep `study/s3.journal` alongside the original inputs. To verify the manifest and rebuild the same model, run the following command.
 
 ```sh
 lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay

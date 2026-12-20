@@ -1,6 +1,6 @@
 # Recipe for DeepSeek-V4.1-Flash-1214 (FP8 UE8M0 32x32 + FP4 experts, or GGUF).
 # Based on the mrfakename/DeepSeek-V4.1-Flash-1017-abliterated run (chat 97 -> 4/100, KL 0.067)
-# updated for the 1214 checkpoint (`deepseek_v41`, mainline llama.cpp `deepseek41` with built-in
+# updated for the 1214 model (`deepseek_v41`, mainline llama.cpp `deepseek41` with built-in
 # `hc_attn_pre` / `hc_ffn_pre` capture hooks and `attn_output_b` LoRA routing).
 #
 # Architecture: 40 main layers (plus 3 DSpark/MTP layers 40-42 left untouched), hidden_size 5120,
@@ -10,7 +10,7 @@
 # routed experts, embeddings, Engram, vision, and DSpark/MTP remain bit-identical.
 #
 # Quick start:
-#   # llama.cpp search on Q8_0 GGUF + native FP8 UE8M0 error-diffusion bake into HF checkpoint:
+#   # llama.cpp search on Q8_0 GGUF + native FP8 UE8M0 error-diffusion bake into HF model:
 #   lucid2 run ./DeepSeek-V4.1-Flash-1214 \
 #     --gguf ./DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00005.gguf \
 #     -o ./DeepSeek-V4.1-Flash-1214-abliterated \

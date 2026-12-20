@@ -43,7 +43,7 @@ def load(model_path):
         raise ValueError("Expected a local Python module and decoder class")
     filename = module + ".py"
     src = (model_path / filename).read_text()
-    # Keep the original sources intact and resolve relative imports from the checkpoint.
+    # Keep the original sources intact and resolve relative imports from the model.
     tmp = tempfile.TemporaryDirectory()
     package = types.ModuleType("_lucid2_" + Path(tmp.name).name)
     package.tmp = tmp

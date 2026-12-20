@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Materialize a fractional Q4 checkpoint for dense S³ edits."""
+"""Materialize a fractional Q4 model for dense S³ edits."""
 
 import json
 import shutil
@@ -52,7 +52,7 @@ def _expand(name, get, keys):
 
 
 def expand_checkpoint(source: Path, output: Path):
-    """Write a standard multimodal BF16 checkpoint in a fresh directory."""
+    """Write a standard multimodal BF16 model in a fresh directory."""
     config = json.loads((source / "config.json").read_text())
     quant = config.pop("quantization_config", {})
     if quant.get("quant_method") != "fractional_q4":
@@ -93,7 +93,7 @@ def expand_checkpoint(source: Path, output: Path):
         files = {}
         for shard in sorted(set(keys.values())):
             if Path(shard).name != shard:
-                raise ValueError("Unexpected checkpoint shard path")
+                raise ValueError("Unexpected weight shard path")
             files[shard] = stack.enter_context(
                 safe_open(source / shard, framework="pt")
             )

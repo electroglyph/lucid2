@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Load and export consolidated hybrid decoder checkpoints with Tekken tokenization."""
+"""Load and export consolidated hybrid decoder models with Tekken tokenization."""
 
 import json
 import shutil

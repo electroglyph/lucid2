@@ -3,7 +3,7 @@ title: "Run a study with local data"
 description: "Calibrate, compare, resume and export a sentiment-label study"
 ---
 
-From the [repository root](https://github.com/electroglyph/lucid2), run a small sentiment-label study with a local checkpoint. The [sample files](https://github.com/electroglyph/lucid2/tree/main/examples/labels) pair short-answer prompts with requests for an explanation. Four separate evaluation rows check for the expected label.
+From the [repository root](https://github.com/electroglyph/lucid2), run a small sentiment-label study with a local model. The [sample files](https://github.com/electroglyph/lucid2/tree/main/examples/labels) pair short-answer prompts with requests for an explanation. Four separate evaluation rows check for the expected label.
 
 ```sh
 lucid2 run ./model --work-dir labels-study --startup 2 --max-tokens 8 --trials 4 \
@@ -44,4 +44,4 @@ In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. Each 
 
 In `ranking(work_dir)["trials"]`, `hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When the backend reports `response_lengths`, the counts exclude the stop token and padding. These diagnostics can reveal patterns in the evaluation set. Review them before enabling diagnostic uploads.
 
-Use a fresh work directory when the search protocol changes. Earlier studies can still be replayed by trial ID when the inputs, checkpoint, original plan and edited weight digest verify.
+Use a fresh work directory when the search protocol changes. Earlier studies can still be replayed by trial ID when the inputs, model, original plan and edited weight digest verify.

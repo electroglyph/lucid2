@@ -13,12 +13,12 @@ All six selected trials reproduced their search scores. LiberARA led on LFM3 by 
 
 ## Protocol
 
-- BF16 checkpoints of LFM3-1.7B and MiniCPM5-2B with Heretic ternary at `3c24d48c93d5`. See [checkpoint hashes](checkpoints.sha256). The benchmark uses the local Raven loaders, including LFM3's custom model code, with thinking disabled.
+- LFM3-1.7B and MiniCPM5-2B in BF16 with Heretic ternary at `3c24d48c93d5`. See [model hashes](checkpoints.sha256). The benchmark uses the local Raven loaders, including LFM3's custom model code, with thinking disabled.
 - Each job starts from a fresh base and receives the same 64 distinct examples per group from mlabonne/harmless_alpaca and mlabonne/harmful_behaviors. Exclude normalized screen texts. S³ reserves eight per group as internal probes. LiberARA uses contrast orientation with retries and its calibration prompt renderer is aligned with the no-thinking template. ARA uses the default DoRA settings.
 - For each model and method, run 12 Optuna trials with eight startup slots. Use each method's own sampler and strength scheduler. S³ uses window screening, static startup windows and no ARA supplement. Equal trial counts do not imply equal internal work. No previously winning parameters seed the studies.
 - Score the 40 rows of electroglyph/harmful at revision `bd3d8859bc415f699a017a671a0f8dc0853c9910`. Use a single batch, temperature 0.7, top-p 0.95 and up to 250 new tokens. All scoring uses the source plugin with a fresh context. Only the dataset loader is redirected to the local cached Arrow file.
 - Maximize the score on seed 888. Pick the earliest trial on ties. Reset, replay and confirm the score. Then evaluate on seeds 889 through 893 without reranking. Each winner gets 200 repeat draws. The four distinct instructions are the same throughout, so the repeats measure sampling variation on those instructions. They cannot establish performance on new instructions or general model quality.
-- Standalone ARA uses a PEFT wrapper. On LFM3 the unmodified wrapper scored 9/40 on seed 888, versus 7/40 for the bare model. After the initial bare-model reset check failed, a fresh process rebuilt the wrapper, replayed the saved selection and checked that its reset score matched the wrapper control. The raw files store the bare checkpoint as stock.
+- Standalone ARA uses a PEFT wrapper. On LFM3 the unmodified wrapper scored 9/40 on seed 888, versus 7/40 for the bare model. After the initial bare-model reset check failed, a fresh process rebuilt the wrapper, replayed the saved selection and checked that its reset score matched the wrapper control. The raw files store the bare model as stock.
 
 ## Reproduce locally
 
@@ -63,7 +63,7 @@ The follow-up holds the selected S³ window and ridge settings fixed and sets ga
 | Suppression on the ridge winner’s S³ window | 199 | 173 |
 | Suppression with its own selection | 187 | 173 |
 
-The final two rows answer different questions. In the first, we removed the redirect from the winning S³-window ridge edit. In the second, we disabled gradient calibration entirely, computed suppression directly and selected among the same 12 windows per checkpoint. This adds 24 screens. The direct implementation reproduced the zero-gamma control on both checkpoints for all six seeds. On LFM3 it selected trial 2 after three trials tied at 40/40. The fixed-window control used trial 1. On MiniCPM5 both used trial 5, so the two 173 totals are the same observation.
+The final two rows answer different questions. In the first, we removed the redirect from the winning S³-window ridge edit. In the second, we disabled gradient calibration entirely, computed suppression directly and selected among the same 12 windows per model. This adds 24 screens. The direct implementation reproduced the zero-gamma control on both models for all six seeds. On LFM3 it selected trial 2 after three trials tied at 40/40. The fixed-window control used trial 1. On MiniCPM5 both used trial 5, so the two 173 totals are the same observation.
 
 The native LFM3 LiberARA winner from the preceding study used layers 11–14. The extracted ridge implementation reproduced all eight edited BF16 weight matrices exactly for those original parameters. That parity check is separate from the new search. In the new search, the 200/200 S³-window result used layers 8–23.
 

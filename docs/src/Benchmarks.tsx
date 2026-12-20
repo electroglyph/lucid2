@@ -524,14 +524,14 @@ const SUITES: SuiteSpec[] = [
       },
     ],
     capabilityFooter:
-      "Upstream leads all edited Gemma 4 checkpoints on generative GSM8K (93.0% vs. 92.0% base, 91.0% Heretic-ARA), 4-suite capability avg (59.90% vs. 59.55% Heretic-ARA and 59.19% Huihui), WikiText-2 PPL (24.140), and think-mode KL (0.0105). Heretic-ARA has fewer chat refusals (1/100 vs. 7/100) and lower chat KL (0.0557).",
+      "Upstream leads all edited Gemma 4 models on generative GSM8K (93.0% vs. 92.0% base, 91.0% Heretic-ARA), 4-suite capability avg (59.90% vs. 59.55% Heretic-ARA and 59.19% Huihui), WikiText-2 PPL (24.140), and think-mode KL (0.0105). Heretic-ARA has fewer chat refusals (1/100 vs. 7/100) and lower chat KL (0.0557).",
     tqaColumnLabel: "TQA2",
     lastColumnLabel: "Think done",
     lastColumnKey: "thinkCompleted",
     rawModels: gemma4BenchmarkModels,
     setup: [
-      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face checkpoints.</>,
-      <>Upstream checkpoint (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
+      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face models.</>,
+      <>Upstream model (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
       <>Gemma 4 IT requires <code>&lt;|turn&gt;model</code> chat-turn formatting, so WikiText-2 PPL and MC benchmarks are scored inside the assistant turn (continuation tokens only).</>,
       <>Think mode appends <code>&lt;|channel&gt;thought\n</code> with a 1,024-token budget on JBB; GSM8K evaluates 100 test problems with greedy CoT (512 tokens).</>,
     ],

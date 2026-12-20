@@ -15,10 +15,10 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 </style>
 <small>LUCID2 &nbsp; / &nbsp; S³</small>
 <h1>Shared Subspace Steering</h1>
-<p>Search a dense checkpoint or replay a completed trial. Reuse the study directory to resume.</p>
+<p>Run a study on a dense model or replay a completed trial. Reuse the study directory to resume.</p>
 <main>
 <form id="setup">
-<label>Checkpoint path or Hub ID<input name="model" required></label>
+<label>Model path or Hugging Face model ID<input name="model" required></label>
 <label>Study directory<input name="work_dir" value="lucid2_work" required></label>
 <label>New export directory<input name="output" placeholder="Optional for Hub uploads"></label>
 <label>Total trials<input type="number" name="trials" value="45" min="1"></label>
@@ -37,7 +37,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Seed<input name="seed" type="number" min="0" value="888"></label>
 <label>Batch size<input name="batch_size" type="number" min="1" value="8"></label>
 <label>Maximum tokens<input name="max_tokens" type="number" min="1" value="250"></label>
-<label><input type="checkbox" name="custom_code" value="true"> Execute trusted checkpoint Python</label>
+<label><input type="checkbox" name="custom_code" value="true"> Execute trusted Python code bundled with the model</label>
 </details>
 <button class="primary">Run</button><button type="button" id="preview">Preview</button><button type="button" id="stop">Stop</button>
 </form>

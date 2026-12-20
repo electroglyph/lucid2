@@ -16,7 +16,7 @@
 #   lucid2 run ./Qwen4-35B-A3B --gguf ./Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf \
 #     -o ./Qwen4-35B-A3B-abliterated --config examples/qwen4_35b_a3b.toml
 #
-#   # vLLM or PyTorch directly on HF BF16/FP8 checkpoint:
+#   # vLLM or PyTorch directly on HF BF16/FP8 model:
 #   lucid2 run Qwen/Qwen4-35B-A3B -o ./Qwen4-35B-A3B-abliterated --config examples/qwen4_35b_a3b.toml
 
 [model]

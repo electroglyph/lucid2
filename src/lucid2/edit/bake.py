@@ -289,9 +289,9 @@ def bake_safetensors(
     only_shards: Optional[Sequence[str]] = None,
     on_tensor: Optional[Callable[[BakeTensorReport], None]] = None,
 ) -> List[BakeTensorReport]:
-    """Apply `edit` in-place to a safetensors checkpoint directory (run on a copy or per-shard).
+    """Apply `edit` in-place to a safetensors model directory (run on a copy or per-shard).
 
-    Supports streaming shard-by-shard execution via `only_shards=[shard_name]` for 1T checkpoints.
+    Supports streaming shard-by-shard execution via `only_shards=[shard_name]` for 1T models.
     """
     bcfg = bake_cfg or BakeConfig()
     d = Path(model_dir)

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Tekken chat templates and token conversion for native checkpoints."""
+"""Tekken chat templates and token conversion for native models."""
 
 import shutil
 from pathlib import Path

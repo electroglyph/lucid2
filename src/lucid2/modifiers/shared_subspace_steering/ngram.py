@@ -24,7 +24,7 @@ def ngram_disk_table(
         or sum(t.shape[0] for t in tensors) != expected.shape[0]
     ):
         raise RuntimeError(
-            "PLE n-gram checkpoint shards do not match the expected table."
+            "PLE n-gram weight shards do not match the expected table."
         )
 
     destination = directory / f"ngram-{cache_key}.bin" if cache_key else None
@@ -45,7 +45,7 @@ def ngram_disk_table(
             temporary = Path(handle.name)
             cleanup.callback(temporary.unlink, missing_ok=True)
             for tensor in tensors:
-                # Pass checkpoint bytes directly to the file, one shard at a time.
+                # Pass weight bytes directly to the file, one shard at a time.
                 handle.write(
                     memoryview(tensor.detach().contiguous().view(torch.uint8).numpy())
                 )

@@ -521,7 +521,7 @@ def load_pareto_summary(work_dir: str, *, kl_budget: float = 0.08) -> Dict[str, 
 
 
 def list_local_entries(path_str: str) -> Dict[str, Any]:
-    """List subdirectories and GGUF/checkpoint files for the built-in path picker."""
+    """List subdirectories and model files for the built-in path picker."""
     target = Path(path_str).expanduser() if path_str.strip() else Path.cwd()
     if target.is_file():
         target = target.parent

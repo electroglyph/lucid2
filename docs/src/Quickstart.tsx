@@ -74,7 +74,7 @@ export default function Quickstart() {
             <InstallLine />
           </div>
           <p className="mt-6">
-            Run a study from a local checkpoint or a Hub model ID. Inspect its
+            Run a study from a local model or a Hub model ID. Inspect its
             ranking with <code>lucid2 trials lucid2_work</code>.
           </p>
         </div>

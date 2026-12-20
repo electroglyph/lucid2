@@ -1,4 +1,4 @@
-"""Model card generation (native checkpoint & GGUF repos) and GGUF quant table finalization."""
+"""Model card generation (native model & GGUF repos) and GGUF quant table finalization."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def render_model_card(
         f"- **Edit**: `W' = W - s * Q Q^T W` with `{edit.kernel}` depth kernels "
         f"({'post-norm gain-corrected via orth(g ⊙ Q)' if edit.G is not None else 'direct residual-stream projection'}).",
         f"- **Search**: Trial `{edit.trial}`, first-token KL on benign prompts = `{kl_str}`{floor_note}.",
-        f"- **Rounding**: `{cfg.bake.rounding}` (λ={cfg.bake.diffuse_lambda:g}) into native checkpoint precision.",
+        f"- **Rounding**: `{cfg.bake.rounding}` (λ={cfg.bake.diffuse_lambda:g}) into native weight precision.",
         f"- **Provenance fingerprint**: `{edit.fingerprint()}` (full edit saved in `realignment-edit.npz`).",
         "",
         "### Per-component edit schedule",

@@ -59,7 +59,7 @@ def _model_file(relative):
 
 def _stage(source, stage, diagnostics):
     single = source.is_file()
-    # Nested shards are valid only when declared by the checkpoint itself.
+    # Nested shards are valid only when declared by the model itself.
     files = {source} if single else set(source.iterdir())
     declared = set()
     if not single:
@@ -82,7 +82,7 @@ def _stage(source, stage, diagnostics):
                 or relative.suffix not in _WEIGHTS
                 and relative.parts[0] != "lookup"
             ):
-                raise ValueError(f"Invalid checkpoint shard: {name}")
+                raise ValueError(f"Invalid weight shard: {name}")
             path = source / relative
             if not path.is_file():
                 raise FileNotFoundError(path)
@@ -143,7 +143,7 @@ def push_model_to_hub(
     source = Path(local_dir).expanduser().absolute()
     if not source.exists():
         raise FileNotFoundError(source)
-    # Stage beside the export so even large checkpoints can use hard links.
+    # Stage beside the export so even large models can use hard links.
     with TemporaryDirectory(dir=source.parent) as tmp:
         _stage(source, Path(tmp), upload_diagnostics)
         repo = api.create_repo(

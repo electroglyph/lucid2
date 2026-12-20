@@ -630,7 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp=sub.add_parser("run",aliases=["search"],help="Search or replay Shared Subspace Steering (S³)")
     sp.add_argument("model")
-    sp.add_argument("-o","--out",help="New checkpoint directory")
+    sp.add_argument("-o","--out",help="Directory for the edited model")
     sp.add_argument("--work-dir",default="lucid2_work")
     sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
@@ -718,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--n-predict", type=int, default=384)
     sp.set_defaults(func=_cmd_chat)
 
-    sp = sub.add_parser("inspect", help="Auto-inspect a GGUF or safetensors checkpoint")
+    sp = sub.add_parser("inspect", help="Auto-inspect a GGUF or safetensors model")
     sp.add_argument("path")
     sp.add_argument("--write-config", help="Write auto-generated starter TOML/JSON/YAML config")
     sp.add_argument("--name", help="Override model name in generated config")
@@ -728,7 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("config")
     sp.add_argument("--src", required=True)
     sp.add_argument("--out", required=True)
-    sp.add_argument("--model-source", help="Optional checkpoint/GGUF path for chat_template extraction")
+    sp.add_argument("--model-source", help="Optional model directory or GGUF file for chat_template extraction")
     sp.set_defaults(func=_cmd_prompts)
 
     sp = sub.add_parser("audit-lcpp", help="Audit a llama.cpp src/models/<arch>.cpp for hooks and LoRA routing")
@@ -849,8 +849,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--arch")
     sp.set_defaults(func=_cmd_merge_lora)
 
-    sp = sub.add_parser("export-peft", help="Export a Hugging Face PEFT LoRA adapter directory from an EditSpec + safetensors checkpoint")
-    sp.add_argument("model_dir", help="Base safetensors checkpoint directory")
+    sp = sub.add_parser("export-peft", help="Export a Hugging Face PEFT LoRA adapter directory from an EditSpec + safetensors model")
+    sp.add_argument("model_dir", help="Base safetensors model directory")
     sp.add_argument("edit", help="Path to edit.npz")
     sp.add_argument("-o", "--out", required=True, help="Output directory for adapter_config.json + adapter_model.safetensors")
     sp.add_argument("--config", help="Optional Lucid2 config TOML/JSON/YAML")
@@ -887,7 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("reproduce", help="Replay an S³ trial or a historical edit")
     sp.add_argument("manifest", help="Path to s3.json or a historical reproduce.json")
-    sp.add_argument("-o", "--out", help="Output path for the reproduced checkpoint or GGUF")
+    sp.add_argument("-o", "--out", help="Output path for the reproduced model directory or GGUF file")
     sp.add_argument("--model", help="Optional local path or HF repo override for source_model")
     sp.add_argument("--gguf", help="Optional GGUF path for hybrid capture/search")
     sp.add_argument("--work-dir", help="Working directory for intermediate artifacts")

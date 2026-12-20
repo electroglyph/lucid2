@@ -28,8 +28,8 @@ export const flags = [
   { flag: "--work-dir", what: "Choose the directory for the study journal." },
   { flag: "--trials", what: "Set the total trial budget, including completed trials." },
   { flag: "--trial", what: "Replay a completed trial by number." },
-  { flag: "--out", what: "Export the selected checkpoint to a fresh directory." },
-  { flag: "--push-to-hub", what: "Upload the selected checkpoint to a model repository." },
+  { flag: "--out", what: "Export the selected model to a fresh directory." },
+  { flag: "--push-to-hub", what: "Upload the selected model to a model repository." },
   { flag: "--upload-diagnostics", what: "Include the replay manifest on the Hub." },
 ] as const;
 

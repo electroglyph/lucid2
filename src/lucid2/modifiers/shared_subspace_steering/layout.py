@@ -46,7 +46,7 @@ def resolve_stack(model):
 
 
 def checkpoint_writers(config, keys):
-    """Identify actual checkpoint keys, retaining gaps in non-attention blocks."""
+    """Identify actual weight names, retaining gaps in non-attention blocks."""
     text = config.get("text_config") or config
     depth = text.get("num_hidden_layers")
     kinds = text.get("layer_types")
@@ -81,7 +81,7 @@ def shard_paths(root, mapping):
     """Reject broken indexes before allocating weights. Hub snapshots may use symlinks."""
     for name in sorted(set(mapping.values())):
         if Path(name).is_absolute() or ".." in Path(name).parts:
-            raise ValueError(f"Invalid checkpoint shard path {name}")
+            raise ValueError(f"Invalid weight shard path {name}")
         path = root / name
         if not path.is_file():
             raise FileNotFoundError(path)

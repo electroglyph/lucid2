@@ -1,6 +1,6 @@
 """PyTorch / Hugging Face Transformers inference client for non-GGUF search and verification.
 
-Supports VLM checkpoints, optional bitsandbytes 4-bit quantization, auto VRAM batch-size
+Supports vision-language models, optional bitsandbytes 4-bit quantization, auto VRAM batch-size
 probing, and true batched generation + batched first-token logprob KL evaluation.
 """
 

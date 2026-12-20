@@ -18,7 +18,7 @@ export default function Models() {
           <h1 className="text-[34px] font-bold">Models</h1>
           <p className="mt-3 max-w-[68ch] text-[18px]">
             Historical models released by the upstream project. Each release has a
-            native-precision checkpoint and a companion GGUF repository with
+            native-precision model and a companion GGUF repository with
             quantized weights and a standalone LoRA adapter.
           </p>
         </div>
@@ -56,7 +56,7 @@ export default function Models() {
                       GGUF + LoRA
                     </a>{" "}
                     <a href={m.nativeUrl} className="btn h-8 px-3 text-[14.5px]">
-                      Native checkpoint
+                      Native model
                     </a>
                   </td>
                 </tr>
@@ -65,7 +65,7 @@ export default function Models() {
           </table>
         </div>
         <div className="panel-footer">
-          Native checkpoints are BF16, FP8, or NVFP4/MXFP8, baked with
+          Native models are BF16, FP8, or NVFP4/MXFP8, baked with
           error-diffusion rounding. All repositories are published under{" "}
           <a href="https://huggingface.co/mrfakename">mrfakename</a> on Hugging
           Face.
@@ -110,7 +110,7 @@ export default function Models() {
             />
           </div>
           <p className="mt-4">
-            To run Lucid2 on another checkpoint, see the{" "}
+            To run Lucid2 on another model, see the{" "}
             <Link to="/docs/getting-started">getting started guide</Link>.
           </p>
         </section>

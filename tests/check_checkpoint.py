@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Opt-in checkpoint test. Use a scratch directory large enough for an export."""
+"""Opt-in model test. Use a scratch directory large enough for an export."""
 
 import argparse
 from pathlib import Path
@@ -10,7 +10,7 @@ from lucid2 import S3Settings, ranking, realign
 
 def check(source, scratch, trials, startup, custom_code):
     if not source.exists() or trials < 2 or not 0 < startup < trials:
-        raise ValueError("Use a local checkpoint and 0 < startup < trials")
+        raise ValueError("Use a local model and 0 < startup < trials")
     if scratch.resolve().is_relative_to(source.resolve()):
         raise ValueError("Choose a separate scratch directory")
     scratch.mkdir(parents=True, exist_ok=False)
@@ -70,6 +70,6 @@ if __name__ == "__main__":
     parser.add_argument("--trials", type=int, default=15)
     parser.add_argument("--startup", type=int, default=5)
     parser.add_argument(
-        "--custom-code", action="store_true", help="Run trusted checkpoint Python"
+        "--custom-code", action="store_true", help="Run trusted Python code bundled with the model"
     )
     check(**vars(parser.parse_args()))

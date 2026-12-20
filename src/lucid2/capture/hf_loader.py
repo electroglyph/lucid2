@@ -63,7 +63,7 @@ def load_hf_model_and_tokenizer(
 
 
 def _load_causal_or_vlm(model_id: str, config: Any, causal_cls: Any, load_kwargs: dict[str, Any]) -> Any:
-    """Load via AutoModelForCausalLM, falling back to VLM auto-classes when the checkpoint includes vision."""
+    """Load via AutoModelForCausalLM, falling back to VLM auto-classes when the model includes vision."""
     has_vision = hasattr(config, "vision_config") or hasattr(config, "text_config")
     loaders = []
     if not has_vision:

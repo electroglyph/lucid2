@@ -32,7 +32,7 @@ class ComponentConfig:
 
 @dataclass
 class ModelConfig:
-    """Target model architecture and checkpoint metadata."""
+    """Target model architecture and weight metadata."""
 
     name: str
     arch: str

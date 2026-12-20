@@ -1,5 +1,5 @@
 ---
-title: "Architecture support and checkpoint formats"
+title: "Architecture support and model formats"
 description: "Feature detection, example models and backend requirements"
 ---
 
@@ -14,7 +14,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
 | Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4 MoE (small test configuration) |
 
-**Checkpoint tests.** Short runs verified regression, replay and export reload on MiniCPM5-2B, LFM3-1.7B, Pack-of-Pups and Ternary-Bonsai-2.5-27B. MiniCPM5 and LFM3 each produced identical ranked records across a continuous 15-trial study and a seven-trial study extended to 15. LFM3 exercised suppression and redirection. Pack-of-Pups resumed from four to nine trials and Bonsai from two to five. Only `shared.safetensors` changed among the files in the Pack-of-Pups checksum manifest. The Bonsai checks included GGUF byte comparisons and incremental decoding after reload.
+**Models tested.** Short runs verified regression, replay and export reload on MiniCPM5-2B, LFM3-1.7B, Pack-of-Pups and Ternary-Bonsai-2.5-27B. MiniCPM5 and LFM3 each produced identical ranked records across a continuous 15-trial study and a seven-trial study extended to 15. LFM3 exercised suppression and redirection. Pack-of-Pups resumed from four to nine trials and Bonsai from two to five. Only `shared.safetensors` changed among the files in the Pack-of-Pups checksum manifest. The Bonsai checks included GGUF byte comparisons and incremental decoding after reload.
 
 **Component tests and limits.** The Qwen4 MoE tests use a two-layer model with random weights. Synthetic tests also cover parallel stream layouts, fused recurrent caches, consolidated hybrid decoders, MXFP4 kernels and fractional Q4 round trips. Full fractional Q4 search requires memory for BF16 expansion. Lucid2 does not support distributed search or arbitrary GGUF formats.
 
@@ -26,7 +26,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 
 
 
-Lucid2 detects the layout from the checkpoint. These examples assume local copies and use separate study directories.
+Lucid2 detects the model format from its files. These examples assume local copies and use separate study directories.
 
 ```sh
 # Dense Transformers decoder
@@ -42,4 +42,4 @@ lucid2 run ./Pack-of-Pups --work-dir studies/pups --trials 1 --out exports/pups
 lucid2 run ./bonsai-ptq1_0.gguf --work-dir studies/bonsai --trials 1 --out exports/bonsai
 ```
 
-Review checkpoint Python before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. See the optional backends above for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.
+Review the Python code bundled with the model before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. See the optional backends above for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.

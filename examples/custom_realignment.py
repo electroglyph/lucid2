@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Run the bundled sentiment example from a checkout with a local checkpoint."""
+"""Run the bundled sentiment example from a checkout with a local model."""
 
 import argparse
 from pathlib import Path
@@ -10,7 +10,7 @@ from lucid2 import S3Settings, ranking, realign
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", help="Local checkpoint directory or Hub model ID")
+    parser.add_argument("model", help="Local model directory or Hub model ID")
     parser.add_argument("--work-dir", default="labels-study")
     parser.add_argument("--trials", type=int, default=4, help="Total study budget")
     parser.add_argument("--out", help="Fresh export directory")

@@ -181,7 +181,7 @@ class Session:
         self.gradients = None
         raw = local.model.requires_grad_(False)
         if getattr(raw, "is_quantized", False):
-            raise ValueError("Dense floating-point checkpoint required")
+            raise ValueError("Dense floating-point model required")
         layers = local.get_layers()
         self.writers = inventory(layers)
         self.codec = getattr(raw, "s3_codec", None)

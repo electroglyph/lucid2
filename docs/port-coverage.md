@@ -37,7 +37,7 @@ OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 python -m pytest -q -rs
 (cd comparison && python check_fold.py)
 ```
 
-The historical `tests/run_tests.py` snapshots include retired algorithms. The replacement integration check uses the bundled label data and a local model. Give each invocation a new scratch directory with room for an export. Review checkpoint Python before allowing custom code.
+The historical `tests/run_tests.py` snapshots include retired algorithms. The replacement integration check uses the bundled label data and a local model. Give each invocation a new scratch directory with room for an export. Review the Python code bundled with the model before allowing custom code.
 
 ```sh
 python tests/check_checkpoint.py ./models/MiniCPM5-2B ./scratch/mini

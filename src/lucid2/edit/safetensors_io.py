@@ -1,10 +1,10 @@
 """Zero-dependency safetensors header parser, shard discoverer, and byte-slice I/O.
 
 Supports:
-- Standard Hugging Face sharded checkpoints (`model.safetensors.index.json`)
-- Mistral consolidated checkpoints (`consolidated.safetensors.index.json`)
-- Single-file checkpoints (`model.safetensors` or any `*.safetensors`)
-- Writing fresh safetensors shards from raw byte buffers (for tests & checkpoint export)
+- Standard Hugging Face sharded models (`model.safetensors.index.json`)
+- Mistral consolidated models (`consolidated.safetensors.index.json`)
+- Single-file models (`model.safetensors` or any `*.safetensors`)
+- Writing fresh safetensors shards from raw byte buffers (for tests & model export)
 - Exact in-place byte-slice updates without loading untouched tensors into RAM.
 """
 
@@ -42,7 +42,7 @@ def discover_weight_map(
     model_dir: str | Path,
     index_filename: Optional[str] = None,
 ) -> Tuple[Optional[str], Dict[str, str]]:
-    """Discover `{tensor_name: shard_filename}` for sharded or single-file safetensors checkpoints."""
+    """Discover `{tensor_name: shard_filename}` for sharded or single-file safetensors models."""
     d = Path(model_dir)
     candidates = (
         [index_filename]

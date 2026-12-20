@@ -1,4 +1,4 @@
-"""Built-in architecture presets and checkpoint/GGUF auto-discovery."""
+"""Built-in architecture presets and model format detection."""
 
 from __future__ import annotations
 
@@ -1177,7 +1177,7 @@ def apply_preset_to_judge_dict(preset_name: str, overrides: Dict[str, Any]) -> D
 
 @dataclass
 class InspectionReport:
-    """Auto-discovered metadata from a GGUF file/dir or safetensors checkpoint dir."""
+    """Auto-discovered metadata from a GGUF file/dir or safetensors model dir."""
 
     source_kind: str  # "gguf" | "safetensors"
     path: str
@@ -1272,7 +1272,7 @@ class InspectionReport:
 
 
 def inspect_path(path: str | Path) -> InspectionReport:
-    """Auto-inspect either a GGUF file/directory or a safetensors checkpoint directory."""
+    """Auto-inspect either a GGUF file/directory or a safetensors model directory."""
     p = Path(path)
     if p.is_file() and p.suffix == ".gguf":
         return inspect_gguf(p)
@@ -1372,7 +1372,7 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
 
 
 def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
-    """Inspect a Hugging Face or Mistral consolidated safetensors checkpoint directory."""
+    """Inspect a Hugging Face or Mistral consolidated safetensors model directory."""
     from lucid2.edit.safetensors_io import discover_weight_map, read_safetensors_header
 
     d = Path(model_dir)
