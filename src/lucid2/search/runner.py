@@ -457,7 +457,9 @@ def run_search(
         ):
             raise ValueError("Trial exceeds or equals the study max_kld")
         if trial is None and ranked and report["selection"] is None:
-            raise RuntimeError("Missing finalist decision. Resume before automatic export.")
+            raise RuntimeError(
+                "Missing finalist decision. Resume before automatic export."
+            )
         if interactive and ranked:
             for r in ranked:
                 print(
@@ -487,7 +489,9 @@ def run_search(
             },
             generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
         )
-        if "final" in row:
+        if "final" in row or (
+            report["selection"] and report["selection"]["winner"] == row["trial"]
+        ):
             row["selection"] = report["selection"]
         if report["max_kld"] is not None:
             row["max_kld"] = report["max_kld"]

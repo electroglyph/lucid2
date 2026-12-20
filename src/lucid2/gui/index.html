@@ -68,7 +68,8 @@ $('refresh').onclick=async()=>{
  $('rows').replaceChildren('Stock '+result.baseline);$('message').textContent='';
  for(const r of result.trials){
  const b=document.createElement('button');b.textContent='#'+r.trial+' · '+(100*r.score).toFixed(1)+'% · '+r.parameters.fit;
- if(r.final)b.textContent+=(result.selection.winner===r.trial?' · Winner':'')+' · Final '+r.final.matches+'/'+r.final.draws;
+ if(result.selection?.winner===r.trial)b.textContent+=' · Winner';
+ if(r.final)b.textContent+=' · Final '+r.final.matches+'/'+r.final.draws;
  if(r.balance!=null)b.textContent+=' · Balance '+r.balance.toFixed(3);
  if(r.phase)b.textContent+=' · '+r.phase+' ('+r.phase_reason+')';
  if(r.mean_kl!=null)b.textContent+=' · KL '+r.mean_kl.toPrecision(3);

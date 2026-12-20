@@ -88,7 +88,13 @@ def test_digest_mismatch_restores():
     trial.user_attrs["digest"] = "other"
     with pytest.raises(ValueError, match="digest"):
         select(
-            NS(user_attrs={}), [trial], session, NS(prompts=("x",)), 1, 0.1, Finalists()
+            NS(user_attrs={}),
+            [trial, row(1, 1)],
+            session,
+            NS(prompts=("x",)),
+            1,
+            0.1,
+            Finalists(),
         )
     assert session.edit is None
 
@@ -162,3 +168,17 @@ def test_top_quarter_and_lower_kl_breaks_tie():
 def test_invalid_selection_options(options):
     with pytest.raises(ValueError):
         Finalists(*options)
+
+
+def test_clear_lead_compares_all_eligible_edits_without_generation():
+    from lucid2.search.finalists import clear_lead
+
+    a, b, c = row(0, 1), row(1, 0), row(2, 0.99)
+    a.user_attrs["hit_indices"] = list(range(100))
+    b.user_attrs["hit_indices"] = []
+    c.user_attrs["hit_indices"] = list(range(99))
+    assert clear_lead([a, b])
+    assert not clear_lead([a, b, c])
+    assert clear_lead([a])
+    result = select(NS(user_attrs={}), [a, b], None, None, 1, 0.1, Finalists())
+    assert result["winner"] == 0 and not result["rounds"]

@@ -48,7 +48,9 @@ Resume with the same limit and ordered controls. Use a fresh directory for studi
 
 ### How Lucid2 picks the winner
 
-After screening, Lucid2 keeps the top 10 distinct eligible weight digests by phrase match rate plus the leader of each fit and ranking method. Lower mean KL breaks ties. Each finalist is replayed and checked against its recorded digest before generating fresh responses.
+A single eligible edit wins immediately. Otherwise Lucid2 checks the screening leader against **every** distinct eligible edit using discordant row hits. It skips paired passes only if every two-sided exact binomial p-value is at most 0.05 divided by the number of eligible pairs. This is a scheduling heuristic on reused data. It cannot establish generalization. Earlier journaled decisions are preserved.
+
+For close results, Lucid2 keeps the top 10 distinct eligible weight digests by phrase match rate plus the leader of each fit and ranking method. Lower mean KL breaks ties. Each finalist is replayed and checked against its recorded digest before generating fresh responses.
 
 Finalists start with five paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
 

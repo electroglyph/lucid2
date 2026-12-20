@@ -398,6 +398,7 @@ def ranking(directory, *, screened=None):
             rows,
             key=lambda r: (
                 not r.get("eligible", True),
+                bool(selection and r["trial"] != selection["winner"]),
                 places.get(r["trial"], len(places)),
                 -r.get("balance", r["score"]),
                 r["trial"],

@@ -41,6 +41,24 @@ def shortlist(trials, limit, count):
     return selected
 
 
+def clear_lead(ordered):
+    """Conservative screening heuristic over all eligible pairs, including outside the shortlist."""
+    from scipy.stats import binomtest
+
+    if len(ordered) == 1:
+        return True
+    threshold = 0.05 / (len(ordered) * (len(ordered) - 1) / 2)
+    best = set(ordered[0].user_attrs.get("hit_indices", ()))
+    for other in ordered[1:]:
+        if "hit_indices" not in other.user_attrs:
+            return False
+        hits = set(other.user_attrs["hit_indices"])
+        wins, losses = len(best - hits), len(hits - best)
+        if wins <= losses or binomtest(wins, wins + losses).pvalue > threshold:
+            return False
+    return True
+
+
 def close(leader, challenger):
     """Raven's paired two-standard-error heuristic, with a one-hit allowance."""
     gaps = [
@@ -56,6 +74,25 @@ def select(study, trials, session, scorer, seed, limit, config):
     if not active:
         return None
     cache = study.user_attrs
+    prior = cache.get(f"selection_v1/{len(trials)}")
+    if prior and prior["config"] == asdict(config):
+        return prior
+    eligible = shortlist(trials, limit, len(trials))
+    if clear_lead(eligible):
+        winner = eligible[0].number
+        print(
+            f"[lucid2] Clear screening winner #{winner} | skipping paired passes",
+            flush=True,
+        )
+        return dict(
+            protocol="clear_v1",
+            config=asdict(config),
+            seeds=[],
+            screened=len(trials),
+            winner=winner,
+            finalists=[],
+            rounds=[],
+        )
     n = len(scorer.prompts)
     groups = dict.fromkeys(scorer.prompts, 0)
     passes = config.passes
