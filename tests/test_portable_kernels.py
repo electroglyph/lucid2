@@ -184,7 +184,8 @@ def test_sparse_selection(length, budget, group):
     for tail in (False, True):
         args = (scores, mask, budget, group, tail)
         expected = hf.select_compression_indices(*args)
-        actual = select(*args)
+        assert select(*args, unknown_layout=True) is None
+        actual = select(*args, output_router_logits=False)
         assert actual.dtype == expected.dtype and torch.equal(actual, expected)
 
 
@@ -319,6 +320,9 @@ def test_hybrid_generation_dispatch(monkeypatch):
     for name in ("prefill", "decode"):
         monkeypatch.setattr(gated_delta, name, record(getattr(gated_delta, name)))
     ops = fast_decode.backends(model)
+    assert {"select_compression_indices", "build_attention_mask_from_topk"} <= {
+        key for (_, key), _ in ops
+    }
     assert {"group_rms", "gated_norm", "mix_streams", "experts"} <= {
         f.__name__ for _, f in ops
     }
@@ -329,3 +333,17 @@ def test_hybrid_generation_dispatch(monkeypatch):
     calls.clear()
     run()
     assert not calls
+
+
+def test_sparse_signature_requires_keyword_support():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import compatible
+
+    def fixed(scores):
+        pass
+
+    def extended(scores, **kwargs):
+        pass
+
+    assert compatible(fixed, extended)
+    assert compatible(extended, extended)
+    assert not compatible(extended, fixed)

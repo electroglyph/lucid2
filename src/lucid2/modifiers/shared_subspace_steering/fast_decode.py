@@ -5,7 +5,7 @@ import os
 import sys
 from contextlib import ExitStack, contextmanager
 from functools import partial
-from inspect import signature, unwrap
+from inspect import Parameter, signature, unwrap
 from threading import RLock
 
 from .scoped import override
@@ -65,18 +65,13 @@ def backends(model):
                 )
         if hasattr(layer, "token_budget") and hasattr(layer, "compress_ratio"):
             module = sys.modules.get(unwrap(layer.forward).__module__)
-            key = "select_compression_indices"
-            original = getattr(module, key, None)
-            if callable(original) and list(signature(original).parameters) == list(
-                signature(select).parameters
+            for key, kernel in (
+                ("select_compression_indices", select),
+                ("build_attention_mask_from_topk", mask),
             ):
-                targets[module, key] = fallback(original, select)
-                key = "build_attention_mask_from_topk"
                 original = getattr(module, key, None)
-                if callable(original) and list(signature(original).parameters) == list(
-                    signature(mask).parameters
-                ):
-                    targets[module, key] = fallback(original, mask)
+                if callable(original) and compatible(original, kernel):
+                    targets[module, key] = fallback(original, kernel)
         if not fused_delta_writer(layer):
             continue
         module = sys.modules.get(unwrap(layer.forward).__module__)
@@ -96,6 +91,23 @@ def backends(model):
         if callable(getattr(module, key, None)):
             targets[module, key] = fallback(getattr(module, key), step)
     return tuple(targets.items())
+
+
+def compatible(original, kernel):
+    """Allow a variadic keyword tail while matching every named argument."""
+
+    accepts_extra = any(
+        p.kind == Parameter.VAR_KEYWORD for p in signature(kernel).parameters.values()
+    )
+
+    def named(fn):
+        return [
+            (p.name, p.kind)
+            for p in signature(fn).parameters.values()
+            if not accepts_extra or p.kind != Parameter.VAR_KEYWORD
+        ]
+
+    return named(original) == named(kernel)
 
 
 def check_forward(targets, layer, args, kernel):

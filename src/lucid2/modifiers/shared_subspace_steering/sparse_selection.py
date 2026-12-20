@@ -31,10 +31,11 @@ def _expand(
     tl.store(Out + row * Width + pos, lo - 1 + tl.load(Mask), pos < Width)
 
 
-def select(scores, attention_mask, budget, group_size, include_tail=True):
+def select(scores, attention_mask, budget, group_size, include_tail=True, **kwargs):
     mask = attention_mask
     if (
         torch.is_grad_enabled()
+        or any(v is not None and k != "output_router_logits" for k, v in kwargs.items())
         or not scores.is_cuda
         or scores.ndim != 3
         or not scores.numel()
