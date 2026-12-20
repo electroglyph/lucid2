@@ -60,11 +60,14 @@ class NativeLocal(Local):
                 .to(self.model.device)
             )
 
-        ids = torch.nn.utils.rnn.pad_sequence(
-            rows,
-            batch_first=True,
-            padding_value=self.tokenizer.pad_token_id,
-            padding_side="left",
+        width = max(map(len, rows))
+        ids = torch.stack(
+            [
+                torch.nn.functional.pad(
+                    row, (width - len(row), 0), value=self.tokenizer.pad_token_id
+                )
+                for row in rows
+            ]
         )
         lengths = torch.tensor([len(r) for r in rows], device=ids.device)
         mask = torch.arange(ids.size(1), 0, -1, device=ids.device) <= lengths[:, None]

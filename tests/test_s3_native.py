@@ -429,3 +429,28 @@ def test_tekken_preserves_delimiter_ids_and_partial_unicode(monkeypatch):
     encoded = tok(text, return_offsets_mapping=True)
     assert encoded.input_ids == [0, 1, 2, 3]
     assert encoded.offset_mapping == [(0, 3), (3, 6), (6, 7), (6, 7)]
+
+
+def test_native_left_padding_with_legacy_torch(monkeypatch):
+    pad = torch.nn.utils.rnn.pad_sequence
+
+    def legacy(rows, batch_first=False, padding_value=0):
+        return pad(rows, batch_first=batch_first, padding_value=padding_value)
+
+    monkeypatch.setattr(torch.nn.utils.rnn, "pad_sequence", legacy)
+
+    class Tokenizer:
+        pad_token_id = 0
+
+        def apply_chat_template(self, chats, **kwargs):
+            return [chats[0][-1]["content"]]
+
+        def __call__(self, text, **kwargs):
+            return NS(input_ids=torch.tensor([text]))
+
+    local = object.__new__(backend.NativeLocal)
+    local.model = NS(device="cpu")
+    local.tokenizer = Tokenizer()
+    batch = local.batch([NS(system="", user=row) for row in ([0, 2, 3], [4])])
+    assert batch.input_ids.tolist() == [[0, 2, 3], [0, 0, 4]]
+    assert batch.attention_mask.tolist() == [[True] * 3, [False, False, True]]
