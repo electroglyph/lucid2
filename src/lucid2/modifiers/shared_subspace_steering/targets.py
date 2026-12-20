@@ -102,6 +102,8 @@ def render_chat(tokenizer, messages, **options):
     )
     if options.get("enable_thinking") is False and text.rstrip().endswith("<think>"):
         text += "</think>\n"
+    if options.get("enable_thinking") is False:
+        text += getattr(tokenizer, "_lucid2_answer_prefix", "")
     return text
 
 

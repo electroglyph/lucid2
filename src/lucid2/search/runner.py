@@ -337,6 +337,9 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate):
         loaded = _load(
             stage / "model.gguf" if ptq else stage, settings, stack, ptq, native
         )
+        from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+        configure(loaded, row["generation"].get("answer_prefix", ""))
         responses = collect_responses(generate(loaded, scorer.prompts, settings.seed))
         score = scorer.get_score(responses)
         if (
@@ -457,6 +460,14 @@ def run_search(
             loaded.settings = settings
             loaded.batch_size = size
         print(f"[lucid2] Batch size {settings.batch_size}", flush=True)
+        from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+        recorded = previous.get("metadata", {}).get("answer_prefix", "")
+        prefix = configure(loaded, recorded if trial is not None else None)
+        if trial is None and previous.get("study") and recorded != prefix:
+            raise ValueError("Answer prefix changed. Choose a fresh study directory.")
+        if prefix:
+            print(f"[lucid2] Answer prefix {prefix!r}", flush=True)
         print("[lucid2] Calibrating model and scanning writers", flush=True)
         if ptq:
             from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
@@ -475,6 +486,8 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if prefix:
+            identity["answer_prefix"] = prefix
         if trial is not None:
             if not (work / "s3.journal").exists():
                 raise ValueError("Missing trial journal")
@@ -502,6 +515,7 @@ def run_search(
             metadata={
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
+                "answer_prefix": prefix,
                 "settings": {
                     k: v for k, v in asdict(settings).items() if k != "system_prompt"
                 },
@@ -564,7 +578,12 @@ def run_search(
             settings={
                 k: v for k, v in asdict(settings).items() if k != "system_prompt"
             },
-            generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
+            generation={
+                "temperature": 0.7,
+                "top_p": 0.95,
+                "enable_thinking": False,
+                "answer_prefix": prefix,
+            },
         )
         if "final" in row or (
             report["selection"] and report["selection"]["winner"] == row["trial"]

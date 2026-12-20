@@ -474,3 +474,39 @@ def test_tekken_without_reasoning_controls():
         assert tokenizer.decode(batch.input_ids) == rendered
         assert batch.offset_mapping[-1][1] == len(rendered)
         assert message["content"] in rendered
+
+
+def test_tekken_auto_closes_only_native_controls_and_replays_legacy(monkeypatch):
+    mistral = pytest.importorskip("mistral_common.tokens.tokenizers.mistral")
+    from lucid2.modifiers.shared_subspace_steering.tekken import Tokenizer
+    from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+    def encode(request):
+        prefix = request.messages[-1].role == "assistant"
+        if prefix:
+            assert request.messages[-1].prefix
+            assert request.messages[-1].content[0].closed
+        return NS(tokens=[10, 20, 21] if prefix else [10])
+
+    controls = {"[THINK]", "[/THINK]"}
+    codec = NS(
+        pad_id=0,
+        eos_id=1,
+        version=1,
+        is_special=controls.__contains__,
+        decode=lambda ids, **kw: "prompt",
+    )
+    chat = NS(instruct_tokenizer=NS(tokenizer=codec), encode_chat_completion=encode)
+    monkeypatch.setattr(mistral.MistralTokenizer, "from_file", lambda path: chat)
+    tok = Tokenizer("fixture")
+    local = NS(tokenizer=tok)
+    chat_input = [[{"role": "user", "content": "Explain [THINK]"}]]
+    assert configure(local) == "[THINK][/THINK]"
+    assert tok.apply_chat_template(chat_input)[0].ids == [10, 20, 21]
+    assert tok.apply_chat_template(chat_input, add_generation_prompt=False)[0].ids == [
+        10
+    ]
+    assert configure(local, "") == ""
+    assert tok.apply_chat_template(chat_input)[0].ids == [10]
+    controls.remove("[/THINK]")
+    assert not Tokenizer("fixture").prefill_closed_thinking

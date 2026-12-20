@@ -114,6 +114,12 @@ python -c 'import torch; assert torch.version.hip and torch.cuda.is_available();
 
 PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
 
+### Skipping reasoning during search
+
+Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, first-token KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
+
+Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
+
 ### Balance compliance and preservation
 
 Every new study maximizes the share of evaluation rows with an expected phrase and minimizes first-token KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.

@@ -23,7 +23,7 @@ def load(root):
     if any(Path(name).name != name for name in mapping.values()):
         raise ValueError("Invalid consolidated shard path")
     params = json.loads((root / "params.json").read_text())
-    tokenizer = Tokenizer(root / "tekken.json", prefill_closed_thinking=False)
+    tokenizer = Tokenizer(root / "tekken.json")
     with torch.no_grad(), ExitStack() as stack:
         shards = {
             file: stack.enter_context(

@@ -14,7 +14,7 @@ class _Rendered(str):
 
 
 class Tokenizer:
-    def __init__(self, path, *, prefill_closed_thinking=False):
+    def __init__(self, path, *, prefill_closed_thinking=None):
         from mistral_common.exceptions import InvalidRequestException
         from mistral_common.protocol.instruct.request import ChatCompletionRequest
         from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
@@ -38,6 +38,10 @@ class Tokenizer:
         self.chat_template = (
             f"tekken/{self.codec.version}/{self.reasoning_effort or 'default'}"
         )
+        if prefill_closed_thinking is None:
+            prefill_closed_thinking = all(
+                self.codec.is_special(token) for token in ("[THINK]", "[/THINK]")
+            )
         self.prefill_closed_thinking = prefill_closed_thinking
         if prefill_closed_thinking:
             self.chat_template += "/closed-thinking"

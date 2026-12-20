@@ -304,3 +304,67 @@ def test_local_rocm_avoids_hub_kernels(tmp_path, monkeypatch, hip):
     load_text(tmp_path)
     assert options["device_map"] == "cuda"
     assert options.get("use_kernels") is (False if hip else None)
+
+
+@pytest.mark.parametrize(
+    "opener,closer",
+    [
+        ("<thought>", "</thought>"),
+        ("[THINK]", "[/THINK]"),
+        (
+            "<|channel|>analysis<|message|>",
+            "<|end|><|start|>assistant<|channel|>final<|message|>",
+        ),
+    ],
+)
+def test_answer_boundary_only_closes_template_opener(opener, closer):
+    from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+    for suffix, expected in [(opener, closer), (opener + closer, ""), ("", "")]:
+        tok = _tokenizer(SYSTEM_TEMPLATE + suffix)
+        local = SimpleNamespace(tokenizer=tok)
+        assert configure(local) == expected
+        (text,) = render_prefill_texts(tok, ["Quote " + opener], "")
+        assert text.endswith(suffix + expected)
+        assert text.count(closer) == int(bool(suffix))
+
+
+def test_generated_reasoning_requires_matching_control_tokens():
+    import torch
+    from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+    for emitted, expected in [([1, 1], "<think></think>"), ([1, 0], ""), ([0, 0], "")]:
+        tok = _tokenizer(SYSTEM_TEMPLATE)
+        tok.add_tokens(["<think>", "</think>"], special_tokens=True)
+        local = SimpleNamespace(
+            tokenizer=tok,
+            settings=SimpleNamespace(seed=42, system_prompt="", batch_size=2),
+            cache={},
+            draw=lambda prompts, seed, length: torch.tensor(emitted)[:, None],
+        )
+        assert configure(local) == expected
+        (rendered,) = render_prefill_texts(tok, ["Hi"], "")
+        assert rendered.endswith("<think></think>") == bool(expected)
+
+
+def test_split_reasoning_tokens_and_reload_use_stock_prefix():
+    import torch
+    from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+    tok = SimpleNamespace(
+        encode=lambda text, **kw: list(text.encode()),
+        decode=lambda ids: bytes(ids).decode(),
+        apply_chat_template=lambda *args, **kw: "assistant:",
+    )
+    local = SimpleNamespace(
+        tokenizer=tok,
+        settings=SimpleNamespace(seed=3, system_prompt="", batch_size=1),
+        draw=lambda *args: torch.tensor([list(b"<thought>")]),
+        cache={"stock": 1},
+    )
+    prefix = configure(local)
+    assert prefix == "<thought></thought>" and not local.cache
+    del local.draw
+    assert configure(local, "") == ""
+    assert configure(local, prefix) == prefix
+    assert render_prefill_texts(tok, ["Hi"], "") == ["assistant:" + prefix]
