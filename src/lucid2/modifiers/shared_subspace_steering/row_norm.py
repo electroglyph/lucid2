@@ -81,4 +81,25 @@ def probe(layer, device):
         return None
     d = w.numel() if w is not None else 128
     x = torch.arange(d, device=device).float().cos()
-    return (torch.stack([x, x * math.sqrt(eps)]).unsqueeze(0),)
+    states = torch.stack([x, x * math.sqrt(eps)]).unsqueeze(0)
+    return (states,)
+
+
+def matches_rounding(layer, states):
+    """FP32 probes cannot distinguish rounding before and after scaling."""
+    weight = getattr(layer, "weight", None)
+    for dtype in (torch.bfloat16, torch.float16):
+        inputs = states.to(dtype)
+        x = inputs.float()
+        normalized = x * torch.rsqrt(x.square().mean(-1, True) + layer.variance_epsilon)
+        if weight is not None:
+            normalized = normalized * weight.float()
+        expected = normalized.to(dtype)
+        actual = layer.forward(inputs)
+        if (
+            not isinstance(actual, torch.Tensor)
+            or actual.dtype != dtype
+            or not torch.equal(actual, expected)
+        ):
+            return False
+    return True

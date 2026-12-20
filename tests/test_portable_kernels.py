@@ -503,3 +503,29 @@ def test_independent_float_convolution(monkeypatch):
         torch.testing.assert_close(layer(x, state), expected)
     assert torch.equal(state, ref) and module.causal_conv1d_update is update
     assert not conv_step.matches_update(lambda x, s, w: x, layer.conv1d)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@torch.no_grad()
+def test_rms_dispatch_preserves_round_before_scale(dtype, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    class RoundFirst(torch.nn.Module):
+        variance_epsilon = 1e-6
+
+        def forward(self, hidden_states):
+            x = hidden_states.float()
+            y = x * torch.rsqrt(x.square().mean(-1, True) + self.variance_epsilon)
+            return self.weight * y.to(hidden_states.dtype)
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layer = RoundFirst().eval()
+    layer.weight = torch.nn.Parameter(
+        torch.full((128,), 1.375, dtype=dtype, device="cuda")
+    )
+    x = torch.arange(128, device="cuda").float().sin().bfloat16().view(1, 1, -1)
+    expected = layer(x)
+    with fast_decode.accelerated(fast_decode.backends(layer)):
+        actual = layer(x)
+    assert actual.dtype == expected.dtype
+    assert actual.equal(expected)

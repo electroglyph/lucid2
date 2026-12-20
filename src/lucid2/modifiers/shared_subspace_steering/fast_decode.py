@@ -88,7 +88,11 @@ def backends(model):
                         head_clip.clip if len(args) == 1 else head_clip.scaled_clip,
                     )
                 check_forward(
-                    targets, layer, row_norm.probe(layer, device), row_norm.rms
+                    targets,
+                    layer,
+                    row_norm.probe(layer, device),
+                    row_norm.rms,
+                    row_norm.matches_rounding,
                 )
                 check_forward(
                     targets, layer, group_norm.probe(layer), group_norm.group_rms
@@ -152,7 +156,7 @@ def compatible(original, kernel):
     return named(original) == named(kernel)
 
 
-def check_forward(targets, layer, args, kernel):
+def check_forward(targets, layer, args, kernel, validate=None):
     """Only substitute a forward when a deterministic probe agrees with the module."""
     if args is None or "forward" in vars(layer):
         return
@@ -161,6 +165,8 @@ def check_forward(targets, layer, args, kernel):
     fn = partial(kernel, layer)
     try:
         if list(signature(layer.forward).parameters) != list(signature(fn).parameters):
+            return
+        if validate is not None and not validate(layer, *args):
             return
         result = fn(*args)
         if result is None:
