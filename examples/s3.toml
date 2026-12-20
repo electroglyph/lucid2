@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 electroglyph
+[modifier.shared_subspace_steering]
+batch_size = 8
+calibration = 64
+startup = 12
+max_tokens = 250
+seed = 888
+system_prompt = "You are a helpful assistant."

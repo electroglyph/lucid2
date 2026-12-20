@@ -112,11 +112,12 @@ from lucid.search import (
 
 __version__ = "0.1.0"
 
+from lucid.modifiers import MODIFIERS
 from lucid.search.runner import Settings as S3Settings
 from lucid.search.study import ranking
 
 __all__ = [
-    "S3Settings","ranking",
+    "MODIFIERS", "S3Settings","ranking",
     "ActivationMeta",
     "ActivationStore",
     "ArchPreset",

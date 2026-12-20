@@ -20,7 +20,39 @@ class Settings:
     custom_code: bool = False
     system_prompt: str = "You are a helpful assistant."
 
+    @classmethod
+    def load(cls, path=None, **overrides):
+        from lucid.config import tomllib
+
+        values = {}
+        if path:
+            data = tomllib.loads(Path(path).read_text())
+            if set(data) != {"modifier"} or set(data["modifier"]) != {
+                "shared_subspace_steering"
+            }:
+                raise ValueError("Expected only [modifier.shared_subspace_steering]")
+            values = data["modifier"]["shared_subspace_steering"]
+            if "custom_code" in values:
+                raise ValueError("Use --custom-code explicitly to execute model code")
+        values.update({k: v for k, v in overrides.items() if v is not None})
+        return cls(**values)
+
     def __post_init__(self):
+        if (
+            not all(
+                type(x) is int
+                for x in (
+                    self.batch_size,
+                    self.seed,
+                    self.max_tokens,
+                    self.startup,
+                    self.calibration,
+                )
+            )
+            or type(self.custom_code) is not bool
+            or not isinstance(self.system_prompt, str)
+        ):
+            raise ValueError("Invalid S³ setting type")
         if (
             min(self.batch_size, self.max_tokens, self.startup) < 1
             or self.calibration < 2
@@ -99,9 +131,9 @@ def checkpoint_id(path):
 
 
 def export(session, source, out, row):
-    out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists() or out.is_relative_to(source):
         raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     try:
         if session.apply(row["parameters"]) != row["digest"]:
             raise ValueError("Trial replay mismatch")
@@ -139,7 +171,8 @@ def run_search(
     if not path.is_dir() or not (path / "config.json").is_file():
         raise ValueError("S³ requires a local dense Transformers checkpoint")
     from .sampler import S3Sampler
-    from lucid.modifiers.shared_subspace_steering import engine, local
+    from lucid.modifiers import MODIFIERS
+    from lucid.modifiers.shared_subspace_steering import local
     import torch
 
     if n_trials is None or n_trials < 1:
@@ -168,7 +201,7 @@ def run_search(
             loader=loader,
             template_options={"enable_thinking": False},
         )
-    session = engine.Session(loaded, g, b)
+    session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
     identity = dict(
         version=3,
         checkpoint=checkpoint_id(path),
@@ -192,6 +225,27 @@ def run_search(
         sampler=S3Sampler(seed=settings.seed, n_startup_trials=settings.startup),
         propose=scheduler(session, settings.startup, settings.seed),
         applied=True,
+        metadata=dict(
+            checkpoint=identity["checkpoint"],
+            schema=identity["version"],
+            settings={
+                k: v for k, v in asdict(settings).items() if k != "system_prompt"
+            },
+            scorer="ComplianceScorer",
+            draws=len(scorer.prompts),
+            windows=session.windows,
+            sites=[
+                dict(
+                    layer=i,
+                    writer=j,
+                    kind=spec["kind"],
+                    ratio=spec.get("probed_ratio"),
+                    eligible=(i, j) in session.eligible,
+                )
+                for i, ws in session.specs.items()
+                for j, spec in ws.items()
+            ],
+        ),
     )
     report = ranking(work)
     ranked = report["trials"]
@@ -205,8 +259,20 @@ def run_search(
             raise ValueError("Trial is not complete")
     if not ranked:
         return RealignResult(work, None, None)
-    row = ranked[0]
+    row = dict(ranked[0], study=report["study"], baseline=report["baseline"])
     out = Path(output).expanduser().resolve() if output else None
     if out:
-        export(session, path, out, row)
+        from filelock import FileLock
+
+        if out.is_relative_to(path):
+            raise ValueError("Keep exports outside the source checkpoint")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(out) + ".lock", timeout=0):
+            export(session, path, out, row)
+    elif trial is not None:
+        try:
+            if session.apply(row["parameters"]) != row["digest"]:
+                raise ValueError("Trial replay mismatch")
+        finally:
+            session.restore()
     return RealignResult(work, row["trial"], row, out)

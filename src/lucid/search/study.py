@@ -38,6 +38,7 @@ def run_study(
     sampler: BaseSampler,
     propose: Callable[[Trial], dict | None],
     applied: bool = False,
+    metadata: dict | None = None,
 ) -> FrozenTrial | None:
     """Return the earliest highest-scoring completed trial within a total budget.
 
@@ -100,6 +101,8 @@ def run_study(
             study.set_user_attr("identity", fingerprint)
         elif attrs.get("identity") != fingerprint:
             raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+        if metadata is not None and "metadata" not in attrs and budget is not None:
+            study.set_user_attr("metadata", metadata)
         if budget is None:
             return None
         if budget < attrs.get("budget", 0):
@@ -135,5 +138,8 @@ def ranking(directory):
     ]
     return dict(
         baseline=study.user_attrs.get("baseline"),
+        study=study.user_attrs.get("identity"),
+        metadata=study.user_attrs.get("metadata", {}),
+        states={t.number: t.state.name for t in study.trials},
         trials=sorted(rows, key=lambda r: (-r["score"], r["trial"])),
     )

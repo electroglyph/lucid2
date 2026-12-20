@@ -57,8 +57,8 @@ from lucid.search.verify import verify_run
 
 def _cmd_run(args):
     from dataclasses import asdict
-    settings=Settings(batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
-        startup=args.startup or BUDGET_PRESETS[args.budget]["n_startup_trials"],
+    settings=Settings.load(args.config,batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
+        startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
         calibration=args.calibration,custom_code=args.custom_code)
     result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,
@@ -623,11 +623,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--work-dir",default="lucid_work")
     sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
-    sp.add_argument("--startup",type=int)
-    sp.add_argument("--seed",type=int,default=888)
-    sp.add_argument("--batch-size",type=int,default=8)
-    sp.add_argument("--calibration",type=int,default=64)
-    sp.add_argument("--max-tokens",type=int,default=250)
+    sp.add_argument("--config",help="S³ TOML settings")
+    for flag in ("startup","seed","batch-size","calibration","max-tokens"):
+        sp.add_argument("--"+flag,type=int)
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
     sp.add_argument("--evaluation",default="electroglyph/harmful")
