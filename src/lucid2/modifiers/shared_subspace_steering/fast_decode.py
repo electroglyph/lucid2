@@ -39,7 +39,7 @@ def backends(model):
             row_norm,
             stream_mix,
         )
-        from .conv_step import step
+        from .conv_step import float_step, matches_update, step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
         from .gated_delta import prefill
@@ -60,6 +60,18 @@ def backends(model):
     targets = {}
     for layer in model.modules():
         if isinstance(layer, torch.nn.Module) and not layer.training:
+            conv = getattr(layer, "conv1d", None)
+            if isinstance(conv, torch.nn.Conv1d):
+                module = sys.modules.get(unwrap(layer.forward).__module__)
+                key = "causal_conv1d_update"
+                original = getattr(module, key, None)
+                if (
+                    callable(original)
+                    and (module, key) not in targets
+                    and compatible(getattr(original, "forward", original), float_step)
+                    and matches_update(original, conv)
+                ):
+                    targets[module, key] = fallback(original, float_step)
             with torch.no_grad():
                 check_forward(
                     targets,

@@ -47,6 +47,12 @@ def _step(
 
 
 def step(hidden_states, conv_state, weight, bias=None, activation=None):
+    if hidden_states.dtype not in (torch.bfloat16, torch.float16):
+        return None
+    return _launch(hidden_states, conv_state, weight, bias, activation)
+
+
+def _launch(hidden_states, conv_state, weight, bias, activation):
     x, s, w = hidden_states, conv_state, weight
     if (
         torch.is_grad_enabled()
@@ -54,7 +60,6 @@ def step(hidden_states, conv_state, weight, bias=None, activation=None):
         or x.ndim != 3
         or x.size(-1) != 1
         or not x.numel()
-        or x.dtype not in (torch.bfloat16, torch.float16)
         or s.ndim != 3
         or s.shape[:2] != x.shape[:2]
         or w.ndim != 2
@@ -86,3 +91,42 @@ def step(hidden_states, conv_state, weight, bias=None, activation=None):
             bool(torch.version.hip),
         )
         return out
+
+
+def float_step(hidden_states, conv_state, weight, bias=None, activation=None):
+    if (
+        hidden_states.dtype != torch.float32
+        or activation is not None
+        or bias is not None
+    ):
+        return None
+    return _launch(hidden_states, conv_state, weight, bias, activation)
+
+
+@torch.no_grad()
+def matches_update(original, conv):
+    """Compare both the output and the private cache before replacing a helper."""
+    c, k = conv.in_channels, conv.kernel_size[0]
+    if (
+        conv.groups != c
+        or conv.out_channels != c
+        or conv.bias is not None
+        or conv.stride != (1,)
+        or conv.dilation != (1,)
+        or not 2 <= k <= 8
+        or not conv.weight.is_cuda
+        or conv.weight.dtype != torch.float32
+    ):
+        return False
+    with torch.cuda.device(conv.weight.device):
+        w = torch.arange(32 * k, device=conv.weight.device).float().cos().view(32, k)
+        s = w[None].sin()
+        x = w[:, :1].contiguous()[None]
+        ref = s.clone()
+        try:
+            expected = original(x, ref, w)
+            actual = float_step(x, s, w)
+            torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+            return torch.equal(ref, s)
+        except (AssertionError, TypeError, ValueError, NotImplementedError):
+            return False

@@ -467,3 +467,39 @@ def test_weighted_expert_sum(k):
     assert combine(values, weights.half(), ids) is None
     with torch.enable_grad():
         assert combine(values, weights, ids) is None
+
+
+@torch.no_grad()
+def test_independent_float_convolution(monkeypatch):
+    import sys
+
+    from lucid2.modifiers.shared_subspace_steering import conv_step, fast_decode
+
+    class Filter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv1d = torch.nn.Conv1d(
+                32, 32, 4, groups=32, bias=False, device="cuda"
+            )
+
+        def forward(self, x, state):
+            return module.causal_conv1d_update(x, state, self.conv1d.weight[:, 0])
+
+    def update(hidden_states, conv_state, weight, bias=None, activation=None):
+        conv_state.copy_(torch.cat([conv_state[:, :, 1:], hidden_states], 2))
+        return (conv_state * weight).sum(-1, keepdim=True)
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "causal_conv1d_update", update, raising=False)
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layer = Filter().eval()
+    targets = fast_decode.backends(layer)
+    assert len(targets) == 1
+    x = torch.randn(3, 32, 1, device="cuda")
+    state = torch.randn(3, 32, 4, device="cuda")
+    ref = state.clone()
+    expected = layer(x, ref)
+    with fast_decode.accelerated(targets):
+        torch.testing.assert_close(layer(x, state), expected)
+    assert torch.equal(state, ref) and module.causal_conv1d_update is update
+    assert not conv_step.matches_update(lambda x, s, w: x, layer.conv1d)
