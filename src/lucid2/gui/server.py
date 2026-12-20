@@ -94,6 +94,33 @@ def _detect_nvidia_gpus() -> List[Dict[str, Any]]:
     return gpus
 
 
+def _detect_rocm_gpus() -> List[Dict[str, Any]]:
+    """Keep HIP initialization and any driver failures out of the GUI process."""
+    probe = """
+import json
+import torch
+
+devices = []
+if torch.version.hip and torch.cuda.is_available():
+    for index in range(torch.cuda.device_count()):
+        props = torch.cuda.get_device_properties(index)
+        devices.append((props.name, props.total_memory))
+print(json.dumps(devices))
+"""
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", probe], capture_output=True, text=True, timeout=15,
+        )
+        if proc.returncode:
+            return []
+        return [
+            {"name": name, "vram_gb": round(size / (1024 ** 3), 1)}
+            for name, size in json.loads(proc.stdout)
+        ]
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return []
+
+
 def _detect_apple_silicon_ram_gb() -> Optional[float]:
     if platform.system() != "Darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
         return None
@@ -144,12 +171,17 @@ def detect_environment() -> Dict[str, Any]:
     }
     hf_logged_in = _detect_hf_logged_in()
 
+    has_cuda = bool(gpus)
+    if not gpus and packages["torch"] and os.path.exists("/dev/kfd"):
+        gpus = _detect_rocm_gpus()
+    has_rocm = bool(gpus) and not has_cuda
     total_vram_gb = round(sum(g["vram_gb"] for g in gpus), 1)
-    has_cuda = len(gpus) > 0
     is_apple_silicon = apple_ram is not None
 
-    if has_cuda:
-        gpu_desc = f"{len(gpus)}x {gpus[0]['name']} ({total_vram_gb:.0f} GB VRAM)" if len(gpus) > 1 else f"{gpus[0]['name']} ({total_vram_gb:.0f} GB VRAM)"
+    if gpus:
+        count = f"{len(gpus)}x " if len(gpus) > 1 else ""
+        memory = "GB GPU memory, ROCm" if has_rocm else "GB VRAM"
+        gpu_desc = f"{count}{gpus[0]['name']} ({total_vram_gb:.0f} {memory})"
         recommended_mode = "local"
         recommend_4bit = False
     elif is_apple_silicon:
@@ -171,6 +203,7 @@ def detect_environment() -> Dict[str, Any]:
         "gpus": gpus,
         "total_vram_gb": total_vram_gb,
         "has_cuda": has_cuda,
+        "has_rocm": has_rocm,
         "apple_silicon_ram_gb": apple_ram,
         "hardware_summary": gpu_desc,
         "recommended_mode": recommended_mode,

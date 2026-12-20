@@ -15,6 +15,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 </style>
 <small>LUCID2 &nbsp; / &nbsp; S³</small>
 <h1>Shared Subspace Steering</h1>
+<small id="hardware"></small>
 <p>Run a study on a dense model or replay a completed trial. Reuse the study directory to resume.</p>
 <main>
 <form id="setup">
@@ -50,6 +51,7 @@ async function api(path,post=false){
  const res=await fetch('/api/'+path,{method:post?'POST':'GET',headers:{'X-Lucid2-Token':'__LUCID2_GUI_TOKEN__','Content-Type':'application/json'},body:post?JSON.stringify(Object.fromEntries(new FormData(form))):undefined});
  const data=await res.json();if(!res.ok)throw Error(data.error);return data
 }
+api('env').then(env=>{$('hardware').textContent=env.hardware_summary}).catch(()=>{$('hardware').textContent='Hardware information unavailable'});
 async function action(path){
  try{const data=await api(path,true);$('message').textContent=data.command||''}
  catch(e){$('message').textContent=e.message}

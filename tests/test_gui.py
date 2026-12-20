@@ -180,3 +180,24 @@ def test_s3_preview_and_cancel():
     manager.start([sys.executable,"-c","import time;time.sleep(30)"],kind="local",command_display="fixture")
     assert manager.stop()
     assert manager.snapshot()["status"]=="cancelled"
+
+
+def test_rocm_environment(monkeypatch):
+    from lucid2.gui import server
+    from subprocess import CompletedProcess
+
+    monkeypatch.setattr(server, "_detect_nvidia_gpus", lambda: [])
+    monkeypatch.setattr(server, "_detect_apple_silicon_ram_gb", lambda: None)
+    monkeypatch.setattr(server, "_has_module", lambda name: True)
+    monkeypatch.setattr(server, "_detect_hf_logged_in", lambda: False)
+    monkeypatch.setattr(server.os.path, "exists", lambda path: path == "/dev/kfd")
+    probe = CompletedProcess([], 0, stdout='[["AMD Radeon", 8589934592]]')
+    monkeypatch.setattr(server.subprocess, "run", lambda *args, **kwargs: probe)
+    env = detect_environment()
+    assert env["recommended_mode"] == "local"
+    assert env["has_rocm"] and not env["has_cuda"]
+    assert env["gpus"] == [{"name": "AMD Radeon", "vram_gb": 8.0}]
+    assert "ROCm" in env["hardware_summary"]
+
+    probe.returncode = 1
+    assert detect_environment()["recommended_mode"] == "hf_job"
