@@ -134,3 +134,29 @@ def test_gated_norm_discovery_and_restoration(gate_kind):
         assert "forward" in vars(model)
         torch.testing.assert_close(model(x, g), expected, atol=0.002, rtol=0.012)
     assert "forward" not in vars(model)
+
+
+@pytest.mark.parametrize("streams,combine", [(2, False), (4, True)])
+@torch.no_grad()
+def test_stream_mixing(streams, combine):
+    from types import SimpleNamespace
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import (
+        accelerated,
+        backends,
+    )
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    cfg = SimpleNamespace(
+        hc_count=streams, hidden_size=512, hc_lowrank=32, rms_norm_eps=1e-6
+    )
+    layer = hf.Qwen4MoeTextGatedResidual(cfg, combine).eval().cuda().bfloat16()
+    x = torch.randn(2, 3, 512 * streams, device="cuda", dtype=torch.bfloat16)
+    expected = layer(x)
+    ops = backends(layer)
+    assert ops
+    with accelerated(ops):
+        actual = layer(x)
+        if combine:
+            assert actual[1] is x
+            assert torch.equal(actual[2], expected[2])
+        torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.012)
