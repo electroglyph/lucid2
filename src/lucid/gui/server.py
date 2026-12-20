@@ -328,6 +328,12 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
 
 def parse_trial_line(line: str) -> Optional[Dict[str, Any]]:
     """Extract structured trial metrics from a `[lucid] trial ...` progress line."""
+    if line.startswith("[s3] "):
+        try:
+            fields=json.loads(line[5:])
+            if isinstance(fields,dict) and {"total","trial","score","matches","fit"}<=fields.keys(): return fields
+        except ValueError:
+            return None
     m = _TRIAL_RE.search(line)
     if not m:
         return None

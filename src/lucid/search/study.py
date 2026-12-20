@@ -114,7 +114,19 @@ def run_study(
             study.set_user_attr("baseline", evaluate().value)
         started = sum(t.state != TrialState.WAITING for t in study.trials)
         if started < budget:
-            study.optimize(objective, n_trials=budget - started)
+
+            def progress(study, t):
+                if t.state == TrialState.COMPLETE and applied:
+                    fields = dict(
+                        trial=t.number,
+                        total=budget,
+                        fit=t.user_attrs["parameters"]["fit"],
+                        score=t.value,
+                        matches=t.user_attrs["matches"],
+                    )
+                    print("[s3] " + json.dumps(fields), flush=True)
+
+            study.optimize(objective, n_trials=budget - started, callbacks=[progress])
         completed = study.get_trials(states=(TrialState.COMPLETE,))
         return max(completed, key=lambda t: (t.value, -t.number), default=None)
 

@@ -5,16 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lucid-toolkit"
 version = "0.1.7"
-description = "Unified, modular & extensible toolkit for low-rank subspace LLM behavioral realignment"
+description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
 authors = [
+    {name = "electroglyph"},
     {name = "Lucid Contributors"},
 ]
 keywords = ["llm", "alignment", "realignment", "abliteration", "mechanistic-interpretability", "gguf", "fp8", "nvfp4", "lora"]
 dependencies = [
     "numpy>=1.24",
+    "tomli>=2; python_version < '3.11'",
     "jinja2>=3.1.6",
 ]
 

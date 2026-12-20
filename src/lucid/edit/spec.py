@@ -217,7 +217,7 @@ def load_safetensors_post_norm_gains(
     G = np.ones((n_layer, n_comps, n_embd), dtype=np.float32)
     matched_any = False
 
-    by_shard: Dict[str, List[Tuple[str, int, int]]] = {}
+    by_shard: Dict[str, List[tuple[str, int, int]]] = {}
     for tname, shard in weight_map.items():
         for ci, _cname, pat in norm_patterns:
             m = pat.match(tname)

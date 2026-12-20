@@ -133,7 +133,7 @@ def checkpoint_id(path):
     return h.hexdigest()
 
 
-def export(session, source, out, row):
+def export(session, source, out, row, trials):
     if out.exists() or out.is_relative_to(source):
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -147,9 +147,9 @@ def export(session, source, out, row):
                 for f in source.glob("*.py"):
                     shutil.copy2(f, stage / f.name)
             (stage / "s3.json").write_text(json.dumps(row, indent=2))
-            (stage / "README.md").write_text(
-                f"# Shared Subspace Steering\n\nTrial {row['trial']} used {row['parameters']['fit']} and scored {row['score']:.2%} on the study's compliance prompts.\n"
-            )
+            from lucid.reporting.cards import s3_card
+
+            (stage / "README.md").write_text(s3_card(row, trials))
             stage.rename(out)
     finally:
         session.restore()
@@ -185,12 +185,19 @@ def run_search(
 
     if n_trials is None or n_trials < 1:
         raise ValueError("Positive total trial budget required")
+    if output and Path(output).expanduser().resolve().is_relative_to(path):
+        raise ValueError("Keep exports outside source checkpoint")
     if output and Path(output).expanduser().resolve().exists():
         raise FileExistsError(output)
     work = Path(work_dir).expanduser().resolve()
     if work.is_relative_to(path):
         raise ValueError("Keep study outside checkpoint")
     settings = settings or Settings()
+    if ptq:
+        from importlib.util import find_spec
+
+        if find_spec("bonsai_trainer") is None:
+            raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
     scorer = ComplianceScorer(rows(evaluation))
     g, b = calibration(good, bad, scorer, settings.calibration)
     with ExitStack() as stack:
@@ -304,7 +311,18 @@ def run_search(
                 raise ValueError("Trial is not complete")
         if not ranked:
             return RealignResult(work, None, None)
-        row = dict(ranked[0], study=report["study"], baseline=report["baseline"])
+        row = dict(
+            ranked[0],
+            study=report["study"],
+            baseline=report["baseline"],
+            checkpoint=identity["checkpoint"],
+            schema=identity["version"],
+            draws=len(scorer.prompts),
+            settings={
+                k: v for k, v in asdict(settings).items() if k != "system_prompt"
+            },
+            generation={"temperature": 0.7, "top_p": 0.95, "enable_thinking": False},
+        )
         out = Path(output).expanduser().resolve() if output else None
         if out:
             from filelock import FileLock
@@ -313,7 +331,7 @@ def run_search(
                 raise ValueError("Keep exports outside the source checkpoint")
             out.parent.mkdir(parents=True, exist_ok=True)
             with FileLock(str(out) + ".lock", timeout=0):
-                export(session, path, out, row)
+                export(session, path, out, row, report["trials"])
         elif trial is not None:
             try:
                 if session.apply(row["parameters"]) != row["digest"]:

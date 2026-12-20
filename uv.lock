@@ -4390,6 +4390,7 @@ dependencies = [
     { name = "jinja2" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
 
 [package.optional-dependencies]
@@ -4486,6 +4487,7 @@ requires-dist = [
     { name = "safetensors", marker = "extra == 'vllm'", specifier = ">=0.4" },
     { name = "scipy", marker = "extra == 'all'", specifier = ">=1.11" },
     { name = "scipy", marker = "extra == 'search'", specifier = ">=1.11" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.2" },
     { name = "torch", marker = "extra == 'vllm'", specifier = ">=2.2" },
     { name = "transformers", marker = "extra == 'torch'", specifier = ">=4.45" },

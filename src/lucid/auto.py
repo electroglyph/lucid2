@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Set
 
+from lucid.search.runner import RealignResult, Settings, run_search
 from lucid.config import (
     ModeConfig,
     ModelConfig,
@@ -352,13 +353,12 @@ def push_model_to_hub(
     return f"https://huggingface.co/{repo_id}"
 
 
-from lucid.search.runner import RealignResult, Settings, run_search
 
 
 def realign(model, *, output=None, work_dir="lucid_work", budget="balanced",
             n_trials=None, settings=None, push_to_hub=None, hub_token=None,
             hub_private=False, hub_revision=None, **kwargs) -> RealignResult:
-    """Run or replay a single dense S³ study."""
+    """Run or replay a single S³ study."""
     if push_to_hub and not output:
         raise ValueError("Hub uploads require an export directory")
     preset=BUDGET_PRESETS[budget]

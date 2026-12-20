@@ -245,7 +245,7 @@ class TestVLLMBackend(unittest.TestCase):
         worker.lucid_set_scales([[0, "attn", [[0, 1.0]]]])
         y1, bias1 = m.model.layers[0].self_attn.o_proj(x)
         self.assertIsNone(bias1)
-        self.assertAlmostEqual(float(y1[0, 0]), 0.0, places=5)
+        self.assertAlmostEqual(float(y1[0, 0].detach()), 0.0, places=5)
         self.assertTrue(torch.allclose(y1[0, 1:], x[0, 1:]))
 
         self.assertEqual(worker.lucid_detach_hooks(), 1)

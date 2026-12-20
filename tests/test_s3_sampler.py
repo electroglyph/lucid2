@@ -31,3 +31,28 @@ def test_sampler_fits_only_during_proposal(monkeypatch, random_percent):
         study.tell(trial, x + (category == "a"))
     assert calls == ([] if random_percent else [3, 4])
     assert len(study.trials) == 5
+
+
+def test_duplicate_startup_skips_to_next_window():
+    from types import SimpleNamespace as NS
+    from lucid.search.schedule import scheduler
+
+    class Session:
+        windows = [(2, [1, 2]), (5, [3, 5])]
+        eligible = {(1, 0)}
+        memory = {}
+        restored = 0
+
+        def apply(self, p):
+            return "same" if p["source"] == 2 else "unique"
+
+        def restore(self):
+            self.restored += 1
+
+    s = Session()
+    ask = scheduler(s, 4, 11)
+    done = NS(state=NS(name="COMPLETE"), user_attrs={"cursor": 1, "digest": "same"})
+    attrs = {}
+    p = ask(NS(number=1, study=NS(trials=[done]), set_user_attr=attrs.__setitem__))
+    assert s.restored == 2 and p["writers"] == [[3, 0], [5, 0]]
+    assert attrs == {"cursor": 4, "digest": "unique", "duplicates": 2}

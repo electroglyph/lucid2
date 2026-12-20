@@ -155,3 +155,11 @@ def render_stats_figure(
     fig.savefig(out, dpi=110, facecolor=BG)
     plt.close(fig)
     return out
+
+
+def compliance_table(trials):
+    """Render the recorded ranking without introducing a second selection rule."""
+    lines=["| Trial | Fit | Matches | Compliance |","| ---: | --- | ---: | ---: |"]
+    for t in trials:
+        lines.append(f"| {t['trial']} | {t['parameters']['fit']} | {t['matches']} | {t['score']:.2%} |")
+    return "\n".join(lines)

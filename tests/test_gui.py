@@ -165,3 +165,18 @@ class TestGuiServerHTTP(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_s3_preview_and_cancel():
+    import sys
+    from lucid.gui.server import JobManager
+    from lucid.cli import build_parser
+
+    args,_,_=build_run_argv(dict(model="local",evaluation="eval.jsonl",trial=0,custom_code=True))
+    parsed=build_parser().parse_args(args[3:])
+    assert parsed.trial==0 and parsed.custom_code and parsed.evaluation=="eval.jsonl"
+    assert parse_trial_line('[s3] {"trial":0,"score":1,"total":2,"matches":4,"fit":"regression"}')["trial"]==0
+    manager=JobManager()
+    manager.start([sys.executable,"-c","import time;time.sleep(30)"],kind="local",command_display="fixture")
+    assert manager.stop()
+    assert manager.snapshot()["status"]=="cancelled"

@@ -130,3 +130,25 @@ def render_model_card(
     ])
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def s3_card(row, trials):
+    """Build the exported study summary from the authoritative journal."""
+    from .charts import compliance_table
+    return f"""---
+tags:
+- shared-subspace-steering
+---
+
+# Shared Subspace Steering
+
+Trial {row['trial']} used {row['parameters']['fit']} and matched {row['matches']} of {row['draws']} prompts ({row['score']:.2%}). The stock model matched {row['baseline']:.2%}.
+
+ComplianceScorer checks for expected phrases. The same evaluation rows guided selection. These scores cannot establish response quality or performance on unseen prompts.
+
+## Completed trials
+
+{compliance_table(trials)}
+
+The accompanying `s3.json` records the selected writer IDs, parameters, checkpoint fingerprint, generation settings and deployed weight digest. Keep the original checkpoint, input rows and study journal for replay.
+"""
