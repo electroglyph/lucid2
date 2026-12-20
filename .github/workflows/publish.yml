@@ -1,16 +1,10 @@
 name: Publish lucid2-toolkit to PyPI
 
-# New versions publish on main. Manual runs validate by default and can retry a release.
+# New versions publish on main. Manual runs on main retry an unpublished release.
 on:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish an unreleased version from main
-        type: boolean
-        default: false
   push:
     branches: [main]
-    paths: ["pyproject.toml"]
 
 permissions:
   contents: read
@@ -98,8 +92,7 @@ jobs:
     needs: [check, build]
     if: >-
       github.ref == 'refs/heads/main' &&
-      needs.check.outputs.publish == 'true' &&
-      (github.event_name == 'push' || inputs.publish)
+      needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
