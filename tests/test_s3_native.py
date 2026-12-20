@@ -664,3 +664,64 @@ def test_consolidated_load_attaches_grid_to_matching_writer(tmp_path, monkeypatc
     assert torch.equal(
         attn.wv.weight.cpu(), original.model.layers[0].attention.wv.weight
     )
+
+
+def test_tekken_answer_boundary_after_reasoning_calibration(monkeypatch):
+    mistral = pytest.importorskip("mistral_common.tokens.tokenizers.mistral")
+    from lucid2.modifiers.shared_subspace_steering import joint, thinking
+    from lucid2.modifiers.shared_subspace_steering.engine import Prompt
+    from lucid2.search import kld, study, verification
+
+    def encode(request):
+        ids = [1, 3, 9 if request.reasoning_effort == "low" else 10, 4]
+        if request.messages[-1].role == "assistant":
+            assert request.messages[-1].content[0].closed
+            ids.extend([34, 35])
+        return NS(tokens=ids)
+
+    codec = NS(
+        pad_id=0,
+        eos_id=2,
+        version=15,
+        is_special={"[THINK]", "[/THINK]"}.__contains__,
+        decode=lambda ids, **kwargs: "prompt",
+    )
+    chat = NS(instruct_tokenizer=NS(tokenizer=codec), encode_chat_completion=encode)
+    monkeypatch.setattr(mistral.MistralTokenizer, "from_file", lambda path: chat)
+    settings = NS(system_prompt="", batch_size=40, max_tokens=6, kl_mode="adaptive")
+    local = backend.NativeLocal(
+        settings,
+        model_path=None,
+        temperature=0.7,
+        top_p=0.95,
+        loader=lambda _: (tiny(), backend.Tokenizer("fixture")),
+    )
+    row = Prompt("", "Hello")
+    assert thinking.configure(local) == "[THINK][/THINK]"
+    for label, opts in joint.alternatives(local):
+        with joint.mode(local, opts):
+            assert local.batch([row]).input_ids.tolist() == [
+                [1, 3, 9 if label == "low" else 10, 4]
+            ]
+        assert local.batch([row]).input_ids.tolist() == [[1, 3, 9, 4, 34, 35]]
+
+    for strategy in ("greedy", "sample"):
+        settings.drift_strategy = strategy
+        tokens = verification.continuation(local, row, 42, 6)
+        assert tokens.equal(verification.continuation(local, row, 42, 6))
+        logits = verification.teacher(local, row, tokens)
+        torch.testing.assert_close(logits[0], local.get_logits([row])[0])
+        if strategy == "greedy":
+            assert logits.argmax(-1).equal(tokens)
+        with kld.monitor(local, [row.user], 42, 1e-5, study.first_token_monitor) as (
+            read,
+            _,
+        ):
+            assert read()[1]["raw"] == 0
+            weight = local.model.model.layers[0].attention.wv.weight
+            stock = weight.clone()
+            weight.zero_()
+            info = read()[1]
+            assert info["measured"] == "mean" and info["raw"] > 0
+            weight.copy_(stock)
+            assert read()[1]["raw"] == 0
