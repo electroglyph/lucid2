@@ -1,0 +1,63 @@
+import pytest
+
+optuna = pytest.importorskip("optuna")
+from filelock import FileLock, Timeout
+from lucid.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid.search.study import run_study
+
+
+class Model:
+    edit = None
+
+    def apply(self, params):
+        assert self.edit is None
+        self.edit = params["n"]
+
+    def generate(self, prompts, seed):
+        assert seed == 888
+        return ["yes" if self.edit else "no"]
+
+    def restore(self):
+        self.edit = None
+
+
+def run(path, model, budget, revision="a"):
+    return run_study(
+        path,
+        identity={"revision": revision},
+        budget=budget,
+        seed=888,
+        scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+        session=model,
+        sampler=optuna.samplers.RandomSampler(seed=888),
+        propose=lambda t: {"n": t.number},
+    )
+
+
+def test_resume_extension_and_tie(tmp_path):
+    m = Model()
+    assert run(tmp_path, m, 1).value == 0
+    assert run(tmp_path, m, 3).number == 1
+    assert run(tmp_path, m, 3).user_attrs["parameters"] == {"n": 1}
+    assert m.edit is None
+    with pytest.raises(ValueError, match="Incompatible"):
+        run(tmp_path, m, 3, "b")
+    with pytest.raises(ValueError, match="increase"):
+        run(tmp_path, m, 2)
+    with FileLock(str(tmp_path / "s3.journal.runner")):
+        with pytest.raises(Timeout):
+            run(tmp_path, m, 3)
+
+
+def test_interrupted_apply_restores_and_consumes_budget(tmp_path):
+    class Broken(Model):
+        def apply(self, params):
+            super().apply(params)
+            raise KeyboardInterrupt
+
+    m = Broken()
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path, m, 1)
+    assert m.edit is None
+    assert run(tmp_path, Model(), 1) is None
+    assert run(tmp_path, Model(), 2).number == 1

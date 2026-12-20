@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Single-runner compliance study adapted from Heretic's ternary trial lifecycle."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Iterable, Protocol
+
+from lucid.eval.scorers.compliance_scorer import ComplianceScorer
+
+if TYPE_CHECKING:
+    from optuna import Trial
+    from optuna.samplers import BaseSampler
+    from optuna.trial import FrozenTrial
+
+
+class EditSession(Protocol):
+    """A freshly loaded stock model with deterministic generation for this study."""
+
+    def apply(self, parameters: dict) -> None: ...
+    def generate(self, prompts: tuple[str, ...], seed: int) -> Iterable[str]: ...
+    def restore(self) -> None:
+        """Undo even partially applied edits. Raise if restoration fails."""
+        ...
+
+
+def run_study(
+    directory: Path,
+    *,
+    identity: dict,
+    budget: int,
+    seed: int,
+    scorer: ComplianceScorer,
+    session: EditSession,
+    sampler: BaseSampler,
+    propose: Callable[[Trial], dict],
+) -> FrozenTrial | None:
+    """Return the earliest highest-scoring completed trial within a total budget.
+
+    The caller supplies immutable model, calibration, generation and search settings
+    in identity. Only its hash is persisted. The directory belongs to one study.
+    """
+    import optuna
+    from filelock import FileLock
+    from optuna.storages import JournalStorage
+    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+    from optuna.trial import TrialState
+
+    if budget < 1 or not identity:
+        raise ValueError("A positive trial budget and study identity are required")
+    payload = json.dumps(
+        [
+            1,
+            identity,
+            seed,
+            type(sampler).__qualname__,
+            scorer.prompts,
+            scorer.keywords,
+        ],
+        sort_keys=True,
+        allow_nan=False,
+    )
+    fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = str(directory / "s3.journal")
+
+    def evaluate():
+        return scorer.get_score(session.generate(scorer.prompts, seed))
+
+    def objective(trial: Trial) -> float:
+        parameters = propose(trial)
+        trial.set_user_attr("parameters", parameters)
+        try:
+            session.apply(parameters)
+            score = evaluate()
+            trial.set_user_attr("matches", score.matches)
+            return score.value
+        finally:
+            session.restore()
+
+    with FileLock(path + ".runner", timeout=0):
+        storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
+        study = optuna.create_study(
+            storage=storage,
+            study_name="s3",
+            direction="maximize",
+            sampler=sampler,
+            load_if_exists=True,
+        )
+        attrs = study.user_attrs
+        if "identity" not in attrs and not study.trials:
+            study.set_user_attr("identity", fingerprint)
+        elif attrs.get("identity") != fingerprint:
+            raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+        if budget < attrs.get("budget", 0):
+            raise ValueError("A resumed budget can only increase")
+        study.set_user_attr("budget", budget)
+        for trial in study.get_trials(states=(TrialState.RUNNING,)):
+            study.tell(trial.number, state=TrialState.FAIL)
+        if "baseline" not in attrs:
+            study.set_user_attr("baseline", evaluate().value)
+        started = sum(t.state != TrialState.WAITING for t in study.trials)
+        if started < budget:
+            study.optimize(objective, n_trials=budget - started)
+        completed = study.get_trials(states=(TrialState.COMPLETE,))
+        return max(completed, key=lambda t: (t.value, -t.number), default=None)

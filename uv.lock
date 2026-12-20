@@ -4001,7 +4001,7 @@ wheels = [
 
 [[package]]
 name = "lucid-toolkit"
-version = "0.1.5"
+version = "0.1.7"
 source = { editable = "." }
 dependencies = [
     { name = "jinja2" },
@@ -4011,6 +4011,8 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "filelock", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "filelock", version = "4.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "gguf" },
     { name = "huggingface-hub" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -4039,6 +4041,8 @@ plot = [
     { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 search = [
+    { name = "filelock", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "filelock", version = "4.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "optuna" },
 ]
 torch = [
@@ -4062,6 +4066,8 @@ yaml = [
 [package.metadata]
 requires-dist = [
     { name = "bitsandbytes", marker = "extra == 'bnb'", specifier = ">=0.43" },
+    { name = "filelock", marker = "extra == 'all'", specifier = ">=3.12" },
+    { name = "filelock", marker = "extra == 'search'", specifier = ">=3.12" },
     { name = "gguf", marker = "extra == 'all'", specifier = ">=0.14" },
     { name = "gguf", marker = "extra == 'gguf'", specifier = ">=0.14" },
     { name = "huggingface-hub", marker = "extra == 'all'", specifier = ">=0.25" },
@@ -4072,8 +4078,8 @@ requires-dist = [
     { name = "ml-dtypes", marker = "extra == 'all'", specifier = ">=0.4" },
     { name = "ml-dtypes", marker = "extra == 'fp8'", specifier = ">=0.4" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "optuna", marker = "extra == 'all'", specifier = ">=3.5" },
-    { name = "optuna", marker = "extra == 'search'", specifier = ">=3.5" },
+    { name = "optuna", marker = "extra == 'all'", specifier = "~=5.0" },
+    { name = "optuna", marker = "extra == 'search'", specifier = "~=5.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", marker = "extra == 'all'", specifier = ">=6.0" },
     { name = "pyyaml", marker = "extra == 'yaml'", specifier = ">=6.0" },

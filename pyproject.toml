@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-search = ["optuna>=3.5"]
+search = ["optuna~=5.0", "filelock>=3.12"]
 gguf = ["gguf>=0.14"]
 fp8 = ["ml_dtypes>=0.4"]
 yaml = ["pyyaml>=6.0"]
@@ -29,7 +29,7 @@ torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
 vllm = ["vllm>=0.6", "torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
 bnb = ["bitsandbytes>=0.43"]
 all = [
-    "optuna>=3.5",
+    "optuna~=5.0", "filelock>=3.12",
     "gguf>=0.14",
     "ml_dtypes>=0.4",
     "pyyaml>=6.0",
