@@ -15,7 +15,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 ## How S³ works
 
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
-2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span.
+2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span. For floating-point writers, the search can rebalance layer strengths using relative weight and residual changes. It can also shrink secondary directions that predict poorly across calibration folds. When each leading writer’s stable rank rounds to one, refinement can compare a matched rank-one fit.
 3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower first-token KL on separate controls. Use balance to guide screening.
 5. Shortlist distinct eligible edits and rescore them on fresh paired draws. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
@@ -35,6 +35,12 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
 | Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
 | Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
+
+### Memory and cached decoding
+
+On GPU, Lucid2 streams sharded n-gram embeddings into a temporary memory-mapped file under the user cache directory. Allow free disk space for the full embedding table. When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
+
+Lucid2 uses Triton by default on compatible GPUs for cached, single-token gated delta updates with 128-wide key and value heads and FP32 state. Unsupported shapes and installations without Triton use the reference implementation. Set `LUCID2_TRITON_DECODE=0` to force the reference path, including when resuming or replaying a study created with that path. The kernel preserves PyTorch normalization and reductions and disables multiply-add contraction. The GPU regression test requires bitwise equality of both output and recurrent state across successive synthetic steps.
 
 ### Models tested end to end
 

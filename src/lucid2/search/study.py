@@ -263,11 +263,13 @@ def run_study(
         )
         protocol = 5 if getattr(session, "injection", None) else 4
         if getattr(session, "adaptive_ptq", False):
-            protocol += 16
+            protocol += 32
         if kl_prompts:
             protocol += 4
             if getattr(session, "memory", None):
                 protocol += 2
+        if getattr(session, "measured_regression", False):
+            protocol += 16
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()

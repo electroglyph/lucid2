@@ -61,14 +61,27 @@ def load_text(model_path):
         from transformers import AutoModelForImageTextToText
 
         loader = AutoModelForImageTextToText
-    model = loader.from_pretrained(
-        model_path,
+    from .ngram import load_sharded, split_table
+
+    options = dict(
         local_files_only=True,
         dtype=torch.bfloat16,
         **local_device_options(),
-    ).eval()
+    )
+    if split_table(model_path) and torch.cuda.is_available():
+        model = load_sharded(loader, model_path, options)
+    else:
+        model = loader.from_pretrained(model_path, **options)
+    model = model.eval()
     _adapt_hybrid_cache(model)
-    return model, AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+    compat = Path(model_path) / "tokenizer-compat"
+    if (
+        not getattr(tokenizer, "chat_template", None)
+        and (compat / "chat_template.jinja").is_file()
+    ):
+        tokenizer = AutoTokenizer.from_pretrained(compat, local_files_only=True)
+    return model, tokenizer
 
 
 def generation_stops(local):
@@ -102,6 +115,9 @@ class Local:
         self.temperature, self.top_p = temperature, top_p
         self.settings = settings
         self.model, self.tokenizer = loader(model_path)
+        from .fast_decode import backends
+
+        self.decode_backends = backends(self.model)
         self.template_options = template_options or {}
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -191,7 +207,9 @@ class Local:
 
     def draw(self, prompts, seed, length, *, eos=None):
         batch = self.batch(prompts)
-        with torch.random.fork_rng():
+        from .fast_decode import accelerated
+
+        with accelerated(getattr(self, "decode_backends", ())), torch.random.fork_rng():
             torch.manual_seed(seed)
             out = self.model.generate(
                 **batch,

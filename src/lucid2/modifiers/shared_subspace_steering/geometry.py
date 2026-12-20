@@ -196,3 +196,68 @@ def window_amounts(p, *, parallel=False):
         weights[i] = p["decay"] ** (abs(i - center) / max(1, span)) * edge
     norm = 1.0 if parallel else math.sqrt(sum(w * w for w in weights.values()))
     return {i: p["strength"] * w / norm for i, w in weights.items()}
+
+
+def secondary_gains(x, targets, n, fit):
+    """Shrink secondary axes by out-of-fold improvement over zero displacement."""
+    if min(n, len(x) - n) < 2:
+        raise IneligibleFit("Independent axes need two samples per group")
+    predictions = torch.empty_like(targets)
+    indices = torch.arange(len(x), device=x.device)
+    for fold in (0, 1):
+        test = indices % 2 == fold
+        train = ~test
+        coeff = fit(x[train], targets[train], int(train[:n].sum()), train)
+        predictions[test] = x[test] @ coeff.T
+    # Weighted least squares gain for each independent held-out prediction.
+    weights = x.new_full((len(x), 1), 1 / (len(x) - n))
+    weights[:n] = 1 / n
+    signal = (weights * predictions * targets).sum(0)
+    power = (weights * predictions.square()).sum(0)
+    gains = (signal / power.clamp_min(1e-12)).clamp(0, 1)
+    gains[0] = 1
+    return gains
+
+
+def writer_geometry(basis, coeff, weight, inputs, residuals, injection=None):
+    """Measure the low-rank operator without forming a full weight-space SVD."""
+    r = torch.linalg.qr(basis, mode="r").R
+    gram = r @ (coeff @ coeff.T) @ r.T
+    energy = gram.trace().clamp_min(0)
+    largest = torch.linalg.eigvalsh(gram)[-1]
+    displacement = (inputs @ coeff.T) @ r.T
+    if injection is not None:
+        displacement = displacement * injection.to(inputs).norm(dim=-1, keepdim=True)
+    return {
+        "stable_rank": float(energy / largest.clamp_min(1e-20)),
+        "relative_update": float(
+            energy.sqrt() / weight.float().norm().clamp_min(1e-12)
+        ),
+        "relative_displacement": float(
+            displacement.norm() / residuals.norm().to(inputs).clamp_min(1e-12)
+        ),
+    }
+
+
+def balanced_amounts(amounts, stats):
+    """Penalize large weight and residual changes equally, preserving window energy."""
+    active = [
+        i
+        for i in amounts
+        if stats[i]["relative_displacement"] > 0 and stats[i]["relative_update"] > 0
+    ]
+    if not active:
+        raise IneligibleFit("No measurable regression displacement")
+    costs = dict.fromkeys(active, 0.0)
+    for metric in ("relative_update", "relative_displacement"):
+        energy = math.fsum(stats[i][metric] ** 2 for i in active)
+        for i in active:
+            costs[i] += stats[i][metric] ** 2 / energy
+    adjusted = {
+        i: amounts[i] / math.sqrt(costs[i]) if i in costs else 0.0 for i in amounts
+    }
+    norm = math.hypot(*adjusted.values())
+    if not norm:
+        raise IneligibleFit("No active regression writer")
+    scale = math.hypot(*amounts.values()) / norm
+    return {i: v * scale for i, v in adjusted.items()}

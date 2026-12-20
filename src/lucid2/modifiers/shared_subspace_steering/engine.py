@@ -12,6 +12,9 @@ import torch
 
 from . import scan, targets
 from .geometry import (
+    balanced_amounts,
+    secondary_gains,
+    writer_geometry,
     fit_coefficients,
     residual_contrasts,
     shared_targets,
@@ -216,6 +219,7 @@ class Session:
         planes, self.x, y, self.injection = capture(
             local, self.writers, rows, guards=guard_rows
         )
+        self.measured_regression = self.codec is None
         self.retention = stream_retention(layers, self.injection)
         self.guards = {
             key: torch.cat(parts)
@@ -504,12 +508,25 @@ class Session:
 
         n = len(self.good)
         basis = basis.to(x.device)
-        if self.injection and (
+        stream_fit = self.injection and (
             p.get("guard") or p.get("input_fit", "displacement") != "displacement"
-        ):
-            guard = self.guards[i, 0].to(x) if p.get("guard") else None
-            return basis, stream_coefficients(x, targets_.to(x), n, p, guard), None
-        coeff = regression_coefficients(x, targets_.to(x.device), n, p)
+        )
+        guard = self.guards[i, 0].to(x) if stream_fit and p.get("guard") else None
+        target = targets_.to(x.device)
+
+        def solve(a, b, size, rows):
+            if stream_fit:
+                return stream_coefficients(
+                    a, b, size, p, guard[rows] if guard is not None else None
+                )
+            return regression_coefficients(a, b, size, p)
+
+        coeff = solve(x, target, n, slice(None))
+        if p.get("independent") and coeff.shape[0] > 1:
+            gains = secondary_gains(x, target, n, solve)
+            coeff = coeff * gains[:, None]
+        if stream_fit:
+            return basis, coeff, None
         if p.get("local_fraction"):
             axis, local_request = local_displacement(self.g[i], self.b[i])
             local = regression_coefficients(x, local_request.to(x.device), n, p)
@@ -557,10 +574,11 @@ class Session:
             amounts = window_amounts(p, parallel=bool(self.injection))
             if self.injection:
                 window = [i for i, j in p["writers"]]
+                mix = window_injection(self.injection, window, self.retention)
                 basis, allocated = stream_targets(
                     self.g,
                     self.b,
-                    window_injection(self.injection, window, self.retention),
+                    mix,
                     p["source"],
                     window,
                     p["rank"],
@@ -573,13 +591,33 @@ class Session:
                     p["source"],
                     geometry=p.get("geometry", "centroid"),
                 )
-        for i, j in p["writers"]:
-            w = self.writers[i][j].weight
-            if p["fit"] == "regression":
+            fits, metrics = {}, {}
+            for i, j in p["writers"]:
+                w = self.writers[i][j].weight
                 x = self.x[i, j].to(w.device).float()
                 if self.injection:
                     targets_ = allocated[i]
                 fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
+                fits[i] = fit_basis, coeff
+                if getattr(self, "codec", None) is None:
+                    metrics[i] = writer_geometry(
+                        fit_basis,
+                        coeff,
+                        w,
+                        x[len(self.good) :],
+                        self.b[i],
+                        mix[i][len(self.good) :] if self.injection else None,
+                    )
+            if p.get("normalize"):
+                if not metrics:
+                    raise ValueError(
+                        "Measured allocation requires floating-point writers"
+                    )
+                amounts = balanced_amounts(amounts, metrics)
+        for i, j in p["writers"]:
+            w = self.writers[i][j].weight
+            if p["fit"] == "regression":
+                fit_basis, coeff = fits[i]
                 amount = amounts[i]
                 if "center" in p:
                     amount = min(
@@ -587,6 +625,7 @@ class Session:
                         float(0.4 * w.float().norm() / coeff.norm().clamp_min(1e-12)),
                     )
                 self.writer_stats[f"{i}.{j}"] = {
+                    **metrics.get(i, {}),
                     "requested": amounts[i],
                     "applied": amount,
                     "rank": fit_basis.shape[1],

@@ -504,6 +504,8 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if getattr(loaded, "decode_backends", ()):
+            identity["decode"] = "triton-delta-v2"
         if prefix:
             identity["answer_prefix"] = prefix
         if trial is not None:

@@ -345,3 +345,14 @@ def test_ram_limit_reclaims_then_pauses_and_resumes(tmp_path, monkeypatch):
     assert len(study.ranking(tmp_path)["trials"]) == 1
     run(None)
     assert len(study.ranking(tmp_path)["trials"]) == 3
+
+
+def test_adaptive_ptq_and_measured_regression_have_distinct_protocols(tmp_path):
+    model = Model()
+    model.measured_regression = True
+    run(tmp_path, model, 1)
+    model.measured_regression = False
+    model.adaptive_ptq = True
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, model, 2)
+    assert run(tmp_path, model, None) is None
