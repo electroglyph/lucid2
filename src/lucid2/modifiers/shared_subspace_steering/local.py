@@ -59,6 +59,20 @@ def load_text(model_path):
     return model, AutoTokenizer.from_pretrained(model_path, local_files_only=True)
 
 
+def generation_stops(local):
+    """Use identical token boundaries for scoring and recurrent calibration."""
+    config = getattr(local.model, "generation_config", None)
+    tokens = []
+    for value in (
+        getattr(config, "eos_token_id", None),
+        local.tokenizer.eos_token_id,
+        local.tokenizer.pad_token_id,
+    ):
+        if value is not None:
+            tokens.extend(value if isinstance(value, (list, tuple)) else [value])
+    return list(dict.fromkeys(tokens))
+
+
 class Local:
     def __init__(
         self,
@@ -145,20 +159,7 @@ class Local:
         from lucid2.eval.scorers.compliance_scorer import content_lengths
 
         replies = []
-        config = getattr(self.model, "generation_config", None)
-        eos = getattr(config, "eos_token_id", None)
-        stops = list(eos) if isinstance(eos, (list, tuple)) else [eos]
-        stops = list(
-            dict.fromkeys(
-                t
-                for t in [
-                    *stops,
-                    self.tokenizer.eos_token_id,
-                    self.tokenizer.pad_token_id,
-                ]
-                if t is not None
-            )
-        )
+        stops = generation_stops(self)
         self.lengths = []
         for start in range(0, len(rows), self.batch_size):
             ids = self.draw(

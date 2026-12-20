@@ -179,3 +179,19 @@ def test_fused_delta_cache_and_weight_round_trip(tmp_path, multimodal):
         assert torch.equal(w[: -len(delta)], snapshot[: -len(delta)])
         w.copy_(snapshot)
         assert torch.equal(w, snapshot)
+
+
+def test_memory_draw_respects_generation_stops():
+    from lucid2.modifiers.shared_subspace_steering.memory import _draw
+
+    def draw(prompts, seed, length, *, eos):
+        assert eos == [7, 8, 2, 0]
+        return torch.tensor([[3, 8, 4]])
+
+    wrapper = NS(
+        tokenizer=NS(eos_token_id=2, pad_token_id=0),
+        model=NS(model=nn.Identity(), generation_config=NS(eos_token_id=[7, 8, 2])),
+        draw=draw,
+        max_tokens=3,
+    )
+    assert _draw(wrapper, ["test"], {}, 1).tolist() == [[3, 8, 4]]

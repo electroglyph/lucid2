@@ -10,6 +10,8 @@ from contextlib import ExitStack, contextmanager
 import torch
 from torch.nn import functional as F
 
+from .local import generation_stops
+
 
 def _cache(output):
     return output.cache if hasattr(output, "cache") else output.past_key_values
@@ -60,13 +62,7 @@ def _add(cache, shift):
 
 
 def _draw(model, prompts, shift, seed):
-    tokenizer = model.tokenizer
-    eos = list(
-        dict.fromkeys(
-            t for t in (tokenizer.eos_token_id, tokenizer.pad_token_id) if t is not None
-        )
-    )
-
+    eos = generation_stops(model)
     applied = False
 
     def boost(module, args, kw, output):
@@ -150,9 +146,8 @@ def _capture(model, layers, prompts, ids, shift):
         cache = _forward(decoder, batch)
     ids = ids[:, :4]
     mask = ids.new_ones(ids.shape)
-    for token in (model.tokenizer.eos_token_id, model.tokenizer.pad_token_id):
-        if token is not None:
-            mask.masked_fill_(ids == token, 0)
+    for token in generation_stops(model):
+        mask.masked_fill_(ids == token, 0)
     mask = mask.cumprod(1)
     data["mask"] = mask.bool()
     continuation = {
