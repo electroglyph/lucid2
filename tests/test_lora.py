@@ -40,3 +40,22 @@ def test_peft_reload(tmp_path):
         adapter = peft.PeftModel.from_pretrained(model, dest)
         torch.testing.assert_close(adapter(ids).logits, expected)
         torch.testing.assert_close(adapter.merge_and_unload()(ids).logits, expected)
+
+
+def test_dense_writer_with_frozen_experts(tmp_path):
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4, bias=False))
+    model[0].s3_project = lambda x: x
+    w = model[0].weight
+    a, b = torch.ones(4, 1), torch.ones(1, 4)
+    session = NS(
+        local=NS(model=model),
+        codec=NS(formats={"0": "packed"}),
+        factors={w: (a, b)},
+        original={w: w.detach().clone()},
+    )
+    with torch.no_grad():
+        w.addmm_(a, b)
+    with pytest.raises(ValueError, match="unencoded"):
+        export_lora(session, tmp_path / "adapter")
+    session.codec.formats["0"] = "dense"
+    assert export_lora(session, tmp_path / "adapter")["rank"] == 1

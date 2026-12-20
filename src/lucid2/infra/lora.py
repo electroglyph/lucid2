@@ -14,6 +14,7 @@ def export_lora(session, directory):
     if not originals or any(w not in factors for w in originals):
         raise ValueError("Edit has no complete low-rank factorization")
     targets = {}
+    formats = getattr(getattr(session, "codec", None), "formats", {})
     model = session.local.model
     for name, module in model.named_modules(remove_duplicate=False):
         w = getattr(module, "weight", None)
@@ -24,9 +25,9 @@ def export_lora(session, directory):
             or type(module) is not torch.nn.Linear
             or not w.is_floating_point()
             or any(
-                hasattr(module, attr)
-                for attr in ("s3_grid", "s3_project", "s3_deploy", "native_key")
+                hasattr(module, attr) for attr in ("s3_grid", "s3_deploy", "native_key")
             )
+            or (hasattr(module, "s3_project") and formats.get(name) != "dense")
             or w in targets
         ):
             raise ValueError("Adapter requires independent unencoded linear writers")
