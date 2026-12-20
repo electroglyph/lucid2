@@ -120,11 +120,15 @@ def unpack(bundle, destination):
     ):
         raise ValueError("Archive checksum mismatch")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        ZipFile(bundle) as archive,
-        tempfile.TemporaryDirectory(dir=target.parent) as temp,
-    ):
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         stage = Path(temp) / "study"
+        _verify_members(bundle, stage)
+        stage.rename(target)
+    return target
+
+
+def _verify_members(bundle, stage=None):
+    with ZipFile(bundle) as archive:
         checks = json.loads(archive.read("checksums.json"))
         if (
             sorted(archive.namelist()) != sorted([*checks, "checksums.json"])
@@ -140,11 +144,10 @@ def unpack(bundle, destination):
             data = archive.read(name)
             if digest(data) != expected:
                 raise ValueError(f"Invalid checksum for {name}")
-            path = stage / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        stage.rename(target)
-    return target
+            if stage is not None:
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
 
 
 def publish(bundle, repo, *, token=None, api=None, private=False):
@@ -155,6 +158,7 @@ def publish(bundle, repo, *, token=None, api=None, private=False):
         or bundle.name != f"study-{digest(bundle.read_bytes())}.zip"
     ):
         raise ValueError("Expected a verified Lucid2 archive")
+    _verify_members(bundle)
     if api is None:
         from huggingface_hub import HfApi
 

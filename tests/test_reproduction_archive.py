@@ -79,3 +79,17 @@ def test_archive_defaults_and_opt_out():
     assert not parser.parse_args(args[1:]).archive
     with pytest.raises(SystemExit):
         parser.parse_args(["run", "model", "--no-archive", "--archive-repo", "org/repo"])
+
+
+def test_publish_checks_members_before_contacting_hub(tmp_path):
+    from lucid2.infra.reproduction import build, digest, publish
+
+    (tmp_path / "s3.journal").write_text("journal")
+    bundle = build(tmp_path, {}, {}, {})
+    with ZipFile(bundle, "a") as archive:
+        archive.writestr("unrelated.txt", "unexpected")
+    renamed = bundle.rename(tmp_path / f"study-{digest(bundle.read_bytes())}.zip")
+    hub = Mock()
+    with pytest.raises(ValueError, match="contents"):
+        publish(renamed, "org/study", api=hub)
+    assert not hub.mock_calls
