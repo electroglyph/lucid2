@@ -81,7 +81,7 @@ $('refresh').onclick=async()=>{
  }catch(e){$('message').textContent=e.message}
 };
 async function poll(){
- try{const job=await api('job');$('state').textContent=job.status+' · '+job.elapsed_secs+'s';$('log').textContent=job.lines.slice(-14).join('\n')}
+ try{const job=await api('job');$('state').textContent=job.status+' · '+job.elapsed;$('log').textContent=job.lines.filter(line=>!line.startsWith('[s3] ')).slice(-14).join('\n')}
  catch(e){$('state').textContent=e.message}
  setTimeout(poll,1500)
 }

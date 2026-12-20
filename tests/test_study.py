@@ -268,7 +268,7 @@ def test_progress_times_new_trials_only_and_keeps_resumed_leader(
     assert rows[-1]["elapsed_seconds"] == 30
     assert rows[-1]["trial_seconds"] == 20
     assert rows[-1]["best_trial"] == 0
-    assert any("2/3" in line and "ETA 00:00:10" in line for line in lines)
+    assert any("2/3" in line and "ETA 10s" in line for line in lines)
 
 
 def test_early_stop_is_opt_in_and_resumable(tmp_path):

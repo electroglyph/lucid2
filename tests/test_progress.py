@@ -73,3 +73,11 @@ def test_plateau_respects_startup_eligibility_and_cumulative_gains():
     assert not plateau(rows, 0.001, 2, 0.02, 0)
     rows[-1]["phase"] = "startup"
     assert not plateau(rows, 0.1, 2, 0.02, None)
+
+
+def test_readable_duration():
+    from lucid2.progress import duration
+    assert duration(0) == "0s"
+    assert duration(59.9) == "1m 00s"
+    assert duration(5432) == "1h 30m 32s"
+    assert duration(90061) == "1d 01h 01m 01s"

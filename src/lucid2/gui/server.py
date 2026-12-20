@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+from lucid2.progress import duration
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -759,6 +760,7 @@ class JobManager:
                 "output_path": self._output_path,
                 "exit_code": self._exit_code,
                 "elapsed_secs": elapsed,
+                "elapsed": duration(elapsed),
                 "next_cursor": total_lines,
                 "lines": new_lines,
                 "trials": list(self._trials),

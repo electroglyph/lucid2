@@ -13,7 +13,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
-from lucid2.progress import memory, memory_text
+from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, select
@@ -82,12 +82,6 @@ def first_token_monitor(local, prompts):
         return values
 
     return measure
-
-
-def _duration(seconds):
-    minutes, seconds = divmod(round(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours:02}:{minutes:02}:{seconds:02}"
 
 
 def _leader(completed, limit):
@@ -358,6 +352,7 @@ def run_study(
                         "completed": len(history),
                         "trial_seconds": round(now - previous, 2),
                         "elapsed_seconds": round(elapsed, 2),
+                        "eta": duration(eta),
                         "eta_seconds": round(eta, 2),
                         "best_trial": leader.number if leader is not None else None,
                         "trial": t.number,
@@ -393,7 +388,7 @@ def run_study(
                         f"since gain {stats['since_improvement'] if leader is not None else '-'} | "
                         f"duplicates {stats['duplicate_rate']:.1%} | "
                         f"locations {stats['locations_seen']}/{stats['locations_total'] or '?'} | "
-                        f"{now - previous:.1f}s | elapsed {_duration(elapsed)} | search ETA {_duration(eta)}{memory_text(fields)}",
+                        f"trial {duration(now - previous)} | elapsed {duration(elapsed)} | search ETA {duration(eta)}{memory_text(fields)}",
                         flush=True,
                     )
                     previous = now

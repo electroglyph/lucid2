@@ -7,6 +7,8 @@ from math import ceil, isfinite, sqrt
 from statistics import stdev
 from time import monotonic
 
+from lucid2.progress import duration
+
 
 @dataclass(frozen=True)
 class Finalists:
@@ -134,7 +136,7 @@ def select(study, trials, session, scorer, seed, limit, config):
                         finished += 1
                         eta = (monotonic() - start) * (pending - finished) / finished
                         print(
-                            f"[lucid2] Finalist #{t.number} | {finished}/{pending} | {score.matches}/{n} | round ETA {eta:.0f}s",
+                            f"[lucid2] Finalist #{t.number} | {finished}/{pending} | {score.matches}/{n} | round ETA {duration(eta)}",
                             flush=True,
                         )
                     record = cache[key]

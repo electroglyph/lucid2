@@ -4,6 +4,19 @@ from threading import Event, Thread
 from time import monotonic
 
 
+def duration(seconds):
+    minutes, seconds = divmod(max(0, round(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}d {hours:02}h {minutes:02}m {seconds:02}s"
+    if hours:
+        return f"{hours}h {minutes:02}m {seconds:02}s"
+    if minutes:
+        return f"{minutes}m {seconds:02}s"
+    return f"{seconds}s"
+
+
 def report(line):
     print(f"[lucid2] {line}{memory_text(memory())}", flush=True)
 
@@ -19,7 +32,7 @@ def generation_batches(total, size, *, interval=15):
             first = current
             report(
                 f"Generating rows {first + 1}-{min(total, first + size)}/{total} | "
-                f"{first} completed | elapsed {monotonic() - started:.1f}s"
+                f"{first} completed | elapsed {duration(monotonic() - started)}"
             )
 
     worker = Thread(target=heartbeat, daemon=True)
@@ -31,7 +44,7 @@ def generation_batches(total, size, *, interval=15):
         done.set()
         worker.join()
     if monotonic() - started >= interval:
-        report(f"Generated {total}/{total} rows in {monotonic() - started:.1f}s")
+        report(f"Generated {total}/{total} rows in {duration(monotonic() - started)}")
 
 
 def memory():
