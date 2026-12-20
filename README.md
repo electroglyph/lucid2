@@ -6,7 +6,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 
 ## Design philosophy
 
-**Support model features.** A model name says little about how a layer writes into the residual stream. Lucid2 looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new model with familiar components can use the same implementation without a model-specific recipe.
+**Support model features.** Lucid2 looks for the decoder stack, finds the output projections that write into it, and measures what happens after each write. A new model with familiar components can use the same implementation without a model-specific recipe.
 
 **Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid2 traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
 
