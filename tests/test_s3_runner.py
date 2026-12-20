@@ -419,6 +419,7 @@ def test_auto_batch_uses_free_vram_and_respects_panel_size(monkeypatch):
     from lucid2.search.runner import auto_batch_size
 
     gpu = torch.device("cuda:1")
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     for gib, expected in ((0, 1), (16, 16), (64, 40)):
         def memory(device):
             assert device == gpu
@@ -430,3 +431,18 @@ def test_auto_batch_uses_free_vram_and_respects_panel_size(monkeypatch):
     assert S3Settings().batch_size is None
     with pytest.raises(ValueError):
         S3Settings(batch_size=0)
+
+
+def test_auto_batch_reclaims_loader_cache_before_measuring(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from lucid2.search.runner import auto_batch_size
+
+    free = 8
+
+    def release_cache():
+        nonlocal free
+        free += 32
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", release_cache)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free << 30, 96 << 30))
+    assert auto_batch_size("cuda:0", 100) == 40

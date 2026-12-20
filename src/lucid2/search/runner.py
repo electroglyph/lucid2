@@ -33,6 +33,8 @@ def auto_batch_size(device, rows):
 
     if torch.device(device).type != "cuda":
         return 8
+    # Release temporary allocations cached during checkpoint loading.
+    torch.cuda.empty_cache()
     free, _ = torch.cuda.mem_get_info(device)
     return max(1, min(rows, free // (1 << 30)))
 
