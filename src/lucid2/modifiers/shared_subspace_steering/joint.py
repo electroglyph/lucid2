@@ -104,9 +104,13 @@ def calibrate(session, rows, capture):
         or sum(map(len, session.writers.values())) < 2
     ):
         return
-    sample = [rows[0], rows[len(session.good)]][: local.batch_size]
+    sample = [rows[0], rows[len(session.good)]]
+    batches = [[row] for row in sample] if local.batch_size == 1 else [sample]
+    gains = {}
     try:
-        gains = active_paths(local, session.writers, sample)
+        for batch in batches:
+            for site, gain in active_paths(local, session.writers, batch).items():
+                gains[site] = max(gain, gains.get(site, 0.0))
     except IneligibleFit as exc:
         print(f"[lucid2] Skipping joint fit: {exc}")
         return
@@ -121,16 +125,21 @@ def calibrate(session, rows, capture):
         return
     from jinja2 import TemplateError
 
-    seen = [local.batch(sample)["input_ids"].cpu()]
+    def rendered():
+        return [local.batch(batch)["input_ids"].cpu() for batch in batches]
+
+    seen = [rendered()]
     for label, opts in alternatives(local):
         with mode(local, opts):
             try:
-                ids = local.batch(sample)["input_ids"].cpu()
+                ids = rendered()
             except (TemplateError, ValueError, TypeError, KeyError):
                 continue
-            if any(torch.equal(ids, x) for x in seen):
+            if any(
+                all(torch.equal(a, b) for a, b in zip(ids, x, strict=True))
+                for x in seen
+            ):
                 continue
-            seen.append(ids)
             print(f"[lucid2] Calibrating additional reasoning mode {label}", flush=True)
             trace = []
             planes = capture(
@@ -138,6 +147,7 @@ def calibrate(session, rows, capture):
             )[0]
             if [k for k, *_ in trace] != [k for k, *_ in session.trace]:
                 continue
+            seen.append(ids)
             session.mode_traces[label] = trace
             n = len(session.good)
             session.modes[label] = {

@@ -157,7 +157,9 @@ def stream_space(space, base):
         if name not in base:
             active.pop(name, None)
     if base["fit"] == "joint":
-        if len(base["writers"]) == 1:
+        # Gains are normalized within each layer, so a solitary branch
+        # always receives full strength even in a multi-layer window.
+        if len({i for i, _ in base["writers"]}) == len(base["writers"]):
             active.pop("weighted", None)
         return active
     rank = base["rank"]

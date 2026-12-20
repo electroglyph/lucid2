@@ -242,3 +242,73 @@ def test_encoding_damage_breaks_window_ties():
     assert next(stream_windows([a, b], [trial], 1)) == b
     trial.user_attrs["writer_stats"] = {}
     assert next(stream_windows([a, b], [trial], 1)) == a
+
+
+def test_single_row_batches_probe_both_calibration_groups(monkeypatch):
+    calls = []
+
+    class Local:
+        settings = NS()
+        batch_size = 1
+        tokenizer = NS(chat_template="reasoning_effort")
+        template_options = {}
+        cache = {}
+
+        def batch(self, rows):
+            assert len(rows) == 1
+            mode = self.template_options.get("reasoning_effort")
+            return {
+                "input_ids": torch.tensor([[int(mode == "high" and rows[0] == "b")]])
+            }
+
+    def probe(local, writers, sample):
+        calls.append(sample)
+        return {(0, 0): 0.2} if sample == ["a"] else {(1, 0): 0.4}
+
+    def capture(local, writers, rows, trace, trace_split):
+        trace.append((0, torch.zeros(2), torch.ones(2)))
+        return ({0: torch.eye(2)},)
+
+    monkeypatch.setattr(joint, "active_paths", probe)
+    s = NS(
+        local=Local(),
+        writers={0: [0], 1: [0]},
+        good=["a"],
+        x={(0, 0), (1, 0)},
+        trace=[(0, None, None)],
+    )
+    joint.calibrate(s, ["a", "b"], capture)
+    assert calls == [["a"], ["b"]]
+    assert s.joint == {(0, 0): 0.2, (1, 0): 0.4}
+    assert set(s.modes) == {"high"}
+    assert s.local.template_options == {}
+
+
+def test_teacher_preserves_padding_and_predicts_every_token():
+    from lucid2.search.verification import teacher, UnsupportedTrace
+
+    class Model(torch.nn.Module):
+        def forward(self, input_ids, attention_mask, logits_to_keep, use_cache):
+            assert input_ids.tolist() == [[0, 1, 2, 3]]
+            assert attention_mask.tolist() == [[0, 1, 1, 1]]
+            assert logits_to_keep == 2 and not use_cache
+            return NS(logits=torch.ones(1, 2, 6))
+
+    batch = dict(
+        input_ids=torch.tensor([[0, 1, 2]]), attention_mask=torch.tensor([[0, 1, 1]])
+    )
+    local = NS(batch=lambda rows: batch, model=Model())
+    assert teacher(local, "test", torch.tensor([3, 4])).shape == (2, 6)
+    batch["pixel_values"] = None
+    with pytest.raises(UnsupportedTrace):
+        teacher(local, "test", torch.tensor([3, 4]))
+
+
+def test_single_branch_per_layer_has_no_weight_coordinate():
+    from lucid2.search.sampler import space_for, stream_space
+
+    p = dict(fit="joint", writers=[[1, 0], [2, 0]])
+    space = space_for("joint", 3)
+    assert "weighted" not in stream_space(space, p)
+    p["writers"].append([1, 1])
+    assert "weighted" in stream_space(space, p)

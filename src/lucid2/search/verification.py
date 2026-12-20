@@ -29,8 +29,11 @@ def teacher(local, row, tokens):
         ids = torch.cat((ids, tokens[:-1].to(ids)[None]), dim=1)
         inputs["input_ids"] = ids
         if "attention_mask" in inputs:
-            inputs["attention_mask"] = torch.ones_like(
-                ids, dtype=inputs["attention_mask"].dtype
+            mask = inputs["attention_mask"]
+            if mask.ndim != 2:
+                raise UnsupportedTrace("Cannot extend a nonstandard attention mask")
+            inputs["attention_mask"] = torch.cat(
+                (mask, mask.new_ones((1, n - 1))), dim=1
             )
         options = last_logit_options(local.model)
         if options:
