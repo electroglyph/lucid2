@@ -99,6 +99,10 @@ def _leader(completed, limit):
     )
 
 
+def response_digest(responses):
+    return hashlib.sha256(json.dumps(responses).encode()).hexdigest()
+
+
 def run_study(
     directory: Path,
     *,
@@ -184,7 +188,9 @@ def run_study(
             trial.set_user_attr("parameters", parameters)
             if not applied:
                 session.apply(parameters)
-            score = evaluate()
+            responses = list(session.generate(scorer.prompts, seed))
+            score = scorer.get_score(responses)
+            trial.set_user_attr("response_digest", response_digest(responses))
             trial.set_user_attr("matches", score.matches)
             trial.set_user_attr("hit_indices", list(score.hit_indices))
             trial.set_user_attr("hits_by_prompt", list(score.hits_by_prompt))

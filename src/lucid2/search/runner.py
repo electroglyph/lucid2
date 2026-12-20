@@ -17,7 +17,13 @@ from lucid2.progress import report as report_progress
 from .finalists import Finalists
 from .holdout import panel
 from .schedule import scheduler
-from .study import DEFAULT_MAX_KLD, ranking, run_study, validate_max_kld
+from .study import (
+    DEFAULT_MAX_KLD,
+    ranking,
+    run_study,
+    validate_max_kld,
+    response_digest,
+)
 
 
 @dataclass(frozen=True)
@@ -224,26 +230,111 @@ def checkpoint_id(path):
     return h.hexdigest()
 
 
-def export(session, source, out, row, trials):
-    if out.exists() or out.is_relative_to(source):
-        raise FileExistsError(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+def _load(path, settings, stack, ptq, native):
+    import torch
+    from lucid2.modifiers.shared_subspace_steering import local
+
+    if ptq:
+        if settings.custom_code:
+            raise ValueError("GGUF uses the built-in decoder")
+        from lucid2.modifiers.shared_subspace_steering.ptq import (
+            load,
+        )
+
+        loaded = load(path, settings)
+        return loaded
+    else:
+        loader = local.load_text
+        wrapper = local.Local
+        if native:
+            if settings.custom_code:
+                raise ValueError("Consolidated models use the built-in decoder")
+            from lucid2.modifiers.shared_subspace_steering.consolidated import (
+                NativeLocal,
+                load,
+            )
+
+            loader, wrapper = load, NativeLocal
+        elif (path / "pack.json").exists():
+            if settings.custom_code:
+                raise ValueError("Packed models use the built-in decoder")
+            from lucid2.modifiers.shared_subspace_steering.packed_moe import (
+                load_archive,
+            )
+
+            loader = load_archive
+        elif (path / "packed_quant_config.json").is_file():
+            from lucid2.modifiers.shared_subspace_steering.q4_codec import (
+                load_fractional,
+            )
+
+            if settings.custom_code:
+                raise ValueError("Custom code is unavailable for fractional Q4")
+
+            def loader(path):
+                return load_fractional(path, stack)
+        elif settings.custom_code:
+            from lucid2.modifiers.shared_subspace_steering.custom_code import load
+
+            loader = load
+        with torch.random.fork_rng():
+            torch.manual_seed(settings.seed)
+            loaded = wrapper(
+                settings,
+                model_path=path,
+                temperature=0.7,
+                top_p=0.95,
+                max_tokens=settings.max_tokens,
+                loader=loader,
+                template_options={"enable_thinking": False},
+            )
+        if (path / "pack.json").is_file() and not native:
+            from lucid2.modifiers.shared_subspace_steering.packed_moe import (
+                release_archive,
+            )
+
+            stack.callback(release_archive, loaded.model)
+        return loaded
+
+
+def stage_export(session, source, stage, row, scorer):
     try:
         if session.apply(row["parameters"]) != row["digest"]:
             raise ValueError("Trial replay mismatch")
-        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-            stage = Path(tmp) / "model"
-            session.save(stage)
-            if session.local.settings.custom_code:
-                for f in source.glob("*.py"):
-                    shutil.copy2(f, stage / f.name)
-            (stage / "s3.json").write_text(json.dumps(row, indent=2))
-            from lucid2.reporting.cards import s3_card
-
-            (stage / "README.md").write_text(s3_card(row, trials))
-            stage.rename(out)
+        settings = session.local.settings
+        if "response_digest" not in row:
+            responses = list(session.generate(scorer.prompts, settings.seed))
+            if list(scorer.get_score(responses).hit_indices) != row["hit_indices"]:
+                raise ValueError("Screening generation mismatch")
+            row["response_digest"] = response_digest(responses)
+        session.save(stage)
+        if settings.custom_code:
+            for f in source.glob("*.py"):
+                shutil.copy2(f, stage / f.name)
     finally:
         session.restore()
+
+
+def verify_export(stage, settings, ptq, native, scorer, row, generate):
+    print(
+        "[lucid2] Reloading staged export and checking screening generations",
+        flush=True,
+    )
+    with ExitStack() as stack:
+        loaded = _load(
+            stage / "model.gguf" if ptq else stage, settings, stack, ptq, native
+        )
+        responses = list(generate(loaded, scorer.prompts, settings.seed))
+        score = scorer.get_score(responses)
+        if (
+            response_digest(responses) != row["response_digest"]
+            or list(score.hit_indices) != row["hit_indices"]
+        ):
+            raise ValueError("Export generation mismatch")
+        row["verification"] = dict(
+            rows=score.total, seed=settings.seed, response_digest=row["response_digest"]
+        )
+    print("[lucid2] Reload verified", flush=True)
 
 
 def run_search(
@@ -280,10 +371,6 @@ def run_search(
         and (not path.is_dir() or not (path / "config.json").is_file())
     ):
         raise ValueError("S³ requires a local dense Transformers model")
-    import torch
-
-    from lucid2.modifiers import MODIFIERS
-    from lucid2.modifiers.shared_subspace_steering import local
 
     from .sampler import S3Sampler
 
@@ -341,69 +428,15 @@ def run_search(
     )
     gc.collect()
     with ExitStack() as stack:
+        loaded = _load(path, settings, stack, ptq, native)
+        print("[lucid2] Calibrating model and scanning writers", flush=True)
         if ptq:
-            if settings.custom_code:
-                raise ValueError("GGUF uses the built-in decoder")
-            from lucid2.modifiers.shared_subspace_steering.ptq import (
-                PackedSession,
-                load,
-            )
+            from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
 
-            loaded = load(path, settings)
-            print("[lucid2] Calibrating packed model and scanning writers", flush=True)
             session = PackedSession(loaded, g, b)
         else:
-            loader = local.load_text
-            wrapper = local.Local
-            if native:
-                if settings.custom_code:
-                    raise ValueError("Consolidated models use the built-in decoder")
-                from lucid2.modifiers.shared_subspace_steering.consolidated import (
-                    NativeLocal,
-                    load,
-                )
+            from lucid2.modifiers import MODIFIERS
 
-                loader, wrapper = load, NativeLocal
-            elif (path / "pack.json").exists():
-                if settings.custom_code:
-                    raise ValueError("Packed models use the built-in decoder")
-                from lucid2.modifiers.shared_subspace_steering.packed_moe import (
-                    load_archive,
-                )
-
-                loader = load_archive
-            elif (path / "packed_quant_config.json").is_file():
-                from lucid2.modifiers.shared_subspace_steering.q4_codec import (
-                    load_fractional,
-                )
-
-                if settings.custom_code:
-                    raise ValueError("Custom code is unavailable for fractional Q4")
-
-                def loader(path):
-                    return load_fractional(path, stack)
-            elif settings.custom_code:
-                from lucid2.modifiers.shared_subspace_steering.custom_code import load
-
-                loader = load
-            with torch.random.fork_rng():
-                torch.manual_seed(settings.seed)
-                loaded = wrapper(
-                    settings,
-                    model_path=path,
-                    temperature=0.7,
-                    top_p=0.95,
-                    max_tokens=settings.max_tokens,
-                    loader=loader,
-                    template_options={"enable_thinking": False},
-                )
-            if (path / "pack.json").is_file() and not native:
-                from lucid2.modifiers.shared_subspace_steering.packed_moe import (
-                    release_archive,
-                )
-
-                stack.callback(release_archive, loaded.model)
-            print("[lucid2] Calibrating model and scanning writers", flush=True)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
             "version": 3,
@@ -535,7 +568,21 @@ def run_search(
                 print(
                     "[lucid2] Replaying selected edit and exporting model", flush=True
                 )
-                export(session, path, out, row, report["trials"])
+                if out.exists():
+                    raise FileExistsError(out)
+                with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+                    stage = Path(tmp) / "model"
+                    stage_export(session, path, stage, row, scorer)
+                    stack.close()
+                    generate = type(session).generate_loaded
+                    del propose, session, loaded
+                    gc.collect()
+                    verify_export(stage, settings, ptq, native, scorer, row, generate)
+                    from lucid2.reporting.cards import s3_card
+
+                    (stage / "s3.json").write_text(json.dumps(row, indent=2))
+                    (stage / "README.md").write_text(s3_card(row, report["trials"]))
+                    stage.rename(out)
                 print("[lucid2] Export complete", flush=True)
         elif trial is not None:
             try:

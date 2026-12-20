@@ -102,11 +102,22 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     models = []
     previous = None
 
+    corrupt = False
+
     def load(path):
         if previous is not None:
             assert previous() is None, "Previous checkpoint retained during reload"
-        models.append(Model())
-        return models[-1], Tokenizer()
+        model = Model()
+        tokenizer = Tokenizer()
+        if (path / "weights").exists():
+            model.load_state_dict(torch.load(path / "weights", weights_only=True))
+            if corrupt:
+                tokenizer.batch_decode = lambda ids, **kw: (
+                    ["yes but different"] * len(ids)
+                )
+        else:
+            models.append(model)
+        return model, tokenizer
 
     monkeypatch.setattr(local, "load_text", load)
     path = tmp_path / "stock"
@@ -144,6 +155,12 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     out = tmp_path / "export"
     result = realign(path, trial=1, output=out, **kwargs)
     assert result.selected_trial == 1
+    assert result.artifact["verification"]["rows"] == 1
+    corrupt = True
+    with pytest.raises(ValueError, match="generation mismatch"):
+        realign(path, trial=1, output=tmp_path / "bad-reload", **kwargs)
+    assert not (tmp_path / "bad-reload").exists()
+    corrupt = False
     assert (
         json.loads((out / "s3.json").read_text())["digest"] == result.artifact["digest"]
     )
@@ -178,6 +195,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert (out / "s3.json").read_bytes() == (replay / "s3.json").read_bytes()
     assert len(ranking(work)["trials"]) == 2
     from lucid2.reporting.reproduce import replay_s3
+
     original = replay_s3(first.artifact, model=path, **kwargs)
     assert original.artifact["selection"] == first.artifact["selection"]
     with pytest.raises(ValueError, match="manifest"):

@@ -100,6 +100,8 @@ Increase the **total** budget from 12 to 24 trials and export the winner of pair
 lucid2 run ./model --work-dir study --trials 24 --out best
 ```
 
+Every export checks the in-memory edit digest, releases the source model and reloads the staged files through the same backend. Lucid2 repeats generation on the full screening panel with the original seed, comparing decoded response digests and matched row indices. A mismatch prevents publication and removes the temporary export. Deterministic generation matters here. Older journals without response digests require one extra in-memory replay. This check adds one model load and generation pass to export time.
+
 Inspect `best/README.md` for the trial table and `best/s3.json` for the selected edit. Keep `study/s3.journal` alongside the original inputs. To verify the manifest and rebuild the same model, run the following command.
 
 ```sh

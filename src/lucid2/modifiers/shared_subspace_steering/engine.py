@@ -394,11 +394,15 @@ class Session:
         if not (stage / "pack.json").exists():
             self.local.tokenizer.save_pretrained(stage)
 
-    @torch.no_grad()
     def generate(self, prompts, seed):
-        self.local.seed = seed
-        return self.local.get_responses_batched(
-            [Prompt(self.system, t) for t in prompts]
+        return self.generate_loaded(self.local, prompts, seed)
+
+    @staticmethod
+    @torch.no_grad()
+    def generate_loaded(local, prompts, seed):
+        local.seed = seed
+        return local.get_responses_batched(
+            [Prompt(local.settings.system_prompt, t) for t in prompts]
         )
 
     @torch.no_grad()

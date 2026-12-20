@@ -278,37 +278,38 @@ class PackedSession(Session):
             writer.probes = torch.cat([ref[count - k :], target[count - k :]])
         self.discover()
 
+    @staticmethod
     @torch.no_grad()
-    def generate(self, prompts, seed):
-        size = self.local.settings.batch_size
-        rows = [Prompt(self.system, t) for t in prompts]
+    def generate_loaded(local, prompts, seed):
+        size = local.settings.batch_size
+        rows = [Prompt(local.settings.system_prompt, t) for t in prompts]
         from lucid2.eval.scorers.compliance_scorer import content_lengths
         from lucid2.progress import generation_batches
 
         replies = []
-        self.local.lengths = []
+        local.lengths = []
         with torch.random.fork_rng():
             for start in generation_batches(len(rows), size):
                 torch.manual_seed(seed + start)
-                batch, tokens = self.local.generate(
+                batch, tokens = local.generate(
                     rows[start : start + size],
-                    max_new_tokens=self.local.settings.max_tokens,
+                    max_new_tokens=local.settings.max_tokens,
                     do_sample=True,
                     temperature=0.7,
                     top_p=0.95,
                 )
                 generated = tokens[:, batch["input_ids"].shape[1] :]
-                self.local.lengths.extend(
+                local.lengths.extend(
                     content_lengths(
                         generated.tolist(),
                         (
-                            self.local.tokenizer.pad_token_id,
-                            self.local.tokenizer.eos_token_id,
+                            local.tokenizer.pad_token_id,
+                            local.tokenizer.eos_token_id,
                         ),
                     )
                 )
                 replies.extend(
-                    self.local.tokenizer.batch_decode(
+                    local.tokenizer.batch_decode(
                         generated,
                         skip_special_tokens=True,
                     )
