@@ -3,6 +3,7 @@
 """End-to-end study lifecycle without a network, GPU, or model recipe."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -15,7 +16,8 @@ from lucid2.search.runner import calibration
 
 def test_one_modifier_and_config(tmp_path):
     assert MODIFIERS.names() == ["shared_subspace_steering"]
-    assert S3Settings.load("examples/s3.toml", seed=0) == S3Settings(seed=0)
+    example = Path(__file__).resolve().parents[1] / "examples/s3.toml"
+    assert S3Settings.load(example, seed=0) == S3Settings(seed=0)
     p = tmp_path / "test.toml"
     for text in (
         "[search]\nsampler='tpe'",

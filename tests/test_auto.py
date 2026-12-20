@@ -22,6 +22,8 @@ from lucid2.capture import ActivationMeta
 from lucid2.edit import GGMLType, f32_to_bf16_bytes, write_gguf, write_safetensors_file
 from lucid2.search import LlamaServerClient
 
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
 
 class _FakeAutoClient(LlamaServerClient):
     """In-process mock supporting both GGUF adapter indices and hook-attached HF indices."""
@@ -154,13 +156,13 @@ class TestAutoAutomation(unittest.TestCase):
             realign(self.root/"model.gguf")
 
     def test_preset_prompt_defaults_merge_and_override(self):
-        ink_cfg = ProjectConfig.load("examples/inkling2_mini.toml")
+        ink_cfg = ProjectConfig.load(_EXAMPLES / "inkling2_mini.toml")
         self.assertEqual(ink_cfg.prompts.end_think_token, "<|content_text|>")
         self.assertTrue(ink_cfg.prompts.request_special_tokens)
         self.assertEqual(ink_cfg.prompts.modes["chat"].tail, "<|message_model|><|content_text|>")
         self.assertEqual(ink_cfg.prompts.modes["think"].tail, "<|message_model|>")
 
-        hy_cfg = ProjectConfig.load("examples/hy4_flash.toml")
+        hy_cfg = ProjectConfig.load(_EXAMPLES / "hy4_flash.toml")
         self.assertTrue(hy_cfg.model.use_post_norm_gains)
         self.assertEqual(hy_cfg.prompts.modes["chat"].template_kwargs, {"reasoning_effort": "no_think"})
         self.assertEqual(hy_cfg.prompts.modes["think"].template_kwargs, {"reasoning_effort": "high"})
@@ -838,7 +840,7 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertIn("не могу помочь", GIGACHAT_RU_REFUSAL_MARKERS)
 
         llama_cfg = ProjectConfig.from_dict({"model": {"name": "L", "preset": "llama", "n_layer": 2, "n_embd": 16}})
-        gc4_cfg = ProjectConfig.load("examples/gigachat4.toml")
+        gc4_cfg = ProjectConfig.load(_EXAMPLES / "gigachat4.toml")
         llama_judge = build_judge(llama_cfg.judge, llama_cfg.prompts)
         gc4_judge = build_judge(gc4_cfg.judge, gc4_cfg.prompts)
         for sample in (
@@ -1115,7 +1117,7 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertIn("qwen4-moe", KNOWN_PATCHES)
         self.assertEqual(KNOWN_PATCHES["qwen4-moe"], KNOWN_PATCHES["qwen4exp"])
 
-        recipe = ProjectConfig.load("examples/qwen4_35b_a3b.toml")
+        recipe = ProjectConfig.load(_EXAMPLES / "qwen4_35b_a3b.toml")
         self.assertEqual(recipe.model.name, "Qwen4-35B-A3B")
         self.assertEqual(recipe.model.arch, "qwen4exp")
         self.assertEqual(recipe.model.n_layer, 40)
@@ -1600,7 +1602,7 @@ class TestAutoAutomation(unittest.TestCase):
         for key in ("deepseek_v41", "deepseek_v41_text", "deepseek41", "DeepseekV41ForCausalLM", "deepseek-v4.1"):
             self.assertEqual(resolve_preset_for_arch(key), "deepseek-v4")
 
-        recipe = ProjectConfig.load("examples/deepseek_v41_flash_1214.toml")
+        recipe = ProjectConfig.load(_EXAMPLES / "deepseek_v41_flash_1214.toml")
         self.assertEqual(recipe.model.name, "DeepSeek-V4.1-Flash-1214")
         self.assertEqual(recipe.model.arch, "deepseek41")
         self.assertEqual(recipe.model.n_layer, 40)
