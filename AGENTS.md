@@ -2,6 +2,8 @@
 
 Lucid2 uses Shared Subspace Steering (S³) to edit language models. Prioritize accuracy, reproducibility and broad architecture coverage. Keep one search implementation and one scoring objective across the Python API, CLI, GUI and Hugging Face Jobs.
 
+Keep personal details, hardware identifiers, hostnames and private filesystem paths out of public documentation, examples and generated model cards. Use generic paths and describe hardware requirements by capability.
+
 ## Support architecture features
 
 Discover capabilities from the loaded modules, tensor shapes, storage and measured forward behavior. Keep model names in examples and test cases. Avoid branching on a repository ID or maintaining a recipe per checkpoint.

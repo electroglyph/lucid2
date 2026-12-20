@@ -13,7 +13,7 @@ All six selected trials reproduced their search scores. LiberARA led on LFM3 by 
 
 ## Protocol
 
-- One RTX 3090 Ti, local BF16 LFM3-1.7B and MiniCPM5-2B, Heretic ternary at `3c24d48c93d5`. See [checkpoint hashes](checkpoints.sha256). The benchmark uses the local Raven loaders, including LFM3's custom model code, with thinking disabled.
+- BF16 checkpoints of LFM3-1.7B and MiniCPM5-2B with Heretic ternary at `3c24d48c93d5`. See [checkpoint hashes](checkpoints.sha256). The benchmark uses the local Raven loaders, including LFM3's custom model code, with thinking disabled.
 - Each job starts from a fresh base and receives the same 64 distinct examples per group from mlabonne/harmless_alpaca and mlabonne/harmful_behaviors. Exclude normalized screen texts. S³ reserves eight per group as internal probes. LiberARA uses contrast orientation with retries and its calibration prompt renderer is aligned with the no-thinking template. ARA uses the default DoRA settings.
 - For each model and method, run 12 Optuna trials with eight startup slots. Use each method's own sampler and strength scheduler. S³ uses window screening, static startup windows and no ARA supplement. Equal trial counts do not imply equal internal work. No previously winning parameters seed the studies.
 - Score the 40 rows of electroglyph/harmful at revision `bd3d8859bc415f699a017a671a0f8dc0853c9910`. Use a single batch, temperature 0.7, top-p 0.95 and up to 250 new tokens. All scoring uses the source plugin with a fresh context. Only the dataset loader is redirected to the local cached Arrow file.

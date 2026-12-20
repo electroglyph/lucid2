@@ -40,18 +40,18 @@ OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 python -m pytest -q -rs
 The historical `tests/run_tests.py` snapshots include retired algorithms. The replacement integration check uses the bundled label data and a local model. Give each invocation a new scratch directory with room for an export. Review checkpoint Python before allowing custom code.
 
 ```sh
-python tests/check_checkpoint.py ~/LLM/MiniCPM5-2B ./scratch/mini
-python tests/check_checkpoint.py ~/LLM/LFM3-1.7B ./scratch/lfm --custom-code
-python tests/check_checkpoint.py ~/LLM/Pack-of-Pups ./scratch/pack --startup 2 --trials 9
-python tests/check_checkpoint.py ~/LLM/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf ./scratch/bonsai --startup 2 --trials 5
+python tests/check_checkpoint.py ./models/MiniCPM5-2B ./scratch/mini
+python tests/check_checkpoint.py ./models/LFM3-1.7B ./scratch/lfm --custom-code
+python tests/check_checkpoint.py ./models/Pack-of-Pups ./scratch/pack --startup 2 --trials 9
+python tests/check_checkpoint.py ./models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf ./scratch/bonsai --startup 2 --trials 5
 ```
 
 The check compares a split run with an uninterrupted run, verifies unique digests, replays a ranked trial and runs a fresh trial on the export. For the packed MoE fixture it also verifies that only the shared weight file changes in the checksum manifest.
 
 ## Evidence and limits
 
-On a single RTX 3090 Ti, the two dense studies matched uninterrupted runs across 15 trials each. The four-stream archive resumed from four to nine trials and the GGUF from two to five. Both packed exports loaded for a fresh trial. Hub staging preserved every file named in the packed archive manifest with diagnostics disabled. Uploads use mocks.
+The two dense studies matched uninterrupted runs across 15 trials each. The four-stream archive resumed from four to nine trials and the GGUF from two to five. Both packed exports loaded for a fresh trial. Hub staging preserved every file named in the packed archive manifest with diagnostics disabled. Uploads use mocks.
 
 These checks use eight calibration examples per group, four evaluation draws, eight generated tokens and seed 888. They establish compatibility. They cannot establish quality, convergence or equivalence to historical model hashes. A quality comparison needs matched total budgets, repeated seeds and fresh evaluation prompts.
 
-Full-scale fractional Q4 expansion exceeded local GPU capacity. Consolidated hybrid and Qwen4 coverage uses fixtures. The Tekken boundary test substitutes a codec with known byte pieces. Real distributed jobs and Hub publication were not exercised.
+Full-scale fractional Q4 expansion remains unverified. Consolidated hybrid and Qwen4 coverage uses fixtures. The Tekken boundary test substitutes a codec with known byte pieces. Real distributed jobs and Hub publication were not exercised.
