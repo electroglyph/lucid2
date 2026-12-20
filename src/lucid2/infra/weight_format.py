@@ -11,6 +11,8 @@ INDEXES = (".safetensors.index.json", ".bin.index.json")
 PACKING = (
     "params.json",
     "pack.json",
+    "hf_quant_config.json",
+    "quantization_config.json",
     "packed_quant_config.json",
     "qat_quantization_spec.json",
 )

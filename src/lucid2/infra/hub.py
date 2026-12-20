@@ -35,12 +35,35 @@ _MODEL_FILES = {
 _DIAGNOSTICS = {"lucid2-edit.zip", "s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
 
 
+def tokenizer_assets(root):
+    """Known auxiliary tokenizer inputs, including the fallback tokenizer."""
+    yield from (root / "chat_templates").glob("*.jinja")
+    yield from (root / "tiktoken").glob("*.model")
+    compat = root / "tokenizer-compat"
+    for path in compat.glob("*"):
+        if _model_file(path.relative_to(root)):
+            yield path
+
+
 def _model_file(relative):
     name = relative.name
     if name == "realignment-lora.gguf" or any(
         part.startswith(".") for part in relative.parts
     ):
         return False
+    if len(relative.parts) == 2 and relative.parts[0] == "tokenizer-compat":
+        return name in {
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "added_tokens.json",
+            "chat_template.jinja",
+            "chat_template.json",
+            "vocab.json",
+            "vocab.txt",
+            "merges.txt",
+            "tokenizer.tiktoken",
+        } or name.endswith(".model")
     if len(relative.parts) > 1:
         return (
             relative.parts[0] == "chat_templates" and relative.suffix == ".jinja"
@@ -77,8 +100,7 @@ def _stage(source, stage, diagnostics, adapter_repo=None):
         files.update(root / name for name in _DIAGNOSTICS if (root / name).is_file())
     declared = set()
     if not single:
-        files.update((source / "chat_templates").glob("*.jinja"))
-        files.update((source / "tiktoken").glob("*.model"))
+        files.update(tokenizer_assets(source))
         for index in source.glob("*.index.json"):
             if not index.is_symlink() and _model_file(Path(index.name)):
                 declared.update(json.loads(index.read_text())["weight_map"].values())

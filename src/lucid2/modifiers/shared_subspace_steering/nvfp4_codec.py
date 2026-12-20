@@ -283,7 +283,7 @@ class Codec:
         return decoded
 
     def export(self, stage, model, snapshots):
-        from lucid2.infra.hub import _model_file
+        from lucid2.infra.hub import _model_file, tokenizer_assets
 
         needed = {}
         for name, m in model.named_modules():
@@ -303,15 +303,13 @@ class Codec:
                 and path.suffix != ".safetensors"
             ):
                 shutil.copyfile(path, stage / path.name)
-        for path in (self.source / "chat_templates").glob("*.jinja"):
-            (stage / "chat_templates").mkdir(exist_ok=True)
-            shutil.copyfile(path, stage / "chat_templates" / path.name)
+        for path in tokenizer_assets(self.source):
+            dest = stage / path.relative_to(self.source)
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copyfile(path, dest)
         for file in self.source.glob("*.safetensors"):
             if file.name not in self.index.values():
                 shutil.copyfile(file, stage / file.name)
-        for file in (self.source / "tiktoken").glob("*.model"):
-            (stage / "tiktoken").mkdir(exist_ok=True)
-            shutil.copyfile(file, stage / "tiktoken" / file.name)
         for file in set(self.index.values()):
             dest = stage / file
             dest.parent.mkdir(parents=True, exist_ok=True)

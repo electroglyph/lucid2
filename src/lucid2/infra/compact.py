@@ -126,6 +126,15 @@ def encode_file(archive, src, dst, factors):
     }
 
 
+def _check_shards(source, files):
+    """An index copied from stock must still resolve in the reconstruction."""
+    if source.is_dir():
+        for index in source.glob("*.safetensors.index.json"):
+            required = set(json.loads(index.read_text())["weight_map"].values())
+            if missing := required.difference(files):
+                raise ValueError(f"Missing compact edit shards: {sorted(missing)}")
+
+
 def build(source, stage, row, session):
     """Only model tensors are encoded. Never include prompts or local paths."""
     files = sorted(
@@ -133,6 +142,7 @@ def build(source, stage, row, session):
         for p in stage.rglob("*")
         if p.is_file() and p.suffix in (".gguf", ".safetensors")
     )
+    _check_shards(source, {p.relative_to(stage).as_posix() for p in files})
     if not files:
         return
     factors = {id(w): v for w, v in getattr(session, "factors", {}).items()}
@@ -231,6 +241,7 @@ def apply_compact_edit(source, artifact, output):
         if source.is_dir():
             if checkpoint_id(source) != record["checkpoint"]:
                 raise ValueError("Compact edit checkpoint mismatch")
+            _check_shards(source, record["files"])
             packed = set()
             if (source / "pack.json").exists():
                 packed = {

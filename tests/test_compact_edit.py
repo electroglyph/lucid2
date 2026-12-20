@@ -186,3 +186,53 @@ def test_layout_validation_and_reconstruction_header(tmp_path):
         entry = encode_file(z, src, dst, {})
     with ZipFile(tmp_path / "test.zip") as z, pytest.raises(ValueError, match="keys"):
         reconstruct(z, src, tmp_path / "result.safetensors", dict(entry, header="wrong"))
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "tokenizer.tiktoken",
+        "tokenizer-compat/chat_template.jinja",
+        "tokenizer-compat/tokenizer.json",
+        "shards/part.bin",
+    ],
+)
+def test_checkpoint_id_tracks_inference_inputs(tmp_path, relative):
+    if relative.endswith(".bin"):
+        (tmp_path / "pytorch_model.bin.index.json").write_text(
+            json.dumps({"weight_map": {"weight": relative}})
+        )
+    path = tmp_path / relative
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"before")
+    before = checkpoint_id(tmp_path)
+    path.write_bytes(b"after")
+    assert checkpoint_id(tmp_path) != before
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_compact_retains_compat_tokenizer_and_rejects_missing_shard(tmp_path, missing):
+    src, stage = tmp_path / "stock", tmp_path / "edited"
+    src.mkdir()
+    stage.mkdir()
+    compat = src / "tokenizer-compat"
+    compat.mkdir()
+    (compat / "chat_template.jinja").write_text("template")
+    (compat / "private.txt").write_text("not model data")
+    names = ["first.safetensors", "second.safetensors"]
+    (src / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict(zip(["a", "b"], names, strict=True))})
+    )
+    for key, name in zip(["a", "b"], names, strict=True):
+        save_file({key: torch.tensor([0])}, src / name)
+        save_file({key: torch.tensor([1])}, stage / name)
+    row = {"checkpoint": checkpoint_id(src)}
+    if missing:
+        (stage / names[1]).unlink()
+        with pytest.raises(ValueError, match="shard"):
+            build(src, stage, row, NS())
+        return
+    build(src, stage, row, NS())
+    dest = apply_compact_edit(src, stage / NAME, tmp_path / "restored")
+    assert (dest / "tokenizer-compat/chat_template.jinja").read_text() == "template"
+    assert not (dest / "tokenizer-compat/private.txt").exists()

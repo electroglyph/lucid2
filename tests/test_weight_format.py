@@ -171,3 +171,19 @@ def test_quantized_config_must_match_on_cli_retry(tmp_path):
         (out / "config.json").write_bytes((original / "config.json").read_bytes())
         assert main(args) == 0
         api.upload_folder.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["hf_quant_config.json", "quantization_config.json"])
+def test_quantization_sidecars_checked_before_publish(tmp_path, name):
+    native(tmp_path)
+    sidecar = tmp_path / name
+    sidecar.write_text('{"quantization":{"quant_algo":"NVFP4"}}')
+    (tmp_path / "s3.json").write_text(
+        json.dumps({"source_weight_format": fingerprint(tmp_path)})
+    )
+    sidecar.unlink()
+    api = Mock()
+    api.list_repo_files.return_value = []
+    with pytest.raises(ValueError, match="weight format"):
+        push_model_to_hub(tmp_path, "org/repo", api=api)
+    api.create_repo.assert_not_called()

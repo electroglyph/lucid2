@@ -255,11 +255,13 @@ def checkpoint_id(path):
         return packed_identity(path)
     from lucid2.modifiers.shared_subspace_steering.layout import shard_paths
 
+    from lucid2.infra.hub import tokenizer_assets
+    from lucid2.infra.weight_format import INDEXES
+
     files = set(path.iterdir())
-    for index in path.glob("*.safetensors.index.json"):
+    for index in [f for f in files if f.name.endswith(INDEXES)]:
         files.update(shard_paths(path, json.loads(index.read_text())["weight_map"]))
-    files.update((path / "chat_templates").glob("*.jinja"))
-    files.update((path / "tiktoken").glob("*.model"))
+    files.update(tokenizer_assets(path))
     for file in sorted(files):
         if file.suffix in {
             ".safetensors",
@@ -268,6 +270,7 @@ def checkpoint_id(path):
             ".model",
             ".jinja",
             ".txt",
+            ".tiktoken",
             ".bin",
         }:
             h.update(file.relative_to(path).as_posix().encode())
