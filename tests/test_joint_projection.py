@@ -149,20 +149,44 @@ def test_drift_catches_later_change_and_uses_stock_tokens():
 def test_empty_local_contrast_only_skips_that_layer():
     from lucid2.modifiers.shared_subspace_steering.engine import Session
 
-    s=Session.__new__(Session)
-    s.joint_cache={}
-    s.g={i:torch.tensor([[1.,0.,0.],[1.,0.,0.]]) for i in range(2)}
-    s.b={0:s.g[0],1:s.g[1]+torch.tensor([0.,1.,0.])}
-    s.writers={i:[torch.nn.Linear(3,3,bias=False).requires_grad_(False)] for i in s.g}
-    s.joint={(0,0):1.,(1,0):1.}
-    s.original={}
-    s.codec=None
-    params={"fit":"joint","basis":"local","rank":1,"strength":1.,"source":1,
-            "writers":[[0,0],[1,0]],"weighted":False,"modes":False,"protection":0.}
+    s = Session.__new__(Session)
+    s.joint_cache = {}
+    s.g = {i: torch.tensor([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]) for i in range(2)}
+    s.b = {0: s.g[0], 1: s.g[1] + torch.tensor([0.0, 1.0, 0.0])}
+    s.writers = {
+        i: [torch.nn.Linear(3, 3, bias=False).requires_grad_(False)] for i in s.g
+    }
+    s.joint = {(0, 0): 1.0, (1, 0): 1.0}
+    s.original = {}
+    s.codec = None
+    params = {
+        "fit": "joint",
+        "basis": "local",
+        "rank": 1,
+        "strength": 1.0,
+        "source": 1,
+        "writers": [[0, 0], [1, 0]],
+        "weighted": False,
+        "modes": False,
+        "protection": 0.0,
+    }
     assert s.apply(params)
     assert "skipped" in s.writer_stats["0.0"]
-    assert list(s.original)==[s.writers[1][0].weight]
+    assert list(s.original) == [s.writers[1][0].weight]
     s.restore()
     with pytest.raises(IneligibleFit):
-        s.apply(dict(params,source=0,basis="shared"))
+        s.apply(dict(params, source=0, basis="shared"))
     assert not s.original
+
+
+def test_execution_window_uses_order_and_modes():
+    eye = torch.eye(4)
+    trace = [(i, torch.zeros(4), eye[j]) for j, i in enumerate([0, 1, 1, 2])]
+    s = NS(trace=trace, mode_traces={"high": trace})
+    p = dict(start=1.0, width=0.5, modes=True, basis="depth")
+    pairs, meta = joint.depth_vectors(s, p)
+    assert len(pairs) == 4 and torch.equal(pairs[0][1], eye[2])
+    assert meta == dict(visit_start=2, visit_stop=4, mode_cosine=1.0)
+    trace[-1] = (2, torch.zeros(4), -eye[2])
+    pairs, _ = joint.depth_vectors(s, dict(p, basis="agreement"))
+    assert len(pairs) == 2

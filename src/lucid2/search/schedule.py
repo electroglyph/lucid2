@@ -37,6 +37,7 @@ def joint_locations(session):
     modes = bool(session.modes)
     streams = session.g[anchor].shape[1] if session.injection else 1
     capacity = streams * (len(session.modes) + 1)
+    depth = len(getattr(session, "trace", ())) > 1
     seen = set()
     groups = {
         "all": {0, 1, 2},
@@ -53,16 +54,29 @@ def joint_locations(session):
             if name == "all" and len({j for i, j in available}) < 2:
                 continue
             writers = tuple(k for k in available if k[1] in slots)
-            if not writers or (source, writers) in seen:
+            if (
+                not writers
+                or (source, writers, index if depth and index < 2 else None) in seen
+            ):
                 continue
-            seen.add((source, writers))
+            seen.add((source, writers, index if depth and index < 2 else None))
+            variant = (
+                ("local", "depth", "shared", "agreement")[index % 4]
+                if depth
+                else ("local", "shared")[index % 2]
+            )
             yield dict(
+                **({"start": 1.0, "width": 0.5} if depth else {}),
                 source=source,
                 writers=list(map(list, writers)),
                 fit="joint",
                 branches=name,
-                basis="shared" if index % 2 else "local",
-                rank=capacity if index % 2 else 1,
+                basis=variant,
+                rank=max(2, capacity)
+                if variant in ("depth", "agreement")
+                else capacity
+                if variant == "shared"
+                else 1,
                 strength=1.0,
                 protection=0.0 if index % 2 else 0.5,
                 weighted=False,
@@ -379,12 +393,15 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 if not disabled or p["fit"] != "redirection"
             }
             reason = startup_decision(done, remaining)
+
             # Compare matched branch subsets before handing those decisions to the GP.
             def coverage_key(p):
                 return p.get("branches"), p.get("basis")
 
             tried = {coverage_key(t.user_attrs["parameters"]) for t in done}
-            tried.update(coverage_key(p) for t in done for p in t.user_attrs.get("rejected", ()))
+            tried.update(
+                coverage_key(p) for t in done for p in t.user_attrs.get("rejected", ())
+            )
             if reason not in ("refining", "exhausted") and any(
                 coverage_key(p) not in tried
                 for p in plan[cursor:]

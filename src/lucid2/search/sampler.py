@@ -232,6 +232,14 @@ def proposals(
             guarded=guarded,
         )
         if fit == "joint":
+            if "width" in choices[0]:
+                space.update(
+                    basis=CategoricalDistribution(
+                        ["local", "shared", "depth", "agreement"]
+                    ),
+                    start=FloatDistribution(0.0, 1.0),
+                    width=FloatDistribution(0.01, 1.0),
+                )
             if choices[0]["modes"]:
                 space["modes"] = CategoricalDistribution([False, True])
             capacity = max(p["rank"] for p in choices)

@@ -98,6 +98,7 @@ def calibrate(session, rows, capture):
     session.joint = {}
     session.modes = {}
     session.joint_cache = {}
+    session.mode_traces = {}
     if (
         not getattr(local.settings, "joint_writers", True)
         or sum(map(len, session.writers.values())) < 2
@@ -131,7 +132,13 @@ def calibrate(session, rows, capture):
                 continue
             seen.append(ids)
             print(f"[lucid2] Calibrating additional reasoning mode {label}", flush=True)
-            planes = capture(local, session.writers, rows)[0]
+            trace = []
+            planes = capture(
+                local, session.writers, rows, trace=trace, trace_split=len(session.good)
+            )[0]
+            if [k for k, *_ in trace] != [k for k, *_ in session.trace]:
+                continue
+            session.mode_traces[label] = trace
             n = len(session.good)
             session.modes[label] = {
                 i: (x[:n].float().mean(0), x[n:].float().mean(0))
@@ -167,19 +174,81 @@ def basis(good, bad, extra, protection):
     return v.T.float().contiguous(), protected
 
 
+def depth_vectors(session, p):
+    """Select execution visits independently of physical deployment sites."""
+    import math
+
+    count = len(session.trace)
+    size = max(1, math.ceil(count * p["width"]))
+    first = round((count - size) * p["start"])
+    traces = [session.trace]
+    if p["modes"]:
+        traces.extend(session.mode_traces.values())
+    vectors = []
+    agreement = []
+    for pos in range(first, first + size):
+        pairs = [trace[pos][1:] for trace in traces]
+        diffs = torch.stack([(b - a).flatten() for a, b in pairs])
+        if len(pairs) > 1:
+            agreement.append(
+                float(
+                    torch.nn.functional.cosine_similarity(diffs[:1], diffs[1:]).mean()
+                )
+            )
+        vectors.extend(pairs)
+    if p["basis"] == "agreement":
+        # Keep the coherent cluster around the most representative contrast.
+        x = torch.nn.functional.normalize(
+            torch.stack([(b - a).flatten() for a, b in vectors])
+        )
+        similarity = x @ x.T
+        center = similarity[similarity.mean(1).argmax()]
+        vectors = [
+            pair
+            for pair, score in zip(vectors, center)
+            if score >= center.median() and score > 0
+        ]
+    if not vectors:
+        raise IneligibleFit("No coherent visit contrasts")
+    return vectors, {
+        "visit_start": first,
+        "visit_stop": first + size,
+        "mode_cosine": sum(agreement) / len(agreement) if agreement else None,
+    }
+
+
 def projection(session, i, j, w, p):
     source = i if p["basis"] == "local" else p["source"]
-    key = source, p["protection"], p["modes"]
+    depth = p["basis"] in ("depth", "agreement")
+    key = (
+        source,
+        p["protection"],
+        p["modes"],
+        p["basis"],
+        p.get("start"),
+        p.get("width"),
+    )
     if key not in session.joint_cache:
-        extra = (
-            [plane[source] for plane in session.modes.values()] if p["modes"] else []
-        )
+        meta = {}
+        if depth:
+            pairs, meta = depth_vectors(session, p)
+            # Keep reference PCA at the anchor, but use only selected contrasts.
+            extra = pairs
+            bad = session.g[source]
+        else:
+            extra = (
+                [plane[source] for plane in session.modes.values()]
+                if p["modes"]
+                else []
+            )
+            bad = session.b[source]
         if len(session.joint_cache) >= len(session.writers):
             session.joint_cache.pop(next(iter(session.joint_cache)))
-        session.joint_cache[key] = basis(
-            session.g[source], session.b[source], extra, p["protection"]
+        session.joint_cache[key] = (
+            *basis(session.g[source], bad, extra, p["protection"]),
+            meta,
         )
-    axes, protected = session.joint_cache[key]
+    axes, protected, meta = session.joint_cache[key]
     u = axes[:, : p["rank"]].to(w.device)
     strength = p["strength"]
     if p["weighted"]:
@@ -190,6 +259,7 @@ def projection(session, i, j, w, p):
         u,
         coeff,
         {
+            **meta,
             "rank": u.size(1),
             "protected": protected,
             "applied": strength,

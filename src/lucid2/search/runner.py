@@ -573,7 +573,7 @@ def run_search(
         if supports_no_effort(getattr(loaded, "tokenizer", None)):
             identity["reasoning_effort"] = "prefer-none"
         if getattr(session,"joint",None):
-            identity["joint_v1"]=[sorted(session.joint),list(session.modes)]
+            identity["joint_v2"]=[sorted(session.joint),list(session.modes)]
         if getattr(session, "convolutions", None):
             identity["convolution_projection"] = sorted(session.convolutions)
         if getattr(session, "visits", None):

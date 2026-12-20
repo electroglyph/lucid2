@@ -88,7 +88,9 @@ def inventory(layers):
 
 
 @torch.no_grad()
-def capture(local, writers, rows, *, guards=None, visits=None):
+def capture(
+    local, writers, rows, *, guards=None, visits=None, trace=None, trace_split=None
+):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
     connections = attention_streams(local, writers)
@@ -134,6 +136,9 @@ def capture(local, writers, rows, *, guards=None, visits=None):
             raise ValueError("Unsupported residual stream")
         current[id(bucket), key].append(x[:, -1].detach().cpu().clone())
 
+        if trace is not None and bucket is planes:
+            execution.append(key)
+
     def hook(key):
         def record(m, args, out):
             if guards is not None and connections and key[1] == 0 and valid_guard:
@@ -171,7 +176,22 @@ def capture(local, writers, rows, *, guards=None, visits=None):
                     mask is not None and mask.shape[1] >= 8 and bool(mask[:, -8].all())
                 )
             current = defaultdict(list)
+            execution = []
             local.get_logits(batch)
+            if trace is not None:
+                if start and execution != [k for k, *_ in trace]:
+                    raise ValueError("Inconsistent decoder visit order")
+                seen = defaultdict(int)
+                n = max(0, min(len(batch), trace_split - start))
+                for pos, k in enumerate(execution):
+                    value = current[id(planes), k][seen[k]].float()
+                    seen[k] += 1
+                    if not start:
+                        trace.append(
+                            (k, torch.zeros_like(value[0]), torch.zeros_like(value[0]))
+                        )
+                    trace[pos][1].add_(value[:n].sum(0) / trace_split)
+                    trace[pos][2].add_(value[n:].sum(0) / (len(rows) - trace_split))
             # Keep one final residual per row. A shared writer must fit every
             # invocation, in prompt-major order, without editing it twice.
             for bucket in planes, inputs, outputs:
@@ -246,8 +266,17 @@ class Session:
         rows = [Prompt(self.system, t) for t in good + bad]
         guard_rows = defaultdict(list)
         self.visits = {}
+        self.trace = []
         planes, self.x, y, self.injection = capture(
-            local, self.writers, rows, guards=guard_rows, visits=self.visits
+            local,
+            self.writers,
+            rows,
+            guards=guard_rows,
+            visits=self.visits,
+            trace=self.trace
+            if getattr(local.settings, "joint_writers", True)
+            else None,
+            trace_split=len(good),
         )
         self.measured_regression = self.codec is None
         self.retention = stream_retention(layers, self.injection)
@@ -498,7 +527,9 @@ class Session:
             if (
                 "parent" in p
                 or not set(sites) <= self.joint.keys()
-                or p["basis"] not in ("local", "shared")
+                or p["basis"] not in ("local", "shared", "depth", "agreement")
+                or not 0 <= p.get("start", 0) <= 1
+                or not 0 < p.get("width", 1) <= 1
                 or p["source"] not in self.g
                 or not 0 <= p["protection"] <= 1
                 or p["rank"] < 1
