@@ -144,8 +144,17 @@ def test_kernel_fallback():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+@pytest.mark.parametrize(
+    "batch,keys,values,dtype,steps",
+    [
+        (8, 16, 32, torch.bfloat16, 250),
+        (1, 16, 32, torch.bfloat16, 16),
+        (2, 2, 4, torch.float16, 16),
+        (3, 4, 4, torch.float32, 16),
+    ],
+)
 @torch.no_grad()
-def test_cached_delta_steps():
+def test_cached_delta_steps(batch, keys, values, dtype, steps):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.delta_kernel import decode
 
@@ -153,13 +162,15 @@ def test_cached_delta_steps():
         "transformers.models.qwen4_moe.modeling_qwen4_moe"
     ).torch_recurrent_gated_delta_rule
     torch.manual_seed(43)
-    state = torch.randn(2, 4, 128, 128, device="cuda")
+    state = torch.randn(batch, values, 128, 128, device="cuda")
     expected = state.clone()
-    for _ in range(4):
-        packed = torch.randn(2, 1, 8, 128, device="cuda", dtype=torch.bfloat16)
-        q, k, v = packed.split([2, 2, 4], dim=2)
-        g = -torch.rand(2, 1, 4, device="cuda")
-        b = torch.rand_like(g)
+    for step in range(steps):
+        packed = torch.randn(
+            batch, 1, 2 * keys + values, 128, device="cuda", dtype=dtype
+        )
+        q, k, v = packed.split([keys, keys, values], dim=2)
+        g = -torch.rand(batch, 1, values, device="cuda")
+        b = torch.randn_like(g, dtype=dtype).sigmoid()
         assert decode(q, k, v, g, b, None) is None
         old = state.clone()
         out, new = decode(q, k, v, g, b, state)
@@ -175,8 +186,8 @@ def test_cached_delta_steps():
             output_final_state=True,
             use_qk_l2norm_in_kernel=True,
         )
-        assert torch.equal(state.view(torch.int32), expected.view(torch.int32))
-        assert torch.equal(out.view(torch.int16), ref.view(torch.int16))
+        assert torch.equal(state.view(torch.int32), expected.view(torch.int32)), step
+        assert torch.equal(out.view(torch.uint8), ref.view(torch.uint8)), step
 
 
 def test_streaming_loader_cleanup(tmp_path, monkeypatch):
