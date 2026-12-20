@@ -292,6 +292,16 @@ def _run_summary(row, table, trials=()):
         lines.append("- **Extra calibration modes** " + ", ".join(row["calibration_modes"]))
     if fit == "joint":
         stats = list(row.get("writer_stats", {}).values())
+        trace = next((v for v in stats if "visit_start" in v), None)
+        if trace:
+            lines.append(f"- **Calibration visits** {trace['visit_start'] + 1}–{trace['visit_stop']} in execution order")
+            if trace.get("mode_cosine") is not None:
+                lines.append(f"- **Mean cross-mode cosine** {trace['mode_cosine']:.3f}")
+        if "attenuation" in params:
+            lines.append(f"- **Repeated writers** Strength divided by execution count raised to {params['attenuation']:.3g}")
+        noise = [v["encoding_noise_ratio"] for v in stats if "encoding_noise_ratio" in v]
+        if noise:
+            lines.append(f"- **Encoding noise** Maximum error relative to intended weight change was {max(noise):.2%}.")
         errors = [item["relative_projection_error"] for item in stats if "relative_projection_error" in item]
         if errors:
             lines.append(f"- **Rounding** Maximum relative error in the fitted directions was {max(errors):.2%}.")

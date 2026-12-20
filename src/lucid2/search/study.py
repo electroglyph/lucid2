@@ -374,7 +374,7 @@ def run_study(
                 return dict(
                     trial=t.number,
                     score=t.values[0],
-                    parameters={k: params[k] for k in ("fit", "location", "branches") if k in params},
+                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis") if k in params},
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 
