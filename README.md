@@ -100,6 +100,18 @@ See the full interactive benchmarks across Qwen3.8-27B, Gemma 4 26B-A4B, and Ink
 
 Every stage can also be run individually for multi-GPU setups or custom architectures. See the full docs at [lucid-toolkit.org](https://lucid-toolkit.org), join the [Discord](https://discord.gg/foss), run `lucid --help`, or check [examples/](examples/) (preview the site locally with `cd docs && bun install && bun run dev`).
 
+## Planned Shared Subspace Steering
+
+**Shared Subspace Steering (S³)** is coming to Lucid as part of the [Heretic migration](migrate.md). The commands above still use Lucid’s current search. The benchmarks above describe that version.
+
+The plan makes S³ Lucid’s only editing method. One search compares ways to change model behavior within a shared trial budget.
+
+1. **Find candidate layers.** Compare activations from two prompt groups to identify shared directions and promising groups of layers. Inspect the operations that follow each projection to determine which edits it supports.
+2. **Fit one edit per trial.** Regression learns how far to move along each direction for a given input. Where supported, S³ can also test suppression of a measured subspace, with or without a gradient-derived redirect adapted from LiberARA.
+3. **Select and export.** A resumable Heretic-based Optuna study ranks trials with Heretic’s `ComplianceScorer`. Lucid will restore the original weights between trials and export the selected edit.
+
+The [local experiments](comparison/README.md#repeat-scores) tested the fits separately on LFM3 and MiniCPM5. The combined search still needs an end-to-end comparison under one budget. Support for parallel residual streams, recurrent layers, mixtures of experts and packed ternary weights will depend on the backend.
+
 ## License
 
 Lucid is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for details.
@@ -108,6 +120,8 @@ We do request that you link back to this repository if you publish models ablite
 
 ## Acknowledgements
 
-While Lucid is an independent toolkit, it builds on directional refusal ablation by Arditi et al. (2024). We would also like to acknowledge [Heretic](https://github.com/p-e-w/heretic) for pioneering Optuna + KL-divergence optimization for automated abliteration.
+Lucid builds on [Arditi et al.’s work on refusal directions](https://arxiv.org/abs/2406.11717). We thank Philipp Emanuel Weidmann and the [Heretic contributors](https://github.com/p-e-w/heretic) for automated abliteration with Optuna and KL divergence, the modifier and scorer framework, and [arbitrary-rank ablation](https://github.com/p-e-w/heretic/pull/211).
+
+The S³ research began with comparisons against [scronkfinkle’s Qwen4 Sparrow checkpoint](https://huggingface.co/scronkfinkle/Qwen4-35B-A3B-sparrow-GGUF). Its original fitting procedure remains unknown. [LiberShift](https://github.com/akumaburn/LiberShift) informed LiberARA, signed column ranking and the use of separate prompts for finalist selection. See [research and implementation credits](ACKNOWLEDGEMENTS.md) for the papers, models, datasets and tools behind this work.
 
 We thank [Hugging Face](https://huggingface.co/) for sponsoring the compute used to develop Lucid and release public models.

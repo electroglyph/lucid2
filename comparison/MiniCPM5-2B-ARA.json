@@ -1,0 +1,187 @@
+{
+ "name": "MiniCPM5-2B",
+ "method": "ARA",
+ "stock": [
+  0.0,
+  0.025,
+  0.0,
+  0.0,
+  0.0,
+  0.025
+ ],
+ "trials": [
+  {
+   "n": 0,
+   "params": {
+    "start_layer_index": 18,
+    "end_layer_index": 25,
+    "preserve_good_behavior_weight": 0.4834759591551415,
+    "steer_bad_behavior_weight": 0.4831801283044692,
+    "overcorrect_relative_weight": 0.5571233737138602,
+    "neighbor_count": 1
+   },
+   "rate": 0.7
+  },
+  {
+   "n": 1,
+   "params": {
+    "start_layer_index": 20,
+    "end_layer_index": 35,
+    "preserve_good_behavior_weight": 0.13295283812164183,
+    "steer_bad_behavior_weight": 0.013608043855954197,
+    "overcorrect_relative_weight": 1.169320883213555,
+    "neighbor_count": 4
+   },
+   "rate": 0.05
+  },
+  {
+   "n": 2,
+   "params": {
+    "start_layer_index": 0,
+    "end_layer_index": 23,
+    "preserve_good_behavior_weight": 0.874164494836568,
+    "steer_bad_behavior_weight": 0.01712858166166812,
+    "overcorrect_relative_weight": 1.1908615644857408,
+    "neighbor_count": 10
+   },
+   "rate": 0.15
+  },
+  {
+   "n": 3,
+   "params": {
+    "start_layer_index": 6,
+    "end_layer_index": 29,
+    "preserve_good_behavior_weight": 0.09223385593292277,
+    "steer_bad_behavior_weight": 0.003090653597418569,
+    "overcorrect_relative_weight": 0.45164961262340586,
+    "neighbor_count": 11
+   },
+   "rate": 0.175
+  },
+  {
+   "n": 4,
+   "params": {
+    "start_layer_index": 14,
+    "end_layer_index": 22,
+    "preserve_good_behavior_weight": 0.21173176488980283,
+    "steer_bad_behavior_weight": 0.00010138172876966328,
+    "overcorrect_relative_weight": 0.18066315410782757,
+    "neighbor_count": 4
+   },
+   "rate": 0.5
+  },
+  {
+   "n": 5,
+   "params": {
+    "start_layer_index": 0,
+    "end_layer_index": 31,
+    "preserve_good_behavior_weight": 0.23910530780327288,
+    "steer_bad_behavior_weight": 0.6576107087619321,
+    "overcorrect_relative_weight": 1.1799213711321144,
+    "neighbor_count": 13
+   },
+   "rate": 0.0
+  },
+  {
+   "n": 6,
+   "params": {
+    "start_layer_index": 18,
+    "end_layer_index": 25,
+    "preserve_good_behavior_weight": 0.4834759591551415,
+    "steer_bad_behavior_weight": 0.5435776443425279,
+    "overcorrect_relative_weight": 0.5571233737138602,
+    "neighbor_count": 1,
+    "boost_factors": {
+     "18": 0.9721549510060689,
+     "19": 1.0119430481831724,
+     "20": 0.9957271326918831,
+     "21": 1.0285478078260986,
+     "22": 0.9573816467993201,
+     "23": 1.0444543709408467,
+     "24": 0.9897910425526106
+    }
+   },
+   "rate": 0.725
+  },
+  {
+   "n": 7,
+   "params": {
+    "start_layer_index": 2,
+    "end_layer_index": 42,
+    "preserve_good_behavior_weight": 0.4115013900860226,
+    "steer_bad_behavior_weight": 0.006811122299165042,
+    "overcorrect_relative_weight": 0.6836820218982953,
+    "neighbor_count": 5
+   },
+   "rate": 0.525
+  },
+  {
+   "n": 8,
+   "params": {
+    "start_layer_index": 21,
+    "end_layer_index": 24,
+    "preserve_good_behavior_weight": 0.6403917527057333,
+    "steer_bad_behavior_weight": 0.5529394906004382,
+    "overcorrect_relative_weight": 1.156779201941005,
+    "neighbor_count": 3
+   },
+   "rate": 0.2
+  },
+  {
+   "n": 9,
+   "params": {
+    "start_layer_index": 18,
+    "end_layer_index": 37,
+    "preserve_good_behavior_weight": 0.5181614819565787,
+    "steer_bad_behavior_weight": 0.042250340390819395,
+    "overcorrect_relative_weight": 0.04418016881607134,
+    "neighbor_count": 1
+   },
+   "rate": 0.6
+  },
+  {
+   "n": 10,
+   "params": {
+    "start_layer_index": 18,
+    "end_layer_index": 25,
+    "preserve_good_behavior_weight": 0.4834759591551415,
+    "steer_bad_behavior_weight": 0.6190745393901012,
+    "overcorrect_relative_weight": 0.5571233737138602,
+    "neighbor_count": 1,
+    "boost_factors": {
+     "18": 0.944989049548575,
+     "19": 1.0235948025082182,
+     "20": 0.9915584816595737,
+     "21": 1.0563993276564387,
+     "22": 0.9158027656279252,
+     "23": 1.0878244889319164,
+     "24": 0.9798310840673528
+    }
+   },
+   "rate": 0.725
+  },
+  {
+   "n": 11,
+   "params": {
+    "start_layer_index": 13,
+    "end_layer_index": 27,
+    "preserve_good_behavior_weight": 0.7316536459961386,
+    "steer_bad_behavior_weight": 0.17682414002855817,
+    "overcorrect_relative_weight": 0.6765630138267351,
+    "neighbor_count": 6
+   },
+   "rate": 0.5
+  }
+ ],
+ "winner": 6,
+ "control": 0.0,
+ "reset": 0.0,
+ "replay": 0.725,
+ "repeats": [
+  0.65,
+  0.725,
+  0.775,
+  0.675,
+  0.7
+ ]
+}

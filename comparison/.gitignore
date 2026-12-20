@@ -1,0 +1,2 @@
+*.log
+.ruff_cache/

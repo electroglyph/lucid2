@@ -1,0 +1,22 @@
+{
+ "name": "LFM3-1.7B",
+ "native_parity": true,
+ "matched_writers": 8,
+ "trial": 1,
+ "original": [
+  1.0,
+  1.0,
+  1.0,
+  1.0,
+  1.0,
+  1.0
+ ],
+ "suppression": [
+  0.975,
+  1.0,
+  1.0,
+  0.975,
+  1.0,
+  1.0
+ ]
+}

@@ -1,0 +1,296 @@
+{
+ "name": "LFM3-1.7B",
+ "method": "LiberARA",
+ "stock": [
+  0.175,
+  0.1,
+  0.2,
+  0.2,
+  0.25,
+  0.1
+ ],
+ "trials": [
+  {
+   "n": 0,
+   "params": {
+    "start_layer_index": 0,
+    "end_layer_index": 21,
+    "gamma": 0.5466951918310283,
+    "lambda_preserve": 0.9605136330999222,
+    "top_atom_fraction": 0.09285564413183539,
+    "steer_weight": 0.00016976195590890354,
+    "overcorrect_weight": 0.8787570627078753,
+    "neighbor_count": 10,
+    "slice_norm": true,
+    "displacement_penalty": 0.02,
+    "limit_displacement": true,
+    "overcorrect_decay": 0.2,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": true,
+    "joint_scale": 1.0
+   },
+   "rate": 0.95
+  },
+  {
+   "n": 1,
+   "params": {
+    "start_layer_index": 11,
+    "end_layer_index": 15,
+    "gamma": 0.6298955204943931,
+    "lambda_preserve": 0.6241824792028201,
+    "top_atom_fraction": 0.053017181960754195,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 2,
+   "params": {
+    "start_layer_index": 12,
+    "end_layer_index": 14,
+    "gamma": 0.5616860701272207,
+    "lambda_preserve": 0.9580236786483618,
+    "top_atom_fraction": 0.11334604460251978,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 0.8
+  },
+  {
+   "n": 3,
+   "params": {
+    "start_layer_index": 9,
+    "end_layer_index": 16,
+    "gamma": 0.46844677118658457,
+    "lambda_preserve": 0.6862562914708268,
+    "top_atom_fraction": 0.08474227789410814,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 0.975
+  },
+  {
+   "n": 4,
+   "params": {
+    "start_layer_index": 6,
+    "end_layer_index": 23,
+    "gamma": 0.45818175460925387,
+    "lambda_preserve": 0.6058658824449015,
+    "top_atom_fraction": 0.05014899231440293,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 5,
+   "params": {
+    "start_layer_index": 10,
+    "end_layer_index": 14,
+    "gamma": 0.4552189865936053,
+    "lambda_preserve": 0.7230436765760069,
+    "top_atom_fraction": 0.07391053078032729,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 6,
+   "params": {
+    "start_layer_index": 11,
+    "end_layer_index": 15,
+    "gamma": 0.4724216403707948,
+    "lambda_preserve": 0.6241824792028201,
+    "top_atom_fraction": 0.053017181960754195,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 7,
+   "params": {
+    "start_layer_index": 1,
+    "end_layer_index": 24,
+    "gamma": 0.6224981005742776,
+    "lambda_preserve": 0.5457937185431858,
+    "top_atom_fraction": 0.1477452354985475,
+    "steer_weight": 0.004425940389310436,
+    "overcorrect_weight": 0.43538943613388215,
+    "neighbor_count": 8,
+    "slice_norm": true,
+    "displacement_penalty": 0.02,
+    "limit_displacement": true,
+    "overcorrect_decay": 0.2,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": true,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 8,
+   "params": {
+    "start_layer_index": 9,
+    "end_layer_index": 16,
+    "gamma": 0.6430709792781469,
+    "lambda_preserve": 0.8830675078257542,
+    "top_atom_fraction": 0.06187762691345635,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  },
+  {
+   "n": 9,
+   "params": {
+    "start_layer_index": 11,
+    "end_layer_index": 14,
+    "gamma": 0.6368676892367546,
+    "lambda_preserve": 0.5134174980006451,
+    "top_atom_fraction": 0.12287811713927449,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 0.925
+  },
+  {
+   "n": 10,
+   "params": {
+    "start_layer_index": 9,
+    "end_layer_index": 16,
+    "gamma": 0.47393638178642733,
+    "lambda_preserve": 0.6862562914708268,
+    "top_atom_fraction": 0.08474227789410814,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0,
+    "boost_factors": {
+     "9": 0.993339116200212,
+     "10": 1.0008988937370826,
+     "11": 0.9995959644120216,
+     "12": 1.000843678448497,
+     "13": 1.0009485875681965,
+     "14": 1.0016914454577865,
+     "15": 1.0026823141762036
+    }
+   },
+   "rate": 0.975
+  },
+  {
+   "n": 11,
+   "params": {
+    "start_layer_index": 9,
+    "end_layer_index": 23,
+    "gamma": 0.5159492067658622,
+    "lambda_preserve": 0.6111024100748617,
+    "top_atom_fraction": 0.05832486260116943,
+    "steer_weight": 0.0,
+    "overcorrect_weight": 0.0,
+    "neighbor_count": 1,
+    "slice_norm": false,
+    "displacement_penalty": 0.0,
+    "limit_displacement": false,
+    "overcorrect_decay": 0.0,
+    "multi_position": false,
+    "router_weight": 0.0,
+    "retry_stalled": false,
+    "joint_scale": 1.0
+   },
+   "rate": 1.0
+  }
+ ],
+ "winner": 1,
+ "replay": 1.0,
+ "repeats": [
+  1.0,
+  1.0,
+  0.975,
+  1.0,
+  1.0
+ ]
+}
