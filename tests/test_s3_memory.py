@@ -300,3 +300,25 @@ def test_codec_memory_roundtrip(tmp_path, format):
             assert torch.equal(model.in_proj_qkv.weight, stock)
         del model.out_proj.s3_project
         assert not session._memory_supported(model, set())
+
+
+def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch):
+    import weakref
+
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.memory import MemoryFit
+
+    session = Session.__new__(Session)
+    session.memory = {}
+    session.local = None
+    session.good = session.bad = []
+    session.memory_cache = (1, {(0, "wv"): torch.ones(32)}, {})
+    previous = weakref.ref(session.memory_cache[1][0, "wv"])
+
+    def fit(self, *args):
+        assert previous() is None
+        return {}
+
+    monkeypatch.setattr(MemoryFit, "fit", fit)
+    session._apply_memory({"parent": 2, "balance": 0}, {})
+    assert session.memory_cache[0] == 2

@@ -1,5 +1,6 @@
 """Live generation feedback without inspecting prompts or synchronizing the GPU."""
 
+from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
 
@@ -47,11 +48,57 @@ def generation_batches(total, size, *, interval=15):
         report(f"Generated {total}/{total} rows in {duration(monotonic() - started)}")
 
 
+def linux_memory(proc=Path("/proc/self"), root=Path("/sys/fs/cgroup")):
+    """Measure process pages separately from the shared cgroup v2 charge."""
+    fields = {}
+
+    def read(path):
+        try:
+            return path.read_text().strip()
+        except (OSError, UnicodeError):
+            return ""
+
+    names = {
+        "RssAnon:": "anon",
+        "RssFile:": "file",
+        "RssShmem:": "shmem",
+        "VmSwap:": "swap",
+    }
+    for line in read(proc / "status").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] in names and parts[1].isdigit():
+            fields[f"rss_{names[parts[0]]}_bytes"] = int(parts[1]) * 1024
+    for line in read(proc / "cgroup").splitlines():
+        if not line.startswith("0::/"):
+            continue
+        relative = Path(line[4:])
+        group = root if ".." in relative.parts else root / relative
+        if not (group / "memory.current").is_file():
+            group = root
+        for source, name in (
+            ("current", "current"),
+            ("max", "limit"),
+            ("swap.current", "swap"),
+        ):
+            value = read(group / f"memory.{source}")
+            if value.isdigit():
+                fields[f"cgroup_{name}_bytes"] = int(value)
+        for item in read(group / "memory.stat").splitlines():
+            parts = item.split()
+            if (
+                len(parts) == 2
+                and parts[0] in {"anon", "file", "kernel", "shmem", "inactive_file"}
+                and parts[1].isdigit()
+            ):
+                fields[f"cgroup_{parts[0]}_bytes"] = int(parts[1])
+    return fields
+
+
 def memory():
     """Report process RSS and the current torch device's allocator in bytes."""
     import sys
 
-    fields = {}
+    fields = linux_memory() if sys.platform == "linux" else {}
     try:
         import psutil
     except ImportError:
@@ -88,7 +135,9 @@ def memory_text(fields):
     gib = 1024**3
     text = ""
     if "rss_bytes" in fields:
-        text += f" | RAM {fields['rss_bytes'] / gib:.2f} GiB"
+        text += f" | RAM {fields['rss_bytes'] / gib:.2f} GiB RSS"
+    if "cgroup_current_bytes" in fields and "cgroup_limit_bytes" in fields:
+        text += f" | cgroup {fields['cgroup_current_bytes'] / gib:.2f}/{fields['cgroup_limit_bytes'] / gib:.2f} GiB"
     if "vram_bytes" in fields:
         text += (
             f" | VRAM {fields['vram_bytes'] / gib:.2f} GiB allocated, "

@@ -657,6 +657,8 @@ class Session:
 
         parent = p["parent"]
         if self.memory_cache is None or self.memory_cache[0] != parent:
+            # Drop the previous dense deltas before allocating their replacement.
+            self.memory_cache = None
             fitter = MemoryFit(self.memory)
 
             def prompts(group):

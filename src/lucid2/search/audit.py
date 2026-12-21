@@ -22,8 +22,23 @@ def observe(fn, *args):
 
 def resources():
     result = memory()
+    if sys.platform == "linux":
+        try:
+            with open("/proc/self/smaps_rollup") as rollup:
+                for line in rollup:
+                    key, _, value = line.partition(":")
+                    if key in {"Pss", "Pss_Anon", "Pss_File", "Pss_Shmem", "Private_Dirty", "Locked"}:
+                        result[key.lower() + "_bytes"] = int(value.split()[0]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
     gpu = getattr(sys.modules.get("torch"), "cuda", None)
     if gpu is not None and gpu.is_initialized():
+        host_stats = getattr(getattr(gpu, "memory", None), "host_memory_stats", None)
+        if callable(host_stats):
+            stats = observe(host_stats)
+            result["pinned_host"] = {
+                key: value for key, value in stats.items() if key.endswith(".current")
+            }
         result["devices"] = []
         for index in range(gpu.device_count()):
             stats = gpu.memory_stats(index)
@@ -139,6 +154,12 @@ def caches(session):
                 "joint_cache",
                 "memory_cache",
                 "gradients",
+                "guards",
+                "visits",
+                "injection",
+                "trace",
+                "mode_traces",
+                "modes",
                 "x",
                 "g",
                 "b",

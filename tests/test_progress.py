@@ -96,3 +96,26 @@ def test_memory_survives_denied_process_stats(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Error=Denied, Process=denied))
     assert isinstance(memory(), dict)
+
+
+def test_linux_memory_breakdown(tmp_path):
+    from lucid2.progress import linux_memory, memory_text
+
+    proc = tmp_path / "proc"
+    group = tmp_path / "group"
+    proc.mkdir()
+    (group / "job").mkdir(parents=True)
+    (proc / "status").write_text("RssAnon: 1024 kB\nRssFile: 2048 kB\nRssShmem: 32 kB\n")
+    (proc / "cgroup").write_text("0::/job\n")
+    (group / "job/memory.current").write_text(str(20 << 30))
+    (group / "job/memory.max").write_text(str(32 << 30))
+    (group / "job/memory.stat").write_text("anon 123\nfile 456\n")
+    fields = linux_memory(proc, group)
+    assert fields["rss_anon_bytes"] == 1024**2
+    assert fields["rss_file_bytes"] == 2 * 1024**2
+    assert fields["rss_shmem_bytes"] == 32 * 1024
+    assert fields["cgroup_file_bytes"] == 456
+    assert "20.00/32.00 GiB" in memory_text(fields)
+    (group / "job/memory.max").write_text("max")
+    assert "cgroup_limit_bytes" not in linux_memory(proc, group)
+    assert linux_memory(tmp_path / "missing", group) == {}

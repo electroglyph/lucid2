@@ -391,6 +391,7 @@ def run_study(
         study.set_user_attr("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
             study.tell(trial.number, state=TrialState.FAIL)
+        pre_baseline = audit.observe(audit.resources) if diagnostics is not None else None
         if "baseline" not in attrs:
             if applied:
                 print(
@@ -407,7 +408,9 @@ def run_study(
         if started < budget:
             if diagnostics is not None:
                 study.set_user_attr(
-                    f"audit_run/{started}", audit.observe(audit.environment, session, seed, identity, scorer)
+                    f"audit_run/{started}",
+                    dict(audit.observe(audit.environment, session, seed, identity, scorer),
+                         before_baseline=pre_baseline),
                 )
             if applied and kl_prompts:
                 print(
