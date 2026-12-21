@@ -459,7 +459,7 @@ def run_study(
                 return dict(
                     trial=t.number,
                     score=t.values[0],
-                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis") if k in params},
+                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis", "arm", "dose", "draw_seed") if k in params},
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 
@@ -539,6 +539,9 @@ def run_study(
                     if "branches" in t.user_attrs["parameters"]:
                         fields["branches"] = t.user_attrs["parameters"]["branches"]
                         label += f" ({fields['branches']})"
+                    if experiment is not None:
+                        current = t.user_attrs["parameters"]
+                        label += f" window {current['block'] + 1} dose {current['dose']:g} seed {current['draw_seed']}"
                     phase = fields.get("phase", "")
                     if phase:
                         phase += f" ({fields['phase_reason']}) | "
@@ -555,6 +558,9 @@ def run_study(
                     best = "no eligible trial"
                     if leader is not None:
                         best = f"#{leader['trial']} {leader['score']:.2%}"
+                        if experiment is not None:
+                            chosen = leader["parameters"]
+                            best += f" {chosen['arm']} dose {chosen['dose']:g} seed {chosen['draw_seed']}"
                         if "mean_kl" in leader:
                             best += f" KL {leader['mean_kl']:.5f}"
                     print(

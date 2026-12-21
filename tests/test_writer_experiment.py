@@ -80,7 +80,7 @@ def test_probe_failure_restores_stock_and_hooks():
     assert m.edit is None and not m.head._forward_pre_hooks
 
 
-def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch):
+def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch, capsys):
     class HfHubHTTPError(Exception):
         pass
 
@@ -149,6 +149,9 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch):
     assert b"hidden fixture" not in target.read_bytes()
     assert all(row["pairs"] == 4 for row in payload["comparison"].values())
     assert not run(tmp_path / "fresh").seeds
+    output = capsys.readouterr().out
+    assert "search ETA " in output and "screening best #" in output
+    assert " dose " in output and " seed " in output and " window 1" in output
     assert len(commits) == 6
     assert len(ranking(tmp_path / "fresh")["trials"]) == 40
 
@@ -162,6 +165,11 @@ def test_skipped_single_writer_windows_preserve_resume_index(monkeypatch):
     exp = Experiment(Design(pairs=4), NS())
     exp.prepare(m, m.local.settings, 40)
     assert exp.plan[0]["location"] == 0
+    assert "hybrid_steps" not in exp.config["design"]
+    with pytest.raises(ValueError, match="Insufficient multi-writer"):
+        Experiment(Design(pairs=4, hybrid_steps=2), NS()).prepare(
+            m, m.local.settings, 40
+        )
 
 
 def test_joint_deployment_scales_and_restore():

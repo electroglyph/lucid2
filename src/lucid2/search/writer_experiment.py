@@ -11,12 +11,15 @@ from dataclasses import asdict, dataclass
 from math import gcd, isfinite
 from pathlib import Path
 from random import Random
+from time import monotonic
 
 import torch
 
 from lucid2.modifiers.shared_subspace_steering.engine import Prompt
 from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
+from lucid2.progress import duration
+from . import hybrid_experiment as hybrid
 from .study import DEFAULT_MAX_KLD, validate_max_kld
 
 CONTROLS = ("uniform", "protected")
@@ -46,11 +49,18 @@ class Design:
     ceiling: float = 3.0
     signed: bool = True
     methods_per_window: int = 10
+    hybrid_steps: int = 0
+
+    @property
+    def arms(self):
+        return ARMS + hybrid.METHODS if self.hybrid_steps else ARMS
 
     def __post_init__(self):
         if (
-            type(self.methods_per_window) is not int
-            or not len(CONTROLS) < self.methods_per_window <= len(ARMS)
+            type(self.hybrid_steps) is not int
+            or self.hybrid_steps < 0
+            or type(self.methods_per_window) is not int
+            or not len(CONTROLS) < self.methods_per_window <= len(self.arms)
             or type(self.signed) is not bool
             or type(self.pairs) is not int
             or self.pairs < 2
@@ -78,16 +88,16 @@ class Design:
 
     def methods(self, block, seed):
         """Hold controls fixed. Rotate challengers evenly, independently of outcomes."""
-        pool = list(ARMS[len(CONTROLS) :])
+        pool = list(self.arms[len(CONTROLS) :])
         count = self.methods_per_window - len(CONTROLS)
         if count == len(pool):
-            return ARMS
+            return self.arms
         # Shuffle once per balanced cycle so method and branch order don't lock.
         cycle, index = divmod(block, len(pool) // gcd(len(pool), count))
         Random(f"{seed}/{cycle}").shuffle(pool)
         start = index * count % len(pool)
         selected = (pool + pool)[start : start + count]
-        return CONTROLS + tuple(a for a in ARMS if a in selected)
+        return CONTROLS + tuple(a for a in self.arms if a in selected)
 
 
 def solve(gram, rhs, prior, penalty, ceiling, *, signed=True):
@@ -174,9 +184,19 @@ class Fit:
         self.session, self.params, self.rows = session, params, rows
         self.stock, self.design = stock, design
         columns = []
+        start = last = monotonic()
         for site in params["writers"]:
             isolated = dict(params, writers=[site], strength=design.probe)
             columns.append(response(session, isolated, rows, stock) / design.probe)
+            now = monotonic()
+            if now - last >= 15:
+                done, total = len(columns), len(params["writers"])
+                eta = duration((now - start) * (total - done) / done)
+                print(
+                    f"[lucid2] Probed {done}/{total} writers | probe ETA {eta}",
+                    flush=True,
+                )
+                last = now
         self.jac = torch.stack(columns, dim=-1).double()
         # Split each calibration group by alternating indices. Neither the controls
         # nor the compliance panel is used to determine coefficients.
@@ -206,6 +226,13 @@ class Fit:
 
     def weights(self, arm, strength):
         prior = torch.full_like(self.rhs, strength)
+        if arm == "branch_exchange":
+            return hybrid.exchange(self, strength, solve)
+        if arm == "memory_write":
+            return self.weights("protected", strength)
+        if arm == "stream_prior":
+            gains = hybrid.readout_gains(self.session.local, self.params["writers"])
+            prior *= gains / gains.square().mean().sqrt()
         if arm == "uniform":
             return prior
         if arm == "kl_scaled":
@@ -226,7 +253,7 @@ class Fit:
         rhs = self.rhs * strength
         if arm == "diagonal":
             gram = gram.diag().diag()
-        if arm not in ARMS:
+        if arm not in self.design.arms:
             raise ValueError(f"Unknown writer method {arm}")
         if arm in ("mirror", "transport"):
             ref, target = (x[::2] for x in self.stock.double().chunk(2))
@@ -292,8 +319,12 @@ class Fit:
             signed=self.design.signed,
         )
 
-    def measure(self, weights, *, deployed=None):
-        key = tuple(weights.tolist())
+    def measure(self, weights, *, deployed=None, write=None):
+        key = (
+            tuple(weights.tolist())
+            if write is None
+            else ("memory", write, *weights.tolist())
+        )
         if key not in self.cache:
             kl = torch.zeros(self.design.pairs, dtype=torch.double)
 
@@ -316,9 +347,14 @@ class Fit:
             self.calibration_kl[key] = kl
         return self.cache[key]
 
-    def metrics(self, weights, strength, *, deployed=None):
-        actual = self.measure(weights, deployed=deployed).double()
-        kl = self.calibration_kl[tuple(weights.tolist())]
+    def metrics(self, weights, strength, *, deployed=None, write=None):
+        actual = self.measure(weights, deployed=deployed, write=write).double()
+        key = (
+            tuple(weights.tolist())
+            if write is None
+            else ("memory", write, *weights.tolist())
+        )
+        kl = self.calibration_kl[key]
         pred = self.jac @ weights
         ref, target = actual.chunk(2)
         goal = self.shift * strength
@@ -386,6 +422,8 @@ class Experiment:
             Prompt(session.system, x) for x in session.good[:n] + session.bad[:n]
         ]
         windows = balanced_windows(joint_locations(session))
+        if self.design.hybrid_steps:
+            windows = filter(hybrid.matched, windows)
         self.plan = [dict(p, location=i) for i, p in enumerate(windows)]
         if not self.plan or budget > self.design.block * len(self.plan):
             raise ValueError("Insufficient multi-writer windows for this experiment")
@@ -393,7 +431,7 @@ class Experiment:
         self.config = {
             "protocol": "writer-response-v3",
             "design": asdict(self.design),
-            "arms": ARMS,
+            "arms": self.design.arms,
             "controls": CONTROLS,
             "max_kld": self.max_kld,
             "seeds": self.seeds,
@@ -401,6 +439,11 @@ class Experiment:
             "max_tokens": settings.max_tokens,
             "calibration": settings.calibration,
         }
+        if self.design.hybrid_steps:
+            self.config["protocol"] = "writer-response-v4"
+        else:
+            # Keep earlier non-hybrid journals resumable.
+            self.config["design"].pop("hybrid_steps")
         self.checkpoint.config = self.config
         return dict(self.config, windows=self.plan)
 
@@ -429,6 +472,18 @@ class Experiment:
                 self.session, self.rows, observe=lambda _, x: reference.append(x)
             )
             self.reference = torch.cat(reference)
+            if self.design.hybrid_steps:
+                print(
+                    "[lucid2] Fitting recurrent value writes and measuring stock routes",
+                    flush=True,
+                )
+                self.hybrid = hybrid.Hybrid(
+                    self.session,
+                    self.rows,
+                    min(
+                        self.design.hybrid_steps, self.session.local.settings.max_tokens
+                    ),
+                )
         self.current = None
         while self.cursor < len(self.plan):
             params = self.plan[self.cursor]
@@ -472,13 +527,25 @@ class Experiment:
             draw_seed=self.seeds[repeat],
             block=block,
         )
-        digest = self.session.apply(params)
+        if arm == "memory_write":
+            params["write"] = dose
+            digest = self.session.apply(params, value_updates=self.hybrid.updates)
+        else:
+            digest = self.session.apply(params)
         key = (self.cursor, arm, dose)
         if key in self.expected and digest != self.expected[key]:
             raise RuntimeError("Writer experiment replay changed the deployed edit")
         self.expected[key] = digest
         # The enclosing study restores the live edit even if measurement fails.
-        metrics = fit.metrics(weights, dose, deployed=digest)
+        metrics = fit.metrics(weights, dose, deployed=digest, write=params.get("write"))
+        if self.design.hybrid_steps:
+            if not offset:
+                self.hybrid.cache.clear()
+            metrics["trajectory"] = self.hybrid.metrics(digest, fit.shift)
+            if arm == "stream_prior":
+                metrics["readout_gains"] = hybrid.readout_gains(
+                    self.session.local, params["writers"]
+                ).tolist()
         if not self.index % self.design.block:
             # Sufficient statistics for re-solving the linear fit offline.
             triangle = torch.triu_indices(len(weights), len(weights))

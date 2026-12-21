@@ -559,7 +559,7 @@ class Session:
             if hasattr(self.local, name):
                 getattr(self.local, name).clear()
 
-    def apply(self, p):
+    def apply(self, p, *, value_updates=None):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
         self.factors = {}
@@ -620,7 +620,22 @@ class Session:
         if fit == "redirection" and self.gradients is None:
             self.gradients = self.redirect()
         try:
-            return self._edit(p)
+            if value_updates is None:
+                return self._edit(p)
+            if (
+                fit != "joint"
+                or not value_updates
+                or any(
+                    name != "wv"
+                    or i not in self.memory
+                    or getattr(self.memory[i], "recurrent_value", None)
+                    is not getattr(self.memory[i], name, None)
+                    or delta.shape != self.memory[i].wv.weight.shape
+                    for (i, name), delta in value_updates.items()
+                )
+            ):
+                raise ValueError("Unsupported recurrent value update")
+            return self._edit(p, value_updates=value_updates)
         except BaseException:
             self.restore()
             raise
@@ -663,7 +678,7 @@ class Session:
                 w.copy_(x)
 
     def _apply_memory(self, p, touched):
-        from .memory import MemoryFit, allocation, apply_delta
+        from .memory import MemoryFit, allocation
 
         parent = p["parent"]
         if self.memory_cache is None or self.memory_cache[0] != parent:
@@ -680,6 +695,11 @@ class Session:
             self.memory_cache = (parent, updates, fitter.costs)
         _, updates, costs = self.memory_cache
         scales = allocation(costs, p["balance"])
+        self._deploy_memory(p, touched, updates, scales)
+
+    def _deploy_memory(self, p, touched, updates, scales):
+        from .memory import apply_delta
+
         for (i, name), delta in updates.items():
             gain = p["read"] if name in ("o_proj", "out_proj") else p["write"]
             if not gain:
@@ -850,7 +870,7 @@ class Session:
         return (axes, coeff), metrics
 
     @torch.no_grad()
-    def _edit(self, p):
+    def _edit(self, p, *, value_updates=None):
         digest = hashlib.sha256()
         touched = {}
         if p["fit"] == "regression":
@@ -1003,6 +1023,8 @@ class Session:
             touched[w] = f"{i}.{j}"
         if "parent" in p:
             self._apply_memory(p, touched)
+        if value_updates is not None:
+            self._deploy_memory(p, touched, value_updates, {})
         changed = False
         for w, name in touched.items():
             data = w.contiguous().view(torch.uint8).cpu()

@@ -293,7 +293,7 @@ def test_ple_table_round_trip(tmp_path):
         torch.testing.assert_close(table, x)
 
 
-def native_session():
+def native_session(*, extended=False):
     from transformers import BatchEncoding
 
     from lucid2 import S3Settings
@@ -319,6 +319,8 @@ def native_session():
         loader=lambda _: (net, Tokenizer()),
         max_tokens=2,
     )
+    if extended:
+        return Session(model, ["12", "3", "23", "9"], ["45", "6", "87", "5"])
     return Session(model, ["12", "3"], ["45", "6"])
 
 
@@ -661,7 +663,7 @@ def test_memory_refinement_rounds_only_modified_fused_rows():
     touched = {}
     session._apply_memory(dict(parent=1, balance=0, write=1.0), touched)
     assert touched[writer.weight] == "0.qkv"
-    assert torch.equal(writer.weight[-2:],stock[-2:]+delta)
+    assert torch.equal(writer.weight[-2:], stock[-2:] + delta)
     session.restore()
     assert torch.equal(writer.weight, stock)
 
@@ -793,7 +795,9 @@ def test_native_scored_grid_edit_survives_full_reload(tmp_path):
             assert torch.equal(saved[name], value)
 
 
-@pytest.mark.parametrize("available, legacy", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "available, legacy", [(False, False), (True, False), (True, True)]
+)
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_native_draw_scopes_discovered_kernels(available, legacy, interrupt):
     local = backend.NativeLocal.__new__(backend.NativeLocal)
@@ -821,3 +825,39 @@ def test_native_draw_scopes_discovered_kernels(available, legacy, interrupt):
     else:
         assert local.draw([], 1, 1, sample=False).item() == (2 if enabled else 1)
     assert target.forward is original
+
+
+def test_hybrid_experiment_restores_and_repeats():
+    from lucid2.search.writer_experiment import Design, Experiment
+
+    session = native_session(extended=True)
+    design = Design(pairs=4, methods_per_window=15, hybrid_steps=2)
+    exp = Experiment(design, NS(resume=lambda _: None))
+    exp.prepare(session, session.local.settings, design.block)
+    exp.start(NS(get_trials=lambda **kw: []))
+    stock = [w.detach().clone() for w in session.local.model.parameters()]
+    hashes = {}
+    for arm in design.arms * 4:
+        attrs = {}
+        try:
+            p = exp(NS(set_user_attr=attrs.__setitem__))
+            assert arm == p["arm"]
+            key = arm, p["dose"]
+            assert hashes.setdefault(key, attrs["digest"]) == attrs["digest"]
+            if arm == "memory_write":
+                assert attrs["digest"] != hashes["protected", p["dose"]]
+            if arm == "stream_prior":
+                assert len(attrs["displacement"]["readout_gains"]) == len(p["writers"])
+            trace = attrs["displacement"]["trajectory"]
+            for group in ("target", "reference"):
+                assert len(trace[group]) == 2
+                for row in trace[group]:
+                    assert len(row["progress"]) == len(row["router_turnover"])
+                    assert all(0 <= x <= 1 for x in row["router_turnover"])
+        finally:
+            session.restore()
+        assert all(
+            torch.equal(w, x)
+            for w, x in zip(session.local.model.parameters(), stock, strict=True)
+        )
+        assert all(not hasattr(m, "observe_routes") for m in exp.hybrid.routers)

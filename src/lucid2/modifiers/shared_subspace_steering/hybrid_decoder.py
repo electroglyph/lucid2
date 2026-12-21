@@ -309,6 +309,9 @@ class FeedForward(nn.Module):
         scores = F.linear(hidden.float(), self.gate).sigmoid()
         top = self.cfg["num_experts_per_tok"]
         ids = (scores + self.bias).topk(top).indices
+        observe = getattr(self, "observe_routes", None)
+        if observe is not None:
+            observe(ids)
         mix = F.normalize(scores.gather(1, ids), p=1, dim=1) * self.cfg["routed_scale"]
         z = F.linear(hidden, self.down)
         if z.is_cuda:
