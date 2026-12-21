@@ -60,6 +60,8 @@ def test_duplicate_startup_skips_to_next_window():
     assert len(attrs.pop("rejected")) == 2
     assert attrs == {
         "cursor": 4,
+        "phase": "startup",
+        "phase_reason": "manual",
         "digest": "unique",
         "duplicates": 2,
         "proposal_attempts": 3,

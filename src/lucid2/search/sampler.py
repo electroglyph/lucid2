@@ -85,7 +85,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     return space
 
 
-def stream_windows(choices, history, seed):
+def stream_windows(choices, history, seed, *, attempts=None):
     """Choose the source and writer interval before sampling continuous parameters."""
     from collections import defaultdict
 
@@ -120,7 +120,9 @@ def stream_windows(choices, history, seed):
 
     rejected_sources = defaultdict(int)
     rejected_windows = defaultdict(int)
-    for trial in history:
+    # Rejections are recorded on whichever fit eventually succeeded.
+    # Only its rejected attempts belong here, never another fit's score.
+    for trial in history if attempts is None else attempts:
         for failed in trial.user_attrs.get("rejected", ()):
             if failed["fit"] == choices[0]["fit"] and "parent" not in failed:
                 rejected_sources[key(failed)[0]] += 1
@@ -254,7 +256,7 @@ def proposals(
         choices = [p for p in plan if p["fit"] == fit]
         windows = None
         if fit == "joint" or (parallel and fit == "regression"):
-            windows = stream_windows(choices, history[fit], seed)
+            windows = stream_windows(choices, history[fit], seed, attempts=completed)
         space = space_for(
             fit,
             len(choices),

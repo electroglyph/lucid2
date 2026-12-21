@@ -284,3 +284,36 @@ def test_retries_share_a_single_budget_in_fit_priority_order():
         plan[i % len(plan)]["fit"] for i in range(len(single))
     ]
     assert mixed[:: len(plan)] == single[: len(mixed[:: len(plan)])]
+
+
+def test_manual_startup_enables_same_stream_refinement_as_adaptive():
+    session = fixture(
+        injection={0: True},
+        guards={},
+        g={0: torch.eye(2)[None]},
+        b={0: torch.zeros(1, 2, 2)},
+    )
+    for startup in (None, 1):
+        base, attrs = ask(session, [], startup=startup)
+        row = record(0, base)
+        row.user_attrs.update(attrs)
+        probe, info = ask(session, [row], startup=startup)
+        assert probe == dict(base, strength=2.0)
+        assert attrs["phase"] == "startup" and info["phase"] == "refinement"
+
+
+def test_rejected_window_counts_even_when_another_fit_succeeds():
+    session = fixture(
+        windows=[(0, [0]), (0, [1])], injection={}, joint={(0, 0), (1, 0)}, modes={}
+    )
+    plan = list(schedule.locations(session))
+    regression = next(p for p in plan if p["fit"] == "regression")
+    joint = [p for p in plan if p["fit"] == "joint"]
+
+    def first_joint(rejected):
+        rows = [record(0, regression, rejected=rejected)]
+        return next(p for p in sampler.proposals(plan, rows, 7) if p["fit"] == "joint")
+
+    first = first_joint([])
+    assert first["location"] == joint[0]["location"]
+    assert first_joint([first])["location"] != first["location"]

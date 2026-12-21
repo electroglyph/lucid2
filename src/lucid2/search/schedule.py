@@ -530,14 +530,13 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     trial.set_user_attr(
                         name, max(done, key=lambda t: (t.value, -t.number)).number
                     )
-                if startup is None:
-                    trial.set_user_attr(
-                        "phase", "startup" if attempt < count else "refinement"
-                    )
-                    trial.set_user_attr(
-                        "phase_reason",
-                        "exhausted" if count and attempt >= count else reason,
-                    )
+                trial.set_user_attr(
+                    "phase", "startup" if attempt < count else "refinement"
+                )
+                trial.set_user_attr(
+                    "phase_reason",
+                    "exhausted" if count and attempt >= count else reason,
+                )
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)
