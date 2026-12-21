@@ -349,3 +349,19 @@ def test_row_round_falls_back_when_individually_best_rows_exceed_cap(monkeypatch
         torch.ones(2, 1),
     )
     assert fallback and torch.equal(t, a)
+
+
+@pytest.mark.parametrize("nearest", [False, True])
+def test_packed_norm_cap_is_independent_of_storage_layout(nearest):
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _round
+
+    codes = torch.zeros(2, 4, 128).transpose(0, 1)
+    scales = torch.ones(2, 4).T
+    target = torch.ones_like(codes)
+    limit = torch.tensor(2.0)
+    actual = _round(codes, scales, target, limit, 19, nearest)
+    assert ((actual - codes) * scales[..., None]).norm() <= limit
+    expected = _round(
+        codes.contiguous(), scales.contiguous(), target.contiguous(), limit, 19, nearest
+    )
+    assert torch.equal(actual, expected)

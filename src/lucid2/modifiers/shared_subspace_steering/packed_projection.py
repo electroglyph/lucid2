@@ -53,7 +53,9 @@ def _round(codes, scales, target, limit, seed, nearest):
         flips = cost.nonzero().flatten()
         order = flips[torch.randperm(len(flips), device=codes.device, generator=gen)]
         drop = order[cost[order].cumsum(0) > limit.square()]
-        rounded.flatten()[drop] = codes.flatten()[drop]
+        # flatten() can return a temporary for transposed block layouts.
+        rounded = rounded.contiguous()
+        rounded.view(-1)[drop] = codes.flatten()[drop]
     return rounded
 
 
