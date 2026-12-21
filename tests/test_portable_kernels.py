@@ -580,7 +580,7 @@ def test_capped_gate_preserves_promoted_dtype(monkeypatch):
         softcap = 4.0
 
         def forward(self, x):
-            return (x.float()/self.softcap).tanh()*self.softcap
+            return (x.float() / self.softcap).tanh() * self.softcap
 
     class Gate(torch.nn.Module):
         def __init__(self):
@@ -589,12 +589,14 @@ def test_capped_gate_preserves_promoted_dtype(monkeypatch):
             self.up_softcap = Cap()
 
         def forward(self, gate, up):
-            return self.gate_softcap(gate)*gate.float().sigmoid()*self.up_softcap(up)
+            return (
+                self.gate_softcap(gate) * gate.float().sigmoid() * self.up_softcap(up)
+            )
 
     layer = Gate()
-    model = torch.nn.ModuleList([torch.nn.Linear(1,1,device="cuda"),layer]).eval()
-    monkeypatch.setenv("LUCID2_TRITON_DECODE","1")
-    x=torch.ones(4,128,dtype=torch.bfloat16,device="cuda")
-    expected=layer(x,x)
+    model = torch.nn.ModuleList([torch.nn.Linear(1, 1, device="cuda"), layer]).eval()
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    x = torch.ones(4, 128, dtype=torch.bfloat16, device="cuda")
+    expected = layer(x, x)
     with fast_decode.accelerated(fast_decode.backends(model)):
-        torch.testing.assert_close(layer(x,x),expected)
+        torch.testing.assert_close(layer(x, x), expected)
