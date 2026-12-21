@@ -131,3 +131,11 @@ def test_depth_kernel_adapter_and_matrix_agree(kernel, width):
     assert [p["id"] for p in payload] == [i for i, v in enumerate(values) if v]
     for item in payload:
         assert item["scale"] == pytest.approx(values[item["id"]], abs=5.1e-5)
+
+
+@pytest.mark.parametrize("copies", [3, 5, 7])
+def test_covariance_constant_rows_have_no_supported_variation(copies):
+    x = torch.full((copies, 2), 0.1, dtype=torch.float64)
+    reference = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=x.dtype)
+    moved = x + transport_targets(reference, x, "covariance")
+    torch.testing.assert_close(moved, reference.mean(0).expand_as(x))

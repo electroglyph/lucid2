@@ -77,6 +77,10 @@ def transport_targets(reference, inputs, geometry):
     if geometry not in ("covariance", "excess"):
         raise ValueError("Unknown S³ target geometry")
     x0, y0 = x - mu, y - goal
+    # Remove residual mean roundoff before inverting the supported spectrum.
+    # Otherwise even a constant column can appear to have nonzero variance.
+    x0 = x0 - x0.mean(0)
+    y0 = y0 - y0.mean(0)
     cx = x0.T @ x0 / len(x)
     cy = y0.T @ y0 / len(y)
     if geometry == "excess":
