@@ -1,6 +1,6 @@
 # Lucid2 · Shared Subspace Steering
 
-[Architecture support](#architecture-support) · [Kernels](#kernels) · [Documentation](https://electroglyph.github.io/lucid2/docs/) · [Getting started](https://electroglyph.github.io/lucid2/docs/getting-started/)
+[Techniques](#techniques) · [Architecture support](#architecture-support) · [Kernels](#kernels) · [Documentation](https://electroglyph.github.io/lucid2/docs/) · [Getting started](https://electroglyph.github.io/lucid2/docs/getting-started/)
 
 Lucid2 edits the weights of a language model using examples of two behaviors. **Shared Subspace Steering (S³)** learns a small set of directions from the differences between those examples. It then searches for groups of layers where a weight change can move the model along those directions while limiting movement on reference examples.
 
@@ -15,12 +15,53 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 ## How S³ works
 
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
-2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span. For floating-point writers, the search can rebalance layer strengths using relative weight and residual changes. It can also shrink secondary directions that predict poorly across calibration folds. Refinement adjusts the leading regression edit’s strength while it improves. The optimizer can still sample rank one.
-3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
+2. Choose a group of layers to edit and identify its **writers**, the projections that add information to the residual stream. Measure how each write reaches the block output.
+3. Choose one eligible base fit from the [techniques](#techniques) below. A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. Use balance to guide screening.
 5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
+
+## Techniques
+
+The trial journal records the base method in `parameters.fit`. For example, an `oblique` trial with `healing=0.5` uses one covariance-aware edit and applies half of the remaining correction outside the steering directions. A `joint` trial can use the same directions and input protection, but has no healing step.
+
+### Six base fits
+
+| Fit | How it changes the model | When Lucid2 considers it |
+| --- | --- | --- |
+| `regression` | Learns a low-rank map from writer inputs to the desired movement in a shared subspace. Several layers can contribute to the same movement. | Available with suitable writer inputs even when the scan finds no leakage. |
+| `suppression` | Uses ridge regression to reduce the component of a write that carries the measured direction through the block. | The scan can trace the write and measure leakage. |
+| `redirection` | Adds a gradient-guided adjustment to suppression. Ranks candidate columns by power or efficiency and adjusts a selected fraction. | The writer supports the ridge fit and the required gradients are available. |
+| `convolution` | Finds the dominant singular direction after depthwise mixing, suppresses or reflects it, then restores each weight row’s norm. | A compatible depthwise filter can reintroduce the direction. |
+| `joint` | Projects selected writers along a common set of directions. Compares attention, feed-forward, shared and routed branches separately or together, with optional weighting by measured effect. | At least two writers pass the branch probes. A trial can select a subset. |
+| `oblique` | Uses reference output covariance to find a projection that limits disturbance on reference examples. Can restore part of the remaining disturbance through an orthogonal correction. | One measured writer can suffice if its reference inputs align and usable output dimensions remain outside the steering subspace. |
+
+### Choosing directions and distributing the edit
+
+- **Regression targets.** The search compares centroid, translation, quantile, covariance and excess targets. It can mix shared and layer-local estimates, shrink secondary directions that predict poorly across calibration folds, and balance layer strengths using relative weight and residual changes.
+- **Projection bases.** `local` extracts directions at each edited layer. `shared` reuses a source layer’s directions. `depth` uses singular value decomposition (SVD) across a window of decoder executions. `agreement` first selects contrasts that point in similar directions. The extraction window can differ from the edited layers. Compatible chat templates also allow contrasts from multiple reasoning modes.
+- **Repeated and parallel writes.** For reused layers, Lucid2 captures repeated visits and can attenuate the edit according to visit count. For parallel streams, it measures how much of each write reaches each stream. Sequential regression can refit later writers against the movement still needed after earlier edits.
+
+### Protecting reference behavior
+
+| Technique | What it protects | Applies to |
+| --- | --- | --- |
+| Regression preservation | `balanced` gives reference and target groups equal total weight. `projected` projects out the reference input span. `adaptive` prioritizes reference directions most affected by the proposed edit. | Regression |
+| Reference principal component analysis (PCA) | Removes the reference mean direction and optionally high-variance components from the contrasts before extracting the steering basis. | Joint and oblique |
+| Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint and oblique |
+| Healing | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |
+| Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint and oblique parents with compatible recurrent layers |
+
+**Weight rounding matters.** Lucid2 scores the edit the checkpoint can actually store. Depending on the format, it can adjust codes, fit group scales, compensate for rounding error or redistribute strength across writers. Frozen packed experts stay unchanged. See [packed weights](#how-packed-weights-are-handled) for the choices available to each backend.
+
+### Search and verification
+
+The scheduler balances exploration across fits and windows with refinement of promising edits. A Gaussian process learns from each fit’s own history. The screening balance measures distance from full phrase matches and zero divergence. It can expand continuous search ranges as eligible results improve, reuse dense fit factors for nearby proposals and check stronger edits against the KL ceiling before generating responses. See [KL measurement](#balance-compliance-and-preservation), [trial budgets](#set-the-trial-budget) and [winner selection](#how-lucid2-picks-the-winner) for how screening, paired draws and tie breaks work.
+
+The separate [writer response experiment](src/lucid2/search/writer_experiment.py) compares ways to assign strengths to individual writers, including finite differences, residual corrections and recurrent write measurements. It reports matched comparisons without exporting a model. Its experimental methods are separate from the six production fits.
+
+See [research and implementation credits](ACKNOWLEDGEMENTS.md#methods-and-software) for the contributions of Heretic and LiberShift, OpenUncensored’s work on joint projection and execution windows, AikoKiss’s oblique projection and restoration pipeline, and nokeepai’s convolution technique.
 
 ## Architecture support
 
