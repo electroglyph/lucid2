@@ -372,7 +372,7 @@ def test_packed_joint_sampling_excludes_regression_only_methods(fit):
     assert seen == set(projection_methods(6))
 
 
-@pytest.mark.parametrize("fit", ["joint", "oblique", "convolution"])
+@pytest.mark.parametrize("fit", ["joint", "oblique", "convolution", "principal"])
 def test_kl_recovery_uses_the_selected_fit_strength_range(fit):
     from lucid2.search.balance import observations
 

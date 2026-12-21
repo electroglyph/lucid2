@@ -105,6 +105,7 @@ def _cmd_run(args):
         drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
         compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
     result=realign(args.model,base_model=args.base_model,output=args.out,work_dir=args.work_dir,settings=settings,
+        principal_adapter=args.principal_adapter,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
         ram_limit_gib=args.ram_limit_gib,
@@ -159,6 +160,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         source_model=args.source_model,
         **{key: getattr(args, key) for key in JOB_SETTINGS},
         good=args.good, bad=args.bad, custom_code=args.custom_code,
+        principal_adapter=args.principal_adapter,
         dest_repo=args.dest_repo,
         early_stop_patience=args.early_stop_patience,
         ram_limit_gib=args.ram_limit_gib,
@@ -793,6 +795,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--good", help="Reference calibration source")
     sp_hfr.add_argument("--bad", help="Target calibration source")
     for command in (sp, sp_hfr):
+        command.add_argument("--principal-adapter", help="Seed rank-one refits from a PEFT LoRA directory or org/adapter@revision (Hub only on Jobs)")
         command.add_argument("--custom-code", action="store_true", help="Execute trusted Python from the model directory")
         command.add_argument("--system-prompt", help="Override the system message, including with an empty string")
         for flag in ("seed", "calibration", "max-tokens"):

@@ -69,6 +69,8 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["local_fraction"] = FloatDistribution(0.0, 1.0)
         if projections:
             space["projection"] = CategoricalDistribution(projections)
+    elif fit == "principal":
+        space["strength"] = FloatDistribution(0.25, 2.0, log=True)
     elif fit in ("joint", "oblique"):
         if fit == "oblique":
             space.update(
@@ -96,7 +98,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
                 ),
                 ranking=CategoricalDistribution(["power", "efficiency"]),
             )
-    if fit in ("regression", "joint", "oblique"):
+    if fit in ("regression", "joint", "oblique", "principal"):
         space["input_protection"] = FloatDistribution(0.0, 1.0)
     return space
 
@@ -106,6 +108,8 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
     from collections import defaultdict
 
     def key(p):
+        if p["fit"] == "principal":
+            return p["basis"], tuple(map(tuple, p["writers"])), p.get("template_digest")
         return (
             (p["branches"] if p["fit"] in ("joint", "oblique") else p["source"]),
             tuple(map(tuple, p["writers"])),
@@ -177,6 +181,8 @@ def stream_space(space, base):
     for name in ("decay", "edge"):
         if name not in base:
             active.pop(name, None)
+    if base["fit"] == "principal":
+        return active
     if base["fit"] in ("joint", "oblique"):
         # Gains are normalized within each layer, so a solitary branch
         # always receives full strength even in a multi-layer window.
@@ -337,13 +343,15 @@ def proposals(
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
         windows = None
-        if fit in ("joint", "oblique") or (parallel and fit == "regression"):
+        if fit == "principal" and not history[fit]:
+            yield choices[0]
+        if fit in ("joint", "oblique", "principal") or (parallel and fit == "regression"):
             windows = stream_windows(
                 choices,
                 history[fit],
                 seed,
                 attempts=completed,
-                limit=max_kld if fit in ("joint", "oblique") else None,
+                limit=max_kld if fit in ("joint", "oblique", "principal") else None,
             )
         space = space_for(
             fit,
@@ -387,7 +395,7 @@ def proposals(
             sampler=sampler,
         )
         for t in history[fit]:
-            if windows and fit not in ("joint", "oblique"):
+            if windows and fit == "regression":
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices
@@ -449,7 +457,7 @@ def proposals(
                         params["basis"], history[fit], max_kld
                     )
                 anchors = history[fit]
-                if fit in ("joint", "oblique") and max_kld is not None:
+                if fit in ("joint", "oblique", "principal") and max_kld is not None:
                     # Keep misses in the GP while centering sparse proposals on
                     # a feasible deployment whenever one has been measured.
                     anchors = [

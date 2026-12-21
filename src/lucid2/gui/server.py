@@ -281,9 +281,9 @@ def _append_search_options(argv, payload):
     for key in JOB_NUMBERS:
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
-    for key in ("good", "bad"):
+    for key in ("good", "bad", "principal_adapter"):
         if value := _clean_str(payload.get(key)):
-            argv.extend(["--" + key, value])
+            argv.extend(["--" + key.replace("_", "-"), value])
     if payload.get("system_prompt") is not None:
         argv.append("--system-prompt=" + payload["system_prompt"])
     if _bool(payload.get("custom_code")):

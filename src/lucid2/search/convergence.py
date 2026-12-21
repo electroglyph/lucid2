@@ -21,7 +21,8 @@ def summary(rows, limit, metadata):
                 if "basis" in p:
                     counts = oblique_bases if p["fit"] == "oblique" else bases
                     counts[p["basis"]] += 1
-            if "location" in p:
+        # Refitted trials are derived from observations outside the startup grid.
+        if "location" in p and "template" not in p:
                 locations.add((p["fit"], p["location"]))
         skipped = row.get("duplicates", 0)
         duplicates += skipped

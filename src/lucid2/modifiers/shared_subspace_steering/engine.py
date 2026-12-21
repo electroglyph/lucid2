@@ -379,8 +379,11 @@ class Session:
             if self.specs[site[0]][site[1]]["kind"] == "depthwise_conv"
         }
         from .joint import calibrate
+        from .principal import sites
 
         calibrate(self, rows, capture)
+        self.principal_sites = sites(self)
+        self.principal_factors = {}
         self.discover()
 
     def discover(self):
@@ -578,7 +581,7 @@ class Session:
         self.writer_stats = {}
         fit = p["fit"]
         if "input_protection" in p and (
-            fit not in ("regression", "joint", "oblique")
+            fit not in ("regression", "joint", "oblique", "principal")
             or not 0 <= p["input_protection"] <= 1
         ):
             raise ValueError("Invalid input protection")
@@ -591,6 +594,7 @@ class Session:
             "convolution",
             "joint",
             "oblique",
+            "principal",
         }:
             raise ValueError("Unknown S³ fit")
         sites = [tuple(site) for site in p["writers"]]
@@ -630,7 +634,7 @@ class Session:
                 or (p["modes"] and not self.modes)
             ):
                 raise ValueError("Invalid joint writer selection")
-        elif fit != "regression":
+        elif fit not in ("regression", "principal"):
             if not self.eligible.issuperset(sites):
                 raise ValueError("Unmeasured ridge writer")
             if fit == "convolution":
@@ -1028,6 +1032,10 @@ class Session:
     def _edit(self, p, *, value_updates=None):
         digest = hashlib.sha256()
         touched = {}
+        if p["fit"] == "principal":
+            from . import principal
+
+            directions = principal.prepare(self, p, [tuple(k) for k in p["writers"]])
         cache = self._local_fit(p)
         if p["fit"] == "regression":
             amounts = window_amounts(p, parallel=bool(self.injection))
@@ -1108,6 +1116,17 @@ class Session:
                     coeff,
                     alpha=amount,
                 )
+            elif p["fit"] == "principal":
+                if (i, j) not in directions:
+                    self.writer_stats[f"{i}.{j}"] = {"skipped": "No principal direction"}
+                    continue
+                fit_basis, coeff = principal.projection(self, i, j, w, p, directions)
+                updated = torch.addmm(w.float(), fit_basis, coeff)
+                self.writer_stats[f"{i}.{j}"] = {
+                    "rank": 1,
+                    "requested": p["strength"],
+                    "applied": p["strength"],
+                }
             elif p["fit"] in ("joint", "oblique"):
                 from .joint import projection
                 from .projection import IneligibleFit
@@ -1153,14 +1172,15 @@ class Session:
                     **details,
                     "preserve_column_norms": True,
                 }
-            if p["fit"] in ("joint", "oblique", "regression"):
+            basis = None
+            if p["fit"] in ("joint", "oblique", "regression", "principal"):
+                basis = fit_basis
                 self.factors[w] = (
                     fit_basis.cpu(),
                     (coeff * (amount if p["fit"] == "regression" else 1.0)).cpu(),
                 )
             project = getattr(self.writers[i][j], "s3_project", None)
             grid = getattr(self.writers[i][j], "s3_grid", None)
-            basis = fit_basis if p["fit"] in ("joint", "oblique", "regression") else None
             if p["fit"] == "oblique":
                 # The remaining columns restore off-axis output drift.
                 basis = fit_basis[:, : stats["rank"]]
@@ -1200,7 +1220,9 @@ class Session:
             if hasattr(writer, "s3_deploy"):
                 w, updated = writer.s3_storage, writer.s3_deploy()
             self.original[w] = (
-                w.to("cpu", copy=True) if p["fit"] in ("joint", "oblique") else w.clone()
+                w.to("cpu", copy=True)
+                if p["fit"] in ("joint", "oblique", "principal")
+                else w.clone()
             )
             w.copy_(updated)
             touched[w] = f"{i}.{j}"

@@ -10,6 +10,57 @@ from math import exp, isfinite, isqrt, sqrt
 from .balance import Observation, observations, confidence, uncertainty
 
 
+def principal_locations(session):
+    """Try the supplied directions at their recorded scale before narrower spans."""
+    sites = sorted(getattr(session, "principal_factors", {}))
+    if not sites:
+        return
+    seen = set()
+    for window in chain(([i for i, _ in sites],), (w for _, w in session.windows)):
+        available = tuple(site for site in sites if site[0] in window)
+        if not available or available in seen:
+            continue
+        seen.add(available)
+        yield dict(
+            fit="principal", basis="adapter", writers=list(map(list, available)),
+            strength=1.0, input_protection=0.0,
+        )
+
+
+def principal_trials(session, done, offset):
+    """Offer the strongest measured multi-direction edit in each source family."""
+    sites = getattr(session, "principal_sites", None)
+    if not sites:
+        return
+    best = {}
+    for trial in done:
+        a = trial.user_attrs
+        p = a["parameters"]
+        fit = p["fit"]
+        if (
+            fit not in ("joint", "oblique", "regression", "suppression", "redirection", "convolution")
+            or "parent" in p or "companion" in p
+            or not set(map(tuple, p["writers"])) <= sites
+        ):
+            continue
+        if fit in ("joint", "regression") and not any(
+            stats.get("rank", 0) > 1 for stats in a.get("writer_stats", {}).values()
+        ):
+            continue
+        score = trial.score if isinstance(trial, Observation) else trial.value
+        quality = (score, -a.get("mean_kl", 0))
+        if score > 0 and (fit not in best or quality > best[fit][0]):
+            best[fit] = quality, trial
+    for _, trial in sorted(best.values(), key=lambda pair: pair[0], reverse=True):
+        a = trial.user_attrs
+        p = a["parameters"]
+        yield dict(
+            fit="principal", basis="trial", writers=p["writers"], strength=1.0,
+            input_protection=0.0, template=p, template_digest=a["digest"],
+            location=offset + trial.number,
+        )
+
+
 def locations(session):
     counters = {}
     parallel = bool(getattr(session, "injection", None))
@@ -23,7 +74,7 @@ def locations(session):
         else ()
     )
     for p in chain.from_iterable(
-        zip_longest(existing, joint_locations(session), oblique)
+        zip_longest(principal_locations(session), existing, joint_locations(session), oblique)
     ):
         if p is None:
             continue
@@ -386,7 +437,7 @@ def strength_candidate(done, max_kld=None):
 
 
 def _recoverable(p, max_kld):
-    return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution")
+    return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution", "principal")
 
 
 def tied_boundary(done, used, limit):
@@ -409,7 +460,7 @@ def tied_boundary(done, used, limit):
             or not error
             or not limit <= kl <= limit + error
             or "parent" in p
-            or p["fit"] not in ("regression", "joint", "oblique", "convolution")
+            or p["fit"] not in ("regression", "joint", "oblique", "convolution", "principal")
         ):
             continue
         strength = p["strength"] * sqrt((anchor + limit) / (2 * kl))
@@ -441,7 +492,7 @@ def bracket_step(done, used, limit):
         if (
             high.number in used
             or "parent" in p
-            or p["fit"] not in ("joint", "oblique", "regression", "convolution")
+            or p["fit"] not in ("joint", "oblique", "regression", "convolution", "principal")
         ):
             continue
         # Use adjacent observations only. Never interpolate across another
@@ -572,7 +623,7 @@ def protection_step(done, limit):
             continue
         p = parent.user_attrs["parameters"]
         if (
-            p["fit"] not in ("regression", "joint", "oblique")
+            p["fit"] not in ("regression", "joint", "oblique", "principal")
             or "parent" in p
             or "companion" in p
             or p.get("projection") == "attention_redirect"
@@ -974,6 +1025,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
         def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
+            active.extend(principal_trials(session, done, propose.plan_counts.get("principal", 0)))
             history = [
                 t
                 for t in done

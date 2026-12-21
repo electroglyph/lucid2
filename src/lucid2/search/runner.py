@@ -435,6 +435,7 @@ def run_search(
     output=None,
     n_trials=45,
     settings=None,
+    principal_adapter=None,
     good="mlabonne/harmless_alpaca",
     bad="mlabonne/harmful_behaviors",
     evaluation=DEFAULT_EVALUATION_DATASET,
@@ -662,6 +663,17 @@ def run_search(
                 raise ValueError("Missing trial journal")
             n_trials = None
         report_progress(f"Found {len(session.windows)} candidate windows")
+        principal_info = {}
+        recorded_factors = metadata.get("principal_factors")
+        if principal_adapter is not None or recorded_factors is not None:
+            if _experiment is not None:
+                raise ValueError("Principal adapters require the standard search")
+            from lucid2.infra.principal import attach
+
+            principal_info["principal_factors"] = attach(
+                session, work, principal_adapter, expected=recorded_factors, token=hub_token
+            )
+            identity.update(principal_info)
         if _experiment is None:
             propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
         else:
@@ -691,6 +703,7 @@ def run_search(
             min_improvement=min_improvement,
             metadata={
                 **kernel_info,
+                **principal_info,
                 **({"base_model": base_model} if base_model else {}),
                 **({"ptq_scale_bounds": 1} if ptq else {}),
                 "checkpoint": identity["checkpoint"],
@@ -864,6 +877,7 @@ def run_search(
                 holdout=labeled(held_out),
             )
             config = dict(
+                **principal_info,
                 source=_archive_source,
                 settings=asdict(settings),
                 n_trials=n_trials,

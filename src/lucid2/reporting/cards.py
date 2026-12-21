@@ -284,6 +284,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
+    "principal": "Principal fitting separates row rescaling and keeps one direction per active writer.",
     "oblique": "Oblique projection uses reference covariance and constrained writer restoration.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
     "regression": "Regression fits writer inputs to a shared change in residual activations.",
@@ -300,6 +301,13 @@ def _method_lines(row, title, modes):
     if fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
+    if fit == "principal":
+        source = (
+            "Supplied LoRA"
+            if params["basis"] == "adapter"
+            else f"Deployed {params['template']['fit']} trial"
+        )
+        lines.append(f"- **Direction source** {source}")
     if fit in ("joint", "oblique"):
         lines.extend(
             [

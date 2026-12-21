@@ -1,0 +1,384 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from lucid2.modifiers.shared_subspace_steering import principal
+from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+
+def test_separate_row_scaling_and_rank_one():
+    gen = torch.Generator().manual_seed(32)
+    weight = torch.randn(128, 97, generator=gen)
+    shift = torch.randn(128, 1, generator=gen) @ torch.randn(1, 97, generator=gen)
+    radial = torch.randn(128, 1, generator=gen) * 0.13 * weight
+    u, c = principal.extract(weight, shift + radial)
+    torch.testing.assert_close(u @ c, shift, atol=1e-5, rtol=1e-5)
+    assert torch.equal(principal.extract(weight, shift + radial)[0], u)
+    assert u.shape == (128, 1) and c.shape == (1, 97)
+    for bad in (shift * 0, radial):
+        with pytest.raises(IneligibleFit, match="direction"):
+            principal.extract(weight, bad)
+    with pytest.raises(ValueError, match="finite"):
+        principal.extract(weight, shift * float("nan"))
+    with pytest.raises(ValueError, match="shape"):
+        principal.extract(weight, shift[:, :-1])
+
+
+def sample():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session, inventory
+
+    rng = torch.Generator().manual_seed(721)
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList()
+    for branch, name in (("self_attn", "o_proj"), ("linear_attn", "out_proj")):
+        layer = torch.nn.Module()
+        part = torch.nn.Module()
+        writer = torch.nn.Linear(9, 6, bias=False).requires_grad_(False)
+        writer.weight.copy_(torch.randn(6, 9, generator=rng))
+        part.add_module(name, writer)
+        layer.add_module(branch, part)
+        model.layers.append(layer)
+    s = Session.__new__(Session)
+    s.local = NS(model=model)
+    s.writers = inventory(model.layers)
+    s.original, s.joint_cache, s.codec = {}, {}, None
+    s.injection, s.visits, s.modes, s.eligible = {}, {}, {}, set()
+    s.oblique = True
+    s.windows = [(1, [0, 1]), (0, [0]), (1, [1])]
+    s.joint = s.oblique_sites = {(i, 0): 1.0 for i in s.writers}
+    s.x = {k: torch.randn(8, 9, generator=rng) for k in s.joint}
+    s.g = {i: torch.randn(4, 6, generator=rng) for i in s.writers}
+    s.b = {i: s.g[i] + torch.eye(6)[i] for i in s.writers}
+    s.good = range(4)
+    s.principal_sites = principal.sites(s)
+    s.principal_factors = {}
+    return s
+
+
+def adapter(folder, session, *, invalid=False):
+    import json
+
+    from safetensors.torch import save_file
+
+    folder.mkdir()
+    rng = torch.Generator().manual_seed(144)
+    factors = {}
+    for name, m in session.local.model.named_modules():
+        if type(m) is not torch.nn.Linear:
+            continue
+        path = "base_model.model." + name
+        factors[path + ".lora_B.weight"] = torch.randn(6, 3, generator=rng)
+        factors[path + ".lora_A.weight"] = torch.randn(3, 9, generator=rng)
+    cfg = {"peft_type": "LORA", "r": 3, "lora_alpha": 1.5, "use_dora": invalid}
+    (folder / "adapter_config.json").write_text(json.dumps(cfg))
+    save_file(factors, folder / "adapter_model.safetensors")
+    return factors
+
+
+def test_adapter_startup_optimizer_replay_and_export(tmp_path):
+    import optuna
+
+    from lucid2.infra import principal as source
+    from lucid2.infra.lora import export_lora
+    from lucid2.search import sampler, schedule
+    from lucid2.search.balance import Observation
+
+    session = sample()
+    original = [w.clone() for w in session.local.model.parameters()]
+    data = adapter(tmp_path / "source", session)
+    work = tmp_path / "work"
+    key = source.attach(session, work, tmp_path / "source")
+    plan = list(schedule.locations(session))
+    assert plan[0]["fit"] == "principal"
+    choices = [p for p in plan if p["fit"] == "principal"]
+    assert len(choices) == 3
+    schedule_fn = schedule.scheduler(session, None, 444, max_kld=0.1)
+    trial = optuna.create_study(directions=["maximize", "minimize"]).ask()
+    params = schedule_fn(trial)
+    assert params == plan[0] == next(sampler.proposals(choices, [], 444))
+    assert params["writers"] == [[0, 0], [1, 0]]
+    for (name, w), old in zip(session.local.model.named_parameters(), original):
+        prefix = "base_model.model." + name.removesuffix(".weight")
+        d = data[prefix + ".lora_B.weight"] @ data[prefix + ".lora_A.weight"]
+        u, c = principal.extract(old, d * 0.5)
+        torch.testing.assert_close(w, torch.addmm(old, u, c), atol=0, rtol=0)
+    assert export_lora(session, tmp_path / "export") == {"rank": 1, "modules": 2}
+    session.restore()
+    assert all(
+        torch.equal(w, v) for w, v in zip(session.local.model.parameters(), original)
+    )
+    restored = sample()
+    source.attach(restored, work, expected=key)
+    assert restored.apply(params) == trial.user_attrs["digest"]
+    restored.restore()
+    t = Observation(0, {"parameters": params, "mean_kl": 0.04}, 0.75, 0.3)
+    draw = next(sampler.proposals(choices, [t], 444, parallel=True, max_kld=0.1))
+    assert set(draw) == set(params) and draw["strength"] != 1
+    assert restored.apply(draw) != trial.user_attrs["digest"]
+    restored.restore()
+    (work / source.filename(key)).write_bytes(b"broken")
+    with pytest.raises(ValueError, match="digest"):
+        source.attach(restored, work, expected=key)
+
+
+def test_principal_native_starts_from_measured_source_and_restores_on_failure(
+    monkeypatch,
+):
+    from lucid2.search import schedule
+    from lucid2.search.balance import Observation
+
+    s = sample()
+    params = next(p for p in schedule.locations(s) if p["fit"] == "oblique")
+    stock = [w.clone() for w in s.local.model.parameters()]
+    digest = s.apply(params)
+    assert digest
+    original = [w.clone() for w in s.local.model.parameters()]
+    s.restore()
+    obs = Observation(
+        2, {"parameters": params, "mean_kl": 0.07, "digest": digest}, 0.75, 0.5
+    )
+    (candidate,) = schedule.principal_trials(s, [obs], 0)
+    assert candidate["template"] == params
+    assert not s.principal_factors
+    d = s.apply(candidate)
+    assert d and d != digest
+    for old, edited, w in zip(stock, original, s.local.model.parameters()):
+        u, c = principal.extract(old, edited - old)
+        torch.testing.assert_close(w, torch.addmm(old, u, c), atol=0, rtol=0)
+    s.restore()
+    assert s.apply(candidate) == d
+    s.restore()
+    with pytest.raises(ValueError, match="source trial digest"):
+        s.apply(dict(candidate, template_digest="invalid"))
+    assert not s.original and not s.factors
+    assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock))
+
+    project = principal.projection
+
+    def fail_second(session, i, *args):
+        if i == 1:
+            raise RuntimeError("second writer")
+        return project(session, i, *args)
+
+    monkeypatch.setattr(principal, "projection", fail_second)
+    with pytest.raises(RuntimeError, match="second writer"):
+        s.apply(candidate)
+    assert not s.original and not s.factors
+    assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock))
+
+
+def test_native_source_rewards_and_skips():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_trials
+
+    s = sample()
+
+    def seen(i, score, kl, fit="joint", rank=2, **extra):
+        p = dict(fit=fit, writers=[[0, 0]], **extra)
+        return Observation(
+            i,
+            {
+                "parameters": p,
+                "digest": str(i),
+                "mean_kl": kl,
+                "writer_stats": {"0.0": {"rank": rank}},
+            },
+            score,
+            0.5,
+        )
+
+    good, other = seen(1, 0.875, 0.088), seen(2, 0.75, 0.04)
+
+    def selected(*rows):
+        return [item["template_digest"] for item in principal_trials(s, rows, 3)]
+
+    assert selected(good, other) == ["1"]
+    assert selected(good, seen(2, 0.875, 0.04)) == ["2"]
+    assert selected(good, seen(2, 0.875, 0.088)) == ["1"]
+    assert (
+        selected(
+            seen(0, 0, 0.02),
+            seen(2, 1, 0.04, rank=1),
+            seen(3, 0.9, 0.01, parent=0),
+            seen(4, 0.9, 0.01, fit="principal"),
+        )
+        == []
+    )
+    s.principal_sites.clear()
+    assert selected(good) == []
+
+
+def test_adapter_rejects_encoded_unsupported_or_ambiguous_updates(tmp_path):
+    from lucid2.infra import principal as source
+
+    s = sample()
+    before = principal.sites(s)
+    s.local.model.name_or_path = "different"
+    assert principal.sites(s) == before
+    s.writers[0][0].s3_project = lambda t: t
+    assert principal.sites(s) == {(1, 0)}
+    s.principal_sites = principal.sites(s)
+    work = tmp_path / "work"
+    adapter(tmp_path / "source", s)
+    with pytest.raises(ValueError, match="ambiguous"):
+        source.attach(s, work, tmp_path / "source")
+    adapter(tmp_path / "unsupported", s, invalid=True)
+    with pytest.raises(ValueError, match="plain linear"):
+        source.attach(s, work, tmp_path / "unsupported")
+    s.codec = NS()
+    assert not principal.sites(s)
+    with pytest.raises(ValueError, match="digest"):
+        source.filename("../not-a-digest")
+    assert not work.exists()
+
+
+def test_archive_carries_only_pinned_directions(tmp_path):
+    from lucid2.infra import principal as source
+    from lucid2.infra import reproduction
+    from lucid2.search.schedule import locations
+
+    s = sample()
+    work, original, unpacked = (
+        tmp_path / name for name in ("work", "private", "unpacked")
+    )
+    adapter(original, s)
+    key = source.attach(s, work, original)
+    (work / "s3.journal").write_bytes(b"fixture")
+    (work / "principal-stale.safetensors").write_bytes(b"unused")
+    bundle = reproduction.build(work, {}, {"principal_factors": key}, {})
+    reproduction.unpack(bundle, unpacked)
+    assert [p.name for p in unpacked.glob("*.safetensors")] == [source.filename(key)]
+    restored = sample()
+    source.attach(restored, unpacked, expected=key)
+    p = next(locations(s))
+    assert restored.apply(p) == s.apply(p)
+    restored.restore()
+    s.restore()
+
+
+def test_cli_job_and_gui_use_one_principal_option():
+    from lucid2.cli import build_parser
+    from lucid2.gui.server import build_hf_job_argv, build_run_argv
+    from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
+
+    parser = build_parser()
+    option = {"principal_adapter": "org/adapter@version"}
+    spec = HFJobSpec("org/input", "org/output", **option)
+    run = build_run_argv(dict(model="org/input", output="out", **option))[0]
+    job = build_hf_job_argv(
+        dict(source_model="org/input", dest_repo="org/output", flavor="l4x1", **option)
+    )[0]
+    for args in (_lucid2_run_cli_args(spec, use_env=False)[1:], run[3:], job[3:]):
+        assert parser.parse_args(args).principal_adapter == option["principal_adapter"]
+    with pytest.raises(ValueError, match="principal_adapter"):
+        HFJobSpec("org/input", "org/output", principal_adapter="./local")
+
+
+def test_scheduler_learns_from_trials_without_an_adapter():
+    from lucid2.search import schedule
+
+    session = sample()
+    session.memory = {}
+    parents = []
+    for number, fit in enumerate(["oblique", "joint", "regression"]):
+        p = next(p for p in schedule.locations(session) if p["fit"] == fit)
+        digest = session.apply(p)
+        assert digest
+        stats = session.writer_stats
+        session.restore()
+        a = {"parameters": p, "writer_stats": stats, "digest": digest, "mean_kl": 0.06}
+        parents.append(
+            NS(
+                number=number,
+                values=[1.0 if number == 0 else 0.25, 0.06],
+                state=NS(name="COMPLETE"),
+                user_attrs=a,
+            )
+        )
+    scheduler = schedule.scheduler(session, 0, 500, max_kld=0.1)
+    # Complete the existing endpoint probe so the optimizer owns the next draw.
+    endpoint = {}
+    prior = scheduler(
+        NS(
+            number=3,
+            study=NS(get_trials=lambda **kw: parents),
+            set_user_attr=endpoint.__setitem__,
+        )
+    )
+    assert endpoint["endpoint_parent"] == 0
+    session.restore()
+    parents.append(
+        NS(
+            number=3,
+            values=[0.5, 0.06],
+            state=NS(name="COMPLETE"),
+            user_attrs=dict(endpoint, parameters=prior, mean_kl=0.06),
+        )
+    )
+
+    def choose():
+        attrs = {}
+        trial = NS(
+            number=len(parents),
+            study=NS(get_trials=lambda **kw: parents),
+            set_user_attr=attrs.__setitem__,
+        )
+        picked = scheduler(trial)
+        assert picked["fit"] == "principal" and picked["basis"] == "trial"
+        assert picked["template_digest"] == parents[0].user_attrs["digest"]
+        assert attrs["digest"] not in {t.user_attrs["digest"] for t in parents}
+        session.restore()
+        return picked, attrs["digest"]
+
+    first = choose()
+    assert first == choose()
+
+
+def test_reject_unsupported_adapter_and_check_rank_scaling(tmp_path):
+    import json
+
+    from lucid2.infra import principal as source
+
+    s = sample()
+    folder = tmp_path / "source"
+    adapter(folder, s)
+    path = folder / "adapter_config.json"
+    config = json.loads(path.read_text())
+    work = tmp_path / "work"
+    original = source.attach(s, work, folder)
+    assert source.attach(s, work, folder, expected=original) == original
+    path.write_text(json.dumps(dict(config, alpha_pattern={"o_proj": 2.5})))
+    with pytest.raises(ValueError, match="differs"):
+        source.attach(s, work, folder, expected=original)
+    path.write_text(json.dumps(dict(config, rank_pattern={"o_proj": 2})))
+    with pytest.raises(ValueError, match="scale or shape"):
+        source.attach(s, work, folder)
+    assert source.attach(s, work, expected=original) == original
+
+
+def test_dominant_radial_row_does_not_take_the_direction():
+    w = torch.eye(6)
+    d = torch.zeros_like(w)
+    d[0, 0] = 7
+    d[1, 2] = 0.5
+    u, c = principal.extract(w, d)
+    expected = d.clone()
+    expected[0, 0] = 0
+    torch.testing.assert_close(u @ c, expected)
+
+
+def test_reject_unresolved_scale_pattern(tmp_path):
+    import json
+    from lucid2.infra import principal as source
+
+    s = sample()
+    folder = tmp_path / "source"
+    adapter(folder, s)
+    path = folder / "adapter_config.json"
+    config = json.loads(path.read_text())
+    config["alpha_pattern"] = {r"layers\..*\.o_proj": 7}
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="pattern"):
+        source.attach(s, tmp_path / "work", folder)

@@ -107,6 +107,21 @@ def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability)
     assert run(tmp_path, model, None) is None
 
 
+def test_principal_protocol_and_bindings_follow_journal(tmp_path):
+    model = Model()
+    run(tmp_path, model, 1)
+    model.principal_sites = {(2, 0)}
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, model, 2)
+    assert run(tmp_path, model, None) is None
+    work = tmp_path / "new"
+    run(work, model, 1)
+    run(work, model, 2)
+    model.principal_sites = {(3, 0)}
+    with pytest.raises(ValueError, match="bindings"):
+        run(work, model, 3)
+
+
 @pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
 def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
     tmp_path, monkeypatch, fit

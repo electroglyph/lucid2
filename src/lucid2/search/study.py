@@ -359,6 +359,8 @@ def run_study(
                 protocol += 64
         if getattr(session, "oblique", False):
             protocol += 131072  # Covariance-aware projection and restoration.
+        if getattr(session, "principal_sites", None):
+            protocol += 33554432  # Principal refits from deployed writer deltas.
         if getattr(session, "readout_sites", None):
             protocol += 262144  # Reference-protected memory proposals.
         if getattr(session, "oblique", False) or getattr(session, "memory", None):
@@ -386,6 +388,8 @@ def run_study(
             modes=list(getattr(session, "modes", {})) if sites else [],
             trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
         )
+        if getattr(session, "principal_sites", None):
+            bindings["principal"] = [list(k) for k in sorted(session.principal_sites)]
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
             if kl_prompts

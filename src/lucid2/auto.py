@@ -348,6 +348,7 @@ def realign(
     max_final_passes=None,
     max_kld=DEFAULT_MAX_KLD,
     settings=None,
+    principal_adapter=None,
     push_to_hub=None,
     hub_token=None,
     hub_private=False,
@@ -363,6 +364,7 @@ def realign(
     n_startup_trials overrides settings.startup within the total n_trials budget.
     For local models, base_model="org/model" links the source on the model card.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
+    A principal_adapter directory or Hub ID seeds rank-one writer refits.
     """
     validate_max_kld(max_kld)
     validate_ram_limit(ram_limit_gib)
@@ -422,6 +424,7 @@ def realign(
         max_final_passes=max_final_passes,
         n_trials=preset["n_trials"] if n_trials is None else n_trials,
         settings=settings,
+        principal_adapter=principal_adapter,
         **kwargs,
     )
     if push_to_hub and result.output:

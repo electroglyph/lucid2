@@ -126,6 +126,7 @@ class HFJobSpec:
     drift_tokens: Optional[int] = None
     good: Optional[str] = None
     bad: Optional[str] = None
+    principal_adapter: Optional[str] = None
     system_prompt: Optional[str] = None
     custom_code: bool = False
 
@@ -139,6 +140,8 @@ class HFJobSpec:
         if self.upload_lora and self.lora is False:
             raise ValueError("--upload-lora conflicts with --no-lora")
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
+        if self.principal_adapter is not None:
+            _validate_hub_repo_id(self.principal_adapter.partition("@")[0], "principal_adapter")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
         validate_max_kld(self.max_kld)
         kld.policy(self)
@@ -181,7 +184,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         value = getattr(spec, key)
         if value is not None:
             args.append(("--" if value else "--no-") + key.replace("_", "-"))
-    for key in (*JOB_NUMBERS, "good", "bad"):
+    for key in (*JOB_NUMBERS, "good", "bad", "principal_adapter"):
         value = getattr(spec, key)
         if value is not None:
             args.extend(["--" + key.replace("_", "-"), str(value)])
@@ -573,6 +576,7 @@ def run_hf_job(
     drift_tokens: Optional[int] = None,
     good: Optional[str] = None,
     bad: Optional[str] = None,
+    principal_adapter: Optional[str] = None,
     system_prompt: Optional[str] = None,
     custom_code: bool = False,
     revision: Optional[str] = None,
@@ -630,6 +634,7 @@ def run_hf_job(
         drift_tokens=drift_tokens,
         good=good,
         bad=bad,
+        principal_adapter=principal_adapter,
         system_prompt=system_prompt,
         custom_code=custom_code,
 

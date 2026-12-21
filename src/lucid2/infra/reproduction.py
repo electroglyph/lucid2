@@ -63,6 +63,11 @@ def build(work, manifest, config, inputs, *, token=None):
         if journal.is_symlink():
             raise ValueError("Cannot archive a symlinked journal")
         files = {"s3.journal": journal.read_bytes()}
+        if "principal_factors" in config:
+            from .principal import filename, read_factors
+
+            key = config["principal_factors"]
+            files[filename(key)] = read_factors(work, key)
     files["s3.json"] = encode(manifest)
     files["run.json"] = encode(
         dict(
@@ -135,7 +140,7 @@ def _verify_members(bundle, stage=None, *, token=None):
             raise ValueError("Unexpected archive contents")
         for name, expected in checks.items():
             if not re.fullmatch(
-                r"(?:s3\.journal|s3\.json|run\.json|(?:good|bad|evaluation|controls|holdout)\.jsonl|source/lucid2/(?:[\w-]+/)*[\w-]+\.(?:py|txt))",
+                r"(?:s3\.journal|s3\.json|run\.json|principal-[0-9a-f]{64}\.safetensors|(?:good|bad|evaluation|controls|holdout)\.jsonl|source/lucid2/(?:[\w-]+/)*[\w-]+\.(?:py|txt))",
                 name,
             ):
                 raise ValueError("Invalid archive path")
