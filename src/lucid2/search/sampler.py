@@ -320,7 +320,7 @@ def proposals(
                 history[fit],
                 seed,
                 attempts=completed,
-                limit=max_kld if fit in ("joint", "oblique") and not projections else None,
+                limit=max_kld if fit in ("joint", "oblique") else None,
             )
         space = space_for(
             fit,
@@ -412,9 +412,18 @@ def proposals(
                 space = stream_space(full_space, base)
             params = shadow.ask(fixed_distributions=space).params
             if not attempt and joint:
-                if fit in ("joint", "oblique") and "basis" in params and not projections:
-                    params["basis"] = preferred_basis(params["basis"], history[fit], max_kld)
-                leader = max(history[fit], key=lambda t: t.value)
+                if fit in ("joint", "oblique") and "basis" in params:
+                    params["basis"] = preferred_basis(
+                        params["basis"], history[fit], max_kld
+                    )
+                anchors = history[fit]
+                if fit in ("joint", "oblique") and max_kld is not None:
+                    # Keep misses in the GP while centering sparse proposals on
+                    # a feasible deployment whenever one has been measured.
+                    anchors = [
+                        t for t in anchors if t.user_attrs["mean_kl"] < max_kld
+                    ] or anchors
+                leader = max(anchors, key=lambda t: t.value)
                 params = regularize(
                     params, leader.user_attrs["parameters"], space, len(history[fit])
                 )

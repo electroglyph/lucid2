@@ -203,7 +203,11 @@ Lucid2 compares staged weights with the original checkpoint format before publis
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
 
-For eligible recurrent layers, the search can refine a regression edit by changing how the model reads and writes memory. A trial with `protect_read=true` projects each readout update away from the input directions observed on reference prompts. It includes repeated visits to the same writer. Value updates have a separate gain. Protection happens before weight rounding, so the deployed edit still needs a KL measurement.
+The `oblique` fit can use a single measured writer. It uses reference covariance to choose a projection and fits a correction orthogonal to the steering directions. The optimizer learns its regularization and restoration strength separately from the `joint` fit. Both fits share the search budget. Disabling joint writer probes disables both fits.
+
+Synthetic tests cover mixed decoder blocks, parallel streams and recurrent refinement. The PTQ1_0 test uses a simulated codec to check input rotation and replay. Real checkpoint performance for these combinations remains unverified.
+
+For eligible recurrent layers, the search can refine an eligible regression, joint or oblique edit by changing how the model reads and writes memory. A trial with `protect_read=true` projects each readout update away from the input directions observed on reference prompts. It includes repeated visits to the same writer. Value updates have a separate gain. Protection happens before weight rounding, so the deployed edit still needs a KL measurement.
 
 The journal records the parent trial, both gains and the number of protected directions per readout. An unavailable readout is skipped. If none qualify, the search moves to another proposal. Start a fresh study to use the new proposals. Earlier trials remain available for explicit replay.
 

@@ -379,7 +379,6 @@ class Session:
         from .joint import calibrate
 
         calibrate(self, rows, capture)
-        self.oblique = bool(self.joint)
         self.discover()
 
     def discover(self):
@@ -601,9 +600,12 @@ class Session:
         ):
             raise ValueError("Invalid oblique restoration parameters")
         if fit in ("joint", "oblique"):
+            measured = self.joint
+            if fit == "oblique":
+                measured = getattr(self, "oblique_sites", measured)
             if (
-                "parent" in p
-                or not set(sites) <= self.joint.keys()
+                ("parent" in p and not getattr(self, "memory", None))
+                or not set(sites) <= measured.keys()
                 or p["basis"] not in ("local", "shared", "depth", "agreement")
                 or not 0 <= p.get("attenuation", 0) <= 1
                 or not 0 <= p.get("start", 0) <= 1
@@ -741,7 +743,13 @@ class Session:
                     self.writer_stats[f"{i}.{name}"] = {"skipped": str(exc)}
                     continue
                 self.writer_stats[f"{i}.{name}"] = {"protected_rank": rank}
-                protected = True
+                # Earlier journals accepted a write even if protection removed
+                # the entire read update. Preserve that path for exact replay.
+                if not p.get("require_read_change"):
+                    protected = True
+                elif not torch.count_nonzero(delta):
+                    self.writer_stats[f"{i}.{name}"]["skipped"] = "Empty projected readout"
+                    continue
             if getattr(self, "codec", None) is not None:
                 target = w.clone()
                 apply_delta(target, delta, gain * scales.get((i, name), 1.0))
@@ -760,14 +768,15 @@ class Session:
                 if storage not in self.original:
                     self.original[storage] = storage.clone()
                 storage.copy_(updated)
+                protected |= readout
                 self.factors.pop(storage, None)
                 touched.setdefault(storage, f"{i}.{name}")
                 continue
             if w not in self.original:
                 self.original[w] = w.clone()
+            check_read = readout and p.get("require_read_change") and p.get("protect_read")
+            before = w.clone() if check_read and w in touched else self.original[w]
             apply_delta(w, delta, gain * scales.get((i, name), 1.0))
-            # The previous factorization no longer describes this writer.
-            self.factors.pop(w, None)
             grid = getattr(writer, "s3_grid", None)
             project = getattr(writer, "s3_project", None)
             if grid is not None:
@@ -784,6 +793,13 @@ class Session:
                 self.writer_stats.setdefault(f"{i}.{name}", {}).update(stats)
             elif project:
                 w.copy_(project(w))
+            if check_read:
+                if torch.equal(w, before):
+                    self.writer_stats[f"{i}.{name}"]["skipped"] = "Unchanged after rounding"
+                    continue
+                protected = True
+            # The previous factorization no longer describes this writer.
+            self.factors.pop(w, None)
             touched.setdefault(w, f"{i}.{name}")
         if p.get("protect_read") and not protected:
             raise IneligibleFit("No eligible projected recurrent readout")

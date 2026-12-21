@@ -15,10 +15,16 @@ def locations(session):
     parallel = bool(getattr(session, "injection", None))
     existing = stream_locations(session) if parallel else _locations(session)
     oblique = (
-        dict(p, fit="oblique", covariance_ridge=0.1, healing=1.0)
-        for p in joint_locations(session)
-    ) if getattr(session, "oblique", False) else ()
-    for p in chain.from_iterable(zip_longest(existing, joint_locations(session), oblique)):
+        (
+            dict(p, fit="oblique", covariance_ridge=0.1, healing=1.0)
+            for p in joint_locations(session, oblique=True)
+        )
+        if getattr(session, "oblique", False)
+        else ()
+    )
+    for p in chain.from_iterable(
+        zip_longest(existing, joint_locations(session), oblique)
+    ):
         if p is None:
             continue
         fit = p["fit"]
@@ -27,9 +33,12 @@ def locations(session):
         yield p
 
 
-def joint_locations(session):
+def joint_locations(session, *, oblique=False):
     """Compare screened spans with broad coverage and branch-only alternatives."""
-    sites = sorted(getattr(session, "joint", {}))
+    measured = getattr(session, "joint", {})
+    if oblique:
+        measured = getattr(session, "oblique_sites", measured)
+    sites = sorted(measured)
     if not sites:
         return
     anchor = session.windows[0][0]
@@ -170,7 +179,7 @@ def _locations(session):
             }
 
 
-def memory_candidate(done, *, protect_read=False):
+def memory_candidate(done, *, protect_read=False, max_kld=None):
     """Share uncertainty across parents that edit the same span."""
     parents = {}
     tried = {}
@@ -184,13 +193,18 @@ def memory_candidate(done, *, protect_read=False):
 
     for trial in done:
         p = trial.user_attrs["parameters"]
-        if p["fit"] != "regression":
+        if p["fit"] not in ("regression", "joint", "oblique"):
             continue
         if "parent" not in p:
+            # Backtracking needs a feasible endpoint at zero memory gain.
+            if max_kld is not None and trial.user_attrs.get("mean_kl", float("inf")) >= max_kld:
+                continue
             parents[trial.number] = p
             scores[trial.number] = [trial.value]
             continue
         number = p["parent"]
+        if number not in parents:
+            continue
         # A scaled edit consumes its original proposal. Replaying the final
         # gains must not start the same line search again after resume.
         probes = (
@@ -210,7 +224,7 @@ def memory_candidate(done, *, protect_read=False):
         visits[span(n)] += len(attempts)
     for t in done:
         for p in t.user_attrs.get("rejected", ()):
-            if "parent" in p:
+            if p.get("parent") in parents:
                 n = p["parent"]
                 visits[span(n)] += 1
                 tried.setdefault(n, set()).add((*direction(p), p["balance"]))
@@ -239,6 +253,7 @@ def memory_candidate(done, *, protect_read=False):
                     )
                     if projected:
                         candidate["protect_read"] = True
+                        candidate["require_read_change"] = True
                     return candidate
     return None
 
@@ -629,22 +644,21 @@ def startup_decision(done, remaining):
 
 
 def initial_branches(done, remaining, limit):
-    """Compare the initial joint branches before sampling other bases adaptively."""
-    if limit is not None and not any(
-        t.user_attrs["parameters"]["fit"] == "joint"
-        and t.user_attrs["mean_kl"] < limit
+    """Compare initial branches independently for each viable projection fit."""
+    viable = {
+        t.user_attrs["parameters"]["fit"]
         for t in done
-    ):
-        return False
+        if limit is not None and t.user_attrs["mean_kl"] < limit
+    }
     tried = {
-        (p.get("branches"), p.get("basis"))
+        (p["fit"], p.get("branches"), p.get("basis"))
         for t in done
         for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
     }
     return any(
-        p["fit"] == "joint"
-        and (limit is None or p["basis"] == "local")
-        and (p["branches"], p["basis"]) not in tried
+        p["fit"] in ("joint", "oblique")
+        and (limit is None or (p["fit"] in viable and p["basis"] == "local"))
+        and (p["fit"], p["branches"], p["basis"]) not in tried
         for p in remaining
     )
 
@@ -752,6 +766,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
             candidate = memory_candidate(
                 done,
                 protect_read=bool(getattr(session, "readout_sites", None)),
+                max_kld=max_kld,
             )
             if candidate is not None:
                 options.append(candidate)

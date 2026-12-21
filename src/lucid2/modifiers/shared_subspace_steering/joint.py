@@ -112,12 +112,14 @@ def calibrate(session, rows, capture, *, writers=None):
         writers = session.writers
     local = session.local
     session.joint = {}
+    session.oblique_sites = {}
+    session.oblique = False
     session.modes = {}
     session.joint_cache = {}
     session.mode_traces = {}
     if (
         not getattr(local.settings, "joint_writers", True)
-        or sum(map(len, writers.values())) < 2
+        or not any(writers.values())
     ):
         return
     sample = [rows[0], rows[len(session.good)]]
@@ -131,6 +133,9 @@ def calibrate(session, rows, capture, *, writers=None):
         print(f"[lucid2] Skipping joint fit: {exc}")
         return
     session.joint = {k: v for k, v in gains.items() if k in session.x}
+    # A covariance fit needs only one live path. Joint comparisons need two.
+    session.oblique_sites = session.joint.copy()
+    session.oblique = bool(session.oblique_sites)
     if len(session.joint) < 2:
         print("[lucid2] Skipping joint fit: fewer than two measured writers")
         session.joint.clear()
@@ -284,9 +289,12 @@ def projection(session, i, j, w, p):
     strength = p["strength"] / count ** p.get("attenuation", 0.0)
     if "writer_scales" in p:
         strength *= p["writer_scales"][f"{i}.{j}"]
+    gains = session.joint
+    if p.get("fit") == "oblique":
+        gains = getattr(session, "oblique_sites", gains)
     if p["weighted"]:
-        peak = max(session.joint[a, b] for a, b in p["writers"] if a == i)
-        strength *= session.joint[i, j] / peak
+        peak = max(gains[a, b] for a, b in p["writers"] if a == i)
+        strength *= gains[i, j] / peak
     coeff = (u.T @ w.float()) * (-strength)
     return (
         u,
@@ -297,6 +305,6 @@ def projection(session, i, j, w, p):
             "rank": u.size(1),
             "protected": protected,
             "applied": strength,
-            "relative_effect": session.joint[i, j],
+            "relative_effect": gains[i, j],
         },
     )

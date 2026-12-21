@@ -29,9 +29,15 @@ def references(session, i, j, weight, axes):
 
 
 def factors(session, i, j, weight, axes, coeff, p):
+    return fit(references(session, i, j, weight, axes), weight, axes, coeff, p)
+
+
+def fit(x, weight, axes, coeff, p):
+    """Solve in the writer's storage coordinates using only reference rows."""
+    if x.ndim != 2 or x.shape[1] != weight.shape[1] or not len(x):
+        raise IneligibleFit("Missing aligned oblique reference inputs")
     if axes.size(1) >= axes.size(0):
         raise IneligibleFit("No output dimensions remain for restoration")
-    x = references(session, i, j, weight, axes)
     y = (x @ weight.float().T).double()
     x = x.double()
     u = axes.double()

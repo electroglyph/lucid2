@@ -95,7 +95,9 @@ def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path
         run(tmp_path, model, None, windows=current)
 
 
-@pytest.mark.parametrize("capability", ["injection", "adaptive_ptq", "readout_sites"])
+@pytest.mark.parametrize(
+    "capability", ["injection", "adaptive_ptq", "readout_sites", "oblique"]
+)
 def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability):
     model = Model()
     run(tmp_path, model, 1)

@@ -19,11 +19,11 @@ Regression can taper the edit from the center toward the endpoints. Single-strea
 
 ### Protecting recurrent readouts
 
-A recurrent readout maps memory features back into the residual stream. After fitting a regression, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.
+A recurrent readout maps memory features back into the residual stream. After a regression, joint or oblique edit meets the KL limit, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.
 
 For a trial with `protect_read=true`, let `D` be the fitted readout change and let the rows of `Q` form an orthonormal basis for the reference inputs. Each repeated visit contributes a row before the basis is computed. The search uses `D - (D @ Q.T) @ Q` so the change vanishes on the retained reference directions in exact arithmetic. The computation never constructs a square projection matrix.
 
-The initial protected proposal uses a read gain of 2.15 and a write gain of 0.35. A separate proposal uses only the protected readout. These gains apply to the new updates and leave the parent regression unchanged.
+The initial protected proposal uses a read gain of 2.15 and a write gain of 0.35. A separate proposal uses only the protected readout. These gains apply to the new updates and leave the parent fit parameters unchanged.
 
 The parent edit, value write and storage rounding can all affect KL. If the parent is below the limit, Lucid2 measures the deployed combination on the same controls before generating evaluation responses. If necessary, it reduces both gains together and tries again, reusing the fitted updates. KL can rise as the gains shrink. In that case Lucid2 takes a larger step toward the parent. It moves to another proposal when the deployed weights repeat.
 

@@ -505,7 +505,7 @@ class PackedSession(Session):
 
         method = p.get("projection", "stochastic")
         adaptive = None
-        joint = p.get("fit") == "joint"
+        joint = p.get("fit") in ("joint", "oblique")
         if joint:
             if method not in projection_methods(min(len(self.good), len(self.bad))):
                 raise ValueError("Unsupported joint packed projection")
@@ -615,6 +615,16 @@ class PackedSession(Session):
                     weight = (codes * scale[..., None]).flatten(1)
                     try:
                         fit_basis, rotated, details = projection(self, i, j, weight, p)
+                        if p["fit"] == "oblique":
+                            from .oblique import fit
+
+                            # Examples are reference then target. Leave independent
+                            # probes for the packed projection selector.
+                            n = len(writer.examples) // 2
+                            refs = matrix.rotate(writer.examples[:n].to(device)).float()
+                            fit_basis, rotated = fit(
+                                refs, weight, fit_basis, rotated, p
+                            )
                         del weight
                     except IneligibleFit as exc:
                         if p["basis"] != "local":
@@ -648,9 +658,16 @@ class PackedSession(Session):
                 self.writer_stats[name] = {
                     **details,
                     "requested": p["strength"] if joint else amounts[i],
-                    "rank": fit_basis.shape[1],
+                    "rank": details.get("rank", fit_basis.shape[1]),
                     "deployed_relative_norm": stats["deployed_relative_norm"],
                 }
+            if p.get("fit") == "oblique":
+                deployed = rounded * updated.float()[..., None] - codes * scale[..., None]
+                drift = refs @ deployed.flatten(1).T
+                self.writer_stats[name]["deployed_reference_rms"] = float(
+                    drift.square().mean().sqrt()
+                )
+                del deployed
             self.writer_stats[name].update(metrics.get(i, {}))
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 continue

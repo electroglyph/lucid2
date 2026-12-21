@@ -10,15 +10,17 @@ def summary(rows, limit, metadata):
     fits = Counter()
     branches = Counter()
     bases = Counter()
+    oblique_bases = Counter()
     duplicates = attempts = 0
     for index, row in enumerate(rows):
         p = row.get("parameters", {})
         if "fit" in p:
             fits[p["fit"]] += 1
-            if p["fit"] == "joint" and "branches" in p:
+            if p["fit"] in ("joint", "oblique") and "branches" in p:
                 branches[p["branches"]] += 1
                 if "basis" in p:
-                    bases[p["basis"]] += 1
+                    counts = oblique_bases if p["fit"] == "oblique" else bases
+                    counts[p["basis"]] += 1
             if "location" in p:
                 locations.add((p["fit"], p["location"]))
         skipped = row.get("duplicates", 0)
@@ -35,6 +37,7 @@ def summary(rows, limit, metadata):
         locations_total=sum(metadata.get("plan_counts", {}).values()) or None,
         by_fit=dict(fits),
         **({"by_joint_basis": dict(bases)} if bases else {}),
+        **({"by_oblique_basis": dict(oblique_bases)} if oblique_bases else {}),
         **({"by_writer_group": dict(branches)} if branches else {}),
     )
 

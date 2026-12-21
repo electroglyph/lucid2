@@ -355,6 +355,8 @@ def run_study(
             protocol += 131072  # Covariance-aware projection and restoration.
         if getattr(session, "readout_sites", None):
             protocol += 262144  # Reference-protected memory proposals.
+        if getattr(session, "oblique", False) or getattr(session, "memory", None):
+            protocol += 524288  # Projection coverage and KL-feasible memory parents.
         if getattr(session, "measured_regression", False):
             protocol += 16
             if getattr(session, "injection", None):

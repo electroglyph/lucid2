@@ -389,3 +389,76 @@ def test_grouped_recurrent_cache_matches_trainer_scan(device):
         torch.testing.assert_close(
             actual[row], reference[length:], rtol=1e-4, atol=1e-6
         )
+
+
+def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    import numpy as np
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+    from lucid2.search.replay import replay
+
+    # Synthetic codec isolates the backend's coordinate and byte handling.
+    rng = torch.Generator().manual_seed(19)
+    codes = torch.randint(-1, 2, (8, 2, 128), generator=rng).numpy()
+    scales = np.ones((8, 2), dtype=np.float16)
+    blocks = np.full((8, 2, 28), 51, dtype=np.uint8)
+
+    def pack(c, d):
+        data = blocks.copy()
+        data[..., 0] = (c != codes).sum(-1)
+        return data
+
+    monkeypatch.setitem(
+        sys.modules,
+        "bonsai_trainer.codec",
+        NS(pack=pack, unpack=lambda b: (codes, scales)),
+    )
+    source = NS(
+        meta={"qwen35.full_attention_interval": 4},
+        blocks=lambda t: blocks,
+        tensors={"blk.0.ffn_down.weight": None},
+    )
+    s = PackedSession.__new__(PackedSession)
+    s.local = NS(model=NS(source=source), settings=NS(seed=7))
+    s.original, s.changes, s.joint_cache = {}, {}, {}
+    s.good, s.bad = range(4), range(4)
+    s.g = {0: torch.randn(4, 8, generator=rng)}
+    s.b = {0: s.g[0] + torch.eye(8)[0]}
+    s.joint = {(0, 1): 0.5}
+    stock = torch.from_numpy(blocks)
+    matrix = torch.nn.Module()
+    matrix.packed = stock
+    matrix.signs = torch.ones(1)
+    rotated = []
+
+    def rotate(x):
+        rotated.append(x.clone())
+        return x.flip(1)
+
+    matrix.rotate = rotate
+    examples = torch.randn(6, 256, generator=rng)
+    s.local.branches = {(0, 1): NS(matrix=matrix, examples=examples)}
+    s.writers = {0: object()}
+    p = dict(
+        fit="oblique",
+        rank=1,
+        source=0,
+        writers=[[0, 1]],
+        basis="local",
+        modes=False,
+        strength=1.0,
+        weighted=False,
+        protection=0.0,
+        covariance_ridge=0.1,
+        healing=0.7,
+    )
+    digest = s.apply(p)
+    assert digest and torch.equal(rotated[0], examples[:3])
+    assert not torch.equal(stock, matrix.packed)
+    assert s.writer_stats["blk.0.ffn_down.weight"]["rank"] == 1
+    row = {"parameters": p, "encoded_projections": s.projection_stats}
+    s.restore()
+    assert matrix.packed is stock and not s.changes
+    assert replay(s, row) == digest
+    s.restore()

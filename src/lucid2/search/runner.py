@@ -579,7 +579,8 @@ def run_search(
         if ptq:
             from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
 
-            if trial is not None and not metadata.get("plan_counts", {}).get("joint"):
+            counts = metadata.get("plan_counts", {})
+            if trial is not None and not (counts.get("joint") or counts.get("oblique")):
                 # Legacy packed journals predate joint calibration.
                 loaded.settings = replace(settings, joint_writers=False)
             session = PackedSession(loaded, g, b)

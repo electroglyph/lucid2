@@ -12,7 +12,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Parallel residual streams | Measures how strongly each layer writes to each stream and uses those weights to distribute the edit. | Pack-of-Pups (four streams) |
 | Mixture of experts with grouped shared weights and ternary experts | Edits shared weights while preserving the packed expert files byte for byte. | Pack-of-Pups |
 | Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
-| Recurrent linear attention with fused projections | Can refine a regression edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
+| Recurrent linear attention with fused projections | Can refine an eligible regression, joint or oblique edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
 | Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
 
 ### Accelerated generation

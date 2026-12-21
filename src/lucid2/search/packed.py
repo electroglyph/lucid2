@@ -149,7 +149,7 @@ def tune(done, limit):
         if not leader.score:
             continue
         bounds = STRENGTH
-        if _params(leader).get("fit") == "joint":
+        if _params(leader).get("fit") in ("joint", "oblique"):
             bounds = strength_range(family, limit)
         for values, parent in _probes(family, leader, limit):
             values = [min(bounds.high, max(bounds.low, v)) for v in values]
@@ -215,7 +215,7 @@ def compare_projection(done, methods, limit):
         if not t.score:
             continue
         choices = (
-            joint_projections(ordered) if _params(t).get("fit") == "joint" else ordered
+            joint_projections(ordered) if _params(t).get("fit") in ("joint", "oblique") else ordered
         )
         for method in choices:
             if method == _params(t).get("projection", "stochastic"):

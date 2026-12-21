@@ -576,3 +576,21 @@ def test_single_writer_sampling_with_legacy_progress():
     stats = summary([{"parameters": legacy, "score": 0.5}], None, {})
     assert stats["by_writer_group"] == {"attention": 1}
     assert "by_joint_basis" not in stats
+
+
+def test_single_live_writer_still_offers_oblique(monkeypatch):
+    s = NS(
+        local=NS(settings=NS(), batch_size=2),
+        writers={0: [object()]},
+        x={(0, 0): torch.eye(3)},
+        good=[0],
+        windows=[(0, [0])],
+        eligible=set(),
+        injection={},
+    )
+    monkeypatch.setattr(joint, "active_paths", lambda *args: {(0, 0): 0.5})
+    joint.calibrate(s, [0, 1], None)
+    assert {p["fit"] for p in locations(s)} == {"regression", "oblique"}
+    s.local.settings.joint_writers = False
+    joint.calibrate(s, [0, 1], None)
+    assert {p["fit"] for p in locations(s)} == {"regression"}

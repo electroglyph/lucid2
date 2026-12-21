@@ -344,15 +344,16 @@ def test_joint_single_span_can_use_both_calibrated_axes():
     assert any(p["modes"] and p["rank"] == 2 for p in draws)
 
 
-def test_packed_joint_sampling_excludes_regression_only_methods():
+@pytest.mark.parametrize("fit", ["joint","oblique"])
+def test_packed_joint_sampling_excludes_regression_only_methods(fit):
     from lucid2.modifiers.shared_subspace_steering.ptq import projection_methods
     from lucid2.search import packed
 
     methods = search_projections(6, attention=True)
     session = fixture(
-        joint={(0, 0), (0, 1)}, injection={}, modes={}, projections=methods
+        joint={(0, 0), (0, 1)}, injection={}, modes={}, projections=methods, oblique=True
     )
-    plan = [p for p in schedule.locations(session) if p["fit"] == "joint"]
+    plan = [p for p in schedule.locations(session) if p["fit"] == fit]
     rows = [
         Observation(
             0, record(0, plan[0], packed_action="optimizer").user_attrs, 0.5, 0.1
@@ -360,7 +361,7 @@ def test_packed_joint_sampling_excludes_regression_only_methods():
     ]
     proposal, details = packed.candidate(rows, methods, 0.1)
     assert details["packed_action"] == "tune"
-    assert proposal["fit"] == "joint" and "companion" not in proposal
+    assert proposal["fit"] == fit and "companion" not in proposal
     seen = set()
     for seed in range(0, 512, 16):
         seen.update(
@@ -372,7 +373,7 @@ def test_packed_joint_sampling_excludes_regression_only_methods():
     assert seen == set(projection_methods(6))
 
 
-@pytest.mark.parametrize("fit", ["joint", "convolution"])
+@pytest.mark.parametrize("fit", ["joint", "oblique", "convolution"])
 def test_kl_recovery_uses_the_selected_fit_strength_range(fit):
     from lucid2.search.balance import observations
 
@@ -677,3 +678,101 @@ def test_protected_memory_preserves_all_existing_directions_and_exhausts():
             True,
             False,
         }
+
+
+@pytest.mark.parametrize("fit", ["joint", "oblique"])
+def test_projection_parent_gets_protected_gain_search(fit):
+    session = fixture(
+        memory={0: object()},
+        readout_sites={0: 0},
+        joint={(0, 0): 1.0, (1, 0): 1.0},
+        injection={},
+        modes={},
+        oblique=True,
+    )
+    base = next(p for p in schedule.locations(session) if p["fit"] == fit)
+    parent = record(0, base)
+    child, attrs = ask(session, [parent])
+    assert (
+        child["parent"] == 0 and child["protect_read"] and child["require_read_change"]
+    )
+    assert child["fit"] == fit and attrs["cursor"] == 0
+    child_row = record(1, child)
+    assert schedule.memory_candidate([parent, child_row], protect_read=True) != child
+    parent.user_attrs["mean_kl"] = 0.11
+    parent.values = [0.5, 0.11]
+    parent.user_attrs["strength_parent"] = 0
+    assert "parent" not in ask(session, [parent])[0]
+
+
+def test_oblique_packed_comparison_avoids_regression_only_methods():
+    from lucid2.search.packed import compare_projection
+
+    p = {"fit": "oblique", "strength": 1.0, "projection": "nearest"}
+    row = Observation(0, {"parameters": p, "mean_kl": 0.01}, 0.6, 0.2)
+    result, _ = compare_projection(
+        [row], ["attention_redirect", "nearest", "stochastic"], 0.1
+    )
+    assert result["projection"] == "stochastic"
+
+
+def test_memory_search_only_uses_eligible_parents():
+    session = fixture(memory={0: object()}, readout_sites={0: 0})
+    p = next(schedule.locations(session))
+    miss = record(0, p)
+    miss.user_attrs.update(mean_kl=0.12, strength_parent=0)
+    miss.values = [0.99, 0.12]
+    safe = record(1, dict(p, strength=2.0))
+    assert (
+        schedule.memory_candidate([miss, safe], protect_read=True, max_kld=0.1)[
+            "parent"
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_oblique_refinement_anchors_healing_to_eligible_observations(packed):
+    session = fixture(
+        joint={(0, 0): 1.0, (0, 1): 1.0}, injection={}, modes={}, oblique=True
+    )
+    plan = [p for p in schedule.locations(session) if p["fit"] == "oblique"]
+    methods = search_projections(6, attention=True) if packed else ()
+
+    def propose(healing):
+        history = [
+            Observation(
+                i, dict(parameters=dict(plan[i], healing=h), mean_kl=kl), score, 0.5
+            )
+            for i, (h, kl, score) in enumerate([(healing, 0.03, 0.1), (1.0, 0.3, 1.0)])
+        ]
+        return next(
+            sampler.proposals(plan, history, 7, max_kld=0.1, projections=methods)
+        )
+
+    weak = propose(0.0)
+    strong = propose(1.0)
+    assert weak["healing"] < 0.5 < strong["healing"]
+    assert weak["branches"] == strong["branches"] == "all"
+    assert weak == propose(0.0)
+
+
+def test_oblique_startup_and_summary_keep_separate_basis_evidence():
+    from lucid2.search.convergence import summary
+
+    session = fixture(
+        joint={(0, 0): 1.0, (0, 1): 1.0}, injection={}, modes={}, oblique=True
+    )
+    plan = list(schedule.locations(session))
+    first = next(p for p in plan if p["fit"] == "joint")
+    second = next(p for p in plan if p["fit"] == "oblique")
+    other = next(
+        p for p in plan if p["fit"] == "oblique" and p["branches"] == "attention"
+    )
+    rows = [record(0, first), record(1, other)]
+    assert schedule.initial_branches(rows, [second], 0.1)
+    rows[1].user_attrs["rejected"] = [second]
+    assert not schedule.initial_branches(rows, [second], 0.1)
+    stats = summary([dict(t.user_attrs, score=0.5) for t in rows], 0.1, {})
+    assert stats["by_oblique_basis"] == stats["by_joint_basis"] == {"local": 1}
+    assert stats["by_writer_group"] == {"all": 1, "attention": 1}

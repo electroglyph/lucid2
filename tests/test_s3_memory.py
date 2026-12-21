@@ -564,7 +564,9 @@ def test_protection_skips_only_unusable_readouts():
 
 @pytest.mark.parametrize("multimodal", [False, True])
 @torch.no_grad()
-def test_protected_fused_readout_preserves_query_and_key_rows(multimodal):
+@pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
+def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit):
+    from lucid2.search import audit
     from lucid2.search.schedule import locations
 
     session = fused_session(multimodal)
@@ -574,18 +576,59 @@ def test_protected_fused_readout_preserves_query_and_key_rows(multimodal):
     stock = fused.clone()
     width = m.num_v_heads * m.head_v_dim
     params = dict(
-        next(locations(session)),
+        next(p for p in locations(session) if p["fit"] == fit),
         parent=1,
         protect_read=True,
+        require_read_change=True,
         read=2.0,
         write=0.25,
         balance=0.0,
     )
     digest = session.apply(params)
     assert digest and session.writer_stats["0.out_proj"]["protected_rank"] > 0
+    assert audit.caches(session)["readout_cache"]["tensors"] == 1
     assert torch.equal(stock[:-width], fused[:-width])
     assert not torch.equal(stock[-width:], fused[-width:])
     session.restore()
     assert torch.equal(fused, stock)
     assert session.apply(params) == digest
     session.restore()
+
+
+@torch.no_grad()
+def test_null_readout_cannot_be_counted_as_protected_write():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    s = Session.__new__(Session)
+    m = layer()
+    s.memory = {0: m}
+    s.writers = {0: [m.o_proj]}
+    s.readout_sites = {0: 0}
+    s.good = range(1)
+    s.x = {(0, 0): torch.eye(4)}
+    s.visits, s.original, s.writer_stats, s.factors, s.codec = {}, {}, {}, {}, None
+    delta = torch.zeros_like(m.o_proj.weight)
+    delta[:, 0] = 1.0
+    before = m.o_proj.weight.clone()
+    with pytest.raises(IneligibleFit, match="readout"):
+        s._deploy_memory(
+            {
+                "read": 1.0,
+                "write": 0.0,
+                "protect_read": True,
+                "require_read_change": True,
+            },
+            {},
+            {(0, "o_proj"): delta},
+            {},
+        )
+    s.restore()
+    assert torch.equal(before, m.o_proj.weight)
+    # A legacy combined edit must still reproduce its original value write.
+    stock = m.v_proj.weight.clone()
+    updates = {(0, "o_proj"): delta, (0, "v_proj"): torch.ones_like(stock)}
+    s._deploy_memory({"read": 1.0, "write": 1.0, "protect_read": True}, {}, updates, {})
+    assert torch.equal(m.v_proj.weight, stock + 1)
+    s.restore()
+    assert torch.equal(m.v_proj.weight, stock)

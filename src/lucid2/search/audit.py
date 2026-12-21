@@ -187,6 +187,7 @@ def caches(session):
                 "ridge_cache",
                 "joint_cache",
                 "memory_cache",
+                "readout_cache",
                 "gradients",
                 "guards",
                 "visits",
@@ -207,6 +208,8 @@ def caches(session):
             value = getattr(obj, "__dict__", {}).get(name)
             if value is None:
                 continue
+            if name == "readout_cache":
+                value = [projection.axes for projection in value.values()]
             counts = dict(
                 entries=len(value) if isinstance(value, (Mapping, list, tuple)) else 1,
                 tensors=0,
@@ -387,6 +390,7 @@ def payload(report):
         "phase_reason",
         "writer_stats",
         "encoded_projections",
+        "readout_probes",
         "packed_action",
         "rejected_packed_action",
         "packed_parents",

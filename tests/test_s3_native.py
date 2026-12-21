@@ -864,7 +864,8 @@ def test_hybrid_experiment_restores_and_repeats():
 
 
 @torch.no_grad()
-def test_protected_recurrent_readouts_replay_and_export(tmp_path):
+@pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
+def test_protected_recurrent_readouts_replay_and_export(tmp_path, fit):
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
     from lucid2.search.schedule import locations
 
@@ -880,8 +881,20 @@ def test_protected_recurrent_readouts_replay_and_export(tmp_path):
         4,
     )
     assert s.readout_sites == {0: 0, 2: 0}
-    base = next(locations(s))
-    p = dict(base, parent=0, balance=0.0, read=2.15, write=0.35, protect_read=True)
+    base = next(
+        p
+        for p in locations(s)
+        if p["fit"] == fit and (fit == "regression" or p["branches"] == "routed")
+    )
+    p = dict(
+        base,
+        parent=0,
+        balance=0.0,
+        read=2.15,
+        write=0.35,
+        protect_read=True,
+        require_read_change=True,
+    )
     stock = [w.clone() for w in model.parameters()]
     digest = s.apply(p)
     assert digest and s.writer_stats["0.o_proj"]["protected_rank"] > 0
