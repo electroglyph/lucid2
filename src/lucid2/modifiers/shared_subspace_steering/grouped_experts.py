@@ -6,7 +6,7 @@ import triton
 import triton.language as tl
 
 from .mxfp4 import routing
-from .packed_experts import _combine
+from .packed_experts import combine
 
 
 @triton.jit
@@ -86,18 +86,7 @@ def experts(layer, hidden_states, top_k_index, top_k_weights):
         ):
             return None
         values = linear(hidden, layer.down_proj, route, 1)
-        out = x.new_empty(x.shape)
-        _combine[(x.size(1) // 256, x.size(0))](
-            values,
-            weights.contiguous(),
-            ids.contiguous(),
-            ids.argsort(dim=1, stable=True),
-            out,
-            count,
-            x.size(1),
-            ids.size(1),
-        )
-        return out
+        return combine(values, weights, ids, count)
 
 
 def probe(layer):

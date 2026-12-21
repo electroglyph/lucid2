@@ -213,6 +213,12 @@ def test_routed_experts():
     ref = layer(x, ids, weights)
     with accelerated(ops):
         result = layer(x, ids, weights)
+    # Sorting a transposed routing matrix can preserve its column-major layout.
+    strided = ids.T.contiguous().T
+    assert not strided.is_contiguous()
+    with accelerated(ops):
+        transposed = layer(x, strided, weights.T.contiguous().T)
+    assert torch.equal(transposed, result)
     assert not result[-1].any()
     torch.testing.assert_close(result, ref, atol=0.005, rtol=0.015)
     layer.gate_up_proj = torch.nn.Parameter(layer.gate_up_proj.transpose(1, 2))
@@ -734,3 +740,51 @@ def test_recurrent_dispatch_checks_real_cache_semantics(monkeypatch):
             actual = layer(x, state, w)
             assert torch.equal(state, ref)
             assert torch.equal(actual, expected)
+
+
+@torch.no_grad()
+def test_convolution_rechecks_precision_after_rebatching():
+    from lucid2.modifiers.shared_subspace_steering.conv_step import step
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import checked_convolution
+
+    # A change in batch shape requires an independent check.
+    channels, taps = 257, 4
+    generator = torch.Generator(device="cuda").manual_seed(10)
+    weight = torch.randn(
+        channels, taps, device="cuda", dtype=torch.bfloat16, generator=generator
+    )
+
+    def original(x, state, w, bias, activation):
+        state.copy_(torch.cat([state[..., 1:], x], dim=-1))
+        return torch.nn.functional.conv1d(state, w[:, None], groups=channels)
+
+    calls = []
+
+    def reference(x, state, *args):
+        calls.append(len(x))
+        return original(x, state, *args)
+
+    run = checked_convolution(reference, step)
+    for batch in (1, 8):
+        z = torch.arange(batch * channels * taps, device="cuda").float()
+        z = z.view(batch, channels, taps)
+        x = z[..., -1:].cos().bfloat16().contiguous()
+        state = z.sin().bfloat16()
+        ref = state.clone()
+        expected = original(x, ref, weight, None, None)
+        assert torch.equal(run(x, state, weight), expected)
+        assert torch.equal(state, ref)
+    assert set(calls) == {1, 8}
+
+
+@pytest.mark.skipif(not torch.version.hip, reason="ROCm FP16 convolution")
+@torch.no_grad()
+def test_rocm_fp16_convolution_defers_without_mutating_cache():
+    from lucid2.modifiers.shared_subspace_steering.conv_step import step
+
+    state = torch.randn(4, 2048, 4, device="cuda", dtype=torch.float16)
+    original = state.clone()
+    x = torch.randn_like(state[..., :1]).contiguous()
+    weight = torch.randn_like(state[0])
+    assert step(x, state, weight) is None
+    assert torch.equal(state, original)

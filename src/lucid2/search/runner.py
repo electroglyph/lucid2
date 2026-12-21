@@ -606,11 +606,12 @@ def run_search(
                     for (_, key), fn in loaded.decode_backends
                 }
             )
-            revision = "triton-v5" if "causal_conv1d_update" in operations else "triton-v4"
+            changed = {"causal_conv1d_update", "experts"}.intersection(operations)
+            revision = "triton-v6" if changed else "triton-v4"
             identity["decode"] = [revision, operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
             identity["packed_experts"] = (
-                "routed-fwht-v1",
+                "routed-fwht-v2",
                 loaded.model._fused_expert_layers,
             )
         storage = getattr(getattr(session, "codec", None), "storage_version", None)

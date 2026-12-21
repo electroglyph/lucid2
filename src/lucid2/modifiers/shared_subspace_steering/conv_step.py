@@ -47,6 +47,9 @@ def _step(
 
 
 def step(hidden_states, conv_state, weight, bias=None, activation=None):
+    # ROCm FP16 convolution can differ even after matching a shape probe.
+    if torch.version.hip and hidden_states.dtype == torch.float16:
+        return None
     if hidden_states.dtype not in (torch.bfloat16, torch.float16):
         return None
     return _launch(hidden_states, conv_state, weight, bias, activation)

@@ -124,15 +124,22 @@ def routed(m, x, index, weights):
         values = _linear(
             m.down_proj, (m.act_fn(gate) * up).contiguous(), ids, order, bounds, 1
         )
-        out = torch.empty_like(x, memory_format=torch.contiguous_format)
-        _combine[(x.size(1) // 256, x.size(0))](
-            values,
-            weights.contiguous(),
-            index.contiguous(),
-            index.argsort(dim=1, stable=True),
-            out,
-            m.num_experts,
-            x.size(1),
-            index.size(1),
-        )
-        return out
+        return combine(values, weights, index, m.num_experts)
+
+
+def combine(values, weights, ids, count):
+    """The kernel addresses every routing tensor in row-major slot order."""
+    width = values.size(1)
+    out = values.new_empty((ids.size(0), width))
+    ids = ids.contiguous()
+    _combine[(width // 256, ids.size(0))](
+        values,
+        weights.contiguous(),
+        ids,
+        ids.argsort(dim=1, stable=True).contiguous(),
+        out,
+        count,
+        width,
+        ids.size(1),
+    )
+    return out

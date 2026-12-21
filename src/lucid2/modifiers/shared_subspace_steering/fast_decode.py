@@ -229,7 +229,8 @@ def checked_convolution(original, kernel):
         args = (weight, bias, activation)
         if torch.is_grad_enabled() or x.ndim != 3 or x.size(-1) != 1:
             return original(x, state, *args)
-        key = (x.device, x.dtype, weight.shape, bias is not None, activation)
+        # ROCm can change the accumulation precision when the batch changes.
+        key = (x.device, x.dtype, x.shape, weight.shape, bias is not None, activation)
         if key not in verified and state.is_contiguous():
             # A zero first token can hide reversed cache updates. Exercise the
             # active helper with a nonzero history independent of trial inputs.
