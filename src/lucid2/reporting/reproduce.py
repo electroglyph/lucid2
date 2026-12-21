@@ -423,12 +423,14 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
         raise ValueError("S³ manifest does not match this study")
     metrics = (
         "matches", "hit_indices", "response_lengths", "mean_kl", "kl_measurement",
-        "kl_by_prompt", "eligible", "balance",
+        "kl_by_prompt", "eligible", "balance", "hits_by_prompt", "lucid2_version",
     )
     expected = {key: recorded.get(key) for key in metrics}
     expected.update(
         baseline=report["baseline"],
         draws=report["metadata"].get("draws"),
+        checkpoint=report["metadata"].get("checkpoint"),
+        schema=report["metadata"].get("schema"),
         max_kld=report["max_kld"],
         validation=report["validation"]
         if selection and selection.get("winner") == recorded["trial"] else None,

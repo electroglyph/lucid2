@@ -295,7 +295,8 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     for key in (
         "holdout", "response_digest", "verification", "matches", "hit_indices",
         "mean_kl", "kl_measurement", "kl_by_prompt", "eligible", "max_kld",
-        "response_lengths", "baseline", "draws", "validation",
+        "response_lengths", "baseline", "draws", "validation", "hits_by_prompt",
+        "lucid2_version", "checkpoint", "schema",
     ):
         with pytest.raises(ValueError, match="manifest"):
             replay_s3(dict(first.artifact, **{key: "invalid"}), model=path, **kwargs)
