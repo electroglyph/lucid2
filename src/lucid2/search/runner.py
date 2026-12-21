@@ -409,6 +409,8 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
         )
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
+        if native:
+            loaded.native_decode = row["generation"].get("native_decode", False)
         configure(loaded, row["generation"].get("answer_prefix", ""))
         if checks is not None:
             checks["reload"] = audit.observe(audit.compare_reload, loaded, checks["replay"])
@@ -558,6 +560,11 @@ def run_search(
             "hub_kernels" in metadata or not previous.get("study")
         ):
             kernel_info["hub_kernels"] = kernels
+        if native:
+            # Older studies recorded discovered kernels but never activated them.
+            loaded.native_decode = metadata.get("native_decode", not previous.get("study"))
+            if loaded.native_decode:
+                kernel_info["native_decode"] = True
         recorded = metadata.get("answer_prefix", "")
         prefix = configure(loaded, recorded if trial is not None else None)
         if trial is None and previous.get("study") and recorded != prefix:

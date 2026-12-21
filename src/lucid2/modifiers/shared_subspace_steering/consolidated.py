@@ -57,6 +57,8 @@ def release(model):
 
 
 class NativeLocal(Local):
+    native_decode = True
+
     def get_layers(self):
         return self.model.model.layers
 
@@ -146,7 +148,10 @@ class NativeLocal(Local):
         return inputs, torch.cat(output, dim=1)
 
     def draw(self, prompts, seed, length, *, eos=None, sample=True):
-        with torch.random.fork_rng():
+        from .fast_decode import accelerated
+
+        kernels = getattr(self, "decode_backends", ()) if self.native_decode else ()
+        with accelerated(kernels), torch.random.fork_rng():
             torch.manual_seed(seed)
             batch, tokens = self.generate(
                 prompts,
