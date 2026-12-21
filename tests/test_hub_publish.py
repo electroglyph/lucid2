@@ -528,3 +528,20 @@ def test_card_includes_packed_projection_and_companion():
     card = s3_card(row, [])
     assert "adaptive budget" in card and "iterative" in card
     assert "Edited layers** 1, 4" in card
+
+
+def test_interrupted_publication_retries_cleanly(tmp_path, hub):
+    model = tmp_path / "model.safetensors"
+    write_safetensors_file(model, {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
+    original = model.read_bytes()
+    upload = hub.upload_folder.side_effect
+    hub.upload_folder.side_effect = OSError("interrupted")
+    with pytest.raises(OSError, match="interrupted"):
+        lucid2.push_model_to_hub(tmp_path, "org/model", api=hub)
+    assert not Path(hub.upload_folder.call_args.kwargs["folder_path"]).exists()
+    assert model.read_bytes() == original
+    hub.upload_folder.side_effect = upload
+    hub.list_repo_files.return_value = ["README.md", "docs/notes.md", model.name]
+    lucid2.push_model_to_hub(tmp_path, "org/model", api=hub)
+    assert hub.files[model.name] == original

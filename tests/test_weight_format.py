@@ -65,10 +65,19 @@ def test_original_gguf_quantization(tmp_path):
         push_model_to_hub(out, "org/repo", source_model=src, api=Mock())
 
 
-def test_conflicting_remote_shards_are_never_deleted_or_mixed(tmp_path):
+@pytest.mark.parametrize(
+    "stale",
+    [
+        "model.safetensors",
+        "generation_config.json",
+        "tokenizer-compat/tokenizer.json",
+        "chat_template.jinja",
+    ],
+)
+def test_conflicting_remote_shards_are_never_deleted_or_mixed(tmp_path, stale):
     native(tmp_path)
     api = Mock()
-    api.list_repo_files.return_value = ["model.safetensors", "README.md"]
+    api.list_repo_files.return_value = [stale, "README.md"]
     (tmp_path / "s3.json").write_text(
         json.dumps({"source_weight_format": fingerprint(tmp_path)})
     )
@@ -241,6 +250,19 @@ def test_dense_export_preserves_original_shards_and_untouched_precision(tmp_path
         stage, dtype=torch.bfloat16
     )
     assert torch.equal(reloaded.model.layers[0].self_attn.o_proj.weight, weight)
+    from lucid2.infra import compact
+    from lucid2.search.runner import checkpoint_id
+
+    compact.build(source, stage, {"checkpoint": checkpoint_id(source)}, session)
+    rebuilt = tmp_path / "rebuilt"
+    compact.apply_compact_edit(source, stage / compact.NAME, rebuilt)
+    for shard in set(mapping.values()):
+        assert (rebuilt / shard).read_bytes() == (stage / shard).read_bytes()
+    restored = transformers.LlamaForCausalLM.from_pretrained(rebuilt, dtype=torch.bfloat16)
+    with torch.no_grad():
+        ids = torch.tensor([[1, 2, 3]])
+        assert torch.equal(loaded(ids).logits, reloaded(ids).logits)
+        assert torch.equal(loaded(ids).logits, restored(ids).logits)
 
 
 def test_dense_export_declines_transformed_writer(tmp_path):

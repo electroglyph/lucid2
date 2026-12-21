@@ -123,6 +123,10 @@ def test_export_matches_s3_and_preserves_original_shards(tmp_path):
         json.dumps({"weight_map": index})
     )
     originals = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    compat = tmp_path / "tokenizer-compat" / "tokenizer.json"
+    compat.parent.mkdir()
+    compat.write_text("{}")
+    (compat.parent / "private.txt").write_text("excluded")
     model = torch.nn.Module()
     model.text = torch.nn.Linear(256, 2, bias=False, dtype=torch.bfloat16)
     model.text.weight.data.copy_(_expand("text.weight", tensors.get, index))
@@ -144,6 +148,8 @@ def test_export_matches_s3_and_preserves_original_shards(tmp_path):
         assert torch.equal(scored, model.text.weight)
         out = tmp_path / "export"
         source.export(out, model, {model.text.weight: stock})
+        assert (out / "tokenizer-compat/tokenizer.json").read_bytes() == compat.read_bytes()
+        assert not (out / "tokenizer-compat/private.txt").exists()
         assert all(
             (tmp_path / name).read_bytes() == blob for name, blob in originals.items()
         )

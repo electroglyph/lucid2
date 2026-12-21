@@ -280,26 +280,19 @@ class PackedQ4:
             raise RuntimeError(
                 "Packed replay does not cover exactly the edited fractional Q4 writers"
             )
-        for name in (
-            "config.json",
-            "generation_config.json",
-            "model.safetensors.index.json",
-            "packed_quant_config.json",
-            "qat_quantization_spec.json",
-            "processor_config.json",
-            "tokenizer_config.json",
-            "tokenizer.json",
-            "tokenizer.model",
-            "special_tokens_map.json",
-            "added_tokens.json",
-            "merges.txt",
-            "vocab.json",
-            "chat_template.jinja",
-            "LICENSE",
-            "USAGE_POLICY.md",
-        ):
-            if (self.source / name).is_file():
-                shutil.copyfile(self.source / name, output / name)
+        from lucid2.infra.hub import inference_asset, tokenizer_assets
+        from lucid2.infra.weight_format import PACKING
+
+        metadata = {
+            "config.json", "model.safetensors.index.json", "processor_config.json",
+            "LICENSE", "USAGE_POLICY.md", *PACKING,
+        }
+        for path in (*self.source.iterdir(), *tokenizer_assets(self.source)):
+            relative = path.relative_to(self.source)
+            if path.is_file() and (str(relative) in metadata or inference_asset(relative)):
+                dest = output / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
         for shard in self.files:
             dest = output / shard
             # Do not modify the Hub snapshot, even for unchanged shards.

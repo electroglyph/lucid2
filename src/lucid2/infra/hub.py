@@ -11,28 +11,38 @@ from tempfile import TemporaryDirectory
 
 from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
 
-_MODEL_FILES = {
-    "config.json",
+_INFERENCE_FILES = {
     "generation_config.json",
-    "params.json",
     "tekken.json",
-    "pack.json",
-    "SHA256SUMS",
-    "packed_quant_config.json",
-    "qat_quantization_spec.json",
     "special_tokens_map.json",
     "added_tokens.json",
     "tokenizer.json",
+    "tokenizer_config.json",
+    "tokenizer.model",
     "vocab.json",
     "vocab.txt",
     "merges.txt",
     "tokenizer.tiktoken",
     "chat_template.json",
+    "chat_template.jinja",
+}
+_MODEL_FILES = {
+    *_INFERENCE_FILES,
+    *PACKING,
+    "config.json",
+    "SHA256SUMS",
     "USAGE_POLICY.md",
     "NOTICE",
     "NOTICE.md",
 }
 _DIAGNOSTICS = {"lucid2-edit.zip", "s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
+
+
+def inference_asset(relative):
+    """Tokenizer and generation files that can change inference on reload."""
+    if len(relative.parts) > 1:
+        return _model_file(relative)
+    return relative.name in _INFERENCE_FILES
 
 
 def tokenizer_assets(root):
@@ -209,11 +219,12 @@ def push_model_to_hub(
                 name.endswith(WEIGHTS + INDEXES)
                 or name in PACKING
                 or name == "config.json"
+                or inference_asset(Path(name))
             )
         ]
         if stale:
             raise ValueError(
-                f"Destination contains conflicting weight files: {stale[:3]}"
+                f"Destination contains conflicting weight files or inference assets: {stale[:3]}"
             )
         api.upload_folder(
             folder_path=tmp,
