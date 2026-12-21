@@ -39,7 +39,7 @@ def backends(model):
             row_norm,
             stream_mix,
         )
-        from .conv_step import float_step, matches_update, step
+        from .conv_step import float_prefill, float_step, matches_prefill, matches_update, step
         from .delta_kernel import decode
         from .gated_delta import decode as fused
         from .gated_delta import prefill
@@ -72,6 +72,15 @@ def backends(model):
                     and matches_update(original, conv)
                 ):
                     targets[module, key] = fallback(original, float_step)
+                key = "causal_conv1d_fn"
+                original = getattr(module, key, None)
+                if (
+                    callable(original)
+                    and (module, key) not in targets
+                    and compatible(getattr(original, "forward", original), float_prefill)
+                    and matches_prefill(original, conv)
+                ):
+                    targets[module, key] = fallback(original, float_prefill)
             with torch.no_grad():
                 check_forward(
                     targets,

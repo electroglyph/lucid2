@@ -313,6 +313,7 @@ def test_default_decode_dispatch(monkeypatch):
         "grouped_experts": SimpleNamespace(),
         "stream_mix": SimpleNamespace(),
         "conv_step": SimpleNamespace(
+            float_prefill=unsupported, matches_prefill=unsupported,
             step=unsupported, float_step=unsupported, matches_update=unsupported
         ),
         "delta_kernel": SimpleNamespace(decode=lambda *args: "kernel"),

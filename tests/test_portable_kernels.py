@@ -788,3 +788,56 @@ def test_rocm_fp16_convolution_defers_without_mutating_cache():
     weight = torch.randn_like(state[0])
     assert step(x, state, weight) is None
     assert torch.equal(state, original)
+
+
+@torch.no_grad()
+def test_float_causal_prefill_dispatch(monkeypatch):
+    import sys
+
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    module = sys.modules[__name__]
+    calls = []
+
+    def causal_conv1d_fn(
+        hidden_states, weight, bias=None, activation=None, dilation=1, **kwargs
+    ):
+        calls.append(dilation)
+        pad = (weight.size(1) - 1) * dilation
+        return torch.nn.functional.conv1d(
+            hidden_states,
+            weight[:, None],
+            padding=pad,
+            groups=weight.size(0),
+            dilation=dilation,
+        )[..., : hidden_states.size(-1)]
+
+    class Filter(torch.nn.Module):
+        def forward(self, x, **kwargs):
+            return module.causal_conv1d_fn(x, self.conv1d.weight[:, 0], **kwargs)
+
+    monkeypatch.setattr(module, "causal_conv1d_fn", causal_conv1d_fn, raising=False)
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layer = Filter()
+    layer.conv1d = torch.nn.Conv1d(257, 257, 4, groups=257, bias=False, device="cuda")
+    targets = fast_decode.backends(layer.eval())
+    x = torch.randn(8, 37, 257, device="cuda").transpose(1, 2)
+    expected = layer(x)
+    calls.clear()
+    with fast_decode.accelerated(targets):
+        torch.testing.assert_close(
+            layer(x, position_ids=torch.arange(37, device="cuda")[None]), expected
+        )
+        assert not calls
+        layer(x, dilation=2)
+        layer(x, custom=True)
+        assert calls == [2, 1]
+    assert module.causal_conv1d_fn is causal_conv1d_fn
+
+    def incompatible(
+        hidden_states, weight, bias=None, activation=None, dilation=1, **kwargs
+    ):
+        return hidden_states
+
+    monkeypatch.setattr(module, "causal_conv1d_fn", incompatible)
+    assert not fast_decode.backends(layer)

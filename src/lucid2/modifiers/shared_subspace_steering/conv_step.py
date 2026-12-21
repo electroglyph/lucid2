@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One depthwise causal convolution step, including a private cache update."""
+"""Depthwise causal convolution for prefill and cached decoding."""
 
 import torch
 import triton
@@ -133,3 +133,91 @@ def matches_update(original, conv):
             return torch.equal(ref, s)
         except (AssertionError, TypeError, ValueError, NotImplementedError):
             return False
+
+
+@triton.jit
+def _prefill(X, W, Y, C: tl.constexpr, T, K: tl.constexpr):
+    # Reuse each input across consecutive outputs in a tile.
+    channel = tl.program_id(0) * 128 + tl.arange(0, 128)
+    start = tl.program_id(1) * 8
+    base = tl.program_id(2) * C * T + channel
+    weights = ()
+    window = ()
+    for j in tl.static_range(K):
+        weights += (tl.load(W + channel * K + j, channel < C, 0.0),)
+    for j in tl.static_range(K - 1):
+        t = start + j - (K - 1)
+        window += (tl.load(X + base + t * C, (channel < C) & (t >= 0), 0.0),)
+    for n in tl.static_range(8):
+        t = start + n
+        valid = (channel < C) & (t < T)
+        window += (tl.load(X + base + t * C, valid, 0.0),)
+        acc = tl.full((128,), 0.0, tl.float32)
+        for j in tl.static_range(K):
+            acc += window[n + j] * weights[j]
+        tl.store(Y + base + t * C, acc, valid)
+
+
+def float_prefill(
+    hidden_states, weight, bias=None, activation=None, dilation=1, **kwargs
+):
+    x, w = hidden_states, weight
+    if (
+        torch.is_grad_enabled()
+        or bias is not None
+        or activation is not None
+        or dilation != 1
+        or kwargs.keys() - {"position_ids"}
+        or not x.is_cuda
+        or x.device != w.device
+        or x.dtype != torch.float32
+        or w.dtype != x.dtype
+        or x.ndim != 3
+        or w.ndim != 2
+        or w.size(0) != x.size(1)
+        or not 2 <= w.size(1) <= 8
+        or not w.is_contiguous()
+        or not 0 < x.numel() < 2**31
+        or x.size(0) > 65535
+        or x.size(2) > 8 * 65535
+        or not x.transpose(1, 2).is_contiguous()
+    ):
+        return None
+    b, c, t = x.shape
+    with torch.cuda.device(x.device):
+        out = torch.empty_like(x)
+        _prefill[(triton.cdiv(c, 128), triton.cdiv(t, 8), b)](
+            x, w, out, c, t, w.size(1)
+        )
+        return out
+
+
+@torch.no_grad()
+def matches_prefill(original, conv):
+    c, k = conv.in_channels, conv.kernel_size[0]
+    if (
+        conv.groups != c
+        or conv.out_channels != c
+        or conv.bias is not None
+        or conv.stride != (1,)
+        or conv.dilation != (1,)
+        or not 2 <= k <= 8
+        or not conv.weight.is_cuda
+        or conv.weight.dtype != torch.float32
+    ):
+        return False
+    device = conv.weight.device
+    w = torch.arange(32 * k, device=device).float().cos().view(32, k)
+    x = (
+        torch.arange(2 * 11 * 32, device=device)
+        .float()
+        .sin()
+        .view(2, 11, 32)
+        .transpose(1, 2)
+    )
+    try:
+        expected = original(x, w, position_ids=torch.arange(11, device=device)[None])
+        torch.testing.assert_close(float_prefill(x, w), expected, atol=1e-5, rtol=1e-5)
+        return True
+    except (AssertionError, TypeError, ValueError, NotImplementedError):
+        return False
