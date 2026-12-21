@@ -283,6 +283,9 @@ def run_study(
             protocol += 32
         if kl_prompts:
             protocol += 4
+            # Non-packed KL searches now revisit promising over-limit windows.
+            if applied and not getattr(session, "projections", ()):
+                protocol += 128
             if getattr(session, "memory", None):
                 protocol += 2
             # KL-aware stream and memory proposals change the resume sequence.

@@ -718,3 +718,111 @@ def test_over_limit_memory_hits_do_not_earn_exploration_credit():
     assert not prefer_memory(parents + misses, 0.1)
     assert prefer_memory(parents + misses, None)
     assert prefer_memory(parents + [row(6, 1, 0.05, parent=1)], 0.1)
+
+
+@pytest.mark.parametrize("leader_exhausted", [False, True])
+def test_limit_refinement_preserves_window_and_reduces_strength(
+    monkeypatch, leader_exhausted
+):
+    from types import SimpleNamespace as NS
+    from lucid2.search import sampler
+    from lucid2.search.schedule import locations, scheduler
+
+    session = stream_session()
+    plan = list(locations(session))
+    session.apply = lambda p: "new"
+    session.writer_stats = {"0.0": {"clipped": False}}
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter([plan[-1]]))
+
+    def row(i, score, kl, **attrs):
+        return NS(
+            number=i,
+            state=NS(name="COMPLETE"),
+            values=(score, kl),
+            user_attrs=dict(
+                parameters=dict(plan[0], strength=0.75)
+                if "strength_parent" in attrs
+                else plan[i],
+                digest=str(i),
+                mean_kl=kl,
+                **attrs,
+            ),
+        )
+
+    if leader_exhausted:
+        # The feasible leader already took its local step. A better-scoring
+        # alternative just outside the boundary has never been tried weaker.
+        history = [
+            row(0, 0.85, 0.07),
+            row(1, 0.95, 0.11),
+            row(2, 0.6, 0.05, strength_parent=0),
+        ]
+        parent = 1
+    else:
+        # A normalized KL loss of .5 should not invite a stronger edit
+        # when the observed divergence is already double the budget.
+        history = [row(0, 0.25, 0.2)]
+        parent = 0
+    attrs = {}
+    trial = NS(
+        number=len(history),
+        study=NS(get_trials=lambda **kw: history),
+        set_user_attr=attrs.__setitem__,
+    )
+    proposal = scheduler(session, 1, 5, max_kld=0.1)(trial)
+    assert proposal["strength"] < plan[parent]["strength"]
+    assert dict(proposal, strength=plan[parent]["strength"]) == plan[parent]
+    assert attrs["strength_parent"] == parent
+    assert attrs["writer_stats"] == session.writer_stats
+
+
+def test_boundary_refinement_skips_spent_dominated_and_uncompetitive_steps():
+    from lucid2.search.balance import observations
+    from lucid2.search.schedule import strength_step
+    from types import SimpleNamespace as NS
+
+    def row(n, score, kl, fit="regression", strength=1.0, site=None, **extra):
+        params = dict(
+            fit=fit, strength=strength, writers=[[n if site is None else site, 0]]
+        )
+        return NS(
+            number=n,
+            values=(score, kl),
+            user_attrs=dict(parameters=params, mean_kl=kl, **extra),
+        )
+
+    leader = row(0, 0.85, 0.07)
+    tried = row(2, 0.60, 0.05, strength_parent=0, strength=0.75, site=0)
+    above = row(1, 0.95, 0.11)
+
+    def step(*rows):
+        return strength_step(observations(rows), 0.1)
+
+    assert step(leader, tried, above)[1] == 1
+    assert step(row(0, 0.85, 0.01), tried, above) == (None, None)
+    assert step(leader, tried, row(1, 0.95, 0.11, strength=0.5)) == (None, None)
+    assert step(leader, tried, row(1, 0.95, 0.11, fit="suppression")) == (None, None)
+    assert step(
+        leader, tried, above, row(3, 0.3, 0.07, rejected_strength_parent=1)
+    ) == (
+        None,
+        None,
+    )
+    assert step(leader, tried, row(1, 0.85, 0.11)) == (None, None)
+    assert step(
+        leader, tried, row(1, 0.95, 0.11), row(3, 0.5, 0.15, strength=0.65, site=1)
+    ) == (None, None)
+    duplicate = row(2, 0.6, 0.05, rejected_strength_parent=0)
+    assert step(leader, above, duplicate) == (None, None)
+    worse = row(2, 0.6, 0.09, strength=0.75, site=0, strength_parent=0)
+    assert step(leader, above, worse) == (None, None)
+    assert step(row(0, 0.4, 0.1), row(1, 0.8, 0.14))[1] == 1
+    # Every edit is outside the limit and the best balanced fit is spent.
+    assert (
+        step(
+            row(0, 0.6, 0.10),
+            row(1, 0.65, 0.17),
+            row(2, 0.2, 0.18, rejected_strength_parent=0),
+        )[1]
+        == 1
+    )

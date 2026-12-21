@@ -5,7 +5,7 @@
 import json
 from collections import Counter, defaultdict
 from itertools import chain, zip_longest
-from math import exp
+from math import exp, sqrt
 
 from .balance import Observation, observations, confidence, uncertainty
 
@@ -232,28 +232,87 @@ def saturated_single(p, completed):
     return False
 
 
-def strength_candidate(done):
-    """Take one log-strength step toward the larger normalized shortfall."""
+def strength_candidate(done, max_kld=None):
+    """Return the next local strength proposal, if any."""
+    return strength_step(done, max_kld)[0]
+
+
+def strength_step(done, max_kld):
+    """Keep the true parent even if its proposed edit deploys as a duplicate."""
     from .sampler import STRENGTH
 
     if not done or not isinstance(done[0], Observation):
-        return None
+        return None, None
     leader = max(done, key=lambda t: (t.value, -t.number))
+    used = {
+        t.user_attrs.get(field)
+        for t in done
+        for field in ("strength_parent", "rejected_strength_parent")
+    }
     p = leader.user_attrs["parameters"]
-    if p["fit"] != "regression" or "parent" in p:
-        return None
-    for t in done:
-        if leader.number in (
-            t.user_attrs.get("strength_parent"),
-            t.user_attrs.get("rejected_strength_parent"),
+    if leader.number not in used and p["fit"] == "regression" and "parent" not in p:
+        gap = (1 - leader.score) - leader.loss
+        if gap >= 0 and max_kld is not None and leader.user_attrs["mean_kl"] >= max_kld:
+            # A relative loss can be small even when the absolute cutoff is exceeded.
+            gap = -leader.loss
+        proposed = p["strength"] * exp(gap)
+        step = dict(p, strength=min(STRENGTH.high, max(STRENGTH.low, proposed)))
+        if not any(t.user_attrs["parameters"] == step for t in done):
+            return step, leader.number
+
+    if max_kld is None:
+        return None, None
+    feasible = [t for t in done if t.user_attrs["mean_kl"] < max_kld]
+    # A duplicate teaches us nothing about the local KL response. When a
+    # feasible edit exists, require a measured step before diverting another
+    # proposal from exploration. Stop if weakening actually raised divergence.
+    child = next(
+        (t for t in done if t.user_attrs.get("strength_parent") == leader.number), None
+    )
+    if child is None:
+        if feasible:
+            return None, None
+    elif (
+        child.user_attrs["parameters"]["strength"] < p["strength"]
+        and child.user_attrs["mean_kl"] >= leader.user_attrs["mean_kl"]
+    ):
+        return None, None
+    return boundary_step(done, used, feasible, max_kld)
+
+
+def boundary_step(done, used, feasible, limit):
+    """Try an untested weaker deployment only if it can plausibly win."""
+    from .sampler import STRENGTH
+
+    frontier = max((t.score for t in feasible), default=0.0)
+    best = max((t.value for t in feasible), default=0.0)
+    proposal = None, None
+    # At increasing KL, only new compliance highs are nondominated.
+    for t in sorted(done, key=lambda t: (t.user_attrs["mean_kl"], -t.score, t.number)):
+        if t.score <= frontier:
+            continue
+        frontier = t.score
+        p = t.user_attrs["parameters"]
+        if t.number in used or p["fit"] != "regression" or "parent" in p:
+            continue
+        # Assuming locally quadratic KL, shrink toward the boundary with
+        # headroom. Estimate balance on the journal's existing KL scale.
+        kl = t.user_attrs["mean_kl"]
+        strength = max(STRENGTH.low, p["strength"] * sqrt(limit / (kl + limit)))
+        ratio = (strength / p["strength"]) ** 2
+        loss = t.loss * ratio / (1 - t.loss + t.loss * ratio)
+        projected = Observation(t.number, t.user_attrs, t.score, loss)
+        if projected.value <= best or kl * ratio >= limit:
+            continue
+        if any(
+            dict(other, strength=p["strength"]) == p
+            and other["strength"] < p["strength"]
+            for other in (o.user_attrs["parameters"] for o in done)
         ):
-            return None
-    gap = (1 - leader.score) - leader.loss
-    proposed = p["strength"] * exp(gap)
-    step = dict(p, strength=min(STRENGTH.high, max(STRENGTH.low, proposed)))
-    if any(t.user_attrs["parameters"] == step for t in done):
-        return None
-    return step
+            continue
+        best = projected.value
+        proposal = dict(p, strength=strength), t.number
+    return proposal
 
 
 def stream_probe(done, plan, max_kld):
@@ -427,7 +486,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
             probe = stream_probe(done, plan, max_kld)
         step = None
         if not planned and not packed and probe is None:
-            step = strength_candidate(done)
+            step, strength_parent = strength_step(done, max_kld)
         if special is not None:
             options.append(special)
         elif probe is not None:
@@ -528,9 +587,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     name = (
                         "strength_parent" if p is step else "rejected_strength_parent"
                     )
-                    trial.set_user_attr(
-                        name, max(done, key=lambda t: (t.value, -t.number)).number
-                    )
+                    trial.set_user_attr(name, strength_parent)
                 trial.set_user_attr(
                     "phase", "startup" if attempt < count else "refinement"
                 )

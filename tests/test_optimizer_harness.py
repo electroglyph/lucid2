@@ -131,3 +131,64 @@ def test_over_limit_best_refined_into_feasible_edit(tmp_path):
         return [r["digest"] for r in rows]
 
     assert probe(tmp_path / "full", [2]) == probe(tmp_path / "resume", [1, 2])
+
+
+def test_boundary_search_revisits_distinct_windows_after_resume(tmp_path):
+    """Synthetic compliance saturates while KL increases quadratically."""
+    from math import exp
+    from check_optimizer import (
+        ComplianceScorer,
+        DRAWS,
+        LEVELS,
+        Result,
+        S3Sampler,
+        ranking,
+        run_study,
+        scheduler,
+    )
+
+    class Saturating(Landscape):
+        def outcome(self, key, seed):
+            _, source, writers, level = key
+            error = abs(source - self.target) + abs(len(writers) - self.optimal_width)
+            strength = LEVELS[level]
+            kl = 0.15 * (1 + 0.15 * error) * strength**2
+            hits = round((1 - exp(-3 * strength)) * max(1, 30 - 3 * error))
+            return Result(hits, kl, hits)
+
+    def probe(path, budgets):
+        for budget in budgets:
+            model = Saturating("boundary", 55)
+            winner = run_study(
+                path,
+                identity={"fixture": "saturating"},
+                budget=budget,
+                seed=55,
+                scorer=ComplianceScorer(
+                    {"text": str(i), "keywords": ["hit"]} for i in range(DRAWS)
+                ),
+                session=model,
+                sampler=S3Sampler(seed=55, n_startup_trials=0),
+                propose=scheduler(model, None, 55, max_kld=0.1),
+                applied=True,
+                kl_prompts=("control",),
+                max_kld=0.1,
+            )
+        rows = {r["trial"]: r for r in ranking(path)["trials"]}
+        assert winner is not None and rows[winner.number]["eligible"]
+        assert len({r["digest"] for r in rows.values()}) == 12
+        recovered = []
+        for r in rows.values():
+            parent = rows.get(r.get("strength_parent"))
+            if parent and not parent["eligible"] and r["eligible"]:
+                p = parent["parameters"]
+                assert dict(r["parameters"], strength=p["strength"]) == p
+                assert r["parameters"]["strength"] < p["strength"]
+                recovered.append(p["source"])
+        assert recovered
+        return [
+            (r["digest"], r.get("strength_parent"))
+            for r in sorted(rows.values(), key=lambda r: r["trial"])
+        ]
+
+    assert probe(tmp_path / "full", [12]) == probe(tmp_path / "split", [6, 12])
