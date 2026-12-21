@@ -229,3 +229,36 @@ def test_hybrid_cache_matches_independent_full_prefixes():
         prefixes = [torch.cat((p, t)) for p, t in zip(prefixes, tokens)]
         expected = torch.cat([Decoder(model).forward([p]) for p in prefixes])
         torch.testing.assert_close(actual, expected)
+
+
+def test_ptq_file_roundtrip_and_failed_export(tmp_path):
+    codec = pytest.importorskip("bonsai_trainer.codec")
+    from bonsai_trainer.gguf import GGUF, PTQ1_0
+    from lucid2.edit.gguf_io import write_gguf
+    from lucid2.modifiers.shared_subspace_steering.ptq import export, writer_names
+
+    key, other = writer_names(0, 1)
+    codes = torch.arange(512).reshape(2, 2, 128) % 3 - 1
+    scales = torch.tensor([[0.25, 0.5], [1.0, 2.0]], dtype=torch.float16)
+    stock = codec.pack(codes, scales)
+    edited = torch.from_numpy(codec.pack(-codes, scales))
+    meta = {
+        "qwen35.block_count": (4, 1),
+        "qwen35.nextn_predict_layers": (4, 0),
+        "qwen35.full_attention_interval": (4, 1),
+    }
+    source = tmp_path / "original.gguf"
+    write_gguf(
+        source, meta, {k: (PTQ1_0, [256, 2], stock.tobytes()) for k in (key, other)}
+    )
+    original = GGUF(source)
+    target = tmp_path / "edited.gguf"
+    export(original, {key: edited}, target)
+    saved = GGUF(target)
+    assert saved.blocks(saved.tensors[other]).tobytes() == stock.tobytes()
+    assert original.blocks(original.tensors[key]).tobytes() == stock.tobytes()
+    assert saved.blocks(saved.tensors[key]).tobytes() == edited.numpy().tobytes()
+    broken = tmp_path / "broken.gguf"
+    with pytest.raises(ValueError, match="payload"):
+        export(original, {key: edited, other: edited[:1]}, broken)
+    assert not broken.exists()

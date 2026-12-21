@@ -179,3 +179,42 @@ def test_routed_packed_experts(monkeypatch):
         assert fast(x.float(), ids, weights) is None
     monkeypatch.setenv("LUCID2_TRITON_EXPERTS", "0")
     assert not can_fuse(m)
+
+
+def test_packed_archive_reload_reproduces_projection(tmp_path):
+    import json
+    from safetensors.torch import save_file
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import PackedMoE
+
+    files = ["shared.safetensors", "experts.safetensors"]
+    meta = dict(
+        format="pack-of-pups",
+        version=2,
+        files=files,
+        signs={},
+        levels=[0.0],
+        shapes={"weight": [2, 128]},
+        weight_map={"weight": files[0]},
+        experts=dict(scale_group=256, step_group=4, steps="2-bit", rotation_block=4),
+    )
+    (tmp_path / "pack.json").write_text(json.dumps(meta))
+    save_file(
+        {
+            "weight.q": torch.full((256,), 127, dtype=torch.uint8),
+            "weight.s": torch.ones(2, dtype=torch.float16),
+        },
+        tmp_path / files[0],
+    )
+    save_file({"bank": torch.arange(128, dtype=torch.uint8)}, tmp_path / files[1])
+    (tmp_path / "SHA256SUMS").write_text(
+        "".join(f"unused  {n}\n" for n in [*files, "pack.json"])
+    )
+    pack = PackedMoE(tmp_path, "cpu")
+    model = torch.nn.Linear(128, 2, bias=False, dtype=torch.bfloat16)
+    scored = pack.project("weight", torch.linspace(-1.0, 2.0, 256).view(2, 128))
+    with torch.no_grad():
+        model.weight.copy_(scored)
+    out = tmp_path / "out"
+    pack.save(model, out)
+    assert (out / files[1]).read_bytes() == (tmp_path / files[1]).read_bytes()
+    assert torch.equal(PackedMoE(out, "cpu").shared("weight"), scored)

@@ -161,6 +161,8 @@ def test_export_matches_s3_and_preserves_original_shards(tmp_path):
         assert (out / index["text.weight_offset"]).read_bytes() != originals[
             index["text.weight_offset"]
         ]
+        reloaded = {k: load_file(out / shard)[k] for k, shard in index.items()}
+        assert torch.equal(_expand("text.weight", reloaded.get, index), scored)
         source.edited["text.weight_offset"].zero_()
         with pytest.raises(RuntimeError, match="differs from scored"):
             source.export(tmp_path / "broken", model, {model.text.weight: stock})

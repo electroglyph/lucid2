@@ -171,6 +171,20 @@ def trace_layers(model, indices, tensors, *, writes=True):
 
 
 def export(source, changes, path):
+    """Expose only a completely verified GGUF, including on interrupted writes."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    if path.exists() or path.resolve() == source.path:
+        raise FileExistsError(path)
+    with TemporaryDirectory(dir=path.parent) as temp:
+        staged = Path(temp) / path.name
+        result = _write_gguf(source, changes, staged)
+        staged.rename(path)
+        return result
+
+
+def _write_gguf(source, changes, path):
     from bonsai_trainer.gguf import GGUF, PTQ1_0
     from bonsai_trainer.persistence import _check_immutable
 
@@ -182,8 +196,6 @@ def export(source, changes, path):
     }
     if not changes or set(changes) - allowed:
         raise ValueError("Expected only backbone output projections")
-    if path.exists() or path.resolve() == source.path:
-        raise FileExistsError(path)
     shutil.copyfile(source.path, path)
     spans = []
     with path.open("r+b") as stream:

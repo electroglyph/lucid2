@@ -725,3 +725,35 @@ def test_tekken_answer_boundary_after_reasoning_calibration(monkeypatch):
             assert info["measured"] == "mean" and info["raw"] > 0
             weight.copy_(stock)
             assert read()[1]["raw"] == 0
+
+
+@torch.no_grad()
+def test_native_scored_grid_edit_survives_full_reload(tmp_path):
+    from lucid2.modifiers.shared_subspace_steering.grid import deploy
+
+    tiny(tmp_path)
+    config = json.loads((tmp_path / "params.json").read_text())
+    source = load_file(tmp_path / "fixture.safetensors")
+    net = backend.Decoder(config, source.__getitem__).requires_grad_(False)
+    net.source = tmp_path
+    (tmp_path / "tekken.json").touch()
+    writer = net.model.layers[0].attention.wv
+    stock = writer.weight.clone()
+    target = stock.float() + 0.2
+    key = writer.native_key.removesuffix("weight") + "qscale_weight"
+    scale = source[key]
+    scored, _ = deploy(stock, target, scale, 4, None)
+    writer.weight.copy_(scored)
+    ids = torch.tensor([[1, 2, 3, 4]])
+    expected = net(ids, ids.ne(0))
+    out = tmp_path / "out"
+    out.mkdir()
+    backend.stage_weights(out, net, {writer.weight: stock})
+    saved = load_file(out / "fixture.safetensors")
+    config = json.loads((out / "params.json").read_text())
+    reloaded = backend.Decoder(config, saved.__getitem__).requires_grad_(False)
+    assert torch.equal(reloaded.model.layers[0].attention.wv.weight, scored)
+    assert torch.equal(reloaded(ids, ids.ne(0)), expected)
+    for name, value in load_file(tmp_path / "fixture.safetensors").items():
+        if ".experts." in name:
+            assert torch.equal(saved[name], value)
