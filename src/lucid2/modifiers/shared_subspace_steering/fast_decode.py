@@ -143,7 +143,10 @@ def backends(model):
             if callable(original) and compatible(
                 getattr(original, "forward", original), kernel
             ):
-                targets[module, key] = fallback(original, kernel)
+                if key == "causal_conv1d_update":
+                    targets[module, key] = checked_convolution(original, kernel)
+                else:
+                    targets[module, key] = fallback(original, kernel)
     return tuple(targets.items())
 
 
@@ -200,13 +203,61 @@ def check_forward(targets, layer, args, kernel, validate=None):
         result = fn(*args)
         if result is None:
             return
-        expected = layer.forward(*args)
+        try:
+            expected = layer.forward(*args)
+        except torch.OutOfMemoryError:
+            raise
+        except RuntimeError:
+            # A matching signature need not support the probe shape or dtype.
+            return
         torch.testing.assert_close(result, expected, atol=0.002, rtol=0.012)
     except (AssertionError, TypeError, ValueError, NotImplementedError):
         return
     replacement = fallback(layer.forward, fn)
     replacement.__name__ = kernel.__name__
     targets[layer, "forward"] = replacement
+
+
+def checked_convolution(original, kernel):
+    """Validate the active model's update and rounding on a private cache first."""
+    import torch
+
+    verified = {}
+
+    def run(hidden_states, conv_state, weight, bias=None, activation=None):
+        x, state = hidden_states, conv_state
+        args = (weight, bias, activation)
+        if torch.is_grad_enabled() or x.ndim != 3 or x.size(-1) != 1:
+            return original(x, state, *args)
+        key = (x.device, x.dtype, weight.shape, bias is not None, activation)
+        if key not in verified and state.is_contiguous():
+            # A zero first token can hide reversed cache updates. Exercise the
+            # active helper with a nonzero history independent of trial inputs.
+            probe = torch.arange(state.numel(), device=x.device).float().reshape_as(state)
+            candidate = probe.sin().to(state)
+            reference = candidate.clone()
+            sample = probe[..., -1:].cos().to(x).contiguous()
+            result = kernel(sample, candidate, *args)
+            if result is not None:
+                try:
+                    expected = original(sample, reference, *args)
+                except torch.OutOfMemoryError:
+                    raise
+                except (RuntimeError, ValueError, TypeError, NotImplementedError):
+                    expected = None
+                verified[key] = (
+                    isinstance(expected, torch.Tensor)
+                    and expected.dtype == result.dtype
+                    and torch.equal(candidate, reference)
+                    and torch.equal(result, expected)
+                )
+        if verified.get(key):
+            result = kernel(x, state, *args)
+            if result is not None:
+                return result
+        return original(x, state, *args)
+
+    return run
 
 
 def fallback(original, kernel):

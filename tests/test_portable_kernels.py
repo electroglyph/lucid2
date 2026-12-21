@@ -44,7 +44,7 @@ def test_grouped_delta(width, values):
     torch.manual_seed(23)
     state = torch.randn(3, 4, width, values, device="cuda")
     ref = state.clone()
-    for _ in range(6):
+    for _ in range(512 if width == 64 else 6):
         q, k = torch.randn(2, 3, 1, 2, width, device="cuda", dtype=torch.bfloat16)
         v = torch.randn(3, 1, 4, values, device="cuda", dtype=q.dtype)
         g = -torch.rand(3, 1, 4, device="cuda")
@@ -653,3 +653,84 @@ def test_grouped_delta_rebatching_and_nonsquare_state(dtype):
     torch.testing.assert_close(torch.cat(outputs, 1), y[order], atol=0.001, rtol=0.01)
     torch.testing.assert_close(carry, last[order], atol=2e-6, rtol=1e-5)
     assert torch.equal(state, original)
+
+
+@torch.no_grad()
+def test_unsupported_probe_shape_leaves_module_untouched():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import backends
+
+    class FixedRank(torch.nn.Module):
+        variance_epsilon = 1e-6
+
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(64, device="cuda"))
+
+        def forward(self, hidden_states):
+            return torch.mm(hidden_states, self.weight.diag())
+
+    layer = FixedRank().eval()
+    x = torch.ones((4, 64), device="cuda")
+    assert torch.equal(layer(x), x)
+    assert not backends(layer)
+    assert torch.equal(layer(x), x)
+
+
+@torch.no_grad()
+def test_gated_probe_rejects_incompatible_rank():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import backends
+
+    class SequenceGate(torch.nn.Module):
+        activation = "sigmoid"
+        variance_epsilon = 1e-6
+
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(
+                torch.ones(64, device="cuda", dtype=torch.bfloat16)
+            )
+
+        def forward(self, hidden_states, gate):
+            return torch.bmm(hidden_states, gate.transpose(-2, -1))
+
+    layer = SequenceGate().eval()
+    x = torch.ones((2, 3, 64), device="cuda", dtype=torch.bfloat16)
+    assert layer(x, x).shape == (2, 3, 3)
+    assert not backends(layer)
+
+
+@torch.no_grad()
+def test_recurrent_dispatch_checks_real_cache_semantics(monkeypatch):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, properties
+
+    module = sys.modules[__name__]
+
+    def causal_conv1d_update(
+        hidden_states, conv_state, weight, bias=None, activation=None
+    ):
+        conv_state.copy_(torch.cat([hidden_states, conv_state[:, :, :-1]], -1))
+        return (conv_state * weight).sum(-1, keepdim=True)
+
+    class Recurrent(torch.nn.Module):
+        head_k_dim = head_v_dim = 64
+
+        def forward(self, x, state, w):
+            return module.causal_conv1d_update(x, state, w)
+
+    layer = Recurrent().eval()
+    monkeypatch.setattr(
+        module, "causal_conv1d_update", causal_conv1d_update, raising=False
+    )
+    monkeypatch.setattr(properties, "fused_delta_writer", lambda mod: mod is layer)
+    x = torch.ones(2, 64, 1, dtype=torch.bfloat16, device="cuda")
+    state = x.new_zeros(2, 64, 4)
+    w = torch.arange(4, device="cuda").to(x).repeat(64, 1)
+    ref = state.clone()
+    with fast_decode.accelerated(fast_decode.backends(layer)):
+        assert not layer(torch.zeros_like(x), state, w).any()
+        for _ in range(3):
+            expected = causal_conv1d_update(x, ref, w)
+            actual = layer(x, state, w)
+            assert torch.equal(state, ref)
+            assert torch.equal(actual, expected)
