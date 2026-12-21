@@ -131,8 +131,7 @@ export default function Quickstart() {
           </table>
         </div>
         <div className="panel-footer">
-          Every stage can also be run individually for multi-GPU setups or
-          custom architectures. See <code>lucid2 --help</code>.
+          Each S³ study runs on one device. See <code>lucid2 run --help</code> for search options.
         </div>
       </div>
     </section>

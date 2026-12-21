@@ -8,3 +8,12 @@ Inspect the decoder stack and the layer's actual write path. Add a structural ru
 Test an unnamed fixture with the same shapes. Verify hook removal after failure, token positions with left padding, unique storage and exact restoration. For multiple streams, include an input with opposing displacements. For a packed format, score the decoded bytes after rounding and verify unchanged regions after export.
 
 All search paths use ComplianceScorer. The study journal records the effective parameters, matches and weight digest for each completed trial.
+
+## Verify a new binding
+
+1. Start with [writer discovery](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/properties.py). Rename the fixture and check that bindings stay identical. Replace one block and check that only its bindings change.
+2. Include shared storage and an unsupported layout. Check that unsafe writers are excluded with a reason and that a model with no safe edit fails explicitly.
+3. Compare stock and restored weights after successful and failed trials. Compare uninterrupted and resumed trial IDs, rankings and deployed digests.
+4. Replay the selected edit, export and reload. For recurrent blocks compare cached decoding with a full forward pass. For packed formats compare untouched bytes and verify shard layout, dtypes and quantization metadata.
+
+Report synthetic checks separately from real checkpoint runs. Use the full default evaluation for model tests. See the [optimizer benchmark](https://github.com/electroglyph/lucid2/blob/main/tests/optimizer.md) for synthetic scheduling checks.

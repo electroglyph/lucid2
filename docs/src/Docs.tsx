@@ -27,18 +27,21 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     pages: [
       { slug: "index", title: "Overview" },
       { slug: "getting-started", title: "Getting Started" },
-      { slug: "tutorial", title: "Step-by-Step Tutorial" },
+      { slug: "tutorial", title: "Python Tutorial" },
       { slug: "how-it-works", title: "How It Works" },
-      { slug: "showcase", title: "Model Showcase", to: "/models" },
-      { slug: "benchmarks", title: "Benchmarks", to: "/benchmarks" },
+      { slug: "showcase", title: "Upstream Models", to: "/models" },
+      { slug: "benchmarks", title: "Upstream Benchmarks", to: "/benchmarks" },
     ],
   },
   {
     heading: "Guides",
     pages: [
+      { slug: "search", title: "Search & Selection" },
+      { slug: "projection", title: "Projection & Diagnostics" },
+      { slug: "export", title: "Export & Recovery" },
       { slug: "formats-and-baking", title: "Architecture & Formats" },
       { slug: "kernels", title: "Inference Kernels" },
-      { slug: "multi-gpu-and-large-models", title: "Large & Multi-GPU Models" },
+      { slug: "multi-gpu-and-large-models", title: "Memory & Large Models" },
       { slug: "publishing", title: "Publish to Hugging Face" },
       { slug: "extending", title: "Extending Lucid2" },
     ],
@@ -53,7 +56,7 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     heading: "Reference",
     pages: [
       { slug: "cli", title: "CLI Reference" },
-      { slug: "configuration", title: "Configuration & Presets" },
+      { slug: "configuration", title: "Configuration" },
     ],
   },
 ];

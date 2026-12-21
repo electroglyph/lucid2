@@ -80,7 +80,7 @@ function Hero() {
             Shared Subspace Steering
           </h1>
           <p className="mt-5 max-w-[54ch] text-[19px]">
-            Lucid2 learns steering directions from paired groups of examples,
+            Lucid2 learns steering directions from two groups of examples,
             searches for layers to edit, and verifies the selected weights on export.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">

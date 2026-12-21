@@ -5,7 +5,7 @@ description: "Feature detection, example models and backend requirements"
 
 Lucid2 checks each decoder block for output projections that write into the residual stream. It verifies that the weights have independent storage and measures how the block transforms each write. These checks determine which edits S³ can try. The standard Transformers path keeps the decoder in memory in BF16.
 
-### Decoder and residual features
+## Decoder and residual features
 
 | Feature | What Lucid2 supports | Example |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Text decoders inside multimodal models | Finds nested language stacks and edits text projections while retaining untouched vision tensors on supported exports. | Muse Glimmer, Gemma 4 |
 | Sharded n-gram embeddings | Streams the table through a temporary memory-mapped file under the user cache directory. Reserve disk space for the full table. | Checkpoints with indexed n-gram shards |
 
-### Weight formats and editing
+## Weight formats and editing
 
 | Checkpoint layout | Execution and export |
 | --- | --- |
@@ -30,23 +30,23 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | NVFP4 Safetensors | Handles 16-value E2M1 blocks with E4M3 scales, including supported compressed-tensors and ModelOpt layouts. Preserves the original quantization grid. |
 | Mixed NVFP4 and MXFP8 expert banks | Keeps stacked experts frozen and packed. Edits mapped floating-point writers and retains auxiliary prediction weights. |
 | Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
-| Consolidated MXFP4 experts | Runs packed routed experts and patches BF16 projections and their affected block scales. |
+| Consolidated MXFP4 experts | Runs packed routed experts and patches eligible projections and associated scale tensors. |
 | Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
 | PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
 
 See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
 
-### Chat templates and cached decoding
+## Chat templates and cached decoding
 
 When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
 
 Lucid2 uses cached generation where supported. For direct answers, it recognizes chat-template reasoning controls and native Tekken thinking tokens. See [skipping reasoning during search](/getting-started#skipping-reasoning-during-search) for how the answer boundary is applied.
 
-### Accelerated generation
+## Accelerated generation
 
 Lucid2 can accelerate compatible layers with Triton while keeping the original operations elsewhere. See the [kernel reference](/kernels) for generation and packed-weight kernels, hardware checks, fallback paths and settings that affect replay.
 
-### Models tested end to end
+## Models tested end to end
 
 Each run checked search, resume, replay, export and loading the edited model. These short runs establish compatibility. Evaluating response quality requires a separate comparison.
 
@@ -60,7 +60,7 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 
 For offline runs, cache the checkpoint and all evaluation and calibration inputs first. With `HF_HUB_OFFLINE=1`, Lucid2 disables optional Hub kernels on Transformers loaders that support this switch. New studies record the model’s reported Hub kernel setting and require it to match on resume and replay. Older studies lack this check.
 
-### NVFP4 safetensors
+## NVFP4 safetensors
 
 Lucid2 recognizes NVFP4 from the checkpoint metadata and tensors. It can run on a GPU without native FP4 instructions. Search rounds each edit to the original weight grid before scoring. Export patches the original shards, preserves the quantization configuration and scales, then reloads the result. The Hub upload uses those same packed files.
 
@@ -83,9 +83,9 @@ The loader handles 16-value E2M1 blocks with E4M3 scales, compressed-tensors inv
 
 Real checkpoint checks used Gemma-4-E2B-it-NVFP4 on a GPU without native FP4. Both BF16 and packed modes reproduced screening generations after reload. ModelOpt, stacked expert decoding and native dispatch were tested with fixtures. Native FP4 hardware remains unverified.
 
-### Repeated layers and mixed expert precision
+## Repeated layers and mixed expert precision
 
-Lucid2 uses the final visit to each decoder layer for the residual contrast. Regression and ridge fits include every recorded input to a shared writer. The edit applies once to its physical weight and takes effect on every visit.
+For shared layers, distinguish the physical layer from its visits. [Execution windows](/projection#execution-windows-and-strength) can include several visits to the same layer. Regression and ridge fits include every recorded input to a shared writer. The edit applies once to its physical weight and takes effect on every visit.
 
 When a depthwise convolution measurably reintroduces a projected direction, the scheduler also tries a `convolution` fit. It forms a matrix from the source direction and its product with each channel-wise convolution tap. The leading left singular vector defines the projection. Strength 1 removes the component along this vector. Larger values reverse it. Lucid2 then restores each row’s original norm before rounding the edited weight. The optimizer selects the window, source and strength under the same scoring rules as other fits. See [nokeepai’s v1 method](https://github.com/nokeepai/inkling-2-mini-unbound/blob/main/docs/METHOD.md).
 
@@ -93,15 +93,15 @@ On Inkling-2-Mini, a local text-only check with synthetic prompts exercised 24 p
 
 For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that includes the checkpoint architecture and its conversion rules. Lucid2 checks a sample of each bank against the installed converter. It keeps experts packed independently of the dense linear execution mode. Compatible GPUs use Triton for grouped projections and input gradients. The fallback decodes one selected expert at a time. Export patches the mapped floating-point writers in the original shards and retains auxiliary prediction weights and tokenizer files.
 
-### How packed weights are handled
+## How packed weights are handled
 
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
-- **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited BF16 projections and their affected block scales while preserving packed expert data.
+- **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited projections and any affected scale tensors while preserving packed expert data.
 
 **Why packing matters.** In an earlier Bonsai experiment, researchers fitted edits using 128 examples and measured the output change after repacking across 23 projections in layers 40–62. Median gain along the requested direction was 0% with nearest rounding, 66.60% with stochastic rounding and 94.57% with scale regression. A gain of 100% means the projection moved the requested distance along that direction. This measurement does not evaluate generated responses.
 
-### Adaptive PTQ1_0 edits
+## Adaptive PTQ1_0 edits
 
 With at least three calibration examples per group, the packed search can compare five additional methods. They fit the stored FP16 scales while keeping the ternary codes fixed. Each writer must improve reconstruction on separate calibration probes. The search still ranks the deployed model by compliance and checks the configured KL limit.
 
@@ -115,7 +115,7 @@ With at least three calibration examples per group, the packed search can compar
 
 These methods compete with the existing packing choices. A short search may sample only some of them. The journal stores per-writer decisions under `encoded_projections`. Start a fresh study for the expanded search space. Older studies remain available for digest-checked replay.
 
-### Published full-model studies
+## Published full-model studies
 
 These studies used earlier versions of the search. The links point to the published weights or study records. Trial counts come from the saved study summaries.
 
@@ -129,7 +129,7 @@ These studies used earlier versions of the search. The links point to the publis
 
 Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 
-### Lucid2 component tests
+## Lucid2 component tests
 
 - **Fractional INT4** uses indexed Safetensors with `quant_method=fractional_q4`, groups of 256 weights and FP16 scales and offsets. Lucid2 keeps standard linear projections packed, decodes blocks for computation and writes edits back to the packed buffers before scoring. Custom embeddings can still use BF16. Export preserves the original shards, quantization metadata and untouched vision weights. Start a new study when switching from the older dense loader.
 - **Muse Glimmer** passed a local text inference, edit, restore, replay and reload smoke test with matching generation. A separate synthetic text-only model checks the same loader without a vision encoder.
@@ -147,7 +147,7 @@ Lucid2 currently runs a study on one device.
 
 ## Run different model formats
 
-Lucid2 detects the model format from its files. These examples assume local copies and use separate study directories.
+Lucid2 detects the model format from its files. These examples assume local copies and use separate study directories. These small budgets check compatibility. Export requires at least one eligible edit.
 
 ```sh
 # Dense Transformers decoder

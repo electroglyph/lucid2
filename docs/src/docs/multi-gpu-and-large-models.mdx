@@ -6,3 +6,12 @@ description: "Plan for calibration, edits and export"
 The runner requires resident writers on one device. Reduce `--batch-size` to lower temporary activation and generation memory. Reduce `--calibration` for smaller input captures. Both settings affect study identity.
 
 A packed model can require more memory than its on-disk size. Fractional Q4 expansion also needs temporary storage. Set `TMPDIR` to a filesystem with enough room. Leave room beside the destination for the staged export. The export is published by renaming the staged directory after verification.
+
+## Device and disk planning
+
+S³ runs on one device. The legacy `plan-split` command estimates a llama.cpp GGUF layer split. It cannot distribute an S³ study across GPUs.
+
+- Check [backend requirements](/formats-and-baking#optional-backends) before sizing the device. Include working copies of editable projections, captured inputs and the generation cache.
+- Reserve temporary disk for stock logits when using continuation [KL measurements](/search#kld-measurement). Longer prefixes, larger vocabularies and more controls increase usage.
+- Budget for the full staged checkpoint even when requesting a compact edit or LoRA. Verification reloads the staged model.
+- Use the [process RAM threshold](/configuration#cpu-memory) to pause between trials if host memory stays high. It cannot prevent allocation failures within a trial.

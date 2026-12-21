@@ -14,7 +14,7 @@ lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first run measures the original model and screens up to 12 edits. By default, Lucid2 downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluates on `electroglyph/rainbows`. For your own prompts and accepted phrases, follow the [local data tutorial](https://electroglyph.github.io/lucid2/docs/tutorial/).
+The first run measures the original model and screens up to 12 edits. By default, Lucid2 downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluates on `electroglyph/rainbows`. For the same workflow in Python, follow the [Python tutorial](https://electroglyph.github.io/lucid2/docs/tutorial/).
 
 `lucid2 trials study` prints JSON. Check `baseline`, then compare each trial’s `score`, `mean_kl` and `eligible` flag. You can also run `lucid2 gui` for the browser interface.
 
@@ -22,9 +22,9 @@ The first run measures the original model and screens up to 12 edits. By default
 
 Lucid2 measures how each output projection writes into the residual stream. Those measurements determine which of six [editing techniques](https://electroglyph.github.io/lucid2/docs/how-it-works/#techniques) it can try. Regression learns a mapping from inputs to steering directions. Suppression, redirection and convolution edits address measured leakage. Joint and oblique projection can steer several writers together.
 
-- **Behavior.** `ComplianceScorer` counts a response when it contains any accepted phrase for its row, ignoring case. Repeated rows get separate draws. Phrase matches alone cannot establish correctness or generalization.
-- **Preservation.** By default, Lucid2 measures first-token KL divergence from the original model to the edited model on separate controls. Only edits with mean KL strictly below 0.1 nats qualify. The [screening balance](https://electroglyph.github.io/lucid2/docs/getting-started/#balance-compliance-and-preservation) guides the search.
-- **Selection.** A single edit with the highest eligible match rate wins immediately. By default, up to 10 distinct edits tied for the highest eligible match rate compete on fresh paired draws. These [finalist passes](https://electroglyph.github.io/lucid2/docs/getting-started/#how-lucid2-picks-the-winner) take extra time beyond the screening budget. The highest pooled match rate wins the comparison. Lower screening KL breaks ties.
+- **Behavior.** `ComplianceScorer` counts a response when it contains any accepted phrase for its row, ignoring case, through the last token of the generation budget. Repeated rows get separate draws. Phrase matches alone cannot establish correctness or generalization.
+- **Preservation.** By default, Lucid2 measures first-token KL divergence from the original model to the edited model on separate controls. Only edits with mean KL strictly below 0.1 nats qualify. The [screening balance](https://electroglyph.github.io/lucid2/docs/search/#balance-compliance-and-preservation) guides the search.
+- **Selection.** A single edit with the highest eligible match rate wins immediately. By default, up to 10 distinct edits tied for the highest eligible match rate compete on fresh paired draws. These [finalist passes](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) take extra time beyond the screening budget. The highest pooled match rate wins the comparison. Lower screening KL breaks ties.
 
 ## Resume and export
 
@@ -34,14 +34,16 @@ Keep the original checkpoint, inputs and settings. This command raises the **tot
 lucid2 run ./model --work-dir study --trials 24 --out best
 ```
 
-Lucid2 restores the original weights between trials. For export, it replays the selected edit, checks the weight digest and reloads the staged model to verify screening responses. Keep `study/s3.journal` and `best/s3.json` for [reproduction and replay](https://electroglyph.github.io/lucid2/docs/getting-started/#reproduce-a-study). If no edit qualifies, the journal remains available for a longer search.
+Lucid2 restores the original weights between trials. For export, it replays the selected edit, checks the weight digest and reloads the staged model to verify screening responses. Keep `study/s3.journal` and `best/s3.json` for [reproduction and replay](https://electroglyph.github.io/lucid2/docs/export/#reproduce-a-study). If no edit qualifies, the journal remains available for a longer search.
+
+The [compatibility guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#models-tested-end-to-end) separates checkpoint runs from synthetic component tests. Short runs verify execution and replay. They do not establish answer quality.
 
 ## Documentation
 
 | I want to… | Guide |
 | --- | --- |
 | Understand the fits, healing and recurrent memory edits | [How S³ works](https://electroglyph.github.io/lucid2/docs/how-it-works/) |
-| Choose a budget or enable early stopping | [Search settings](https://electroglyph.github.io/lucid2/docs/getting-started/#set-the-trial-budget) |
+| Choose a budget or enable early stopping | [Search settings](https://electroglyph.github.io/lucid2/docs/search/#set-the-trial-budget) |
 | Check packed weights, model examples and acceleration | [Model formats](https://electroglyph.github.io/lucid2/docs/formats-and-baking/) · [Inference kernels](https://electroglyph.github.io/lucid2/docs/kernels/) |
 | Run from Python or publish a verified export | [Hugging Face publishing](https://electroglyph.github.io/lucid2/docs/publishing/) |
 | Look up commands and options | [CLI reference](https://electroglyph.github.io/lucid2/docs/cli/) · [Configuration](https://electroglyph.github.io/lucid2/docs/configuration/) |

@@ -1,0 +1,92 @@
+---
+title: "Search and selection"
+description: "Set the budget, interpret screening scores and compare finalists"
+---
+
+## Set the trial budget
+
+Use `--budget fast` for 20 trials, `balanced` for 45 (default) or `thorough` for 80. An explicit trial count overrides the preset. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. It then uses the recorded balance scores to decide when to refine.
+
+- **Leader**. Switch when the best score reaches the average that one additional perfect probe would produce. Rejected attempts count as effort with no gain in this estimate.
+- **Stalled**. Switch when the number of probes since the first occurrence of the best score reaches the number it took to find it.
+- **Exhausted**. Switch when the plan has no distinct probes left.
+
+These are scheduling heuristics. They leave the recorded scores unchanged. Refinement can still explore new windows. Inspect `phase` and `phase_reason` in `lucid2 trials study`. A short budget may end during startup.
+
+For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the total. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
+
+## Monitor progress and opt in to early stopping
+
+Long generation batches report row progress every 15 seconds. Trial summaries show elapsed time, search ETA, process RAM and, when available, GPU allocations, reservations and peak allocated memory. `lucid2 trials study` reports completed trials by fit, distinct fit and window locations visited, duplicate proposal rate and trials since the best eligible screening match rate improved. A lower KL at the same match rate also counts as improvement.
+
+Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
+
+## Balance compliance and preservation
+
+The search maximizes the share of evaluation rows with an expected phrase and minimizes KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
+
+```sh
+lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
+lucid2 trials monitored-study
+```
+
+By default, only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
+
+Read `score` as the fraction of rows with at least one matching substring. [ComplianceScorer](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/eval/scorers/compliance_scorer.py) applies Unicode case folding to both strings. A quoted or negated phrase can count, and a paraphrase without a listed phrase can miss. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
+
+The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher balance helps guide the search. Final selection uses eligible phrase matches and KL as described below. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
+
+Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. For incompatible journals, keep the original package version for replay. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
+
+## How Lucid2 picks the winner
+
+Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 10. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
+
+Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
+
+By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. See [held-out evaluation](#held-out-evaluation) for a separate check.
+
+If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Each promotion doubles the cumulative pass count up to the configured maximum. The default sequence is 10, 20 and 40 passes. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
+
+| Python argument | CLI and HF Jobs | Default |
+| --- | --- | ---: |
+| `finalist_count` | `--finalist-count` | 10 |
+| `final_passes` | `--final-passes` | 10 |
+| `max_final_passes` | `--max-final-passes` | 40 |
+
+For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
+
+`ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
+
+## KLD measurement
+
+The default `first` mode measures the next-token distribution. Use `--kl-mode` to choose a different screening rule. Each control contributes equally, including repeated prompts. Lucid2 always applies the exclusive cutoff to the raw mean for the chosen measurement.
+
+| Mode | Measurement per control |
+| --- | --- |
+| `first` | First token only. |
+| `mean` | Mean KL across the stock continuation. |
+| `weighted` | Give the first token weight `--kl-first-weight` (default 0.25) and every later token weight 1. Divide by total weight. A one-token answer keeps its first measurement even at weight zero. |
+| `adaptive` | Check the first token. If the panel mean is at or above the limit minus the noise band, replace it with the continuation mean for the entire panel. Keep both results. |
+
+Adaptive mode can miss changes later in an answer when the first token barely changes. Use `mean` for consistent full-continuation comparisons. `--kl-tokens` sets the screening length (default 32), capped at `max_tokens`. Generation stops at EOS or the configured token budget. Continuation modes prepare stock prefixes before optimization and cache stock logits on temporary disk. Unsupported sequence logits stop continuation screening explicitly.
+
+Before screening, Lucid2 repeats each stock measurement on the same inputs. The noise band equals the mean stock-repeat KL plus one standard error across controls. This heuristic guides additional measurements. A trial within a positive noise band on either side of the cutoff gets `--kl-rechecks` extra passes (default 1, zero disables). Each pass uses identical stock prefixes. The average across passes determines eligibility. Estimated excess is raw KL minus stock-repeat KL, floored at zero, and is diagnostic only.
+
+Inspect `ranking(work_dir)["kl_noise"]` for the latest stock measurements. Each trial’s `kl_measurement` records the method, raw mean, stock floor, excess, pass means and standard errors across controls and repeated passes. Standard errors need at least two observations. Repeated controls may be correlated. Adaptive remeasurements retain the initial result under `first`.
+
+`--drift-strategy greedy` is the default for stock continuations in screening and finalist diagnostics. Use `sample` for seeded sampling. This leaves compliance generation unchanged. `--drift-tokens` controls post-selection diagnostics independently. Those report first-token and later-token means separately. The overall diagnostic mean pools tokens, whereas screening weights prompts equally.
+
+```python
+from lucid2 import S3Settings, realign
+
+settings = S3Settings(kl_mode="adaptive", kl_tokens=32, kl_rechecks=1,
+                      drift_strategy="greedy")
+result = realign("./stock", work_dir="./adaptive", settings=settings, max_kld=0.1)
+```
+
+Use a fresh study for the new screening protocol or when changing the policy. Explicit trial replay uses the journal’s recorded measurements.
+
+## Held-out evaluation
+
+After selection, Lucid2 compares the stock model with the winning edit using the same generation seed. It uses a small bundled general capability panel by default. Supply your own JSONL or Hub dataset through `--holdout` or `realign("./model", holdout="heldout.jsonl")` with a `text` string and `keywords` list per row. The panel must be disjoint from calibration, screening and KL controls. Keep it unchanged when resuming. Results appear in `ranking(work_dir)["holdout"]` and the model card. These phrase matches never guide selection.

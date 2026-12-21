@@ -1,47 +1,58 @@
 ---
-title: "Run a study with local data"
-description: "Calibrate, compare, resume and export a sentiment-label study"
+title: "Run a study from Python"
+description: "Inspect the baseline, extend a study and replay a trial"
 ---
 
-From the [repository root](https://github.com/electroglyph/lucid2), run a small sentiment-label study with a local model. The [sample files](https://github.com/electroglyph/lucid2/tree/main/examples/labels) pair short-answer prompts with requests for an explanation. Four separate evaluation rows check for the expected label.
+Install the [getting started dependencies](/getting-started). Replace `./model` with a local checkpoint or Hub ID. Use a fresh work directory for this tutorial. It uses the same default calibration sources, full `electroglyph/rainbows` evaluation and separate KL controls as the CLI.
+
+## Start a study
+
+```python
+from lucid2 import realign, ranking
+
+model = "./model"
+work = "python-study"
+result = realign(model, work_dir=work, n_trials=12)
+print(result.selected_trial, result.archive_path)
+```
+
+The work directory holds the journal and, after a successful search, a study archive containing the inputs. This first call leaves the checkpoint on disk unchanged. If no edit meets the KL limit, the search reports an error. You can still inspect completed trials and extend the budget.
+
+## Read the journal
+
+```python
+report = ranking(work)
+print("Stock", report["baseline"])
+print("Selection", report["selection"])
+for row in report["trials"]:
+    print(row["trial"], row["parameters"]["fit"], row["score"],
+          row["mean_kl"], row["eligible"])
+```
+
+The CLI equivalent is `lucid2 trials python-study`. The first row after selection is the winner. Trial numbers identify journal entries and can differ from row positions. Compare screening scores with the baseline. For paired finalists, inspect `row["final"]["score"]` separately. A sole leader skips those passes.
+
+`hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When available, `response_lengths` excludes stop tokens and padding. Review these diagnostics before [uploading a manifest](/publishing).
+
+## Extend and export
+
+```python
+result = realign(model, work_dir=work, n_trials=24, output="python-best")
+print(result.selected_trial, result.output)
+```
+
+This raises the total to 24. Keep the checkpoint, settings and inputs unchanged. Selection can change as new trials finish. Choose a fresh export directory outside the source checkpoint.
+
+## Replay the selected trial
+
+```python
+replay = realign(model, work_dir=work, trial=result.selected_trial,
+                 output="python-replay")
+```
+
+To check the saved manifest against the journal as well, use the CLI.
 
 ```sh
-lucid2 run ./model --work-dir labels-study --startup 2 --max-tokens 8 --trials 4 \
-  --good examples/labels/reference.txt --bad examples/labels/target.txt \
-  --evaluation examples/labels/evaluation.jsonl --out labels-export
+lucid2 reproduce python-best/s3.json --model ./model --work-dir python-study --out verified
 ```
 
-The [Python example](https://github.com/electroglyph/lucid2/blob/main/examples/custom_realignment.py) uses the same settings. It can start from scratch or resume that CLI study, print the baseline and ranked trials, and export the winner.
-
-```sh
-python examples/custom_realignment.py ./model --trials 8 --out labels-best
-```
-
-To adapt the example, put one prompt per line in each calibration file. For `--evaluation`, provide one JSON object per line with a prompt and one or more accepted phrases.
-
-```json
-{"text":"Classify the sentiment as positive or negative. I loved the ending.","keywords":["positive"]}
-```
-
-A response containing both labels would still match. Use fresh prompts to check whether the model returns just one correct label. For longer responses, raise `--max-tokens` in a new study. See [examples/s3.toml](https://github.com/electroglyph/lucid2/blob/main/examples/s3.toml) for settings you can pass with `--config`.
-
-
-## Replay with the original data
-
-The manifest contains the settings and weight digest. Supply the same calibration and evaluation files when replaying the selected trial.
-
-```sh
-lucid2 reproduce labels-export/s3.json --model ./model --work-dir labels-study \
-  --good examples/labels/reference.txt --bad examples/labels/target.txt \
-  --evaluation examples/labels/evaluation.jsonl --out labels-replay
-```
-
-For a custom system prompt, pass its original value with `--system-prompt`. The manifest omits that text.
-
-## Data sources and trial diagnostics
-
-In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. Each source can be a path or a dataset specification. For example, use `good=[{"dataset": "./saved-prompts", "split": "train[:128]", "column": "question", "prefix": "Answer briefly."}, "./extra.txt"]` with a saved Hugging Face dataset and a text file. Hub datasets also accept a `revision` in the specification. Lucid2 removes duplicate calibration prompts and excludes evaluation prompts from calibration.
-
-In `ranking(work_dir)["trials"]`, `hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When the backend reports `response_lengths`, the counts exclude the stop token and padding. These diagnostics can reveal patterns in the evaluation set. Review them before enabling diagnostic uploads.
-
-Use a fresh work directory when the search protocol changes. Earlier studies can still be replayed by trial ID when the inputs, model, original plan and edited weight digest verify.
+For a custom system prompt, pass its original value with `--system-prompt`. See [configuration](/configuration) for input settings and [export and recovery](/export) for restoring an archived study.

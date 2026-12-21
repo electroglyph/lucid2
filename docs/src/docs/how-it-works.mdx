@@ -7,9 +7,9 @@ description: "Shared directions, calibration and matched writer windows"
 2. Choose a group of layers to edit and identify its **writers**, the projections that add information to the residual stream. Measure how each write reaches the block output.
 3. Choose one eligible base fit from the [techniques](#techniques) below. A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. For selection and export, require mean KL below the configured limit (default 0.1 nats). Use balance to guide screening.
-5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/getting-started#how-lucid2-picks-the-winner).
+5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
 
-ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
+ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. The entire generated window counts through the last token allowed by `max_tokens`. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 
 ## Techniques
 

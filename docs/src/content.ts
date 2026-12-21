@@ -7,7 +7,7 @@ export const INSTALL = 'pip install "lucid2-toolkit[torch,search,hf]"';
 export const examples = [
   {
     tab: "Local",
-    note: "Run twelve trials and export the highest-ranked completed trial.",
+    note: "Screen up to twelve edits and export the selected eligible trial.",
     code: "lucid2 run ./model --trials 12 --out ./export",
   },
   {
@@ -30,7 +30,7 @@ export const flags = [
   { flag: "--trial", what: "Replay a completed trial by number." },
   { flag: "--out", what: "Export the selected model to a fresh directory." },
   { flag: "--push-to-hub", what: "Upload the selected model to a model repository." },
-  { flag: "--upload-diagnostics", what: "Include the replay manifest on the Hub." },
+  { flag: "--upload-diagnostics", what: "Publish progress and include the audit and replay manifest with the model." },
 ] as const;
 
 export const COLLECTION_URL =

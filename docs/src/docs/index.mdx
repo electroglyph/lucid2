@@ -12,3 +12,11 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 **Measure before editing.** A normalization or depthwise convolution can reintroduce a direction that an edit removed. Lucid2 traces the operation and measures the effect. An uncertain connection stays out of the ridge fit.
 
 **Keep one experiment reproducible.** All fits share calibration examples, candidate windows, a trial budget and a journal. Lucid2 restores the stock weights after each trial. Export replays the selected edit against the original model and checks the deployed weights against the recorded digest.
+
+## Choose a guide
+
+- [Run your first study](/getting-started) or [use Python](/tutorial).
+- [Plan memory](/multi-gpu-and-large-models) and check [architecture and format support](/formats-and-baking).
+- [Understand the six fits](/how-it-works), [choose a budget and read scores](/search) or [configure projection diagnostics](/projection).
+- [Restore a study or rebuild weights](/export) and [publish a verified model](/publishing).
+- Look up [CLI commands and HF Jobs](/cli) or [configuration settings](/configuration).

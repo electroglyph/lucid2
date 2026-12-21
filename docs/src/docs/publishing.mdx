@@ -40,3 +40,9 @@ With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10
 Diagnostics add synchronization, hashing and memory transfers. Cache sizes count logical tensor bytes and may count shared storage more than once. The audit and progress reports exclude raw prompts, generated text, per-row results and the journal. The separate `s3.json` replay manifest can contain per-row measurements. A failed progress upload leaves the search running.
 
 Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
+
+## Retry a failed upload
+
+Run `lucid2 upload ./best org/model --private` to publish an existing export using your Hugging Face login or `HF_TOKEN`. The CLI accepts a directory or GGUF file and skips search, model loading and export. Omitting `--private` makes new repositories public. Existing repositories retain their visibility. Add `--upload-diagnostics` to include the replay manifest and available audit data. A failed automatic model upload prints the retry command with the retained export path.
+
+Lucid2 compares staged weights with the original checkpoint format before publishing. Keep the local `s3.json` for this check even when diagnostics are disabled. For an older export without a recorded format, run `lucid2 upload ./best org/model --source ./original` or pass `source_model="./original"` to `push_model_to_hub`. Use a fresh destination if old weight files would remain alongside the export.

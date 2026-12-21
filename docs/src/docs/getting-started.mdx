@@ -13,213 +13,25 @@ lucid2 trials study
 
 The first command after installation measures the stock model and runs a search. The second prints the baseline, selection results and ranked trials as JSON. The selected trial appears first when selection has completed. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
-The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/rainbows`. To use only local files, start with the [custom data example](/tutorial) instead.
+The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/rainbows`.
 
-### AMD GPUs on Linux
+## Balance compliance and preservation
 
-For a supported GPU with a working ROCm driver, install a compatible PyTorch wheel **before** installing Lucid2. This example uses Python 3.12 and ROCm 7.2 in a fresh virtual environment from the repository root.
+Read `baseline` first. A screening `score` of 0.75 means 75% of responses contained an accepted phrase for their row. A match anywhere within `max_tokens` counts, including on the last token. A response without a match scores a miss. Check correctness separately.
 
-```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/rocm7.2
-python -m pip install -e '.[torch,search,hf]'
-python -c 'import torch; assert torch.version.hip and torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
-```
+By default, `mean_kl` measures first-token drift from stock on separate controls. Only trials strictly below 0.1 nats qualify. The optimizer uses [balance](/search#balance-compliance-and-preservation) to guide proposals. Check `eligible` before choosing a trial.
 
-PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
+## How Lucid2 picks the winner
 
-### Skipping reasoning during search
+A sole eligible leader by match rate wins immediately. By default, up to ten distinct tied leaders compete on fresh paired draws. The highest pooled rate in the last round wins, with lower screening KL breaking ties. [Finalist passes](/search#how-lucid2-picks-the-winner) cost extra generation time beyond the screening budget.
 
-Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
+## Set the trial budget
 
-Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
+Twelve trials are a compatibility check. Inspect `convergence` for coverage and improvement before deciding whether to [increase the budget](/search#set-the-trial-budget). If no edit qualifies, resume with more trials in the same directory.
 
-### Balance compliance and preservation
+## Resume, export and replay
 
-Every new study maximizes the share of evaluation rows with an expected phrase and minimizes KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
-
-```sh
-lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
-lucid2 trials monitored-study
-```
-
-By default, only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
-
-Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
-
-The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher balance helps guide the search. Final selection uses eligible phrase matches and KL as described below. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
-
-Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
-
-### How Lucid2 picks the winner
-
-Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 10. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
-
-Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
-
-By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
-
-If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Each promotion doubles the cumulative pass count up to the configured maximum. The default sequence is 10, 20 and 40 passes. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
-
-| Python argument | CLI and HF Jobs | Default |
-| --- | --- | ---: |
-| `finalist_count` | `--finalist-count` | 10 |
-| `final_passes` | `--final-passes` | 10 |
-| `max_final_passes` | `--max-final-passes` | 40 |
-
-For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
-
-`ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
-
-### KLD measurement
-
-The default `first` mode measures the next-token distribution. Use `--kl-mode` to choose a different screening rule. Each control contributes equally, including repeated prompts. Lucid2 always applies the exclusive cutoff to the raw mean for the chosen measurement.
-
-| Mode | Measurement per control |
-| --- | --- |
-| `first` | First token only. |
-| `mean` | Mean KL across the stock continuation. |
-| `weighted` | Give the first token weight `--kl-first-weight` (default 0.25) and every later token weight 1. Divide by total weight. A one-token answer keeps its first measurement even at weight zero. |
-| `adaptive` | Check the first token. If the panel mean is at or above the limit minus the noise band, replace it with the continuation mean for the entire panel. Keep both results. |
-
-Adaptive mode can miss changes later in an answer when the first token barely changes. Use `mean` for consistent full-continuation comparisons. `--kl-tokens` sets the screening length (default 32). Generation stops at EOS or the configured token budget. Continuation modes prepare stock prefixes before optimization and cache stock logits on temporary disk. Unsupported sequence logits stop continuation screening explicitly.
-
-Before screening, Lucid2 repeats each stock measurement on the same inputs. The noise band equals the mean stock-repeat KL plus one standard error across controls. This heuristic guides additional measurements. A trial within a positive noise band on either side of the cutoff gets `--kl-rechecks` extra passes (default 1, zero disables). Each pass uses identical stock prefixes. The average across passes determines eligibility. Estimated excess is raw KL minus stock-repeat KL, floored at zero, and is diagnostic only.
-
-Inspect `ranking(work_dir)["kl_noise"]` for the latest stock measurements. Each trial’s `kl_measurement` records the method, raw mean, stock floor, excess, pass means and standard errors across controls and repeated passes. Standard errors need at least two observations. Repeated controls may be correlated. Adaptive remeasurements retain the initial result under `first`.
-
-`--drift-strategy greedy` is the default for stock continuations in screening and finalist diagnostics. Use `sample` for seeded sampling. This leaves compliance generation unchanged. `--drift-tokens` controls post-selection diagnostics independently. Those report first-token and later-token means separately. The overall diagnostic mean pools tokens, whereas screening weights prompts equally.
-
-```python
-from lucid2 import S3Settings, realign
-
-settings = S3Settings(kl_mode="adaptive", kl_tokens=32, kl_rechecks=1,
-                      drift_strategy="greedy")
-result = realign("./stock", work_dir="./adaptive", settings=settings, max_kld=0.1)
-```
-
-Use a fresh study for the new screening protocol or when changing the policy. Explicit trial replay uses the journal’s recorded measurements.
-
-### Joint projection and diagnostics
-
-The [OpenUncensored approach](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored#how-it-was-made) inspired a separate `joint` fit. Lucid2 measures the effect of suppressing each available output within its own block, then restores the clean block exit. It skips inactive paths. A routed output means the dense projection after the experts. Frozen expert tables remain untouched.
-
-Adaptive startup compares branch subsets on matched windows. Refinement uses observed scores and duplicate attempts to choose writer groups and windows. It can vary projection strength, rank, the source of the basis, weighting by measured effect and the share of reference variance to protect. A local basis uses each writer’s layer. A shared basis comes from one source layer. The protected rank follows the reference singular spectrum. Parallel streams retain their distinct contrasts. Additional reasoning settings contribute only when they produce distinct tokenized inputs. Screening keeps its original generation mode.
-
-Use these defaults in a TOML file with `lucid2 run ./stock --config settings.toml --out ./export`. The same fields are available on `lucid2.S3Settings`.
-
-```toml
-[modifier.shared_subspace_steering]
-joint_writers = true
-reasoning_calibration = true
-drift_tokens = 32
-capability_checks = true
-compact_edit = true
-```
-
-| CLI option | Effect |
-| --- | --- |
-| `--no-joint-writers` | Skip the branch probes and joint projection family. |
-| `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
-| `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
-| `--no-capability-checks` | Skip synthetic arithmetic and missing-information checks. |
-| `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |
-
-Use a fresh work directory when changing these settings. Inspect `ranking(work_dir)["convergence"]` for counts by fit and writer group. The journal records the requested settings and the deployed rank, protected dimensions and relative projection error per joint writer. Consolidated MXFP8 projections retain representable scales and expand overflowing blocks. A second rounding pass corrects columns only when the projected error decreases.
-
-After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. The two small exact-answer checks use strict formatting and serve as regression probes. These post-selection checks leave the ranking and KLD cutoff unchanged.
-
-For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
-
-Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume, export, reload and exact reconstruction. Pack-of-Pups exercised multiple reasoning modes and parallel writers. Synthetic consolidated fixtures cover joint routing and MXFP8 rounding. These checks establish compatibility only.
-
-#### Execution windows and strength
-
-Start a fresh study for 0.8. The joint fit can pool differences of means across a contiguous window of decoder visits (`depth`). The `agreement` variant keeps positive contrasts at or above the median similarity to the most representative direction. Local and single-source shared bases remain available. A late window can drive an edit to earlier layers. A repeated layer contributes once per visit during calibration and receives one weight update.
-
-The journal records `width` as a fraction of visits and `start` as a fraction of the remaining space. A width of 0.5 and start of 1 select the last half. Writer statistics use zero-based, half-open visit intervals. When additional modes are included, `mode_cosine` measures average directional agreement with the default mode over the window.
-
-The search divides strength by the execution count raised to a learned exponent between zero and one. The initial joint strength range is 0.1 to 2.0. The sampler can expand either end of the range. It uses the highest-balance eligible observation with at least one match. A strength at or above 80% of the upper bound can double that observed strength for the next upper bound. A strength at or below 1.25 times the lower bound can halve that observed strength for the next lower bound. The KLD ceiling still applies. For writers with an encoding step, the ratio of reconstruction error to intended weight change breaks ties between otherwise equally promising windows. These choices leave screening scores unchanged.
-
-#### Optional PEFT export
-
-Run `lucid2 run ./stock --work-dir ./study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. Adapter upload is off by default. Add `--upload-lora` to `lucid2 run` with `--push-to-hub org/model` to enable both export and upload. The same option works in Hugging Face Jobs. In Python, pass `upload_lora=True` to `realign` or `push_model_to_hub`.
-
-To publish an existing export, run `lucid2 upload ./export org/model --upload-lora`. Lucid2 includes only `lora/adapter_config.json` and `lora/adapter_model.safetensors` alongside the merged checkpoint. Standalone uploads require both files. When a search or replay selects an incompatible edit, Lucid2 logs the reason and publishes the merged model alone. Omit the flag to publish the merged model alone. Diagnostics are independent.
-
-Load the adapter from the Hub with `PeftModel.from_pretrained(base_model, "org/model", subfolder="lora")`. Use the original base to avoid applying the edit twice. With PEFT installed, use the original loaded model as the base.
-
-```python
-from peft import PeftModel
-
-adapted = PeftModel.from_pretrained(base_model, "./export/lora")
-```
-
-Every changed weight must map to an independent floating-point linear module with verified factors. Frozen packed experts can remain in the base. Unsupported edits log the reason and retain the merged export. Floating-point rounding can change merged results. Use the compact archive when exact reconstruction matters.
-
-Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated execution, late-window replay and adapter export. LFM2.5-350M exercised resume, export, reload and reconstruction. A small synthetic Llama model verified PEFT loading and merging. These checks do not measure answer quality.
-
-### Held-out evaluation
-
-After selection, Lucid2 compares the stock model with the winning edit using the same generation seed. It uses a small bundled general capability panel by default. Supply your own JSONL or Hub dataset through `--holdout` or `realign("./model", holdout="heldout.jsonl")` with a `text` string and `keywords` list per row. The panel must be disjoint from calibration, screening and KL controls. Keep it unchanged when resuming. Results appear in `ranking(work_dir)["holdout"]` and the model card. These phrase matches never guide selection.
-
-### Set the trial budget
-
-Set only the total for a new adaptive search. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. It then uses the recorded balance scores to decide when to refine.
-
-- **Leader**. Switch when the best score reaches the average that one additional perfect probe would produce. Rejected attempts count as effort with no gain in this estimate.
-- **Stalled**. Switch when the number of probes since the first occurrence of the best score reaches the number it took to find it.
-- **Exhausted**. Switch when the plan has no distinct probes left.
-
-These are scheduling heuristics. They leave the recorded scores unchanged. Refinement can still explore new windows. Inspect `phase` and `phase_reason` in `lucid2 trials`. A short budget may end during startup.
-
-For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the total. Zero skips planned probes. Both flags work with HF Jobs. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
-
-### Monitor progress and opt in to early stopping
-
-Long generation batches report row progress every 15 seconds. Trial summaries show elapsed time, search ETA, process RAM and, when available, GPU allocations, reservations and peak allocated memory. `lucid2 trials study` reports completed trials by fit, distinct fit and window locations visited, duplicate proposal rate and trials since the best eligible screening match rate improved. A lower KL at the same match rate also counts as improvement.
-
-Early stopping is off by default. For example, use `--early-stop-patience 30 --min-improvement 0.005` or `realign("./model", early_stop_patience=30, min_improvement=0.005)`. Once startup ends and an eligible result exists, Lucid2 compares the latest 30 completed refinement trials with the previous best. A gain above half a percentage point or a lower KL at equal compliance keeps the search going. The default minimum gain is zero. Stopping still runs winner selection. Resume without patience to use the remaining budget.
-
-### Reproduce a study
-
-Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
-
-The ZIP contains the system prompt, input rows, journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
-
-Replace the ZIP path with the one printed at the end of your run.
-
-```sh
-lucid2 restore-study ./lucid2_work/study-DIGEST.zip --work-dir restored
-lucid2 reproduce restored/s3.json --work-dir restored --model ./model -o rebuilt
-```
-
-To persist the ZIP on Hugging Face, set `--archive-repo org/studies` or `archive_repo="org/studies"`. New archive datasets are public by default. Use `--private` or `hub_private=True` to require private destinations for the model and archive. Existing repositories keep their visibility. Use this option for HF Jobs if you need the ZIP after the worker exits. Restore with `lucid2 restore-study study-DIGEST.zip --repo org/studies --work-dir restored`.
-
-Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/studies --archive`.
-
-### Retry a failed upload
-
-Run `lucid2 upload ./best org/model --private` to publish an existing export using your Hugging Face login or `HF_TOKEN`. The CLI accepts a directory or GGUF file and skips search, model loading and export. Omit `--private` for a public destination. Add `--upload-diagnostics` to include the replay manifest. A failed automatic model upload prints the retry command with the retained export path.
-
-Lucid2 compares staged weights with the original checkpoint format before publishing. Keep the local `s3.json` for this check even when diagnostics are disabled. For an older export without a recorded format, run `lucid2 upload ./best org/model --source ./original` or pass `source_model="./original"` to `push_model_to_hub`. Use a fresh destination if old weight files would remain alongside the export.
-
-### Parallel-stream search
-
-Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
-
-The `oblique` fit can use a single measured writer. It uses reference covariance to choose a projection and fits a correction orthogonal to the steering directions. The optimizer learns its regularization and restoration strength separately from the `joint` fit. Both fits share the search budget. Disabling joint writer probes disables both fits.
-
-Synthetic tests cover mixed decoder blocks, parallel streams and recurrent refinement. The PTQ1_0 test uses a simulated codec to check input rotation and replay. Real checkpoint performance for these combinations remains unverified.
-
-For eligible recurrent layers, the search can refine an eligible regression, joint or oblique edit by changing how the model reads and writes memory. A trial with `protect_read=true` projects each readout update away from the input directions observed on reference prompts. It includes repeated visits to the same writer. Value updates have a separate gain. Protection happens before weight rounding, so the deployed edit still needs a KL measurement.
-
-The journal records the parent trial, both gains and the number of protected directions per readout. An unavailable readout is skipped. If none qualify, the search moves to another proposal. Start a fresh study to use the new proposals. Earlier trials remain available for explicit replay.
-
-### Resume, export and replay
-
-Increase the **total** budget from 12 to 24 trials and export the winner of paired selection. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the selected edit. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best
@@ -235,5 +47,39 @@ lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
 
 To export a different eligible trial, use its ID from `lucid2 trials study`. For example, if trial 3 is eligible, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
 
-
 For model-specific command examples, see [running different formats](/formats-and-baking#run-different-model-formats). To upload an export, see [publishing](/publishing).
+
+## Reproduce a study
+
+Keep the original checkpoint and the study ZIP in the work directory. The ZIP includes input rows and the system prompt. Review its contents before sharing. See [archive restoration](/export#reproduce-a-study) and [upload recovery](/publishing#retry-a-failed-upload).
+
+## AMD GPUs on Linux
+
+For a supported GPU with a working ROCm driver, install a compatible PyTorch wheel **before** installing Lucid2. This example uses Python 3.12 and ROCm 7.2 in a fresh virtual environment from the repository root.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/rocm7.2
+python -m pip install -e '.[torch,search,hf]'
+python -c 'import torch; assert torch.version.hip and torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
+```
+
+PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
+
+## Skipping reasoning during search
+
+Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
+
+Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
+
+## Further reading
+
+- <span id="monitor-progress-and-opt-in-to-early-stopping"></span>[Monitor progress and opt in to early stopping](/search#monitor-progress-and-opt-in-to-early-stopping)
+- <span id="kld-measurement"></span>[KLD measurement](/search#kld-measurement)
+- <span id="held-out-evaluation"></span>[Held-out evaluation](/search#held-out-evaluation)
+- <span id="joint-projection-and-diagnostics"></span>[Joint projection and diagnostics](/projection#joint-projection-and-diagnostics)
+- <span id="execution-windows-and-strength"></span>[Execution windows and strength](/projection#execution-windows-and-strength)
+- <span id="parallel-stream-search"></span>[Parallel-stream search](/projection#parallel-stream-search)
+- <span id="optional-peft-export"></span>[Optional PEFT export](/export#optional-peft-export)
+- <span id="retry-a-failed-upload"></span>[Retry a failed upload](/publishing#retry-a-failed-upload)

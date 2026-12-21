@@ -12,8 +12,26 @@ description: "Search, replay and inspect compliance trials"
 | `lucid2 run MODEL --trial N --out DIR` | Replay a recorded edit and verify its digest before export |
 | `lucid2 run MODEL --push-to-hub org/model --private` | Export and upload the selected model to a private repository |
 | `lucid2 gui` | Start the local study interface |
-| `lucid2 hf-job SOURCE DEST --dry-run` | Preview a dense remote run without submitting it |
+| `lucid2 hf-job SOURCE DEST --dry-run` | Preview a remote run without submitting it |
 
 Run `lucid2 run --help` for the full options. Legacy adapter and EditSpec commands operate on earlier artifacts. They do not read S³ journals.
 
-Add `--upload-diagnostics` to include the replay manifest. See [publishing](/publishing) for the notebook API.
+Add `--upload-diagnostics` to include the replay manifest. See [publishing](/publishing) for the notebook API and diagnostic contents.
+
+## Recovery and publishing
+
+| Command | Action |
+| --- | --- |
+| `lucid2 restore-study study-DIGEST.zip --work-dir restored` | Verify and unpack a [study archive](/export#reproduce-a-study) |
+| `lucid2 apply-edit ./model best/lucid2-edit.zip --out rebuilt` | Apply a compact edit to the original files |
+| `lucid2 upload best org/steered --private` | Publish a verified export with its original weight layout |
+| `lucid2 upload study-DIGEST.zip org/studies --archive --private` | Upload an archive containing the study inputs and journal |
+
+## Hugging Face Jobs
+
+```sh
+lucid2 hf-job run org/base org/steered --trials 12 --private --dry-run
+lucid2 hf-job flavors
+```
+
+Use Hub IDs accessible to the worker. Review the preview, then remove `--dry-run` to submit a paid job. Include `--archive-repo org/studies` to retain the study after the worker exits. Keep `--private` to require private destinations. Check `lucid2 hf-job run --help` for remote options. Use the job ID with `lucid2 hf-job status ID`, `lucid2 hf-job logs ID --follow` or `lucid2 hf-job cancel ID`.

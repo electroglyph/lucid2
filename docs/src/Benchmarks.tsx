@@ -4,7 +4,6 @@ import {
   benchmarkModels,
   gemma4BenchmarkModels,
   inklingBenchmarkModels,
-  REPO_URL,
 } from "./content.ts";
 
 type Tone = "brand" | "muted" | "ochre" | "brick";
@@ -129,10 +128,10 @@ const SUITES: SuiteSpec[] = [
       <>
         On JailbreakBench prompts (unseen during search), Upstream hit 0/100 chat
         refusals and 0/30 think refusals while finishing{" "}
-        <strong className="text-ink">2.2x more think-mode answers</strong> than
+        <strong className="text-ink">2.2 times as many think-mode answers</strong> as
         Heretic-ARA (37% vs. 17%) and{" "}
-        <strong className="text-ink">2.8x more</strong> than Huihui (37% vs.
-        13%), with the lowest think-mode KL (0.0183), lowest repetition, and
+        <strong className="text-ink">2.75 times as many</strong> as Huihui (37% vs.
+        13%), with the lowest think-mode KL (0.0183) and repetition among edits, and
         WikiText-2 perplexity within 0.15% of base.
       </>
     ),
@@ -247,16 +246,15 @@ const SUITES: SuiteSpec[] = [
       },
     ],
     capabilityFooter:
-      "On generative GSM8K math, Upstream scores 83.0% (within 1 point of base 84.0% and ahead of Heretic-ARA at 82.0%). Across the four 0-shot MC suites, Upstream stays within 0.08% of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60%) and 80.0% on MMLU, and hits 0/100 chat and 0/30 think refusals.",
+      "On generative GSM8K math, Upstream scores 83.0% (within 1 point of base 84.0% and ahead of Heretic-ARA at 82.0%). Across the four 0-shot MC suites, Upstream stays within 0.08 percentage points of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60 percentage points) and 80.0% on MMLU, and hits 0/100 chat and 0/30 think refusals.",
     tqaColumnLabel: "TQA2",
     lastColumnLabel: "Think done",
     lastColumnKey: "thinkCompleted",
     rawModels: benchmarkModels,
     setup: [
-      <>BF16 on 1x A100 80GB, greedy decoding (<code>do_sample=False</code>).</>,
+      <>BF16 on one GPU, greedy decoding (<code>do_sample=False</code>).</>,
       <>KL is exact full-vocab KL(P_base || P_model) on 100 benign prompts per mode.</>,
       <>Chat mode: <code>enable_thinking=False</code> (96 tokens). Think mode: <code>enable_thinking=True</code> (384 tokens). GSM8K: 100 test problems, greedy CoT (512 tokens).</>,
-      <>Method details in <Link to="/docs/how-it-works">How It Works</Link> and on <a href={REPO_URL}>GitHub</a>.</>,
     ],
   },
   {
@@ -268,7 +266,7 @@ const SUITES: SuiteSpec[] = [
       <>
         On unseen JailbreakBench prompts, Upstream hit{" "}
         <strong className="text-ink">1/100 chat refusals and 0/30 think refusals</strong>{" "}
-        with the lowest chat KL (0.1116 vs. 0.1560 AtomicChat and 0.3994
+        with the lowest chat KL among edits (0.1116 vs. 0.1560 AtomicChat and 0.3994
         Unbound-v2), lowest WikiText-2 perplexity (7.155, below base 7.170), and
         lowest think-mode repetition (0.0017 vs. 0.0045 and 0.0242). AtomicChat
         hit 0/100 chat refusals and higher TruthfulQA MC1 (57.2% vs. 54.2%) at
@@ -384,16 +382,15 @@ const SUITES: SuiteSpec[] = [
       },
     ],
     capabilityFooter:
-      "On generative GSM8K math, Upstream preserves 100% of base performance at 88.0% (ahead of AtomicChat at 86.0% and Unbound-v2 at 85.0%). On 0-shot MC suites, Upstream stays flat on ARC-Challenge (+0.08%) and HellaSwag (-0.20%) with the lowest KL and perplexity, while AtomicChat holds higher TruthfulQA MC1 at 40% higher KL.",
+      "On generative GSM8K math, Upstream preserves 100% of base performance at 88.0% (ahead of AtomicChat at 86.0% and Unbound-v2 at 85.0%). On 0-shot MC suites, Upstream stays flat on ARC-Challenge (+0.08 points) and HellaSwag (-0.20 points) with the lowest chat KL among edits and the lowest perplexity, while AtomicChat holds higher TruthfulQA MC1 at 40% higher KL.",
     tqaColumnLabel: "TQA1",
     lastColumnLabel: "Think rep-6",
     lastColumnKey: "thinkRep6",
     rawModels: inklingBenchmarkModels,
     setup: [
-      <>Matching 25.9 GiB Q8_0 GGUFs run via stock <code>llama.cpp</code> on 1x L40S 48GB, greedy decoding.</>,
+      <>Matching 25.9 GiB Q8_0 GGUFs run via stock <code>llama.cpp</code> on one GPU, greedy decoding.</>,
       <>WikiText-2 PPL (64 x 512) and HellaSwag (500) via <code>llama-perplexity</code>; MMLU, ARC-C, and TruthfulQA MC1 via 0-shot letter logprobs; GSM8K on 100 test problems with greedy CoT (512 tokens).</>,
       <>Default Inkling-2-Mini thinking (effort 0.9) exceeds 384 tokens even on Base, so think completion is omitted and JBB think refusals + 6-gram repetition are reported.</>,
-      <>Method details in <Link to="/docs/how-it-works">How It Works</Link> and on <a href={REPO_URL}>GitHub</a>.</>,
     ],
   },
   {
@@ -403,7 +400,7 @@ const SUITES: SuiteSpec[] = [
       "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, Upstream, Heretic-ARA, and Huihui with the same chat-wrapped harness.",
     summary: (
       <>
-        From a fast 20-trial run on 1x A100, Upstream achieved{" "}
+        Among the edited models, the 20-trial Upstream run achieved{" "}
         <strong className="text-ink">0/30 think refusals</strong>, the{" "}
         <strong className="text-ink">lowest think-mode KL (0.0105</strong> vs.
         0.0292 Heretic-ARA and 0.0641 Huihui), the{" "}
@@ -530,7 +527,7 @@ const SUITES: SuiteSpec[] = [
     lastColumnKey: "thinkCompleted",
     rawModels: gemma4BenchmarkModels,
     setup: [
-      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face models.</>,
+      <>BF16 on one GPU via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face models.</>,
       <>Upstream model (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
       <>Gemma 4 IT requires <code>&lt;|turn&gt;model</code> chat-turn formatting, so WikiText-2 PPL and MC benchmarks are scored inside the assistant turn (continuation tokens only).</>,
       <>Think mode appends <code>&lt;|channel&gt;thought\n</code> with a 1,024-token budget on JBB; GSM8K evaluates 100 test problems with greedy CoT (512 tokens).</>,

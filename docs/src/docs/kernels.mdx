@@ -5,6 +5,8 @@ description: "Generation acceleration, packed weights and fallback paths"
 
 Lucid2 selects kernels from the loaded modules, tensor shapes, data types and device capabilities. For eligible module replacements, it compares a test forward pass with the original implementation. A single model can use accelerated and standard operations in different layers.
 
+Check the [format guide](/formats-and-baking#optional-backends) for backend dependencies. For reproducible comparisons, record the environment variables below alongside the package versions in your [study archive](/export#reproduce-a-study).
+
 ## Generation kernels
 
 These Triton kernels target compatible CUDA and ROCm installations. Unsupported layouts use the original operation. Set `LUCID2_TRITON_DECODE=0` **before loading** to disable the [generation dispatcher](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/fast_decode.py).

@@ -17,9 +17,8 @@ export default function Models() {
         <div>
           <h1 className="text-[34px] font-bold">Models</h1>
           <p className="mt-3 max-w-[68ch] text-[18px]">
-            Historical models released by the upstream project. Each release has a
-            native-precision model and a companion GGUF repository with
-            quantized weights and a standalone LoRA adapter.
+            Historical models released by the upstream project. Check each model card for available files. For current S³ support, see the{" "}
+            <Link to="/docs/formats-and-baking">format guide</Link>.
           </p>
         </div>
         <a href={COLLECTION_URL} className="btn btn-primary">
@@ -99,13 +98,13 @@ export default function Models() {
             Using the standalone LoRA
           </h2>
           <p className="mt-4">
-            Each GGUF repo includes a standalone LoRA adapter you can load on
-            top of any existing stock quant of the same model, without
-            downloading a full second copy of the weights.
+            If a release includes a GGUF adapter, load it with a compatible stock
+            quantization of the same base. Current S³ exports use the{" "}
+            <Link to="/docs/export#optional-peft-export">PEFT adapter format</Link>.
           </p>
           <div className="mt-4">
             <CodeBlock
-              code={`llama-server -m ./any-stock-quant.gguf \\
+              code={`llama-server -m ./stock.gguf \\
   --lora ./abliteration-lora.gguf`}
             />
           </div>

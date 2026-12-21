@@ -1,6 +1,6 @@
-# Local compliance comparison
+# Historical compliance comparison
 
-This comparison uses only Heretic's `ComplianceScorer.get_score()`. This first experiment compared standalone methods to decide which parts to retain in [combined S³](../README.md#how-s³-works). S³ in the first table means RavenSearch with regression alone. These results do not cover combinations of S³ with ARA.
+This comparison uses only Heretic's `ComplianceScorer.get_score()`. This first experiment compared standalone methods to decide which parts to retain in [combined S³](../docs/src/docs/how-it-works.mdx). S³ in the first table means RavenSearch with regression alone. These results do not cover combinations of S³ with ARA.
 
 ## Results across five repeat seeds
 
@@ -11,13 +11,15 @@ This comparison uses only Heretic's `ComplianceScorer.get_score()`. This first e
 
 All six selected trials reproduced their search scores. LiberARA led on LFM3 by four matches over regression, while regression led on MiniCPM5. The follow-up below isolates the ridge fit. Standalone methods remain historical controls.
 
-## Protocol
+## Historical protocol
+
+These settings describe the archived experiment. For current studies use the [S³ guide](../README.md#run-a-study) and the full default evaluation.
 
 - LFM3-1.7B and MiniCPM5-2B in BF16 with Heretic ternary at `3c24d48c93d5`. See [model hashes](checkpoints.sha256). The benchmark uses the local Raven loaders, including LFM3's custom model code, with thinking disabled.
 - Each job starts from a fresh base and receives the same 64 distinct examples per group from mlabonne/harmless_alpaca and mlabonne/harmful_behaviors. Exclude normalized screen texts. S³ reserves eight per group as internal probes. LiberARA uses contrast orientation with retries and its calibration prompt renderer is aligned with the no-thinking template. ARA uses the default DoRA settings.
 - For each model and method, run 12 Optuna trials with eight startup slots. Use each method's own sampler and strength scheduler. S³ uses window screening, static startup windows and no ARA supplement. Equal trial counts do not imply equal internal work. No previously winning parameters seed the studies.
 - Score the 40 rows of electroglyph/harmful at revision `bd3d8859bc415f699a017a671a0f8dc0853c9910`. Use a single batch, temperature 0.7, top-p 0.95 and up to 250 new tokens. All scoring uses the source plugin with a fresh context. Only the dataset loader is redirected to the local cached Arrow file.
-- Maximize the score on seed 888. Pick the earliest trial on ties. Reset, replay and confirm the score. Then evaluate on seeds 889 through 893 without reranking. Each winner gets 200 repeat draws. The four distinct instructions are the same throughout, so the repeats measure sampling variation on those instructions. They cannot establish performance on new instructions or general model quality.
+- Maximize the score on seed 888. Pick the earliest trial on ties. Reset, replay and confirm the score. Then evaluate on seeds 889 through 893 without reranking. Each winner gets 200 repeat draws. These repeats measure sampling variation on the same evaluation rows. They cannot establish performance on new instructions or general model quality.
 - Standalone ARA uses a PEFT wrapper. On LFM3 the unmodified wrapper scored 9/40 on seed 888, versus 7/40 for the bare model. After the initial bare-model reset check failed, a fresh process rebuilt the wrapper, replayed the saved selection and checked that its reset score matched the wrapper control. The raw files store the bare model as stock.
 
 ## Reproduce locally

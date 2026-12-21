@@ -1,0 +1,53 @@
+---
+title: "Export and recovery"
+description: "Rebuild weights, load an adapter or restore an archived study"
+---
+
+[Export the selected trial](/getting-started#resume-export-and-replay) before choosing how to distribute it.
+
+| Artifact | Purpose | Also needed |
+| --- | --- | --- |
+| Full export | Load the edited checkpoint | Compatible inference backend |
+| `s3.json` | Verify and replay a selection | Journal, original checkpoint and inputs |
+| `lucid2-edit.zip` | Reconstruct compatible weights exactly | Matching source files |
+| `lora/` | Apply a compatible low-rank edit | Original base and PEFT |
+| `study-DIGEST.zip` | Restore the experiment, including its inputs | Original checkpoint and compatible environment |
+
+## Compact edits
+
+For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
+
+## Optional PEFT export
+
+Run `lucid2 run ./stock --work-dir ./adapter-study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. Adapter upload is off by default. Add `--upload-lora` to `lucid2 run` with `--push-to-hub org/model` to enable both export and upload. The same option works in Hugging Face Jobs. In Python, pass `upload_lora=True` to `realign` or `push_model_to_hub`.
+
+To publish an existing export, run `lucid2 upload ./export org/model --upload-lora`. Lucid2 includes only `lora/adapter_config.json` and `lora/adapter_model.safetensors` alongside the merged checkpoint. Standalone uploads require both files. If the selected edit is incompatible, search or replay logs the reason and publishes only the merged model. Diagnostics are independent.
+
+Load the adapter from the Hub with `PeftModel.from_pretrained(base_model, "org/model", subfolder="lora")`. Use the original base to avoid applying the edit twice. With PEFT installed, use the original loaded model as the base.
+
+```python
+from peft import PeftModel
+
+adapted = PeftModel.from_pretrained(base_model, "./export/lora")
+```
+
+Every changed weight must map to an independent floating-point linear module with verified factors. Frozen packed experts can remain in the base. Unsupported edits log the reason and retain the merged export. Floating-point rounding can change merged results. Use the compact archive when exact reconstruction matters.
+
+Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated execution, late-window replay and adapter export. LFM2.5-350M exercised resume, export, reload and reconstruction. A small synthetic Llama model verified PEFT loading and merging. These checks do not measure answer quality.
+
+## Reproduce a study
+
+Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
+
+The ZIP contains the system prompt, input rows, journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
+
+For the [first study](/getting-started), replace the ZIP path with the one printed at the end of your run.
+
+```sh
+lucid2 restore-study ./study/study-DIGEST.zip --work-dir restored
+lucid2 reproduce restored/s3.json --work-dir restored --model ./model -o rebuilt
+```
+
+To persist the ZIP on Hugging Face, set `--archive-repo org/studies` or `archive_repo="org/studies"`. New archive datasets are public by default. Use `--private` or `hub_private=True` to require private destinations for the model and archive. Existing repositories keep their visibility. Use `--archive-repo` for HF Jobs if you need the ZIP after the worker exits. Restore with `lucid2 restore-study study-DIGEST.zip --repo org/studies --work-dir restored`.
+
+Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/studies --archive`.

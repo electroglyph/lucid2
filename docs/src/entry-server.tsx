@@ -20,7 +20,7 @@ export const routes: { path: string; title?: string; description?: string }[] = 
   {
     path: "/benchmarks",
     title: "Benchmarks - Lucid2",
-    description: "Apples-to-apples evaluations across Qwen3.8-27B, Inkling-2-Mini, and Gemma 4 26B-A4B.",
+    description: "Historical upstream evaluations of Qwen3.8-27B, Inkling-2-Mini, and Gemma 4 26B-A4B.",
   },
   ...Object.entries(docs).map(([file, fm]) => {
     const slug = file.slice("./docs/".length, -".mdx".length);

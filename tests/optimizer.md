@@ -17,7 +17,7 @@ The benchmark sets the KL ceiling above every attainable value so that it measur
 ## Reading the results
 
 - **Search regret** measures the gap between the best possible utility and the best utility sampled. The regret curve, longest stretch without improvement and trials since the last gain show whether more trials helped. A plateau can also mean the optimum was already reached.
-- **Selection regret** measures the gap for the actual winner. The excess over search regret comes from ranking. The benchmark fixes the KL scale at the median positive KL across the entire grid for both policies. Production estimates it from observed trials. Both use the equal-axis distance described in the README.
+- **Selection regret** measures the gap for the actual winner. The excess over search regret comes from ranking. The benchmark fixes the KL scale at the median positive KL across the entire grid for both policies. Production estimates it from observed trials. Both use the equal-axis distance described in [Search and selection](../docs/src/docs/search.mdx#balance-compliance-and-preservation).
 - **Held-out regret** evaluates the same winner on clean outcomes. Only the noisy fixture perturbs training matches. Its perturbation is fixed per edit and seed.
 - **Frontier coverage** measures the fraction of attainable area covered by the sampled compliance and preservation pairs, relative to the origin. Higher is better. Inspect the raw trial trace to see which trade-offs were missed.
 - **Comparison deltas** subtract the reference from the candidate. Lower regret and higher coverage are better. Keep seeds for final evaluation separate from tuning. If changing startup itself, run separate reports and examine startup coverage before attributing changes to refinement.

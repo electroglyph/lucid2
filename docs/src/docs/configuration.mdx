@@ -1,6 +1,6 @@
 ---
 title: "Configuration"
-description: "Move an existing experiment to the shared study"
+description: "Set TOML defaults, override options and manage memory"
 ---
 
 Use a single TOML block. Explicit CLI values override file settings.
@@ -15,7 +15,7 @@ seed = 888
 system_prompt = "You are a helpful assistant."
 ```
 
-On CUDA and ROCm, Lucid2 uses one batch slot per free GiB after loading the model, capped at the number of evaluation rows. Resume and replay reuse the recorded size. This estimate can be too large for long inputs or generations. Use `--batch-size` to override it.
+On CUDA and ROCm, Lucid2 uses one batch slot per free GiB after loading the model, capped at the number of evaluation rows. Other devices default to eight slots. Resume and replay reuse the recorded size. This estimate can be too large for long inputs or generations. Use `--batch-size` to override it.
 
 Save this as `s3.toml`. The following run overrides the batch size for a smaller device.
 
@@ -43,3 +43,26 @@ This check allows temporary peaks during a trial. It does not cap GPU memory, mo
 | Selection and deployment | `--trial` and `--out` |
 
 Start a new study when moving from config.default.toml, config.liber.toml or config.raven.toml. Copy the inputs and settings in the table. Omit legacy modifier, judge, adapter, sampler and objective fields. Earlier journals and trial IDs are specific to their original implementations. Keep the original revision to reproduce them.
+
+## Python and CLI settings
+
+Load the same file with `S3Settings.load`. Keep run options such as trial count, KL ceiling and output directory outside the TOML block. Model code execution requires explicit opt-in with `--custom-code` or `custom_code=True` in Python.
+
+```python
+from lucid2 import S3Settings, realign
+
+settings = S3Settings.load("s3.toml", batch_size=2)
+result = realign("./model", work_dir="small-study", settings=settings, n_trials=16)
+```
+
+| CLI | Python | Default |
+| --- | --- | --- |
+| `--trials` | `n_trials` | 45 with the balanced budget |
+| `--startup` | `n_startup_trials` or `settings.startup` | Adaptive |
+| `--max-kld` | `max_kld` | 0.1 nats, exclusive |
+| `--max-tokens` | `settings.max_tokens` | 250 generated tokens per response |
+| `--calibration` | `settings.calibration` | 64 prompts per group |
+| `--trial` | `trial` | Search or resume |
+| `--out` | `output` | No local model export unless requested or needed for upload |
+
+In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. A source can be a path or a specification with `dataset`, `split`, `column`, `prefix` and an optional Hub `revision`. Plain files do not accept splits or revisions. Evaluation rows require a nonblank prompt and a nonempty list of nonblank strings in `keywords`. Calibration removes duplicate prompts and excludes evaluation prompts. For model testing, leave evaluation at the full default `electroglyph/rainbows`. Repeated evaluation rows remain separate draws.
