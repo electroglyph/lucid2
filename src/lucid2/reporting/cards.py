@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -10,6 +11,69 @@ import numpy as np
 
 from lucid2.config import ProjectConfig
 from lucid2.edit.spec import EditSpec
+
+
+def base_model_id(value):
+    """Only explicit, namespaced Hub IDs are safe for public Markdown and YAML."""
+    if value is None:
+        return None
+    part = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?"
+    if (not isinstance(value, str) or not re.fullmatch(f"{part}/{part}", value)
+            or ".." in value or "--" in value or value.endswith(".git")):
+        raise ValueError("Expected base_model to be a Hugging Face ID like org/model")
+    return value
+
+
+def snapshot_repo(path):
+    """Recover the ID from the standard Hub snapshot layout, never a bare folder name."""
+    path = Path(path)
+    if path.suffix.lower() == ".gguf":
+        path = path.parent
+    if path.parent.name == "snapshots" and re.fullmatch("[0-9a-f]{40}", path.name):
+        parts = path.parent.parent.name.split("--")
+        if len(parts) == 3 and parts[0] == "models":
+            return base_model_id("/".join(parts[1:]))
+    return None
+
+
+def _base_link(repo):
+    return f"[{repo}](https://huggingface.co/{repo})"
+
+
+def _split_card(text):
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 3)
+        if end >= 0:
+            return text[:end + 5], text[end + 5:].lstrip()
+    return "", text.lstrip()
+
+
+def _with_base(card, repo):
+    header, body = _split_card(card)
+    field = re.search(r"^base_model:[ \t]*(.*)$", header, re.M)
+    if repo is None:
+        if not field:
+            return card
+        try:
+            repo = base_model_id(field[1].strip().strip("\"'"))
+        except ValueError:
+            return card  # Leave custom multi-base metadata alone.
+    else:
+        repo = base_model_id(repo)
+    if field:
+        if not field[1].strip() or field[1].startswith("["):
+            raise ValueError("Cannot replace multi-model base_model metadata")
+        header = header[:field.start()] + f"base_model: {repo}" + header[field.end():]
+    else:
+        header = f"---\nbase_model: {repo}\n" + (header[4:] if header else "---\n")
+
+    label = "**Base model** " + _base_link(repo)
+    prefix = CREDIT + "\n\n"
+    if body.startswith(prefix + "**Base model** "):
+        body = prefix + label + "\n" + body[len(prefix):].partition("\n")[2]
+    elif _base_link(repo) not in body:
+        body = body.replace(CREDIT, prefix + label, 1)
+    return header + "\n" + body
 
 
 def render_model_card(
@@ -43,10 +107,16 @@ def render_model_card(
 
     lines: List[str] = []
     src_repo = (cfg.model.source_repo or "").strip()
-    if "/" in src_repo and not src_repo.startswith(("/", ".", "~")):
+    repo = snapshot_repo(src_repo)
+    if not repo and src_repo and not Path(src_repo).exists():
+        try:
+            repo = base_model_id(src_repo.removeprefix("https://huggingface.co/"))
+        except ValueError:
+            pass  # Legacy configs also store local paths in source_repo.
+    if repo:
         lines.extend([
             "---",
-            f"base_model: {src_repo}",
+            f"base_model: {repo}",
             "tags:",
             "- lucid2",
             "- abliterated",
@@ -57,7 +127,7 @@ def render_model_card(
     lines.extend([
         f"# {cfg.model.name} (Realigned with Lucid2)",
         "",
-        f"Base model: `{cfg.model.source_repo or cfg.model.name}` (`{cfg.model.arch}`, {cfg.model.n_layer} layers, `n_embd={cfg.model.n_embd}`).",
+        f"Base model: {_base_link(repo) if repo else 'local checkpoint'} (`{cfg.model.arch}`, {cfg.model.n_layer} layers, `n_embd={cfg.model.n_embd}`).",
         "",
     ])
     if include_chart:
@@ -168,6 +238,7 @@ def adapter_card(repo_id, record):
 
 def upload_card(text, *, record=None, adapter_repo=None):
     card = _upload_card(text.replace(LOCAL_ADAPTER, ""), record=record)
+    card = _with_base(card, (record or {}).get("base_model"))
     if adapter_repo:
         section = adapter_card(adapter_repo, record)
         marker = "\n## Run methodology"
@@ -179,12 +250,7 @@ def upload_card(text, *, record=None, adapter_repo=None):
 
 def _upload_card(text, *, record=None):
     """Keep Hub YAML first and attribution at the top of the rendered card."""
-    header = ""
-    if text.startswith("---\n"):
-        end = text.find("\n---\n", 3)
-        if end >= 0:
-            header, text = text[: end + 5], text[end + 5 :]
-    body = text.lstrip()
+    header, body = _split_card(text)
     # Reformat generated reports on standalone retries without rewriting custom cards.
     if record and (
         not body
@@ -533,4 +599,5 @@ def s3_card(row, trials):
     card = "---\ntags:\n- shared-subspace-steering\n---\n\n" + _run_summary(
         row, table, trials
     )
+    card = _with_base(card, row.get("base_model"))
     return card + LOCAL_ADAPTER if row.get("lora") else card

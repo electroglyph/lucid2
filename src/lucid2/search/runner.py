@@ -454,6 +454,7 @@ def run_search(
     trial=None,
     interactive=False,
     _replay_screened=None,
+    base_model=None,
     _archive_source=None,
     diagnostics=None,
     _experiment=None,
@@ -492,6 +493,11 @@ def run_search(
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
     previous = ranking(work) if (work / "s3.journal").is_file() else {}
+    from lucid2.reporting.cards import base_model_id, snapshot_repo
+
+    if base_model is None:
+        base_model = snapshot_repo(model) or previous.get("metadata", {}).get("base_model")
+    base_model = base_model_id(base_model)
     if trial is not None and previous.get("kl_policy"):
         settings = replace(settings, **previous["kl_policy"])
     if settings.startup is None and previous:
@@ -685,6 +691,7 @@ def run_search(
             min_improvement=min_improvement,
             metadata={
                 **kernel_info,
+                **({"base_model": base_model} if base_model else {}),
                 **({"ptq_scale_bounds": 1} if ptq else {}),
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
@@ -761,6 +768,8 @@ def run_search(
                 "answer_prefix": prefix,
             },
         )
+        if base_model:
+            row["base_model"] = base_model
         row.pop("audit", None)
         if getattr(session,"modes",None):
             row["calibration_modes"]=list(session.modes)
@@ -824,6 +833,8 @@ def run_search(
                         (stage / "audit.json").write_text(json.dumps(data, allow_nan=False))
                     from lucid2.reporting.cards import s3_card
 
+                    if not base_model:
+                        report_progress("No Hub ID for the base model. Use --base-model org/model to link it on upload.")
                     (stage / "s3.json").write_text(json.dumps(row, indent=2))
                     (stage / "README.md").write_text(s3_card(row, report["trials"]))
                     stage.rename(out)

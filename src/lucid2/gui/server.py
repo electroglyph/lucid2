@@ -338,7 +338,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     _append_search_options(argv, payload)
     if payload.get("diagnostics_interval") not in (None, ""):
         argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
-    for key in ("evaluation","kl_prompts","push_to_hub","revision"):
+    for key in ("evaluation","kl_prompts","push_to_hub","revision","base_model"):
         value=_clean_str(payload.get(key))
         if value:
             if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")

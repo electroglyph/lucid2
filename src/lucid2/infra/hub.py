@@ -100,7 +100,7 @@ def _model_file(relative):
     )
 
 
-def _stage(source, stage, diagnostics, adapter_repo=None):
+def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
     single = source.is_file()
     # Nested shards are valid only when declared by the model itself.
     files = {source} if single else set(source.iterdir())
@@ -166,6 +166,8 @@ def _stage(source, stage, diagnostics, adapter_repo=None):
         record = json.loads(manifest.read_text(encoding="utf-8"))
         if card.is_file() and not card.is_symlink():
             text = card.read_text(encoding="utf-8")
+    if base_model:
+        record = dict(record or {}, base_model=base_model)
     (stage / "README.md").write_text(upload_card(text, record=record, adapter_repo=adapter_repo), encoding="utf-8")
 
 
@@ -180,8 +182,14 @@ def push_model_to_hub(
     upload_diagnostics=False,
     upload_lora=False,
     source_model=None,
+    base_model=None,
 ) -> str:
     """Publish an export or one GGUF. Opt in to include the raw diagnostic files."""
+    from lucid2.reporting.cards import base_model_id, snapshot_repo
+
+    if base_model is None and source_model:
+        base_model = snapshot_repo(source_model)
+    base_model = base_model_id(base_model)
     if api is None:
         from huggingface_hub import HfApi
 
@@ -191,7 +199,7 @@ def push_model_to_hub(
         raise FileNotFoundError(source)
     # Stage beside the export so even large models can use hard links.
     with TemporaryDirectory(dir=source.parent) as tmp:
-        _stage(source, Path(tmp), upload_diagnostics, repo_id if upload_lora else None)
+        _stage(source, Path(tmp), upload_diagnostics, repo_id if upload_lora else None, base_model)
         verify_staged(source, Path(tmp), source_model)
         if upload_lora:
             adapter = source / "lora"

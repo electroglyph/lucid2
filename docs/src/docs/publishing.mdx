@@ -3,13 +3,13 @@ title: "Publish to Hugging Face"
 description: "Upload a model with optional diagnostics"
 ---
 
-Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment. Replace `your-account/steered` with a destination you control. This example searches, exports and uploads the selected model in one call.
+Sign in to Hugging Face or set `HF_TOKEN` in the notebook environment. Replace `org/base` with the source Hub ID and `your-account/steered` with a destination you control. This example searches, exports and uploads the selected model in one call.
 
 ```python
 import lucid2
 
 result = lucid2.realign(
-    "./model",
+    "org/base",
     work_dir="notebook-study",
     n_trials=12,
     push_to_hub="your-account/steered",
@@ -17,6 +17,21 @@ result = lucid2.realign(
 )
 print(result.selected_trial, result.output, result.pushed_repo_url)
 ```
+
+## Link the base model
+
+When you start from a Hub ID or a standard Hub cache snapshot, Lucid2 records the source ID in the journal and `s3.json`. The exported README includes a clickable link and Hugging Face `base_model` metadata. Both survive replay and upload with diagnostics disabled.
+
+For a local copy, supply its original Hub ID with `--base-model` or `base_model="org/base"` in Python. The GUI has the same field. HF Jobs uses the source repository automatically.
+
+```sh
+lucid2 run ./model --base-model org/base --work-dir study --trials 12 --out best
+lucid2 upload best org/steered --private
+```
+
+For an older export, use `lucid2 upload best org/steered --base-model org/base --private`. This adds attribution to the staged card only. The separate `--source` option identifies local weights for format verification. If a local model has no known Hub ID, Lucid2 omits the link to avoid publishing a path or guessing a repository.
+
+## Upload an existing export
 
 When you request an upload without specifying `output`, Lucid2 creates a fresh directory under `work_dir/exports/`. To publish an existing CLI export named `best` without repeating search, use the following call instead.
 
@@ -30,6 +45,8 @@ print(url)
 New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json` with the final model.
 
 To include a PEFT adapter in the same repository, use `--upload-lora` or `upload_lora=True`. The merged model stays at the root. Only `lora/adapter_config.json` and `lora/adapter_model.safetensors` are added. This option enables adapter export during search and replay. For a saved export, run `lucid2 upload ./export org/model --upload-lora`. Standalone uploads require both files. During a search or replay, if the winning edit cannot produce a LoRA, Lucid2 logs the reason and publishes the merged model alone. When the adapter is included, the model card links to it and shows how to load it with PEFT. Adapter upload is independent of diagnostics and off by default.
+
+## Diagnostic uploads
 
 With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10 completed trials and after a partial interval at the end of screening. The final model includes `audit.json` with the screening history and export checks. You can also enable diagnostics during a local run and publish the resulting export later. Standalone uploads cannot reconstruct missing measurements.
 

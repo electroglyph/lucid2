@@ -104,7 +104,7 @@ def _cmd_run(args):
         joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
         compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
-    result=realign(args.model,output=args.out,work_dir=args.work_dir,settings=settings,
+    result=realign(args.model,base_model=args.base_model,output=args.out,work_dir=args.work_dir,settings=settings,
         budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
         ram_limit_gib=args.ram_limit_gib,
@@ -144,7 +144,7 @@ def _cmd_upload(args):
 
     from lucid2.infra.hub import push_model_to_hub
 
-    print(push_model_to_hub(args.export, args.repo_id, private=args.private, source_model=args.source,
+    print(push_model_to_hub(args.export, args.repo_id, private=args.private, source_model=args.source,base_model=args.base_model,
                             upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora))
     return 0
 
@@ -578,7 +578,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     if "study" in manifest and "digest" in manifest:
         from lucid2.reporting.reproduce import replay_s3
         options={k:getattr(args,k) for k in ("good","bad","evaluation") if getattr(args,k)}
-        result=replay_s3(manifest,model=args.model,work_dir=args.work_dir,output=args.out,
+        result=replay_s3(manifest,base_model=args.base_model,model=args.model,work_dir=args.work_dir,output=args.out,
             custom_code=args.custom_code,system_prompt=args.system_prompt,push_to_hub=args.push_to_hub,
             hub_private=args.private,upload_diagnostics=args.upload_diagnostics,upload_lora=args.upload_lora,**options)
         print(json.dumps(result.artifact,indent=2))
@@ -735,6 +735,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--work-dir",default="lucid2_work")
     sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
+    sp.add_argument("--base-model", help="Source Hub ID (org/model) for a local checkpoint’s model card")
     sp.add_argument("--config",help="S³ TOML settings")
     sp.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
     sp.add_argument("--batch-size", type=int)
@@ -757,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload = sub.add_parser("upload", help="Publish an existing export without running search")
     upload.add_argument("export", help="Export directory or GGUF file")
     upload.add_argument("repo_id", help="Destination model repository")
+    upload.add_argument("--base-model", help="Source Hub ID (org/model) for the model card")
     upload.add_argument("--source", help="Original local checkpoint for exports without a recorded weight format")
     upload.add_argument("--private", action="store_true", help="Require a private destination")
     upload.add_argument("--upload-lora", action="store_true", help="Include the PEFT adapter under lora/ in the merged model repository")
@@ -1042,6 +1044,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("reproduce", help="Replay an S³ trial or a historical edit")
     sp.add_argument("manifest", help="Path to s3.json or a historical reproduce.json")
     sp.add_argument("-o", "--out", help="Output path for the reproduced model directory or GGUF file")
+    sp.add_argument("--base-model", help="Source Hub ID (org/model) for a local S³ model card")
     sp.add_argument("--model", help="Optional local path or HF repo override for source_model")
     sp.add_argument("--gguf", help="Optional GGUF path for hybrid capture/search")
     sp.add_argument("--work-dir", help="Working directory for intermediate artifacts")

@@ -352,6 +352,7 @@ def realign(
     hub_token=None,
     hub_private=False,
     hub_revision=None,
+    base_model=None,
     upload_diagnostics=False,
     upload_lora=False,
     diagnostics_interval=10,
@@ -360,6 +361,7 @@ def realign(
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
     n_startup_trials overrides settings.startup within the total n_trials budget.
+    For local models, base_model="org/model" links the source on the model card.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
     """
     validate_max_kld(max_kld)
@@ -379,7 +381,10 @@ def realign(
         settings = replace(settings, startup=n_startup_trials)
     archive_source = None
     if is_hf_repo_id(model):
-        repo = str(model)
+        repo = str(model).strip()
+        if base_model is not None and base_model != repo:
+            raise ValueError("base_model must match the source Hub repository")
+        base_model = repo
         print("[lucid2] Resolving Hugging Face model snapshot", flush=True)
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
@@ -409,6 +414,7 @@ def realign(
         archive=archive,
         archive_repo=archive_repo,
         _archive_source=archive_source,
+        base_model=base_model,
         diagnostics=diagnostics,
         archive_private=hub_private,
         finalist_count=finalist_count,

@@ -138,7 +138,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         "bad": bad,
         "evaluation": evaluation,
     }
-    first = realign(path, n_trials=1, n_startup_trials=3, **kwargs)
+    first = realign(path, n_trials=1, n_startup_trials=3, base_model="org/stock", **kwargs)
     independent = realign(
         path,
         n_trials=1,
@@ -225,6 +225,9 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     result = realign(path, trial=1, output=out, **kwargs)
     assert result.selected_trial == 1
     assert result.archive_path is None
+    assert result.artifact["base_model"] == "org/stock"
+    assert "[org/stock](https://huggingface.co/org/stock)" in (out / "README.md").read_text()
+    assert "base_model: org/stock" in (tmp_path / "archived-model" / "README.md").read_text()
     assert result.artifact["verification"]["rows"] == 1
     kernels = True
     with pytest.raises(ValueError, match="Hub kernel"):

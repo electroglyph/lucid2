@@ -568,3 +568,108 @@ def test_staged_metadata_cannot_publish_credentials(tmp_path, hub, name):
     assert secret not in str(exc.value)
     hub.create_repo.assert_not_called()
     hub.upload_folder.assert_not_called()
+
+
+def test_base_model_card_and_upload_retry(tmp_path, hub):
+    from lucid2.reporting.cards import s3_card, upload_card
+
+    row = dict(trial=0, parameters={"fit": "regression"}, matches=1, draws=2,
+               score=0.5, baseline=0, base_model="org/stock")
+    card = s3_card(row, [])
+    link = "[org/stock](https://huggingface.co/org/stock)"
+    assert card.split("---")[1].count("base_model: org/stock") == 1
+    assert card.count(link) == 1
+    assert upload_card(card, record=row) == card
+    model = tmp_path / "model.gguf"
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    (tmp_path / "s3.json").write_text(json.dumps(dict(row, source_weight_format=fingerprint(model))))
+    for source in (model, tmp_path):
+        lucid2.push_model_to_hub(source, "org/edit", api=hub)
+        published = hub.files["README.md"].decode()
+        assert published.count(link) == 1
+        assert "base_model: org/stock" in published
+        assert "s3.json" not in hub.files
+
+
+def test_base_model_local_upload(tmp_path, hub):
+    model = tmp_path / "model.gguf"
+    write_gguf(model, {}, {"w": (0, [1], bytes(4))})
+    record_format(tmp_path, model)
+    (tmp_path / "README.md").write_text("---\ntags: [custom]\n---\n\nOriginal description")
+    lucid2.push_model_to_hub(tmp_path, "org/edit", api=hub, base_model="org/stock")
+    card = hub.files["README.md"].decode()
+    assert "tags: [custom]" in card and "Original description" in card
+    assert "base_model: org/stock" in card
+    assert "[org/stock](https://huggingface.co/org/stock)" in card
+    assert str(tmp_path) not in card
+    for invalid in (str(tmp_path), "../stock", "org/name\ntags: [bad]", "org/../name"):
+        with pytest.raises(ValueError, match="base_model"):
+            lucid2.push_model_to_hub(tmp_path, "org/edit", api=hub, base_model=invalid)
+    hub.upload_folder.assert_called_once()
+
+
+def test_base_model_hub_without_archive(tmp_path):
+    result = SimpleNamespace(output=None)
+    with patch("lucid2.auto.resolve_hf_model_snapshot", return_value=tmp_path), \
+         patch("lucid2.auto.run_search", return_value=result) as search:
+        lucid2.realign("org/stock", archive=False)
+        assert search.call_args.kwargs["base_model"] == "org/stock"
+
+
+def test_base_model_snapshot_and_existing_header(tmp_path):
+    from lucid2.reporting.cards import snapshot_repo, upload_card
+
+    root = tmp_path / "models--org--stock" / "snapshots" / ("a" * 40)
+    assert snapshot_repo(root) == snapshot_repo(root / "model.gguf") == "org/stock"
+    assert snapshot_repo(tmp_path / "org" / "stock") is None
+    text = "---\nbase_model: org/stock\ntags: [local]\n---\n\nSummary"
+    linked = upload_card(text)
+    assert "[org/stock](https://huggingface.co/org/stock)" in linked
+    assert upload_card(linked) == linked
+    updated = upload_card(linked, record={"base_model": "org/corrected"})
+    assert "org/stock" not in updated
+    assert updated.count("base_model: org/corrected") == 1
+    assert updated.count("[org/corrected](https://huggingface.co/org/corrected)") == 1
+    assert "tags: [local]" in updated
+
+
+def test_legacy_model_card_links_only_public_ids(tmp_path):
+    from lucid2.reporting.cards import render_model_card
+
+    cfg = SimpleNamespace(
+        model=SimpleNamespace(name="Example", source_repo="org/stock", arch="test",
+                              n_layer=2, n_embd=4, llama_cpp_commit=None),
+        bake=SimpleNamespace(rounding="nearest", diffuse_lambda=1),
+    )
+    edit = SimpleNamespace(metadata={}, comps=[], rank=1, basis_spec="SVD",
+                           families=[], kernel="test", G=None, trial=0, fingerprint=lambda: "abc")
+    result = dict(chat_refusals=0, think_refusals=0)
+    card = render_model_card(cfg, edit, result, result, gguf_variant=True)
+    assert "[org/stock](https://huggingface.co/org/stock)" in card
+    assert "base_model: org/stock" in card
+    cfg.model.source_repo = str(tmp_path)
+    local = render_model_card(cfg, edit, result, result)
+    assert "base_model:" not in local and str(tmp_path) not in local
+
+
+def test_local_base_model_cli_and_gui():
+    from lucid2.gui.server import build_run_argv
+
+    argv, _, _ = build_run_argv({"model": "./stock", "base_model": "org/stock"})
+    for args in (argv[3:], ["upload", "./out", "org/edit", "--base-model", "org/stock"],
+                 ["reproduce", "s3.json", "--base-model", "org/stock"]):
+        assert build_parser().parse_args(args).base_model == "org/stock"
+
+
+def test_replay_with_local_override_recovers_archived_base_model(tmp_path):
+    from lucid2.reporting.reproduce import replay_s3
+
+    manifest = dict(trial=2, study="study", digest="edit", score=1, parameters={}, settings={})
+    report = dict(study="study", trials=[manifest], baseline=0, metadata={}, max_kld=0.1)
+    archive = dict(format=1, source={"repo": "org/stock", "revision": "abc"}, settings={"system_prompt": ""})
+    (tmp_path / "run.json").write_text(json.dumps(archive))
+    for name in ("s3.json", "evaluation.jsonl", "good.jsonl", "bad.jsonl"):
+        (tmp_path / name).touch()
+    with patch("lucid2.search.study.ranking", return_value=report), patch("lucid2.auto.realign") as run:
+        replay_s3(manifest, model=tmp_path / "local", work_dir=tmp_path)
+    assert run.call_args.kwargs["base_model"] == "org/stock"

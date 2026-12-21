@@ -35,6 +35,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Maximum paired passes<input type="number" name="max_final_passes" min="1" placeholder="40"></label>
 <label>Replay trial ID<input type="number" name="trial" min="0" placeholder="Leave blank to search"></label>
 <details><summary>Hugging Face upload</summary>
+<label>Base model ID for local checkpoints<input name="base_model" placeholder="org/base (optional)"></label>
 <label>Destination repository<input name="push_to_hub" placeholder="org/model (optional)"></label>
 <label><input type="checkbox" name="private" value="true"> Require a private repository</label>
 <label><input type="checkbox" name="upload_lora" value="true"> Upload the LoRA adapter in the merged repository’s lora/ folder</label>

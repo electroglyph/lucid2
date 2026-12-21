@@ -372,6 +372,7 @@ def reproduce_from_manifest(
             upload_diagnostics=upload_diagnostics,
             commit_message="Upload Lucid2 reproduced model",
             source_model=src_p,
+            base_model=source_repo_id,
         )
 
     fp = edit.fingerprint()
@@ -390,15 +391,17 @@ def reproduce_from_manifest(
 
 def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=None, **kwargs):
     """Verify the selected journal row before loading any model or exporting."""
-    from lucid2.auto import realign
+    from lucid2.auto import is_hf_repo_id, realign
     from lucid2.search.runner import Settings
     from lucid2.search.study import ranking
 
+    archived_repo = None
     archive_files = ("run.json", "s3.json", "evaluation.jsonl", "good.jsonl", "bad.jsonl")
     if work_dir and all((Path(work_dir) / name).is_file() for name in archive_files):
         root=Path(work_dir)
         archive=json.loads((root/"run.json").read_text())
         if archive.get("format")==1:
+            archived_repo = (archive.get("source") or {}).get("repo")
             for panel in ("good","bad","evaluation"):
                 kwargs.setdefault(panel,root/f"{panel}.jsonl")
             if system_prompt is None:
@@ -462,5 +465,9 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     if settings.pop("custom_code",False) and not custom_code:
         raise ValueError("Replay requires explicit opt-in to model Python")
     if system_prompt is not None: settings["system_prompt"]=system_prompt
+    if not kwargs.get("base_model") and not is_hf_repo_id(model):
+        kwargs["base_model"] = (
+            report["metadata"].get("base_model") or manifest.get("base_model") or archived_repo
+        )
     return realign(model,work_dir=work_dir,settings=Settings(**settings,custom_code=custom_code),
                    trial=recorded["trial"],_replay_screened=screened,**kwargs)
