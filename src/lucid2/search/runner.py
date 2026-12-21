@@ -456,6 +456,7 @@ def run_search(
     _replay_screened=None,
     _archive_source=None,
     diagnostics=None,
+    _experiment=None,
 ):
 
     validate_max_kld(max_kld)
@@ -654,7 +655,12 @@ def run_search(
                 raise ValueError("Missing trial journal")
             n_trials = None
         report_progress(f"Found {len(session.windows)} candidate windows")
-        propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
+        if _experiment is None:
+            propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
+        else:
+            propose = _experiment
+            identity["writer_experiment"] = propose.prepare(session, settings, n_trials)
+            finalists = None
         run_study(
             work,
             identity=identity,
@@ -667,6 +673,7 @@ def run_search(
             ),
             propose=propose,
             applied=True,
+            experiment=_experiment,
             diagnostics=diagnostics,
             kl_prompts=controls,
             max_kld=max_kld,
@@ -702,6 +709,8 @@ def run_search(
             },
         )
         report = ranking(work, screened=_replay_screened if trial is not None else None)
+        if _experiment is not None:
+            return report
         ranked = [r for r in report["trials"] if r.get("eligible", True)]
         if report["trials"] and not ranked:
             raise ValueError(

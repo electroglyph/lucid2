@@ -174,6 +174,7 @@ def run_study(
     min_improvement=None,
     ram_limit_gib=None,
     diagnostics=None,
+    experiment=None,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -229,11 +230,12 @@ def run_study(
     directory.mkdir(parents=True, exist_ok=True)
     path = str(directory / "s3.journal")
 
-    def evaluate():
-        replies = session.generate(scorer.prompts, seed)
+    def evaluate(draw_seed=seed):
+        replies = session.generate(scorer.prompts, draw_seed)
         if diagnostics is not None:
             replies = collect_responses(replies)
-            study.set_user_attr("baseline_response_digest", response_digest(replies))
+            if draw_seed == seed:
+                study.set_user_attr("baseline_response_digest", response_digest(replies))
         return scorer.get_score(replies)
 
     def objective(trial: Trial):
@@ -257,7 +259,8 @@ def run_study(
                 session.apply(parameters)
             if trace:
                 trace.mark("edited")
-            responses = collect_responses(session.generate(scorer.prompts, seed))
+            draw_seed = parameters["draw_seed"] if experiment is not None else seed
+            responses = collect_responses(session.generate(scorer.prompts, draw_seed))
             if trace:
                 trace.mark("generated")
                 trace.data["generation"] = audit.observe(audit.lengths, getattr(session, "local", None))
@@ -399,6 +402,10 @@ def run_study(
                 )
             if "paired_v1" not in attrs:
                 study.set_user_attr("paired_v1", vars(finalists))
+        if experiment is not None:
+            experiment.start(study)
+            budget += sum(t.state != TrialState.COMPLETE for t in study.trials)
+            attrs = study.user_attrs
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
         study.set_user_attr("budget", budget)
@@ -413,6 +420,11 @@ def run_study(
                     flush=True,
                 )
             study.set_user_attr("baseline", evaluate().value)
+        if experiment is not None and "stock_by_seed" not in attrs:
+            scores = {str(seed): study.user_attrs["baseline"]}
+            for extra_seed in experiment.seeds[1:]:
+                scores[str(extra_seed)] = evaluate(extra_seed).value
+            study.set_user_attr("stock_by_seed", scores)
         started = sum(t.state != TrialState.WAITING for t in study.trials)
         if applied:
             print(
@@ -573,6 +585,8 @@ def run_study(
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
+        if experiment is not None:
+            diagnostics(study, len(completed), final=True)
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
             if result is None:

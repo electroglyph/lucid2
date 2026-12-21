@@ -282,6 +282,8 @@ def projection(session, i, j, w, p):
     repeated = getattr(session, "visits", {}).get((i, j))
     count = repeated.size(1) if repeated is not None else 1
     strength = p["strength"] / count ** p.get("attenuation", 0.0)
+    if "writer_scales" in p:
+        strength *= p["writer_scales"][f"{i}.{j}"]
     if p["weighted"]:
         peak = max(session.joint[a, b] for a, b in p["writers"] if a == i)
         strength *= session.joint[i, j] / peak
