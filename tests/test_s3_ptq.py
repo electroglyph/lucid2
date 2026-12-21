@@ -321,3 +321,71 @@ def test_calibration_only_adds_packed_projections():
         assert torch.equal(q, replay[0]) and torch.equal(d, replay[1])
     assert set(ptq.projection_methods(2)) == direct
     assert direct <= set(ptq.projection_methods(3))
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
+)
+@torch.no_grad()
+def test_grouped_recurrent_cache_matches_trainer_scan(device):
+    from types import SimpleNamespace as NS
+
+    pytest.importorskip("triton")
+    graph = pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering.ptq_decode import Decoder
+
+    rng = torch.Generator().manual_seed(182)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=rng).to(device) * 0.2
+
+    class Matrix:
+        def __init__(self, width, output):
+            self.weight = rand(width, output)
+
+        def rotate(self, x):
+            return x
+
+        def __call__(self, x, rotated=False):
+            return x @ self.weight
+
+    # Three value heads per key head, with unequal key and value dimensions.
+    spec = NS(
+        key_heads=2,
+        value_heads=6,
+        key_dim=4,
+        inner=18,
+        eps=1e-6,
+        conv=4,
+        scan_chunk=5,
+        gdn_grouped=True,
+    )
+    block = NS(
+        spec=spec,
+        qkv=Matrix(8, 34),
+        z=Matrix(8, 18),
+        beta=rand(6, 8),
+        alpha=rand(6, 8),
+        dt=rand(6),
+        decay=-rand(6).abs(),
+        conv=rand(34, 4),
+        ssm_norm=rand(3),
+        ssm_out=Matrix(18, 8),
+    )
+    h = rand(2, 32, 8)
+    decoder = Decoder(None)
+    lengths = torch.tensor([2, 9], device=device)
+    _, state = decoder.recurrent(block, h[:, :9], lengths, None, True)
+    results = []
+    for i in range(9, 32):
+        y, state = decoder.recurrent(
+            block, h[:, i : i + 1], torch.ones_like(lengths), state, False
+        )
+        results.append(y)
+    actual = torch.cat(results, dim=1)
+    for row, length in enumerate(lengths.tolist()):
+        unpadded = torch.cat([h[row, :length], h[row, 9:]])
+        reference = graph.Block.linear_attention(block, unpadded, 1)
+        torch.testing.assert_close(
+            actual[row], reference[length:], rtol=1e-4, atol=1e-6
+        )
