@@ -1071,3 +1071,26 @@ def test_strength_probe_preserves_parent_and_screens_only_feasible_edit():
     assert attrs["rejected"] == [dict(protected, strength=2 * base["strength"])]
     assert [v["mean_kl"] for v in attrs["strength_probes"]] == [0.15, 0.07]
     assert attrs["proposal_attempts"] == 2
+
+
+def test_strength_retry_when_distinct_kl_values_have_equal_roots():
+    import math
+
+    parent = record(0, {"strength": 1.0})
+    parent.user_attrs["mean_kl"] = 1.0
+    limit = math.nextafter(1.0, math.inf)
+    probes = [{"mean_kl": limit, "strength": 2.0}]
+    retries = schedule.strength_retries(parent, {"strength": 2.0}, limit, probes)
+    next(retries)
+    assert 1 < next(retries)["strength"] < 2
+
+
+@pytest.mark.parametrize("field", ["strength_probes", "readout_probes"])
+def test_resume_skips_known_infeasible_deployed_probe(field):
+    digests = iter(["miss"])
+    session = fixture(apply=lambda p: next(digests, repr(p)))
+    parent = record(0, next(iter(schedule.locations(session))))
+    parent.user_attrs[field] = [dict(mean_kl=0.2, digest="miss", read=1, write=1)]
+    p, attrs = ask(session, [parent])
+    assert attrs["digest"] == repr(p)
+    assert attrs["duplicates"] >= 1

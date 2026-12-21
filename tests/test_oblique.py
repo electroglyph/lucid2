@@ -294,3 +294,14 @@ def test_local_cache_reuses_only_matching_stock_factors(monkeypatch):
     assert len(calls) == 7
     apply(covariance_ridge=0.2)
     assert len(calls) == 9
+    session.b[0].add_(torch.eye(5)[2])
+    updated = apply(covariance_ridge=0.2)
+    session.joint_cache.clear()
+    session._fit_versions = {}
+    assert apply(covariance_ridge=0.2) == updated
+
+    # Conversion can preserve Parameter identity and the in-place counter.
+    m.half().float()
+    converted = apply(covariance_ridge=0.2)
+    session._fit_versions = {}
+    assert apply(covariance_ridge=0.2) == converted

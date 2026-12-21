@@ -3,6 +3,7 @@
 """Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
+import weakref
 from copy import deepcopy
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
@@ -562,6 +563,7 @@ class Session:
         self._fit_versions = {}
         self._fit_cache = {}
         self.ridge_cache.clear()
+        self._basis_stamp = None
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
         self.readout_cache.clear()
@@ -939,13 +941,54 @@ class Session:
         )
         return (axes, coeff), metrics
 
+    def _calibration_tensors(self, p):
+        """Include the reference and contrast inputs used by this fit."""
+        yield from self.g.values()
+        yield from self.b.values()
+        if p["fit"] == "regression":
+            if self.injection:
+                yield from self.injection.values()
+                if p.get("guard"):
+                    for i, _ in p["writers"]:
+                        yield self.guards[i, 0]
+                if self.retention is not None:
+                    yield self.retention
+            return
+        if p["basis"] in ("depth", "agreement"):
+            traces = [self.trace]
+            if p["modes"]:
+                traces.extend(self.mode_traces.values())
+            for trace in traces:
+                for _, good, bad in trace:
+                    yield good
+                    yield bad
+        elif p["modes"]:
+            for plane in self.modes.values():
+                for pair in plane.values():
+                    yield from pair
+
     def _local_fit(self, p):
         """Retain one window of small factors across stock-restored trials."""
+        if p["fit"] not in ("regression", "joint", "oblique"):
+            self._fit_cache, self._fit_versions = {}, {}
+            return {}
+
+        # Module conversions can replace storage without changing _version.
+        def storage(t):
+            return id(t), weakref.ref(t.untyped_storage()), t.dtype, t.device
+
+        calibration = list(self._calibration_tensors(p))
+        tracked = all(not t.is_inference() for t in calibration)
+        basis = tuple((storage(t), t._version) for t in calibration) if tracked else None
+        if p["fit"] in ("joint", "oblique"):
+            if basis is None or basis != getattr(self, "_basis_stamp", None):
+                self.joint_cache.clear()
+                self._basis_stamp = basis
         if (
             getattr(self, "codec", None) is not None
+            or not tracked
             or p.get("sequential")
             or "parent" in p
-            or p["fit"] not in ("regression", "joint", "oblique")
         ):
             self._fit_cache, self._fit_versions = {}, {}
             return {}
@@ -959,21 +1002,24 @@ class Session:
             ):
                 self._fit_cache, self._fit_versions = {}, {}
                 return {}
-            inputs = getattr(self, "visits", {}).get(
-                (i, j), getattr(self, "x", {}).get((i, j))
-            )
-            if inputs is None or inputs.is_inference():
-                self._fit_cache, self._fit_versions = {}, {}
-                return {}
-            versions[inputs] = inputs._version
-            versions[m.weight] = m.weight._version
+            inputs = getattr(self, "x", {}).get((i, j))
+            repeated = getattr(self, "visits", {}).get((i, j))
+            tensors = [inputs, m.weight]
+            if repeated is not None:
+                tensors.append(repeated)
+            for t in tensors:
+                if t is None or t.is_inference():
+                    self._fit_cache, self._fit_versions = {}, {}
+                    return {}
+                versions[t] = t._version
         key = dict(p)
         key.pop("strength")
         if p["fit"] != "regression":
             key.pop("input_protection", None)
             key.pop("healing", None)
-        if key != getattr(self, "_fit_key", None) or versions != self._fit_versions:
-            self._fit_key = deepcopy(key)
+        state = (key, basis, tuple(map(storage, versions)))
+        if state != getattr(self, "_fit_key", None) or versions != self._fit_versions:
+            self._fit_key = (deepcopy(key), *state[1:])
             self._fit_cache = {}
             self._fit_versions = versions
         return self._fit_cache

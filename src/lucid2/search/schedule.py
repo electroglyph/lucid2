@@ -331,7 +331,8 @@ def strength_retries(parent, p, limit, probes):
         if measured < limit:
             return
         # Blend the estimated crossing with bisection for strict progress.
-        fraction = (sqrt(limit) - root) / (sqrt(measured) - root)
+        span = sqrt(measured) - root
+        fraction = (sqrt(limit) - root) / span if span else 0.5
         strength = low + (high - low) * (fraction + .5) / 2
         if not low < strength < high:
             return
@@ -1012,6 +1013,15 @@ def scheduler(session, startup, seed, *, max_kld=None):
             signature(p) for t in done for p in t.user_attrs.get("rejected", ())
         )
         seen = {t.user_attrs["digest"] for t in done}
+        # Different parameters can round to the same rejected deployment.
+        if max_kld is not None:
+            seen.update(
+                probe["digest"]
+                for t in done
+                for field in ("strength_probes", "readout_probes")
+                for probe in t.user_attrs.get(field, ())
+                if probe.get("digest") and probe["mean_kl"] >= max_kld
+            )
         duplicates = attempts = 0
         rejected = []
         parents = {t.number: t for t in done if isinstance(t, Observation)}

@@ -161,6 +161,14 @@ def test_measured_replay(streams, encoded):
     assert a == session.apply(p)
     session.restore()
 
+    if streams and not encoded:
+        session.guards[0, 0].normal_()
+        warm = session.apply(p)
+        session.restore()
+        session._fit_versions = {}
+        assert session.apply(p) == warm
+        session.restore()
+
 
 def test_kernel_fallback():
     from lucid2.modifiers.shared_subspace_steering.fast_decode import dispatch
