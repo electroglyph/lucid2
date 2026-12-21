@@ -290,3 +290,34 @@ def test_packed_kl_keeps_each_recurrent_prefix_independent(monkeypatch):
     assert torch.equal(local.get_logits(rows[::-1]), expected.flip(0))
     model._backbone = lambda ids, positions: backbone(ids, positions)
     assert torch.equal(local.get_logits(rows), expected)
+
+
+def test_calibration_only_adds_packed_projections():
+    from types import SimpleNamespace
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    rng = torch.Generator().manual_seed(9)
+    codes = torch.randint(-1, 2, (8, 2, 128), generator=rng).float()
+    scales = torch.ones(8, 2)
+    delta = torch.randn(codes.shape, generator=rng) * 0.025
+    writer = SimpleNamespace(
+        matrix=SimpleNamespace(rotate=lambda x: x),
+        examples=torch.randn(4, 256, generator=rng),
+        probes=torch.empty(0, 256),
+    )
+    direct = {
+        "nearest",
+        "stochastic",
+        "hybrid",
+        "row_hybrid",
+        *ptq.RIDGES,
+        *ptq.block_projection.METHODS,
+    }
+    for method in sorted(direct):
+        args = writer, codes, scales, delta, method, 41
+        q, d, stats, _ = ptq.encode_projection(*args)
+        assert stats["deployed_relative_norm"] <= 0.10001
+        replay = ptq.encode_projection(*args, selected=stats["selected"])
+        assert torch.equal(q, replay[0]) and torch.equal(d, replay[1])
+    assert set(ptq.projection_methods(2)) == direct
+    assert direct <= set(ptq.projection_methods(3))

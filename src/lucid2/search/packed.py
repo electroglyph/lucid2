@@ -8,7 +8,7 @@ from math import exp, isclose, sqrt
 from statistics import median
 
 from .balance import confidence
-from .sampler import STRENGTH
+from .sampler import STRENGTH, joint_projections, strength_range
 
 
 def _params(t):
@@ -54,7 +54,7 @@ def combine(done, limit):
             used.add(tuple(t.user_attrs["packed_parents"]))
         p = _params(t)
         hits = set(t.user_attrs.get("hit_indices", ()))
-        if "companion" not in p and hits:
+        if p.get("fit", "regression") == "regression" and "companion" not in p and hits:
             layers = [i for i, _ in p["writers"]]
             singles.append((t, hits, min(layers), max(layers)))
     seen = _seen(done)
@@ -148,8 +148,11 @@ def tune(done, limit):
         leader = max(family, key=lambda t: (t.score, -_kl(t)))
         if not leader.score:
             continue
+        bounds = STRENGTH
+        if _params(leader).get("fit") == "joint":
+            bounds = strength_range(family, limit)
         for values, parent in _probes(family, leader, limit):
-            values = [min(STRENGTH.high, max(STRENGTH.low, v)) for v in values]
+            values = [min(bounds.high, max(bounds.low, v)) for v in values]
             p = dict(_params(parent), strength=values[0])
             if len(values) == 2:
                 p["companion"] = dict(p["companion"], strength=values[1])
@@ -211,7 +214,10 @@ def compare_projection(done, methods, limit):
     for t in sorted(singles, key=lambda t: _value(t, limit), reverse=True):
         if not t.score:
             continue
-        for method in ordered:
+        choices = (
+            joint_projections(ordered) if _params(t).get("fit") == "joint" else ordered
+        )
+        for method in choices:
             if method == _params(t).get("projection", "stochastic"):
                 continue
             p = dict(_params(t), projection=method)
@@ -229,8 +235,6 @@ def candidate(done, methods, limit):
         action = t.user_attrs.get("packed_action")
         if action:
             rewards[action].append(_value(t, limit))
-    # Paired windows and adaptive projections require regression coefficients.
-    done = [t for t in done if _params(t).get("fit", "regression") == "regression"]
     actions = ("optimizer", "tune", "combine", "projection")
     ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True

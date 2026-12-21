@@ -38,6 +38,12 @@ class S3Sampler(GPSampler):
 STRENGTH = FloatDistribution(0.5, 12.0, log=True)
 
 
+def joint_projections(projections):
+    from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import METHODS
+
+    return tuple(m for m in projections if m not in METHODS)
+
+
 def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
@@ -64,11 +70,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["projection"] = CategoricalDistribution(projections)
     elif fit == "joint":
         if projections:
-            from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import METHODS
-
-            space["projection"] = CategoricalDistribution(
-                [m for m in projections if m not in METHODS]
-            )
+            space["projection"] = CategoricalDistribution(joint_projections(projections))
         space.update(
             strength=FloatDistribution(0.1, 2.0, log=True),
             protection=FloatDistribution(0.0, 0.99),

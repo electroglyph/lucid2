@@ -358,7 +358,9 @@ def test_packed_joint_sampling_excludes_regression_only_methods():
             0, record(0, plan[0], packed_action="optimizer").user_attrs, 0.5, 0.1
         )
     ]
-    assert packed.candidate(rows, methods, 0.1) == (None, {})
+    proposal, details = packed.candidate(rows, methods, 0.1)
+    assert details["packed_action"] == "tune"
+    assert proposal["fit"] == "joint" and "companion" not in proposal
     seen = set()
     for seed in range(0, 512, 16):
         seen.update(

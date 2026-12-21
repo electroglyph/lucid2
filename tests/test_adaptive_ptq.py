@@ -326,6 +326,16 @@ def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
     assert block.attn_output.packed is None and block.ffn_down.packed is None
     assert replay(session, {"parameters": p, "encoded_projections": record}) == digest
     session.restore()
+    # Exercise actual joint encoders, including carry across branches. A
+    # rounded-away proposal must restore stock just like a scored edit.
+    for method in ptq.projection_methods(3):
+        candidate = dict(p, projection=method)
+        digest = session.apply(candidate)
+        record = session.projection_stats
+        session.restore()
+        assert replay(session, {"parameters": candidate, "encoded_projections": record}) == digest, method
+        session.restore()
+        assert block.attn_output.packed is None and block.ffn_down.packed is None
     settings.reasoning_calibration = False
     plain = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])
     assert plain.joint and not plain.modes

@@ -280,9 +280,12 @@ RIDGES = {"scales": 0.1, "balanced_scales": 0.1, "bounded_scales": 0.1}
 
 
 def projection_methods(n):
+    methods = (*packed_projection.methods(RIDGES, row_hybrid=True, native=True), "nearest")
     if n < 3:
-        return ("stochastic", "nearest", "bounded_scales")
-    return packed_projection.methods(RIDGES, row_hybrid=True, native=True)
+        # Only probe-driven selection needs an independent validation split.
+        needs_probes = {*packed_projection.selectors(RIDGES), "response_hybrid"}
+        return tuple(method for method in methods if method not in needs_probes)
+    return methods
 
 
 def search_projections(count, *, attention):

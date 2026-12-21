@@ -342,3 +342,21 @@ def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
     with pytest.raises(ValueError, match="protocol"):
         run(3)
     assert run(None) is None
+
+
+def test_packed_joint_revisits_kl_misses_and_compares_direct_projections():
+    from lucid2.search.packed import candidate
+
+    row = trial(
+        0, 0.9, 0.4, strength=0.3, method="nearest", hits=[0], packed_action="optimizer"
+    )
+    row.user_attrs["parameters"].update(fit="joint", branches="all")
+    methods = ("iterative", "nearest", "stochastic")
+    p, details = candidate([row], methods, 0.1)
+    assert details == {"packed_action": "tune", "packed_parents": [0]}
+    assert p["strength"] == pytest.approx(0.15)
+    assert p["fit"] == "joint"
+    p, parents = compare_projection([row], methods, 0.1)
+    assert parents == [0] and p["projection"] == "stochastic"
+    other = trial(1, 0.8, 0.08, hits=[1], layer=4)
+    assert combine([row, other], 0.1) is None
