@@ -463,10 +463,19 @@ def proposals(
                     anchors = [
                         t for t in anchors if t.user_attrs["mean_kl"] < max_kld
                     ] or anchors
+                evidence = len(history[fit])
+                if fit == "principal":
+                    # Each source has its own unit update. Keep the GP over the
+                    # fit, but shrink sparse suggestions toward this window.
+                    local = [
+                        t for t in anchors
+                        if t.user_attrs["parameters"]["location"] == base["location"]
+                    ]
+                    if local:
+                        anchors = local
+                        evidence = len(local)
                 leader = max(anchors, key=lambda t: t.value)
-                params = regularize(
-                    params, leader.user_attrs["parameters"], space, len(history[fit])
-                )
+                params = regularize(params, leader.user_attrs["parameters"], space, evidence)
             if not windows:
                 base = choices[params["location"]]
             if params.get("projection") == "attention_redirect":

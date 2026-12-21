@@ -38,7 +38,9 @@ Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume,
 
 The `principal` fit separates the change in each weight row's scale from a rank-one update. Lucid2 alternates between fitting the row scales and estimating the strongest remaining direction. It restores the stock matrix and applies only the rank-one term. Each writer has its own direction. Strength and protection of reference inputs remain searchable.
 
-During refinement Lucid2 can use a previously scored edit as the source. It replays the recorded parameters, checks the deployed weight digest and fits the actual weight differences. A source must have a phrase match and measured, independent floating-point writers. The optimizer also keeps the original trials available.
+During refinement Lucid2 can use a previously scored edit as the source. It replays the recorded parameters, checks the deployed weight digest and fits the actual weight differences. A source must have a phrase match. Joint and regression sources also need a measured rank above one on an eligible writer. Lucid2 prefers sources below the KL limit and can try an over-limit source when none in that family qualifies.
+
+Lucid2 replays the full source but refits only independently stored, active dense linear outputs. Dense writers can qualify alongside packed experts. Encoded writers stay at stock during the refit. If no independent direction remains, the scheduler skips that source digest on later trials. The optimizer still considers the original trials.
 
 To start with an existing plain PEFT LoRA, supply a directory containing `adapter_config.json` and `adapter_model.safetensors`. You can also use a Hub ID with an optional revision, such as `org/adapter@revision`. Hugging Face Jobs require a Hub ID.
 

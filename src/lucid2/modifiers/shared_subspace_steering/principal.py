@@ -8,20 +8,40 @@ import torch
 from .projection import IneligibleFit
 
 
-def _leading(delta):
+class UnavailableSource(IneligibleFit):
+    """Changing strength or protection cannot recover this source."""
+
+
+def _leading(delta, legacy):
     # Deterministic start and fixed reduction order, including on replay.
     def unit(x):
         return x / x.norm().clamp_min(1e-13)
 
-    c = unit(delta[delta.square().sum(1).argmax()])
-    for _ in range(9):
-        u = unit(delta @ c)
-        c = unit(u @ delta)
-    return u, u @ delta
+    def iterate(c):
+        c = unit(c)
+        for _ in range(9):
+            u = unit(delta @ c)
+            c = unit(u @ delta)
+        return u, u @ delta
+
+    rows = delta.square().sum(1)
+    u, c = iterate(delta[rows.argmax()])
+    if not legacy:
+        # An orthogonal component can dominate across many small rows.
+        # Its squared singular value is bounded by the remaining energy.
+        fitted = c.square().sum()
+        if rows.sum() > 2 * fitted:
+            axis = unit(c)
+            projection = delta @ axis
+            i = (rows - projection.square()).argmax()
+            v, b = iterate(delta[i] - projection[i] * axis)
+            if b.norm() > c.norm():
+                return v, b
+    return u, c
 
 
 @torch.no_grad()
-def extract(weight, delta):
+def extract(weight, delta, *, legacy=False):
     """Fit D = diag(r) W + u c^T by alternating least squares. Keep only u c^T."""
     if weight.ndim != 2 or weight.shape != delta.shape or not weight.numel():
         raise ValueError("Principal update requires matching matrix shapes")
@@ -40,11 +60,11 @@ def extract(weight, delta):
         raise IneligibleFit("No independent principal direction after row scaling")
 
     def fit(initial):
-        u, c = _leading(initial)
+        u, c = _leading(initial, legacy)
         for _ in range(5):
             scale = ((d - u[:, None] * c[None]) * w).sum(1) / energy
             residual = d - scale[:, None] * w
-            u, c = _leading(residual)
+            u, c = _leading(residual, legacy)
         return u, c, (residual - u[:, None] * c[None]).norm()
 
     u, c, error = fit(d)
@@ -60,10 +80,22 @@ def extract(weight, delta):
 def sites(session):
     """Only independently stored, active, unencoded linear outputs qualify."""
     result = set()
-    if getattr(session, "codec", None) is not None:
-        return result
+    codec = getattr(session, "codec", None)
+    # Frozen expert banks and mixed checkpoints can keep individual writers dense.
+    names = {}
+    if codec is not None:
+        formats = getattr(codec, "formats", {})
+        names = {m: name for name, m in session.local.model.named_modules()
+                 if formats.get(name) == "dense"}
     for i, j in getattr(session, "oblique_sites", ()):
         module = session.writers[i][j]
+        project = getattr(module, "s3_project", None)
+        if codec is not None:
+            if (module not in names or getattr(project, "func", None) != getattr(codec, "project", None)
+                    or getattr(project, "args", ()) != (names[module],)):
+                continue
+        elif hasattr(module, "s3_project"):
+            continue
         x = session.x[i, j]
         if (
             type(module) is torch.nn.Linear
@@ -74,7 +106,7 @@ def sites(session):
             and x.size(1) == module.weight.size(1)
             and not any(
                 hasattr(module, attr)
-                for attr in ("s3_grid", "s3_project", "s3_deploy", "s3_storage")
+                for attr in ("s3_grid", "s3_deploy", "s3_storage")
             )
         ):
             result.add((i, j))
@@ -106,7 +138,8 @@ def prepare(session, params, writers):
             "redirection",
             "convolution",
         }
-        or template.get("writers") != params["writers"]
+        or not set(writers) <= set(map(tuple, template.get("writers", ())))
+        or params.get("refit_version", 1) not in (1, 2)
         or "parent" in template
         or "companion" in template
     ):
@@ -125,7 +158,7 @@ def prepare(session, params, writers):
                 continue
             original = session.original[w].to(w.device).float()
             try:
-                u, c = extract(original, w.float() - original)
+                u, c = extract(original, w.float() - original, legacy=params.get("refit_version", 1) == 1)
             except IneligibleFit:
                 continue
             result[i, j] = u.cpu(), c.cpu()
@@ -133,7 +166,7 @@ def prepare(session, params, writers):
         session.restore()
         session.writer_stats = {}
     if not result:
-        raise IneligibleFit("No independent principal direction in source trial")
+        raise UnavailableSource("No independent principal direction in source trial")
     return result
 
 

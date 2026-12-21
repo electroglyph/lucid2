@@ -382,3 +382,167 @@ def test_reject_unresolved_scale_pattern(tmp_path):
     path.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="pattern"):
         source.attach(s, tmp_path / "work", folder)
+
+
+@pytest.mark.parametrize("width", [1, 4])
+def test_dominant_direction_can_span_several_smaller_rows(width):
+    w = torch.zeros(6, width + 2)
+    w[:, -1] = 1
+    d = torch.zeros_like(w)
+    d[0, 0] = 2
+    d[1:, 1:-1] = 1.5 / width**0.5
+    u, c = principal.extract(w, d)
+    d[0] = 0
+    torch.testing.assert_close(u @ c, d)
+
+
+def test_dense_writers_in_mixed_codec_and_partial_trial(tmp_path):
+    from functools import partial
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import locations, principal_trials
+    from lucid2.infra.lora import export_lora
+
+    s = sample()
+    template = next(p for p in locations(s) if p["fit"] == "oblique" and len(p["writers"]) == 2)
+    stock = [w.clone() for w in s.local.model.parameters()]
+    digest = s.apply(template)
+    s.restore()
+    s.writers[1][0].s3_grid = None
+    s.principal_sites = principal.sites(s)
+    assert s.principal_sites == {(0, 0)}
+    parent = Observation(1, dict(parameters=template, digest=digest, mean_kl=0.03), 0.9, 0.3)
+    candidate, = principal_trials(s, [parent], 0)
+    assert candidate["writers"] == [[0, 0]]
+    deployed = s.apply(candidate)
+    assert deployed and torch.equal(stock[1], s.writers[1][0].weight)
+    s.restore()
+    assert s.apply(candidate) == deployed
+    s.restore()
+    del s.writers[1][0].s3_grid
+    import json
+    from safetensors.torch import save_file
+
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    key = "layers.0.self_attn.o_proj.weight"
+    save_file({key: stock[0].bfloat16()}, src / "shard.safetensors")
+    save_file({"experts": torch.arange(12)}, src / "experts.safetensors")
+    (src / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {key: "shard.safetensors", "experts": "experts.safetensors"}
+    }))
+    codec = s.codec = Codec(src)
+    codec.record = True
+    for name, m in s.local.model.named_modules():
+        if type(m) is torch.nn.Linear:
+            codec.formats[name] = "dense" if m is s.writers[0][0] else "compressed"
+            codec.storage[name] = name + ".weight"
+            m.s3_project = partial(codec.project, name)
+    s.principal_sites = principal.sites(s)
+    assert s.principal_sites == {(0, 0)}
+    s.writers[0][0].bfloat16()
+    s.principal_factors = {(0, 0): (torch.ones(6, 1), torch.ones(1, 9))}
+    p = next(locations(s))
+    assert s.apply(p) and len(codec.edited) == 1
+    codec.export(out, s.local.model, s.original)
+    assert torch.equal(Codec(out).get(key), s.writers[0][0].weight)
+    assert (out / "experts.safetensors").read_bytes() == (src / "experts.safetensors").read_bytes()
+    assert export_lora(s, tmp_path / "adapter")["modules"] == 1
+    s.restore()
+    assert not codec.edited and torch.equal(s.writers[0][0].weight, stock[0].bfloat16())
+
+
+def test_unavailable_principal_source_moves_to_next_trial():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_trials
+    s = sample()
+    def source(n, score):
+        return Observation(n, dict(parameters=dict(fit="oblique", writers=[[0, 0]]),
+                                   digest=str(n), mean_kl=0.04), score, 0.2)
+    rows = [source(0, 1), source(1, 0.8)]
+    first, = principal_trials(s, rows, 0)
+    rows[1].user_attrs["rejected"] = [first]
+    rows[1].user_attrs["unavailable_principal"] = ["0"]
+    second, = principal_trials(s, rows, 0)
+    assert second["template_digest"] == "1"
+
+
+def test_principal_prefers_feasible_source_but_keeps_over_limit_fallback():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_trials
+    session = sample()
+    def parent(n, score, kl):
+        return Observation(n, dict(parameters=dict(fit="oblique", writers=[[0, 0]]),
+                                   digest=str(n), mean_kl=kl), score, 0.2)
+    rows = [parent(0, 1, 0.1), parent(1, 0.75, 0.02)]
+    assert next(principal_trials(session, rows, 0, max_kld=0.1))["template_digest"] == "1"
+    assert next(principal_trials(session, rows[:1], 0, max_kld=0.1))["template_digest"] == "0"
+
+
+def test_principal_optimizer_uses_measured_windows_and_continuous_parameters(monkeypatch):
+    from lucid2.search import sampler
+    from lucid2.search.balance import Observation
+
+    s = sample()
+    choices = [dict(fit="principal", basis="trial", writers=[[i, 0]],
+                    location=i, template_digest=str(i), strength=1., input_protection=0.)
+               for i in s.writers]
+    def draw(scores):
+        observations = [
+            Observation(i, dict(parameters=dict(p, strength=0.5 + i, input_protection=0.8*i),
+                                mean_kl=0.02), scores[i], 0.3)
+            for i, p in enumerate(choices)
+        ]
+        return next(sampler.proposals(choices, observations, 77, max_kld=0.1))
+    def fail(*args, **kwargs):
+        pytest.fail("expected a joint GP proposal")
+    monkeypatch.setattr(sampler.S3Sampler, "sample_independent", fail)
+    a, b = draw([1., 0.]), draw([0., 1.])
+    assert a["template_digest"] == "0" and b["template_digest"] == "1"
+    assert a["strength"] < b["strength"]
+    assert a["input_protection"] < b["input_protection"]
+
+
+def test_adapter_coverage_when_startup_is_zero():
+    from lucid2.search import schedule
+
+    s = sample()
+    s.memory = {}
+    s.principal_factors = {(0, 0): (torch.ones(6, 1), torch.ones(1, 9))}
+    p = next(p for p in schedule.locations(s) if p["fit"] == "oblique")
+    d = s.apply(p)
+    s.restore()
+    # A rejected first adapter deployment must not starve native refits.
+    a = dict(parameters=p, digest=d, mean_kl=0.02, phase="refinement",
+             rejected=[next(schedule.locations(s))])
+    row = NS(number=0, values=[0.75, 0.02], state=NS(name="COMPLETE"), user_attrs=a)
+    pick = schedule.scheduler(s, 0, 42, max_kld=0.1)
+    attrs = {}
+    q = pick(NS(number=1, study=NS(get_trials=lambda **kw: [row]),
+                set_user_attr=attrs.__setitem__))
+    assert q["fit"] == "principal" and q["template_digest"] == d
+
+
+def test_scheduler_records_unavailable_source_once(monkeypatch):
+    from lucid2.search import schedule
+
+    s = sample()
+    s.memory = {}
+    p = next(p for p in schedule.locations(s) if p["fit"] == "oblique")
+    digest = s.apply(p)
+    s.restore()
+    row = NS(number=0, values=[0.75, 0.02], state=NS(name="COMPLETE"),
+             user_attrs=dict(parameters=p, digest=digest, mean_kl=0.02, phase="refinement"))
+    attempted = []
+
+    def unavailable(session, params, writers):
+        attempted.append(params["template_digest"])
+        raise principal.UnavailableSource("No independent direction")
+
+    monkeypatch.setattr(principal, "prepare", unavailable)
+    attrs = {}
+    pick = schedule.scheduler(s, 0, 42, max_kld=0.1)
+    q = pick(NS(number=1, study=NS(get_trials=lambda **kw: [row]),
+                set_user_attr=attrs.__setitem__))
+    assert q["fit"] != "principal"
+    assert attempted == attrs["unavailable_principal"] == [digest]

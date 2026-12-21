@@ -27,11 +27,12 @@ def principal_locations(session):
         )
 
 
-def principal_trials(session, done, offset):
+def principal_trials(session, done, offset, *, max_kld=None):
     """Offer the strongest measured multi-direction edit in each source family."""
     sites = getattr(session, "principal_sites", None)
     if not sites:
         return
+    unavailable = {digest for t in done for digest in t.user_attrs.get("unavailable_principal", ())}
     best = {}
     for trial in done:
         a = trial.user_attrs
@@ -40,22 +41,26 @@ def principal_trials(session, done, offset):
         if (
             fit not in ("joint", "oblique", "regression", "suppression", "redirection", "convolution")
             or "parent" in p or "companion" in p
-            or not set(map(tuple, p["writers"])) <= sites
+            or a.get("digest") in unavailable
         ):
             continue
+        writers = [w for w in p["writers"] if tuple(w) in sites]
+        if not writers:
+            continue
         if fit in ("joint", "regression") and not any(
-            stats.get("rank", 0) > 1 for stats in a.get("writer_stats", {}).values()
+            a.get("writer_stats", {}).get(f"{i}.{j}", {}).get("rank", 0) > 1 for i, j in writers
         ):
             continue
         score = trial.score if isinstance(trial, Observation) else trial.value
-        quality = (score, -a.get("mean_kl", 0))
+        kl = a.get("mean_kl", 0)
+        quality = (max_kld is None or kl < max_kld, score, -kl)
         if score > 0 and (fit not in best or quality > best[fit][0]):
-            best[fit] = quality, trial
-    for _, trial in sorted(best.values(), key=lambda pair: pair[0], reverse=True):
+            best[fit] = quality, trial, writers
+    for _, trial, writers in sorted(best.values(), key=lambda pair: pair[0], reverse=True):
         a = trial.user_attrs
         p = a["parameters"]
         yield dict(
-            fit="principal", basis="trial", writers=p["writers"], strength=1.0,
+            fit="principal", basis="trial", writers=writers, strength=1.0, refit_version=2,
             input_protection=0.0, template=p, template_digest=a["digest"],
             location=offset + trial.number,
         )
@@ -986,6 +991,19 @@ def scheduler(session, startup, seed, *, max_kld=None):
             planned = reason in ("coverage", "improving")
         options = plan[cursor:] if planned else []
         count = len(options)
+        refits = list(principal_trials(
+            session, done, propose.plan_counts.get("principal", 0), max_kld=max_kld
+        ))
+        # A supplied adapter and local strength probes can otherwise monopolize
+        # the refinement slots. Give the first measured refit a matched trial.
+        if (refits and not planned
+                and any(t.user_attrs.get("phase") == "refinement" for t in done)
+                and not any(
+                    p["fit"] == "principal" and p["basis"] == "trial"
+                    for t in done
+                    for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
+                )):
+            probe = refits[0]
         special, details = None, {}
         step = None
         recovery = "strength"
@@ -1023,9 +1041,13 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
         from .sampler import proposals
 
+        from lucid2.modifiers.shared_subspace_steering.principal import UnavailableSource
+
+        unavailable = set()
+
         def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
-            active.extend(principal_trials(session, done, propose.plan_counts.get("principal", 0)))
+            active.extend(refits)
             history = [
                 t
                 for t in done
@@ -1078,6 +1100,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
         rejected = []
         parents = {t.number: t for t in done if isinstance(t, Observation)}
         for attempt, p in enumerate(candidates):
+            if p.get("template_digest") in unavailable:
+                continue
             if disabled and p["fit"] == "redirection":
                 continue
             attempts += 1
@@ -1148,6 +1172,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
                         trial.set_user_attr("readout_probes", probes)
             except IneligibleFit as exc:
                 session.restore()
+                if isinstance(exc, UnavailableSource):
+                    unavailable.add(p["template_digest"])
+                    trial.set_user_attr("unavailable_principal", sorted(unavailable))
                 trial.set_user_attr("skipped_fit", str(exc))
                 continue
             except GradientUnavailable as exc:
