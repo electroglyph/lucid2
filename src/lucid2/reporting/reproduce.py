@@ -423,9 +423,13 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
         raise ValueError("S³ manifest does not match this study")
     metrics = (
         "matches", "hit_indices", "response_lengths", "mean_kl", "kl_measurement",
-        "kl_by_prompt", "eligible", "balance", "hits_by_prompt", "lucid2_version",
+        "kl_by_prompt", "eligible", "hits_by_prompt", "lucid2_version",
     )
     expected = {key: recorded.get(key) for key in metrics}
+    # Balance is scaled by the median KL of the screened population.
+    # Manual exports without a snapshot can outlive that population.
+    if screened is not None:
+        expected["balance"] = recorded.get("balance")
     expected.update(
         baseline=report["baseline"],
         draws=report["metadata"].get("draws"),

@@ -512,3 +512,32 @@ def test_compliance_dataset_default():
     parser = build_parser()
     assert parser.parse_args(["run", "model"]).evaluation == expected
     assert parser.parse_args(["run", "model", "--evaluation", "custom"]).evaluation == "custom"
+
+
+def test_manual_replay_after_kl_scale_changes(monkeypatch):
+    from lucid2.reporting.reproduce import replay_s3
+    from lucid2.search.balance import observations
+
+    def row(kls):
+        trials = [NS(number=i, values=[0.75, kl], user_attrs={}) for i, kl in enumerate(kls)]
+        return dict(trial=0, score=0.75, digest="edit", parameters={},
+                    balance=observations(trials)[0].value)
+
+    original = row([0.01])
+    resumed = row([0.01, 0.08])
+    assert original["balance"] != resumed["balance"]
+    report = dict(study="study", trials=[resumed], baseline=0, metadata={}, max_kld=0.1,
+                  selection=None, validation=None)
+    monkeypatch.setattr("lucid2.search.study.ranking", lambda *a, **kw: report)
+    monkeypatch.setattr("lucid2.auto.realign", lambda *a, **kw: kw["trial"])
+    manifest = dict(original, study="study", settings={}, selection=None)
+    assert replay_s3(manifest, model="model", work_dir="work") == 0
+
+
+@pytest.mark.parametrize("trial", [True, 1.0, -1])
+def test_invalid_manual_trial_rejected_before_loading(tmp_path, trial):
+    from lucid2.search.runner import run_search
+
+    (tmp_path / "config.json").write_text("{}")
+    with pytest.raises(ValueError, match="trial number"):
+        run_search(tmp_path, work_dir=tmp_path, n_trials=1, trial=trial)

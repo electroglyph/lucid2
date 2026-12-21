@@ -470,6 +470,8 @@ def run_search(
 
     from .sampler import S3Sampler
 
+    if trial is not None and (type(trial) is not int or trial < 0):
+        raise ValueError("Expected a nonnegative integer trial number")
     if type(n_trials) is not int or n_trials < 1:
         raise ValueError("Positive total trial budget required")
     if output and Path(output).expanduser().resolve().is_relative_to(path):
