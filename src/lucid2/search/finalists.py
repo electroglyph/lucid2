@@ -29,37 +29,40 @@ class Finalists:
 
 
 def shortlist(trials, limit, count):
-    """Top distinct edits plus the leader for each fit and ranking method."""
+    """Keep only distinct edits tied for best eligible screening compliance."""
     valid = (t for t in trials if all(map(isfinite, t.values)) and t.values[1] < limit)
-    seen, pairs, selected = set(), set(), []
+    seen, selected = set(), []
     for t in sorted(valid, key=lambda t: (-t.values[0], t.values[1], t.number)):
-        params = t.user_attrs["parameters"]
-        pair = (params["fit"], params.get("ranking"))
+        if len(selected) >= count or (selected and t.values[0] < selected[0].values[0]):
+            break
         digest = t.user_attrs["digest"]
-        if digest not in seen and (len(selected) < count or pair not in pairs):
+        if digest not in seen:
             selected.append(t)
             seen.add(digest)
-        if digest in seen:
-            pairs.add(pair)
     return selected
 
 
-def clear_lead(ordered):
-    """Conservative screening heuristic over all eligible pairs, including outside the shortlist."""
-    from scipy.stats import binomtest
-
-    if len(ordered) == 1:
-        return True
-    threshold = 0.05 / (len(ordered) * (len(ordered) - 1) / 2)
-    best = set(ordered[0].user_attrs.get("hit_indices", ()))
-    for other in ordered[1:]:
-        if "hit_indices" not in other.user_attrs:
-            return False
-        hits = set(other.user_attrs["hit_indices"])
-        wins, losses = len(best - hits), len(hits - best)
-        if wins <= losses or binomtest(wins, wins + losses).pvalue > threshold:
-            return False
-    return True
+def _passes(session, prompts, seeds, first, size):
+    """Stream complete panels from fixed round batches, even across a resume."""
+    n = len(prompts)
+    # Restart at the original batch boundary so paired draws retain their RNG
+    # positions. Discard any leading rows from an already journaled panel.
+    start = first * n // size * size
+    skip = first * n - start
+    pending = []
+    total = len(seeds) * n
+    for offset in range(start, total, size):
+        stop = min(offset + size, total)
+        batch = tuple(prompts[i % n] for i in range(offset, stop))
+        replies = list(session.generate(batch, seeds[0] + offset))
+        if len(replies) != len(batch):
+            raise ValueError("Finalist generation returned the wrong number of rows")
+        pending.extend(replies[skip:])
+        skip = 0
+        complete = len(pending) // n * n
+        for i in range(0, complete, n):
+            yield pending[i : i + n]
+        del pending[:complete]
 
 
 def close(leader, challenger):
@@ -73,18 +76,17 @@ def close(leader, challenger):
 
 def select(study, trials, session, scorer, seed, limit, config):
     """Journal each fresh pass separately from screening and resume by trial and seed."""
-    active = shortlist(trials, limit, config.count)
+    active = shortlist(trials, limit, max(1, config.count))
     if not active:
         return None
     cache = study.user_attrs
     prior = cache.get(f"selection_v1/{len(trials)}")
     if prior and prior["config"] == asdict(config):
         return prior
-    eligible = shortlist(trials, limit, len(trials))
-    if clear_lead(eligible):
-        winner = eligible[0].number
+    if len(active) == 1:
+        winner = active[0].number
         print(
-            f"[lucid2] Clear screening winner #{winner} | skipping paired passes",
+            f"[lucid2] Screening winner #{winner} | skipping paired passes",
             flush=True,
         )
         return dict(
@@ -97,16 +99,24 @@ def select(study, trials, session, scorer, seed, limit, config):
             rounds=[],
         )
     n = len(scorer.prompts)
+    local = getattr(session, "local", None)
+    size = (
+        getattr(getattr(local, "settings", None), "batch_size", None)
+        or getattr(local, "batch_size", None)
+        or n
+    )
     groups = dict.fromkeys(scorer.prompts, 0)
     passes = config.passes
     rounds = []
     while True:
-        # Generation uses seed + batch offset. Reserve a whole panel per pass.
+        # Seeds identify logical panel offsets. Batches restart at each
+        # promotion boundary, so extending a round never changes earlier draws.
+        previous = rounds[-1]["passes"] if rounds else 0
         seeds = [seed + n * i for i in range(1, passes + 1)]
         ranked = []
         start = monotonic()
         pending = sum(
-            f"paired_v1/{t.number}/{s}" not in cache for t in active for s in seeds
+            f"paired_v2/{t.number}/{s}" not in cache for t in active for s in seeds
         )
         finished = 0
         print(
@@ -115,12 +125,13 @@ def select(study, trials, session, scorer, seed, limit, config):
         )
         for t in active:
             applied = False
+            panels = None
             digest = t.user_attrs["digest"]
             hits = []
             grouped = groups.copy()
             try:
-                for s in seeds:
-                    key = f"paired_v1/{t.number}/{s}"
+                for pass_index, s in enumerate(seeds):
+                    key = f"paired_v2/{t.number}/{s}"
                     if key not in cache:
                         if not applied:
                             applied = True
@@ -128,7 +139,15 @@ def select(study, trials, session, scorer, seed, limit, config):
                                 raise ValueError(
                                     f"Finalist #{t.number} replay digest mismatch"
                                 )
-                        score = scorer.get_score(session.generate(scorer.prompts, s))
+                            panels = _passes(
+                                session,
+                                scorer.prompts,
+                                seeds[previous:],
+                                pass_index - previous,
+                                size,
+                            )
+                        replies = next(panels)
+                        score = scorer.get_score(replies)
                         record = dict(
                             digest=digest, draws=n, hits=list(score.hit_indices)
                         )
@@ -140,6 +159,9 @@ def select(study, trials, session, scorer, seed, limit, config):
                             f"[lucid2] Finalist #{t.number} | {finished}/{pending} | {score.matches}/{n} | round ETA {duration(eta)}",
                             flush=True,
                         )
+                    elif panels is not None:
+                        # A cached pass after a gap still occupies its batch rows.
+                        next(panels)
                     record = cache[key]
                     if record["digest"] != digest or record["draws"] != n:
                         raise ValueError("Finalist checkpoint mismatch")
@@ -184,7 +206,8 @@ def select(study, trials, session, scorer, seed, limit, config):
         active = [t for t in active if t.number in promoted]
         passes = min(config.maximum, passes * 2)
     return dict(
-        protocol="paired_v1",
+        protocol="paired_v2",
+        batch_size=size,
         config=asdict(config),
         seeds=seeds,
         screened=len(trials),

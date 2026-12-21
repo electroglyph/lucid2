@@ -18,7 +18,7 @@ Lucid2 edits the weights of a language model using examples of two behaviors. **
 2. Fit a regression that maps writer inputs to coordinates in the shared subspace. The fit can project out the reference input span. For floating-point writers, the search can rebalance layer strengths using relative weight and residual changes. It can also shrink secondary directions that predict poorly across calibration folds. Refinement adjusts the leading regression edit’s strength while it improves. The optimizer can still sample rank one.
 3. Where the scan measures leakage, S³ also tests the ridge fits from LiberARA. Suppression removes the leaking component. Redirection adds a gradient-guided adjustment to selected columns. Each trial uses one fit.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. Use balance to guide screening.
-5. Shortlist distinct eligible edits and rescore them on fresh paired draws. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
+5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. The highest pooled phrase match rate wins. Lower screening KL breaks ties.
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 
@@ -213,9 +213,9 @@ Resume with the same limit and ordered controls. Use a fresh directory for studi
 
 ### How Lucid2 picks the winner
 
-A single eligible edit wins immediately. Otherwise Lucid2 checks the screening leader against **every** distinct eligible edit using discordant row hits. It skips paired passes only if every two-sided exact binomial p-value is at most 0.05 divided by the number of eligible pairs. This is a scheduling heuristic on reused data. It cannot establish generalization. Earlier journaled decisions are preserved.
+Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 10. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
 
-For close results, Lucid2 keeps the top 10 distinct eligible weight digests by phrase match rate plus the leader of each fit and ranking method. Lower mean KL breaks ties. Each finalist is replayed and checked against its recorded digest before generating fresh responses.
+Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 
 Finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
 
@@ -227,7 +227,7 @@ If a challenger in the top quarter (at least two candidates considered) is withi
 | `final_passes` | `--final-passes` | 10 |
 | `max_final_passes` | `--max-final-passes` | 40 |
 
-For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Zero finalists in the count retains the method leaders. The GUI exposes the same settings.
+For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
 
 `ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 

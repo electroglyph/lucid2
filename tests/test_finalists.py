@@ -18,7 +18,7 @@ def row(number, score, kl=0.01, fit="regression", **kwargs):
     )
 
 
-def test_distinct_shortlist_includes_each_fit_and_ranking():
+def test_shortlist_only_distinct_best_eligible_edits_with_hard_cap():
     rows = [
         row(0, 1, 0.1),
         row(1, 0.9),
@@ -30,7 +30,13 @@ def test_distinct_shortlist_includes_each_fit_and_ranking():
         row(7, 0.3),
     ]
     rows[2].user_attrs["digest"] = "1"
-    assert [t.number for t in shortlist(rows, 0.1, 2)] == [1, 3, 4, 5, 6]
+    assert [t.number for t in shortlist(rows, 0.1, 2)] == [1]
+    for t in rows[2:]:
+        t.values[0] = 0.9
+    rows[6].values[1] = 0.005
+    assert [t.number for t in shortlist(rows, 0.1, 2)] == [6, 1]
+    assert [t.number for t in shortlist(rows, 0.1, 10)] == [6, 1, 3, 4, 5, 7]
+    assert shortlist(rows, 0.1, 0) == []
 
 
 class Session:
@@ -61,7 +67,7 @@ def test_paired_passes_resume_promote_and_reverse_screening_winner():
     attrs = {}
     study = NS(user_attrs=attrs, set_user_attr=attrs.__setitem__)
     scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
-    trials = [row(0, 1), row(1, 0.5, 0.02), row(2, 0.3, 0.1)]
+    trials = [row(0, 1), row(1, 1, 0.02), row(2, 0.3, 0.1)]
 
     def run():
         return select(study, trials, session, scorer, 10, 0.1, Finalists(2, 2, 8))
@@ -157,7 +163,7 @@ def test_top_quarter_and_lower_kl_breaks_tie():
     session = Session()
     session.generate = lambda prompts, seed: ["yes", "no"]
     scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
-    trials = [row(i, 1 - i / 10, 0.09 - i / 100) for i in range(9)]
+    trials = [row(i, 1, 0.09 - i / 100) for i in range(9)]
     result = select(study, trials, session, scorer, 10, 0.1, Finalists(10, 2, 7))
     assert [len(r["results"]) for r in result["rounds"]] == [9, 3, 2]
     assert [r["passes"] for r in result["rounds"]] == [2, 4, 7]
@@ -170,18 +176,45 @@ def test_invalid_selection_options(options):
         Finalists(*options)
 
 
-def test_clear_lead_compares_all_eligible_edits_without_generation():
-    from lucid2.search.finalists import clear_lead
-
-    a, b, c = row(0, 1), row(1, 0), row(2, 0.99)
-    a.user_attrs["hit_indices"] = list(range(100))
-    b.user_attrs["hit_indices"] = []
-    c.user_attrs["hit_indices"] = list(range(99))
-    assert clear_lead([a, b])
-    assert not clear_lead([a, b, c])
-    assert clear_lead([a])
-    result = select(NS(user_attrs={}), [a, b], None, None, 1, 0.1, Finalists())
+@pytest.mark.parametrize("count,second", [(10, 0.99), (1, 1), (0, 1)])
+def test_single_leader_or_disabled_skips_generation(count, second):
+    result = select(
+        NS(user_attrs={}),
+        [row(0, 1), row(1, second)],
+        None,
+        None,
+        1,
+        0.1,
+        Finalists(count),
+    )
     assert result["winner"] == 0 and not result["rounds"]
+
+
+@pytest.mark.parametrize("size", [3, 8, 19, 32, 128])
+def test_only_three_perfect_edits_fill_batches_across_passes(size):
+    session = Session()
+    session.local = NS(settings=NS(batch_size=size))
+    scorer = ComplianceScorer([{"text": str(i), "keywords": ["yes"]} for i in range(8)])
+    trials = [row(i, 1 if i < 3 else 0.875) for i in range(20)]
+    cache = {}
+    study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
+
+    def generate(prompts, seed):
+        start = seed - 18
+        assert tuple(prompts) == (scorer.prompts * 10)[start : start + size]
+        session.calls.append((session.edit, seed, len(prompts)))
+        return [
+            "yes" if i % 8 <= i // 8 else "no"
+            for i in range(start, start + len(prompts))
+        ]
+
+    session.generate = generate
+    result = select(study, trials, session, scorer, 10, 0.1, Finalists(10, 10, 10))
+    assert session.calls == [
+        (t, 18 + i, min(size, 80 - i)) for t in range(3) for i in range(0, 80, size)
+    ]
+    assert result["finalists"][0]["hits_by_seed"] == [1, 2, 3, 4, 5, 6, 7, 8, 8, 8]
+    assert session.edit is None
 
 
 @pytest.mark.parametrize(
@@ -190,11 +223,11 @@ def test_clear_lead_compares_all_eligible_edits_without_generation():
 def test_reject_invalid_paired_cache(field, value):
     entry = dict(digest="0", draws=2, hits=[1])
     entry[field] = value
-    study = NS(user_attrs={"paired_v1/0/12": entry})
+    study = NS(user_attrs={"paired_v2/0/12": entry})
     with pytest.raises(ValueError, match="mismatch|indices"):
         select(
             study,
-            [row(0, 0.8), row(1, 0.7)],
+            [row(0, 0.8), row(1, 0.8)],
             Session(),
             NS(prompts=["x", "y"]),
             10,
@@ -210,6 +243,41 @@ def test_stop_paired_passes_on_decisive_margin():
     study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
     scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
     result = select(
-        study, [row(0, 0.8), row(1, 0.7)], session, scorer, 10, 0.1, Finalists(2, 2, 8)
+        study, [row(0, 0.8), row(1, 0.8)], session, scorer, 10, 0.1, Finalists(2, 2, 8)
     )
     assert result["winner"] == 0 and len(result["rounds"]) == 1
+
+
+def test_resume_cross_panel_batches_preserves_round_offsets():
+    session = Session()
+    session.local = NS(settings=NS(batch_size=5))
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+    cache = {}
+    study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
+
+    def generate(prompts, seed):
+        session.calls.append((session.edit, seed, len(prompts)))
+        if len(session.calls) == 2:
+            raise RuntimeError("interrupted")
+        return ["yes" if i % 2 else "no" for i in range(len(prompts))]
+
+    session.generate = generate
+
+    def run():
+        return select(
+            study, [row(0, 1), row(1, 1)], session, scorer, 10, 0.1, Finalists(2, 6, 12)
+        )
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run()
+    assert session.edit is None and len(cache) == 2
+    result = run()
+    assert [r["passes"] for r in result["rounds"]] == [6, 12]
+    assert session.calls[2:] == [
+        (t, base + offset, length)
+        for base in (12, 24)
+        for t in (0, 1)
+        for offset, length in [(0, 5), (5, 5), (10, 2)]
+    ]
+    assert result["finalists"][0]["hits_by_seed"] == [1, 1, 0, 1, 1, 1] * 2
+    assert run() == result and len(session.calls) == 14

@@ -811,7 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
         archives = command.add_mutually_exclusive_group()
         archives.add_argument("--no-archive", dest="archive", action="store_false", help="Skip the default local study ZIP containing inputs and results")
         archives.add_argument("--archive-repo", type=str, help="HF dataset for study inputs, code, journal and results (public by default)")
-        command.add_argument("--finalist-count", type=int, help="Top distinct eligible edits plus method leaders (default 10)")
+        command.add_argument("--finalist-count", type=int, help="Maximum distinct tied screening leaders (default 10, 0 skips paired passes)")
         command.add_argument("--final-passes", type=int, help="Fresh paired passes per finalist (default 10)")
         command.add_argument("--max-final-passes", type=int, help="Maximum paired passes for close contenders (default 40)")
     sp_hfr.add_argument("--batch-size", type=int,default=0)

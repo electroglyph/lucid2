@@ -361,6 +361,8 @@ def run_study(
             protocol += 16
             if getattr(session, "injection", None):
                 protocol += 512  # Per-stream target transport.
+        if finalists is not None:
+            protocol += 1048576  # Tied leaders and cross-pass generation batches.
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
