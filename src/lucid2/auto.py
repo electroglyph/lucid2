@@ -391,9 +391,10 @@ def realign(
                 revision=snapshot.name if snapshot.parent.name == "snapshots" else hub_revision,
             )
     diagnostics = None
-    if push_to_hub and upload_diagnostics:
+    if upload_diagnostics:
         diagnostics = PeriodicDiagnostics(
-            push_to_hub, interval=diagnostics_interval, token=hub_token, private=hub_private
+            push_to_hub, interval=diagnostics_interval if push_to_hub else 0,
+            token=hub_token, private=hub_private
         )
     result = run_search(
         model,

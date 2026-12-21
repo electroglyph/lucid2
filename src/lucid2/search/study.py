@@ -18,7 +18,7 @@ from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, select
-from . import holdout, kld
+from . import audit, holdout, kld
 
 if TYPE_CHECKING:
     from optuna import Trial
@@ -221,9 +221,14 @@ def run_study(
     path = str(directory / "s3.journal")
 
     def evaluate():
-        return scorer.get_score(session.generate(scorer.prompts, seed))
+        replies = session.generate(scorer.prompts, seed)
+        if diagnostics is not None:
+            replies = collect_responses(replies)
+            study.set_user_attr("baseline_response_digest", response_digest(replies))
+        return scorer.get_score(replies)
 
     def objective(trial: Trial):
+        trace = audit.TrialAudit(session, started) if diagnostics is not None else None
         try:
             parameters = propose(trial)
             if parameters is None:
@@ -241,7 +246,12 @@ def run_study(
             trial.set_user_attr("parameters", parameters)
             if not applied:
                 session.apply(parameters)
+            if trace:
+                trace.mark("edited")
             responses = collect_responses(session.generate(scorer.prompts, seed))
+            if trace:
+                trace.mark("generated")
+                trace.data["generation"] = audit.observe(audit.lengths, getattr(session, "local", None))
             score = scorer.get_score(responses)
             trial.set_user_attr("response_digest", response_digest(responses))
             trial.set_user_attr("matches", score.matches)
@@ -261,7 +271,10 @@ def run_study(
                 return score.value, mean
             return score.value
         finally:
-            session.restore()
+            if trace:
+                trace.restore(session, trial)
+            else:
+                session.restore()
 
     with FileLock(path + ".runner", timeout=0), ExitStack() as screening_resources:
         storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
@@ -382,6 +395,10 @@ def run_study(
                 flush=True,
             )
         if started < budget:
+            if diagnostics is not None:
+                study.set_user_attr(
+                    f"audit_run/{started}", audit.observe(audit.environment, session, seed, identity, scorer)
+                )
             if applied and kl_prompts:
                 print(
                     f"[lucid2] Measuring stock logits on {len(kl_prompts)} controls | KL limit {limit:g}",
@@ -614,7 +631,14 @@ def _ranking(study, *, screened=None):
         if trial.number in places:
             row["final"] = finals[places[trial.number]]
         rows.append(row)
+    runs = {k.split("/")[1]: v for k, v in attrs.items() if k.startswith("audit_run/")}
+    failures = [
+        {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit")}
+        for t in trials if t.state.name in ("FAIL", "PRUNED")
+    ] if runs else []
     return {
+        **({"audit_runs": runs, "audit_failures": failures,
+            "baseline_response_digest": attrs.get("baseline_response_digest")} if runs else {}),
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "early_stop": attrs.get("early_stop")
         if (attrs.get("early_stop") or {}).get("completed") == len(completed)

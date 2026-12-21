@@ -36,7 +36,7 @@ _MODEL_FILES = {
     "NOTICE",
     "NOTICE.md",
 }
-_DIAGNOSTICS = {"lucid2-edit.zip", "s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
+_DIAGNOSTICS = {"audit.json", "lucid2-edit.zip", "s3.json", "reproduce.json", "realignment-edit.npz", "stats.png"}
 
 
 def inference_asset(relative):
@@ -260,36 +260,12 @@ class PeriodicDiagnostics:
         try:
             from huggingface_hub import HfApi
 
+            from lucid2.search.audit import payload as audit_payload
             from lucid2.search.study import _ranking
 
-            ranking = _ranking(study)
-            payload = {
-                k: ranking[k]
-                for k in ("study", "baseline", "max_kld", "convergence", "early_stop")
-            }
-            fields = (
-                "trial",
-                "lucid2_version",
-                "score",
-                "matches",
-                "mean_kl",
-                "kl_measurement",
-                "eligible",
-                "balance",
-                "parameters",
-                "phase",
-                "phase_reason",
-                "writer_stats",
-                "encoded_projections",
-                "packed_action",
-                "packed_parents",
-                "digest",
-            )
+            payload = audit_payload(_ranking(study))
             payload["completed"] = completed
             payload["budget"] = study.user_attrs.get("budget")
-            payload["trials"] = [
-                {k: t[k] for k in fields if k in t} for t in ranking["trials"]
-            ]
             data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
             check_credentials(data, self.token)
             if self.api is None:

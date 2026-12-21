@@ -390,7 +390,13 @@ print(url)
 
 New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json` with the final model.
 
-When diagnostics are enabled, Lucid2 also updates `diagnostics/progress.json` in the destination model repository every 10 completed trials and after a partial interval at the end of screening. This makes results visible before model export. It includes cumulative trial scores, KL, parameters, writer statistics and convergence. Prompts, generated text, per-row results and the journal stay out of these snapshots. A failed progress upload leaves the search running.
+With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10 completed trials and after a partial interval at the end of screening. The final model includes `audit.json` with the screening history and export checks. You can also enable diagnostics during a local run and publish the resulting export later. Standalone uploads cannot reconstruct missing measurements.
+
+- Compare `audit_runs` across starts and resumes for software versions, kernel configuration, seed, batch size and calibration hashes. Compare response digests only with the same scoring inputs and generation settings.
+- Each recorded trial includes elapsed times, host and device memory, allocator fragmentation where available, cache counts and tensor sizes, generation length summaries and stock restoration checks. `strength_parent` identifies the earlier edit behind a refinement. Interrupted trials appear in the next snapshot when the journal contains them.
+- `export.reload.match` compares SHA-256 hashes of the replayed and reloaded edited tensors. A null result means coverage was incomplete. The generation check is separate. Check `stock.mismatches` for failed restorations and `stock.checked` for how many tensors were compared.
+
+Diagnostics add synchronization, hashing and memory transfers. Cache sizes count logical tensor bytes and may count shared storage more than once. The audit and progress reports exclude raw prompts, generated text, per-row results and the journal. The separate `s3.json` replay manifest can contain per-row measurements. A failed progress upload leaves the search running.
 
 Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
 

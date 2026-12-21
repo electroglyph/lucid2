@@ -13,7 +13,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from .replay import replay
-from . import kld
+from . import audit, kld
 
 from lucid2.progress import report as report_progress
 from .finalists import Finalists
@@ -359,10 +359,13 @@ def _load(path, settings, stack, ptq, native):
         return loaded
 
 
-def stage_export(session, source, stage, row, scorer):
+def stage_export(session, source, stage, row, scorer, checks=None):
     try:
         if replay(session, row) != row["digest"]:
             raise ValueError("Trial replay mismatch")
+        if checks is not None:
+            checks["replay"] = audit.observe(audit.edited_weights, session)
+            checks["replay_digest_match"] = True
         settings = session.local.settings
         if "response_digest" not in row:
             responses = collect_responses(
@@ -395,7 +398,7 @@ def stage_export(session, source, stage, row, scorer):
         session.restore()
 
 
-def verify_export(stage, settings, ptq, native, scorer, row, generate):
+def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=None):
     print(
         "[lucid2] Reloading staged export and checking screening generations",
         flush=True,
@@ -407,6 +410,8 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate):
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
         configure(loaded, row["generation"].get("answer_prefix", ""))
+        if checks is not None:
+            checks["reload"] = audit.observe(audit.compare_reload, loaded, checks["replay"])
         responses = collect_responses(generate(loaded, scorer.prompts, settings.seed))
         score = scorer.get_score(responses)
         if (
@@ -729,6 +734,7 @@ def run_search(
                 "answer_prefix": prefix,
             },
         )
+        row.pop("audit", None)
         if getattr(session,"modes",None):
             row["calibration_modes"]=list(session.modes)
         if nvfp4:
@@ -777,12 +783,18 @@ def run_search(
                         p.name.endswith(WEIGHTS + INDEXES) for p in path.iterdir()
                     ):
                         row["source_weight_format"] = fingerprint(path)
-                    stage_export(session, path, stage, row, scorer)
+                    checks = {} if diagnostics is not None else None
+                    stage_export(session, path, stage, row, scorer, checks)
                     stack.close()
                     generate = type(session).generate_loaded
                     del propose, session, loaded
                     gc.collect()
-                    verify_export(stage, settings, ptq, native, scorer, row, generate)
+                    verify_export(stage, settings, ptq, native, scorer, row, generate, checks)
+                    if checks is not None:
+                        checks.update(trial=row["trial"], generation=row["verification"])
+                        data = audit.payload(report)
+                        data["export"] = checks
+                        (stage / "audit.json").write_text(json.dumps(data, allow_nan=False))
                     from lucid2.reporting.cards import s3_card
 
                     (stage / "s3.json").write_text(json.dumps(row, indent=2))

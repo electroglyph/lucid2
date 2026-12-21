@@ -257,6 +257,7 @@ def checked_convolution(original, kernel):
                 return result
         return original(x, state, *args)
 
+    run._convolution_checks = verified
     return run
 
 
