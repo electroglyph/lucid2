@@ -271,7 +271,24 @@ def format_cli_preview(argv: Sequence[str]) -> str:
     return " ".join(shlex.quote(tok) for tok in display)
 
 
-def _append_kl_options(argv, payload):
+def _append_search_options(argv, payload):
+    from lucid2.infra.hf_jobs import JOB_NUMBERS, JOB_SWITCHES
+
+    for key in JOB_SWITCHES:
+        if payload.get(key) not in (None, ""):
+            prefix = "--" if _bool(payload[key]) else "--no-"
+            argv.append(prefix + key.replace("_", "-"))
+    for key in JOB_NUMBERS:
+        if payload.get(key) not in (None, ""):
+            argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
+    for key in ("good", "bad"):
+        if value := _clean_str(payload.get(key)):
+            argv.extend(["--" + key, value])
+    if payload.get("system_prompt") is not None:
+        argv.append("--system-prompt=" + payload["system_prompt"])
+    if _bool(payload.get("custom_code")):
+        argv.append("--custom-code")
+
     from lucid2.search.kld import DEFAULTS
     for key in DEFAULTS:
         if payload.get(key) not in (None, ""):
@@ -301,7 +318,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
     argv.extend(["--budget",budget])
-    for key in ("seed","batch_size","max_tokens","drift_tokens","trials","startup","trial","calibration","finalist_count","final_passes","max_final_passes"):
+    for key in ("batch_size","trials","startup","trial","finalist_count","final_passes","max_final_passes"):
         if payload.get(key) not in (None,""):
             argv.extend(["--"+key.replace("_","-"),_integer_arg(key, payload[key])])
     if payload.get("bad_file") or payload.get("good_file"):
@@ -318,19 +335,15 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
         argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
-    _append_kl_options(argv, payload)
+    _append_search_options(argv, payload)
     if payload.get("diagnostics_interval") not in (None, ""):
         argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
-    for key in ("joint_writers", "reasoning_calibration", "capability_checks", "compact_edit", "lora"):
-        if payload.get(key) not in (None, ""):
-            prefix = "--" if _bool(payload[key]) else "--no-"
-            argv.append(prefix + key.replace("_", "-"))
-    for key in ("good","bad","evaluation","kl_prompts","push_to_hub","revision"):
+    for key in ("evaluation","kl_prompts","push_to_hub","revision"):
         value=_clean_str(payload.get(key))
         if value:
             if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
             argv.extend(["--"+key.replace("_","-"),value])
-    for key in ("private","upload_lora","upload_diagnostics","custom_code","load_in_4bit","include_cn"):
+    for key in ("private","upload_lora","upload_diagnostics","load_in_4bit","include_cn"):
         if _bool(payload.get(key)):
             if key in ("load_in_4bit","include_cn"): raise ValueError("Unsupported S³ option")
             argv.append("--"+key.replace("_","-"))
@@ -384,7 +397,7 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.append("--no-archive")
     if payload.get("archive_repo") not in (None, ""):
         argv.extend(["--archive-repo", str(payload["archive_repo"])])
-    _append_kl_options(argv, payload)
+    _append_search_options(argv, payload)
     if revision := _clean_str(payload.get("revision")):
         argv.extend(["--revision", revision])
     if dataset := _clean_str(payload.get("evaluation") or payload.get("dataset")):

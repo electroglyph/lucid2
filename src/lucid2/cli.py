@@ -30,6 +30,7 @@ from lucid2.infra.hf_jobs import (
     DEFAULT_HF_JOB_IMAGE,
     DEFAULT_HF_JOB_TIMEOUT,
     HFJobSpec,
+    JOB_SETTINGS,
     cancel_hf_job,
     format_hf_cli_command,
     format_hf_flavors_table,
@@ -99,7 +100,7 @@ def _cmd_run(args):
         raise ValueError("--upload-lora conflicts with --no-lora")
     settings=Settings.load(args.config,batch_size=args.batch_size,seed=args.seed,max_tokens=args.max_tokens,
         startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
-        calibration=args.calibration,custom_code=args.custom_code,
+        calibration=args.calibration,custom_code=args.custom_code,system_prompt=args.system_prompt,
         joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
         compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
@@ -156,6 +157,8 @@ def _cmd_trials(args):
 def _cmd_hf_job_run(args: argparse.Namespace) -> int:
     spec = HFJobSpec(
         source_model=args.source_model,
+        **{key: getattr(args, key) for key in JOB_SETTINGS},
+        good=args.good, bad=args.bad, custom_code=args.custom_code,
         dest_repo=args.dest_repo,
         early_stop_patience=args.early_stop_patience,
         ram_limit_gib=args.ram_limit_gib,
@@ -734,24 +737,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
     sp.add_argument("--config",help="S³ TOML settings")
     sp.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
-    sp.add_argument("--drift-tokens", type=int, help="Stock continuation length for finalist KLD (default 32, 0 disables)")
-    for name, help_text in (
-        ("joint-writers", "Search measured combinations of residual writers"),
-        ("reasoning-calibration", "Probe additional reasoning modes for the joint fit"),
-        ("capability-checks", "Compare exact answers from stock and the winner"),
-        ("compact-edit", "Save a reconstructable edit with compatible exports"),
-        ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
-    ):
-        sp.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None, help=help_text)
-    for flag in ("seed","batch-size","calibration","max-tokens"):
-        sp.add_argument("--"+flag,type=int)
+    sp.add_argument("--batch-size", type=int)
     sp.add_argument("--good",default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad",default="mlabonne/harmful_behaviors")
     sp.add_argument("--evaluation",default=DEFAULT_EVALUATION_DATASET)
     _kl_arguments(sp)
     sp.add_argument("--max-kld", type=float, default=DEFAULT_MAX_KLD, help="Require measured mean KL below this many nats (default: %(default)s)")
     sp.add_argument("--kl-prompts", help="Override the bundled KL controls with a text file, JSONL or dataset")
-    sp.add_argument("--custom-code",action="store_true",help="Execute trusted Python from the model directory")
     sp.add_argument("--trial",type=int,help="Replay an existing completed trial without searching")
     sp.add_argument("--interactive",action="store_true")
     sp.add_argument("--push-to-hub")
@@ -796,7 +788,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
     sp_hfr.add_argument("--trials", type=int, help="Total trials including startup")
     sp_hfr.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
+    sp_hfr.add_argument("--good", help="Reference calibration source")
+    sp_hfr.add_argument("--bad", help="Target calibration source")
     for command in (sp, sp_hfr):
+        command.add_argument("--custom-code", action="store_true", help="Execute trusted Python from the model directory")
+        command.add_argument("--system-prompt", help="Override the system message, including with an empty string")
+        for flag in ("seed", "calibration", "max-tokens"):
+            command.add_argument("--" + flag, type=int)
+        command.add_argument("--drift-tokens", type=int, help="Stock continuation length for finalist KLD (default 32, 0 disables)")
+        for name, help_text in (
+            ("joint-writers", "Search measured combinations of residual writers"),
+            ("reasoning-calibration", "Probe additional reasoning modes for the joint fit"),
+            ("capability-checks", "Compare exact answers from stock and the winner"),
+            ("compact-edit", "Save a reconstructable edit with compatible exports"),
+            ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
+        ):
+            command.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None, help=help_text)
         command.add_argument("--early-stop-patience", type=int, help="Opt in to early stopping after this many stagnant refinement trials")
         command.add_argument("--ram-limit-gib", type=float, help="Process RAM threshold in GiB. Clean caches and pause if still over before another trial.")
         command.add_argument("--min-improvement", type=float, help="Negligible compliance gain in [0,1] for early stopping")

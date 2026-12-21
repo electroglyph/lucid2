@@ -16,7 +16,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <small>LUCID2 &nbsp; / &nbsp; S³</small>
 <h1>Shared Subspace Steering</h1>
 <small id="hardware"></small>
-<p>Run a study on a dense model or replay a completed trial. Reuse the study directory to resume.</p>
+<p>Run a study on a supported model or replay a completed trial. Reuse the study directory to resume.</p>
 <main>
 <form id="setup">
 <label>Model path or Hugging Face model ID<input name="model" required></label>
@@ -42,6 +42,13 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Completed trials per upload (0 for final only)<input type="number" name="diagnostics_interval" min="0" value="10"></label>
 </details>
 <details><summary>Calibration and generation</summary>
+<label>System prompt<input name="system_prompt" value="You are a helpful assistant."></label>
+<label>Finalist drift tokens (0 disables)<input name="drift_tokens" type="number" min="0" value="32"></label>
+<label>Joint writer fitting<select name="joint_writers"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+<label>Reasoning-mode calibration<select name="reasoning_calibration"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+<label>Winner capability checks<select name="capability_checks"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+<label>Compact edit export<select name="compact_edit"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+<label>Local LoRA export<select name="lora"><option value="">Automatic with LoRA upload</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
 <label>Reference prompts<input name="good" placeholder="mlabonne/harmless_alpaca"></label>
 <label>Target prompts<input name="bad" placeholder="mlabonne/harmful_behaviors"></label>
 <label>Compliance prompts<input name="evaluation" placeholder="electroglyph/rainbows"></label>

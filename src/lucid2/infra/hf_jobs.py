@@ -64,6 +64,11 @@ def _validate_hub_repo_id(repo_id: str, label: str) -> str:
     return s
 
 
+JOB_SWITCHES = ("joint_writers", "reasoning_calibration", "capability_checks", "compact_edit", "lora")
+JOB_NUMBERS = ("seed", "calibration", "max_tokens", "drift_tokens")
+JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, "system_prompt")
+
+
 @dataclass
 class HFJobSpec:
     """Configuration for a remote Hugging Face Jobs abliteration run."""
@@ -110,7 +115,29 @@ class HFJobSpec:
     kl_rechecks: int = 1
     drift_strategy: str = "greedy"
 
+    joint_writers: Optional[bool] = None
+    reasoning_calibration: Optional[bool] = None
+    capability_checks: Optional[bool] = None
+    compact_edit: Optional[bool] = None
+    lora: Optional[bool] = None
+    seed: Optional[int] = None
+    calibration: Optional[int] = None
+    max_tokens: Optional[int] = None
+    drift_tokens: Optional[int] = None
+    good: Optional[str] = None
+    bad: Optional[str] = None
+    system_prompt: Optional[str] = None
+    custom_code: bool = False
+
     def __post_init__(self) -> None:
+        from lucid2.search.runner import Settings
+
+        Settings.load(
+            **{key: getattr(self, key) for key in JOB_SETTINGS},
+            custom_code=self.custom_code,
+        )
+        if self.upload_lora and self.lora is False:
+            raise ValueError("--upload-lora conflicts with --no-lora")
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
         validate_max_kld(self.max_kld)
@@ -150,6 +177,18 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         "--push-to-hub",
         "$LUCID2_DEST_REPO" if use_env else spec.dest_repo,
     ]
+    for key in JOB_SWITCHES:
+        value = getattr(spec, key)
+        if value is not None:
+            args.append(("--" if value else "--no-") + key.replace("_", "-"))
+    for key in (*JOB_NUMBERS, "good", "bad"):
+        value = getattr(spec, key)
+        if value is not None:
+            args.extend(["--" + key.replace("_", "-"), str(value)])
+    if spec.system_prompt is not None:
+        args.append("--system-prompt=" + spec.system_prompt)
+    if spec.custom_code:
+        args.append("--custom-code")
     if spec.upload_lora:
         args.append("--upload-lora")
     if spec.upload_diagnostics:
@@ -523,6 +562,19 @@ def run_hf_job(
     kl_first_weight: float = 0.25,
     kl_rechecks: int = 1,
     drift_strategy: str = "greedy",
+    joint_writers: Optional[bool] = None,
+    reasoning_calibration: Optional[bool] = None,
+    capability_checks: Optional[bool] = None,
+    compact_edit: Optional[bool] = None,
+    lora: Optional[bool] = None,
+    seed: Optional[int] = None,
+    calibration: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+    drift_tokens: Optional[int] = None,
+    good: Optional[str] = None,
+    bad: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+    custom_code: bool = False,
     revision: Optional[str] = None,
     private: bool = False,
     upload_lora: bool = False,
@@ -567,6 +619,19 @@ def run_hf_job(
         kl_first_weight=kl_first_weight,
         kl_rechecks=kl_rechecks,
         drift_strategy=drift_strategy,
+        joint_writers=joint_writers,
+        reasoning_calibration=reasoning_calibration,
+        capability_checks=capability_checks,
+        compact_edit=compact_edit,
+        lora=lora,
+        seed=seed,
+        calibration=calibration,
+        max_tokens=max_tokens,
+        drift_tokens=drift_tokens,
+        good=good,
+        bad=bad,
+        system_prompt=system_prompt,
+        custom_code=custom_code,
 
         max_kld=max_kld,
         revision=revision,

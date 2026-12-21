@@ -281,3 +281,101 @@ def test_gui_does_not_coerce_invalid_trial_budgets():
             build_run_argv({"model": "org/model", "trials": budget})
         with pytest.raises(ValueError):
             build_hf_job_argv({"source_model": "org/model", "dest_repo": "org/out", "trials": budget})
+
+
+def test_every_search_setting_reaches_local_and_remote_workers(monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from lucid2 import cli
+    from lucid2.infra import hf_jobs
+    from lucid2.search.runner import Settings
+
+    options = dict(
+        seed=0,
+        batch_size=40,
+        startup=0,
+        max_tokens=23,
+        calibration=11,
+        joint_writers=False,
+        reasoning_calibration=False,
+        drift_tokens=0,
+        capability_checks=False,
+        compact_edit=False,
+        lora=True,
+        custom_code=True,
+        system_prompt="--literal 'text' $HOME",
+        kl_mode="weighted",
+        kl_tokens=12,
+        kl_first_weight=0.4,
+        kl_rechecks=0,
+        drift_strategy="sample",
+    )
+    assert options.keys() == asdict(Settings()).keys()
+    payload = dict(
+        model="org/model",
+        source_model="org/model",
+        dest_repo="org/out",
+        good="org/ref",
+        bad="org/target",
+        **options,
+    )
+    jobs = []
+    runs = []
+
+    def submit(spec, **kwargs):
+        jobs.append(spec)
+        return SimpleNamespace(
+            job_id="mock",
+            url="mock",
+            flavor=spec.flavor,
+            source_model=spec.source_model,
+            dest_repo=spec.dest_repo,
+        )
+
+    monkeypatch.setattr(cli, "submit_hf_job", submit)
+    monkeypatch.setattr(hf_jobs, "submit_hf_job", submit)
+    from lucid2.search.runner import RealignResult
+
+    result = RealignResult(Path("work"), 0, {"trial": 0})
+    monkeypatch.setattr(cli, "realign", lambda *a, **kw: runs.append(kw) or result)
+    parser = build_parser()
+    remote, _ = build_hf_job_argv(payload)
+    job = parser.parse_args(remote[3:])
+    job.func(job)
+    api = dict(options)
+    api["n_startup_trials"] = api.pop("startup")
+    hf_jobs.run_hf_job("org/model", "org/out", good="org/ref", bad="org/target", **api)
+    local, _, _ = build_run_argv(payload)
+    for argv in [local[3:], *(hf_jobs._lucid2_run_cli_args(s)[1:] for s in jobs)]:
+        args = parser.parse_args(argv)
+        args.func(args)
+        assert asdict(runs[-1]["settings"]) == options
+        assert (runs[-1]["good"], runs[-1]["bad"]) == ("org/ref", "org/target")
+    assert len(runs) == 3
+
+
+def test_gui_form_exposes_search_settings():
+    from dataclasses import asdict
+    from lucid2.search.runner import Settings
+    import lucid2.gui
+
+    html = Path(lucid2.gui.__file__).with_name("index.html").read_text()
+    assert not {name for name in asdict(Settings()) if f'name="{name}"' not in html}
+
+
+def test_remote_defaults_empty_prompt_and_invalid_options():
+    import pytest
+    from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
+
+    def worker(**kwargs):
+        spec = HFJobSpec("org/model", "org/out", **kwargs)
+        return build_parser().parse_args(_lucid2_run_cli_args(spec)[1:])
+
+    default = worker()
+    assert default.system_prompt is None and not default.custom_code
+    assert default.lora is None
+    assert worker(system_prompt="").system_prompt == ""
+    with pytest.raises(ValueError, match="conflicts"):
+        worker(upload_lora=True, lora=False)
+    with pytest.raises(ValueError):
+        worker(custom_code="false")
