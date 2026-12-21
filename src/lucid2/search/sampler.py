@@ -93,7 +93,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     return space
 
 
-def stream_windows(choices, history, seed, *, attempts=None):
+def stream_windows(choices, history, seed, *, attempts=None, limit=None):
     """Choose the source and writer interval before sampling continuous parameters."""
     from collections import defaultdict
 
@@ -123,8 +123,11 @@ def stream_windows(choices, history, seed, *, attempts=None):
         by_source[key(p)[0]].append(p)
     for trial in history:
         p = trial.user_attrs["parameters"]
-        sources[key(p)[0]].append(trial.value)
-        windows[key(p)].append(trial.value)
+        value = trial.value
+        if limit is not None and trial.user_attrs["mean_kl"] >= limit:
+            value = 0.0
+        sources[key(p)[0]].append(value)
+        windows[key(p)].append(value)
 
     rejected_sources = defaultdict(int)
     rejected_windows = defaultdict(int)
@@ -138,7 +141,7 @@ def stream_windows(choices, history, seed, *, attempts=None):
 
     # Give an unseen option one observation at the population mean.
     # A tie goes to the option with less evidence.
-    prior = [sum(t.value for t in history) / len(history)] if history else [0.0]
+    prior = [sum(map(sum, sources.values())) / len(history)] if history else [0.0]
     total = len(history) + sum(rejected_sources.values())
 
     def priority(values, rejected):
@@ -196,7 +199,7 @@ def preferred_basis(suggested, history, limit):
         peak = max(
             (t.score for t in rows if t.user_attrs["mean_kl"] < limit), default=0
         )
-        mean = sum(t.value for t in rows) / len(rows)
+        mean = sum(t.value for t in rows if t.user_attrs["mean_kl"] < limit) / len(rows)
         return peak, mean
 
     # Older exploration can conceal a recent run of misses. Count exposures
@@ -304,7 +307,13 @@ def proposals(
         choices = [p for p in plan if p["fit"] == fit]
         windows = None
         if fit == "joint" or (parallel and fit == "regression"):
-            windows = stream_windows(choices, history[fit], seed, attempts=completed)
+            windows = stream_windows(
+                choices,
+                history[fit],
+                seed,
+                attempts=completed,
+                limit=max_kld if fit == "joint" and not projections else None,
+            )
         space = space_for(
             fit,
             len(choices),

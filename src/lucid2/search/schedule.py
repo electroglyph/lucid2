@@ -5,7 +5,7 @@
 import json
 from collections import Counter, defaultdict
 from itertools import chain, zip_longest
-from math import exp, sqrt
+from math import exp, isqrt, sqrt
 
 from .balance import Observation, observations, confidence, uncertainty
 
@@ -279,6 +279,64 @@ def tied_boundary(done, used, limit):
     return None
 
 
+def bracket_step(done, used, limit):
+    """Interpolate between measured deployments of exactly the same fit."""
+    from .sampler import STRENGTH
+
+    feasible = [t for t in done if t.user_attrs["mean_kl"] < limit]
+    if not feasible:
+        return None
+    peak = max(t.score for t in feasible)
+    for high in sorted(
+        done, key=lambda t: (-t.score, t.user_attrs["mean_kl"], t.number)
+    ):
+        if high.score <= peak:
+            break
+        p = high.user_attrs["parameters"]
+        if (
+            high.number in used
+            or "parent" in p
+            or p["fit"] not in ("joint", "regression", "convolution")
+        ):
+            continue
+        # Use adjacent observations only. Never interpolate across another
+        # over-limit measurement or between different sources or writer sets.
+        below = [
+            t
+            for t in done
+            if (q := t.user_attrs["parameters"]).get("strength", 0) < p["strength"]
+            and dict(q, strength=p["strength"]) == p
+        ]
+        if not below:
+            # A multi-writer regression can jump straight from stock to
+            # a high score outside the limit. Try a conservative scale once.
+            if (
+                p["fit"] == "regression"
+                and len(p.get("writers", ())) > 1
+                and "strength_parent" not in high.user_attrs
+            ):
+                scale = sqrt(limit / (high.user_attrs["mean_kl"] + limit))
+                strength = max(STRENGTH.low, p["strength"] * scale)
+                if strength < p["strength"]:
+                    return dict(p, strength=strength), high.number
+            continue
+        low = max(below, key=lambda t: t.user_attrs["parameters"]["strength"])
+        kl = low.user_attrs["mean_kl"]
+        if kl >= limit:
+            continue
+        start = low.user_attrs["parameters"]["strength"]
+        span = sqrt(high.user_attrs["mean_kl"]) - sqrt(kl)
+        fraction = (sqrt(limit) - sqrt(kl)) / span if span else 0.5
+        # Blend the estimated crossing with bisection to keep both ends moving.
+        strength = start + (p["strength"] - start) * (fraction + 0.5) / 2
+        step = dict(p, strength=strength)
+        if start < strength < p["strength"] and not any(
+            step in t.user_attrs.get("rejected", ()) for t in done
+        ):
+            return step, high.number
+    return None
+
+
 def strength_step(done, max_kld):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
     from .sampler import STRENGTH
@@ -292,6 +350,9 @@ def strength_step(done, max_kld):
         for field in ("strength_parent", "rejected_strength_parent")
     }
     if max_kld is not None:
+        step = bracket_step(done, used, max_kld)
+        if step is not None:
+            return step
         step = tied_boundary(done, used, max_kld)
         if step is not None:
             return step
@@ -381,7 +442,7 @@ def boundary_step(done, used, feasible, limit):
 
 
 def stream_probe(done, plan, max_kld):
-    """Give screened spans a second scale, then vary source after a gain."""
+    """Use available KL headroom and test source changes even on flat spans."""
     from .sampler import STRENGTH
 
     if max_kld is None or not done or not isinstance(done[0], Observation):
@@ -394,26 +455,52 @@ def stream_probe(done, plan, max_kld):
     for t in done:
         p = t.user_attrs["parameters"]
         if (
-            t.user_attrs.get("phase") != "startup"
+            (
+                t.user_attrs.get("phase") != "startup"
+                and t.user_attrs.get("phase_reason") != "coverage"
+            )
             or p["fit"] != "regression"
             or len(p["writers"]) < 2
             or t.score >= 1
             or "parent" in p
         ):
             continue
-        # Local KL is approximately quadratic in step size. Use this only
-        # to screen proposals, always measure the deployed edit separately.
-        if 4 * t.user_attrs.get("mean_kl", float("inf")) >= max_kld:
+        kl = t.user_attrs.get("mean_kl", float("inf"))
+        if kl >= max_kld:
             continue
-        step = dict(p, strength=2 * p["strength"])
-        if step["strength"] > STRENGTH.high or step in rejected:
-            continue
-        if step not in tested:
+        # Estimate a local step from KL, bounded by a doubling. Only the
+        # measured deployment can establish whether the new scale is viable.
+        factor = min(2.0, sqrt(max_kld / kl)) if kl else 2.0
+        step = dict(p, strength=min(p["strength"] * factor, STRENGTH.high))
+        result = t
+        if step in tested:
+            candidate = done[tested.index(step)]
+            if candidate.user_attrs["mean_kl"] < max_kld:
+                result = candidate
+        elif step not in rejected:
             pending.append((t.value, -t.number, step))
             continue
-        result = done[tested.index(step)]
-        if result.score <= t.score or result.user_attrs["mean_kl"] >= max_kld:
-            continue
+        # If the first estimate was conservative, use the measured slope
+        # of sqrt(KL) to finish exploring this scale interval after a gain.
+        step = result.user_attrs["parameters"]
+        ceiling = min(2 * p["strength"], STRENGTH.high)
+        if result.score > t.score and step["strength"] < ceiling:
+            delta = step["strength"] - p["strength"]
+            observed = result.user_attrs["mean_kl"]
+            slope = sqrt(observed) - sqrt(kl)
+            strength = ceiling
+            if slope > 0:
+                strength = min(
+                    ceiling, p["strength"] + delta * (sqrt(max_kld) - sqrt(kl)) / slope
+                )
+            follow = dict(step, strength=strength)
+            if (
+                strength > step["strength"]
+                and follow not in tested
+                and follow not in rejected
+            ):
+                pending.append((result.value, -result.number, follow))
+        # A failed or over-limit step leaves the original scale available.
         end = max(i for i, _ in p["writers"])
         source = min((i for i in sources if i > end), default=None)
         if source is None or source == p["source"]:
@@ -489,6 +576,54 @@ def startup_decision(done, remaining):
     return "leader" if best >= optimistic else "improving"
 
 
+def initial_branches(done, remaining, limit):
+    """Compare the initial joint branches before sampling other bases adaptively."""
+    if limit is not None and not any(
+        t.user_attrs["parameters"]["fit"] == "joint"
+        and t.user_attrs["mean_kl"] < limit
+        for t in done
+    ):
+        return False
+    tried = {
+        (p.get("branches"), p.get("basis"))
+        for t in done
+        for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
+    }
+    return any(
+        p["fit"] == "joint"
+        and (limit is None or p["basis"] == "local")
+        and (p["branches"], p["basis"]) not in tried
+        for p in remaining
+    )
+
+
+def coverage_due(done, candidate, limit):
+    """Pace the plan by misses for the next fit, without excluding any span."""
+    elapsed = 0
+    misses = 0
+    best = None
+    for t in done:
+        attrs = t.user_attrs
+        if attrs.get("phase") == "startup" or attrs.get("phase_reason") == "coverage":
+            elapsed = 0
+        else:
+            elapsed += 1
+        p = attrs["parameters"]
+        if p["fit"] != candidate["fit"] or "parent" in p:
+            continue
+        if p.get("basis") != candidate.get("basis"):
+            continue
+        kl = attrs["mean_kl"]
+        quality = (t.score, -kl)
+        if kl < limit and (best is None or quality > best):
+            best = quality
+            misses = 0
+        else:
+            misses += 1
+    # Even if every refinement misses, elapsed grows faster than this delay.
+    return elapsed > isqrt(misses)
+
+
 def scheduler(session, startup, seed, *, max_kld=None):
     plan = list(locations(session))
     if startup is None:
@@ -512,6 +647,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
             ),
             None,
         )
+        packed = bool(getattr(session, "projections", ())) and max_kld is not None
+        adaptive = max_kld is not None and not packed
+        continuing = False
         if startup is None:
             remaining = {
                 p["fit"]
@@ -519,36 +657,36 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 if not disabled or p["fit"] != "redirection"
             }
             reason = startup_decision(done, remaining)
-
-            # Compare matched branch subsets before handing those decisions to the GP.
-            def coverage_key(p):
-                return p.get("branches"), p.get("basis")
-
-            tried = {coverage_key(t.user_attrs["parameters"]) for t in done}
-            tried.update(
-                coverage_key(p) for t in done for p in t.user_attrs.get("rejected", ())
-            )
-            if reason not in ("refining", "exhausted") and any(
-                coverage_key(p) not in tried
-                for p in plan[cursor:]
-                if p["fit"] == "joint"
+            continuing = reason == "refining"
+            if (
+                adaptive
+                and continuing
+                and remaining
+                and coverage_due(done, plan[cursor], max_kld)
             ):
                 reason = "coverage"
-            planned = reason in ("coverage", "improving")
+            planned = reason == "coverage"
         else:
             reason = "manual"
             planned = i < startup
+
+        probe = None
+        if not planned and adaptive and getattr(session, "injection", None):
+            probe = stream_probe(done, plan, max_kld)
+        if reason in ("improving", "leader", "stalled"):
+            # Give a measured span a local step before expanding the grid.
+            if probe is not None:
+                reason = "refining"
+            elif initial_branches(done, plan[cursor:], max_kld if adaptive else None):
+                reason = "coverage"
+            planned = reason in ("coverage", "improving")
         options = plan[cursor:] if planned else []
         count = len(options)
-        packed = bool(getattr(session, "projections", ())) and max_kld is not None
         special, details = None, {}
         if packed and not planned:
             from .packed import candidate as packed_candidate
 
             special, details = packed_candidate(done, session.projections, max_kld)
-        probe = None
-        if not planned and not packed and getattr(session, "injection", None):
-            probe = stream_probe(done, plan, max_kld)
         step = None
         if not planned and not packed and probe is None:
             step, strength_parent = strength_step(done, max_kld)
@@ -654,7 +792,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     )
                     trial.set_user_attr(name, strength_parent)
                 trial.set_user_attr(
-                    "phase", "startup" if attempt < count else "refinement"
+                    "phase",
+                    "startup" if attempt < count and not continuing else "refinement",
                 )
                 trial.set_user_attr(
                     "phase_reason",

@@ -682,8 +682,14 @@ def test_stream_probes_revisit_weak_span_then_test_next_supported_source():
         attrs = dict(parameters=p, mean_kl=kl, phase=phase)
         return Observation(n, attrs, hits / 8, 0.5)
 
-    base = dict(fit="regression", writers=[[2, 0], [3, 0]], source=3,
-                rank=4, strength=1.0, location=0)
+    base = dict(
+        fit="regression",
+        writers=[[2, 0], [3, 0]],
+        source=3,
+        rank=4,
+        strength=1.0,
+        location=0,
+    )
     other = dict(base, source=5, writers=[[5, 0]], rank=2, location=1)
     plan = [base, other]
     weak = trial(0, base, 0, 0.02)
@@ -691,10 +697,16 @@ def test_stream_probes_revisit_weak_span_then_test_next_supported_source():
     history = [weak, leader]
     step = dict(base, strength=2.0)
     assert stream_probe(history, plan, 0.1) == step
-    assert stream_probe([trial(0, base, 0, 0.03), leader], plan, 0.1) is None
+    moderate = stream_probe([trial(0, base, 0, 0.046), leader], plan, 0.1)
+    assert 1 < moderate["strength"] < 2
+    tighter = stream_probe([trial(0, base, 0, 0.07), leader], plan, 0.1)
+    assert 1 < tighter["strength"] < moderate["strength"]
     assert stream_probe(history, plan, None) is None
     for hits, kl in [(0, 0.02), (6, 0.1)]:
-        assert stream_probe(history + [trial(2, step, hits, kl, phase="refinement")], plan, 0.1) is None
+        rows = history + [trial(2, step, hits, kl, phase="refinement")]
+        probe = stream_probe(rows, plan, 0.1)
+        assert probe["source"] == 5 and probe["writers"] == base["writers"]
+        assert probe["strength"] == (2.0 if kl < 0.1 else 1.0)
     history.append(trial(2, step, 5, 0.04, phase="refinement"))
     neighbor = dict(step, source=5, rank=2)
     del neighbor["location"]

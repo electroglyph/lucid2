@@ -438,3 +438,160 @@ def test_joint_basis_reacts_to_repeated_misses_since_leader():
         )
     ]
     assert sampler.preferred_basis("agreement", rows, 0.1) == "local"
+
+
+def test_parallel_refinement_interrupts_joint_grid_and_resumes_deterministically():
+    session = fixture(
+        windows=[(2, [2]), (3, [2, 3]), (4, [4])],
+        injection={2: True},
+        guards={},
+        modes={},
+        trace=[1, 2],
+        joint={(i, j) for i in (2, 3, 4) for j in (0, 1)},
+        g={i: torch.eye(2)[None] for i in (2, 3, 4)},
+        b={i: torch.zeros(1, 2, 2) for i in (2, 3, 4)},
+    )
+    plan = list(schedule.locations(session))
+    rows = [record(i, p, cursor=i + 1, phase="startup") for i, p in enumerate(plan[:4])]
+    for r in rows:
+        r.values = [0, 0.046]
+        r.user_attrs["mean_kl"] = 0.046
+    probe, attrs = ask(session, rows, startup=None)
+    assert attrs["phase"] == "refinement" and attrs["cursor"] == 4
+    assert 1 < probe["strength"] < 2
+    assert dict(probe, strength=1.0) == plan[2]
+    assert ask(session, list(rows), startup=None) == (probe, attrs)
+    assert ask(session, rows, startup=6)[0] == plan[4]
+
+
+def test_bracket_uses_matching_measured_strengths_and_avoids_retries():
+    def trial(n, strength, score, kl, source=7):
+        p = dict(
+            fit="regression", writers=[[6, 0], [7, 0]], source=source, strength=strength
+        )
+        return Observation(n, dict(parameters=p, mean_kl=kl), score, kl / (kl + 0.05))
+
+    low = trial(0, 1, 0.125, 0.03)
+    high = trial(1, 4, 0.75, 0.25)
+    unrelated = trial(2, 3.9, 0, 0.01, source=8)
+    rows = [low, high, unrelated]
+    p, parent = schedule.strength_step(rows, 0.1)
+    assert parent == 1 and 1 < p["strength"] < 3.9
+    closer = trial(3, 2.5, 0.25, 0.08)
+    next_p, parent = schedule.strength_step(rows + [closer], 0.1)
+    assert parent == 1 and 2.5 < next_p["strength"] < 4
+    assert next_p["strength"] > p["strength"]
+    closer.user_attrs["rejected_strength_parent"] = 1
+    assert schedule.strength_step(rows + [closer], 0.1)[1] != 1
+
+
+def test_joint_basis_with_repeated_infeasible_hits_yields_to_viable_basis():
+    def row(i, name, kl, score):
+        attrs = dict(parameters=dict(basis=name), mean_kl=kl)
+        return Observation(i, attrs, score, kl / (0.1 + kl))
+
+    rows = [row(i, "depth", 0.12, 1.0) for i in range(3)]
+    rows.append(row(3, "local", 0.02, 0.125))
+    assert sampler.preferred_basis("depth", rows, 0.1) == "local"
+    assert sampler.preferred_basis("depth", rows, 0.2) == "depth"
+
+
+def test_stream_step_learns_from_measured_kl_at_the_same_span():
+    base = dict(
+        fit="regression",
+        writers=[[2, 0], [3, 0]],
+        source=3,
+        rank=2,
+        strength=1.0,
+        location=0,
+    )
+
+    def trial(i, p, hits, kl):
+        attrs = dict(parameters=p, mean_kl=kl, phase="refinement" if i else "startup")
+        return Observation(i, attrs, hits / 8, 0.5)
+
+    first = trial(0, base, 0, 0.05)
+    step = schedule.stream_probe([first], [base], 0.1)
+
+    def follow(kl, hits=2):
+        rows = [first, trial(1, step, hits, kl)]
+        return schedule.stream_probe(rows, [base], 0.1)
+
+    assert step["strength"] < follow(0.09)["strength"] < follow(0.065)["strength"]
+    assert follow(0.09, hits=0) is None
+    assert follow(0.12) is None
+
+
+def test_joint_branch_does_not_get_credit_for_over_limit_hits():
+    choices = [
+        dict(fit="joint", writers=[[1, j]], source=1, branches=name, location=j)
+        for j, name in enumerate(("attention", "feed_forward"))
+    ]
+    history = [
+        Observation(j, dict(parameters=p, mean_kl=kl), score, 0.5)
+        for j, (p, kl, score) in enumerate(zip(choices, [0.3, 0.01], [1, 0.25]))
+    ]
+    assert next(sampler.stream_windows(choices, history, 0, limit=0.1)) == choices[1]
+    assert next(sampler.stream_windows(choices, history, 0, limit=0.4)) == choices[0]
+
+
+def test_auto_coverage_reaches_entire_plan_after_refinement_and_resume(monkeypatch):
+    from copy import deepcopy
+
+    session = fixture(
+        windows=[(i, [i, i + 1]) for i in range(4)],
+        joint={(i, j) for i in range(5) for j in (0, 1)},
+        trace=[1, 2],
+        modes={},
+        injection={},
+    )
+    plan = sorted(schedule.locations(session), key=lambda p: p["location"])
+
+    # Even an optimizer that never runs out of unique suggestions must
+    # eventually yield to every remaining planned deployment.
+    def fresh(active, history, *args, **kwargs):
+        yield dict(active[0], strength=1.0 + len(history) / 1000)
+
+    monkeypatch.setattr(sampler, "proposals", fresh)
+    rows = []
+    for _ in range(len(plan) * 10):
+        p, attrs = ask(session, rows, startup=None)
+        if len(rows) == 9:
+            rows = deepcopy(rows)
+            assert ask(session, rows, startup=None) == (p, attrs)
+        t = record(len(rows), p)
+        t.user_attrs.update(attrs)
+        t.values = [0.0, 0.2]
+        t.user_attrs["mean_kl"] = 0.2
+        rows.append(t)
+        if attrs["cursor"] == len(plan):
+            break
+    assert all(any(t.user_attrs["parameters"] == p for t in rows) for p in plan)
+    assert any(t.user_attrs["phase"] == "refinement" for t in rows[:6])
+    assert all(t.user_attrs["phase"] == "refinement" for t in rows[-3:])
+    manual = []
+    for p in plan:
+        actual, attrs = ask(session, manual, startup=len(plan))
+        assert actual == p
+        t = record(len(manual), p)
+        t.user_attrs.update(attrs)
+        manual.append(t)
+
+
+def test_stronger_multiwriter_miss_can_recover_before_refining_weak_leader():
+    def row(n, strength, score, kl):
+        p = dict(
+            fit="regression",
+            writers=[[n, 0], [n + 1, 0]],
+            source=n + 1,
+            strength=strength,
+        )
+        return Observation(n, dict(parameters=p, mean_kl=kl), score, kl / (0.04 + kl))
+
+    safe = row(0, 1.0, 0.25, 0.002)
+    miss = row(1, 6.58, 0.5, 0.232)
+    p, parent = schedule.strength_step([safe, miss], 0.1)
+    assert parent == 1
+    assert 1 < p["strength"] < 6.58
+    assert dict(p, strength=6.58) == miss.user_attrs["parameters"]
+    assert schedule.strength_step([safe, row(1, 6.58, 0.125, 0.232)], 0.1)[1] == 0
