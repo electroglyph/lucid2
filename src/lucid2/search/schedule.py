@@ -719,6 +719,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 history,
                 seed + i,
                 max_kld=max_kld,
+                sequential=getattr(session, "sequential", False),
                 measured=getattr(session, "measured_regression", False),
                 guarded=bool(getattr(session, "guards", None)),
                 parallel=bool(getattr(session, "injection", None)),

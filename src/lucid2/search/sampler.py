@@ -175,6 +175,8 @@ def stream_space(space, base):
         if len({i for i, _ in base["writers"]}) == len(base["writers"]):
             active.pop("weighted", None)
         return active
+    if len(base.get("writers", ())) < 2:
+        active.pop("sequential", None)
     rank = base["rank"]
     active["rank"] = CategoricalDistribution(
         [r for r in space["rank"].choices if r < rank] + [rank]
@@ -267,6 +269,7 @@ def proposals(
     seed,
     *,
     measured=False,
+    sequential=False,
     max_kld=None,
     parallel=False,
     projections=(),
@@ -339,6 +342,8 @@ def proposals(
             if capacity > 1:
                 space["rank"] = CategoricalDistribution(list(range(1, capacity + 1)))
         if fit == "regression" and measured:
+            if sequential and parallel:
+                space["sequential"] = CategoricalDistribution([False, True])
             space["normalize"] = CategoricalDistribution([False, True])
             space["independent"] = CategoricalDistribution([False, True])
         if windows:
@@ -356,7 +361,10 @@ def proposals(
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices
-                    or not (space.keys() - {"normalize", "independent", "geometry"})
+                    or not (
+                        space.keys()
+                        - {"normalize", "independent", "geometry", "sequential"}
+                    )
                     <= params.keys()
                 ):
                     continue
@@ -369,6 +377,7 @@ def proposals(
                 "edge": 1.0,
                 "geometry": "centroid",
                 "normalize": False,
+                "sequential": False,
                 "independent": False,
                 "local_fraction": 0.0,
                 "projection": "stochastic",

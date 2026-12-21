@@ -499,3 +499,85 @@ def test_sharded_embedding_actual_transformers_reload(tmp_path, monkeypatch):
                 assert torch.equal(
                     stock[key].view(torch.uint8), exported[key].view(torch.uint8)
                 )
+
+
+def test_sequential_stream_fit(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import engine
+
+    s = engine.Session.__new__(engine.Session)
+    s.original, s.codec, s.retention = {}, None, None
+    s.sequential = True
+    s.good, s.bad = [""] * 2, [""] * 2
+    s.system, s.local = "", None
+    s.writers = {i: [torch.nn.Linear(1, 1, bias=False)] for i in range(2)}
+    s.injection = {i: torch.ones(4, 1) for i in range(2)}
+    s.x = {(i, 0): torch.tensor([[0.0], [0.0], [1.0], [1.0]]) for i in range(2)}
+    s.g = {i: torch.ones(2, 1, 1) for i in range(2)}
+    s.b = {i: torch.zeros(2, 1, 1) for i in range(2)}
+    p = {
+        "fit": "regression",
+        "source": 1,
+        "writers": [[0, 0], [1, 0]],
+        "sequential": True,
+        "rank": 1,
+        "strength": 2.0,
+        "ridge": 1.0,
+        "preservation": "balanced",
+    }
+    stock = [s.writers[i][0].weight.detach().clone() for i in range(2)]
+
+    displacement = 1.0
+
+    def live(*args, **kw):
+        assert not torch.equal(stock[0], s.writers[0][0].weight)
+        # Earlier writes reverse the next input and close half the requested gap.
+        return (
+            {1: torch.full((4, 1, 1), displacement)},
+            {(1, 0): -s.x[1, 0]},
+            {},
+            {1: torch.ones(4, 1)},
+        )
+
+    monkeypatch.setattr(engine, "capture", live)
+    digest = s.apply(p)
+    assert s.writers[1][0].weight < stock[1]
+    assert s.writer_stats["1.0"]["remaining_fraction"] == pytest.approx(0.5)
+    s.restore()
+    assert s.apply(p) == digest
+    s.restore()
+    with pytest.raises(ValueError, match="sequential"):
+        s.apply(dict(p, writers=p["writers"][::-1]))
+    displacement = 2.0
+    assert s.apply(p)
+    assert torch.equal(s.writers[1][0].weight, stock[1])
+    s.restore()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("capture failed")
+
+    monkeypatch.setattr(engine, "capture", fail)
+    with pytest.raises(RuntimeError, match="capture failed"):
+        s.apply(p)
+    assert not s.original
+    assert all(torch.equal(s.writers[i][0].weight, w) for i, w in enumerate(stock))
+
+
+def test_sequential_proposals_require_capability_and_multiple_writers():
+    from lucid2.search.sampler import proposals
+
+    def draws(size, enabled):
+        plan = [
+            {
+                "fit": "regression",
+                "source": 1,
+                "location": 0,
+                "rank": 1,
+                "writers": [[i, 0] for i in range(size)],
+            }
+        ]
+        return list(
+            proposals(plan, [], 19, parallel=True, measured=True, sequential=enabled)
+        )
+
+    assert {p["sequential"] for p in draws(2, True)} == {False, True}
+    assert all("sequential" not in p for p in draws(1, True) + draws(2, False))

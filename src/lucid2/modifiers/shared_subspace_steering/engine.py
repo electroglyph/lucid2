@@ -25,9 +25,10 @@ from .layout import WRITER_PATHS
 from .properties import attention_streams, feed_forward, stream_count
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import (
+    stream_allocation,
     stream_coefficients,
+    stream_plan,
     stream_retention,
-    stream_targets,
     window_injection,
 )
 
@@ -329,6 +330,7 @@ class Session:
             trace_split=len(good),
         )
         self.measured_regression = True
+        self.sequential = bool(self.injection) and self.codec is None
         self.retention = stream_retention(layers, self.injection)
         self.guards = {
             key: torch.cat(parts)
@@ -574,6 +576,14 @@ class Session:
         sites = [tuple(site) for site in p["writers"]]
         if not sites or len(sites) != len(set(sites)):
             raise ValueError("Duplicate or empty writer selection")
+        if p.get("sequential") and (
+            fit != "regression"
+            or not getattr(self, "sequential", False)
+            or sites != sorted(sites)
+            or len(sites) < 2
+            or not p["strength"] > 0
+        ):
+            raise ValueError("Invalid sequential stream regression window")
         if fit == "regression" and any(
             j != 0 or i not in self.writers for i, j in sites
         ):
@@ -720,7 +730,7 @@ class Session:
                 w.copy_(project(w))
             touched.setdefault(w, f"{i}.{name}")
 
-    def regression(self, i, x, targets_, basis, p):
+    def regression(self, i, x, targets_, basis, p, *, guards=None):
         from .geometry import local_displacement, mix_local
         from .projection import adaptive_protect
 
@@ -729,7 +739,9 @@ class Session:
         stream_fit = self.injection and (
             p.get("guard") or p.get("input_fit", "displacement") != "displacement"
         )
-        guard = self.guards[i, 0].to(x) if stream_fit and p.get("guard") else None
+        guard = None
+        if stream_fit and p.get("guard"):
+            guard = (self.guards if guards is None else guards)[i, 0].to(x)
         target = targets_.to(x.device)
         visits = getattr(self, "visits", {}).get((i, 0))
 
@@ -805,6 +817,38 @@ class Session:
             )
         return self.ridge_cache[key]
 
+    def _remaining_fit(self, p, window, goal, basis):
+        """Measure the deployed prefix at the same exit as the stream allocation."""
+        i, end = window[0], window[-1]
+        n = len(self.good)
+        rows = [Prompt(self.system, t) for t in self.good + self.bad]
+        guards = defaultdict(list) if p.get("guard") else None
+        planes, inputs, _, injection = capture(
+            self.local, self.writers, rows, guards=guards
+        )
+        if guards is not None:
+            if sum(map(len, guards[i, 0])) != len(rows):
+                raise ValueError("Incomplete sequential stream guards")
+            guards = {(i, 0): torch.cat(guards[i, 0])}
+        # The deployment multiplies each request by strength. Compare in
+        # unit-strength coordinates so the prefix is subtracted exactly once.
+        progress = (planes[end][n:].float() - self.b[end]) @ basis
+        remaining = goal - progress / p["strength"]
+        mix = window_injection(injection, window, self.retention)
+        alloc = stream_allocation(self.g, self.b, mix, window, n)
+        target = torch.zeros(len(rows), basis.shape[1])
+        target[n:] = torch.einsum("s,bsr->br", alloc[0], remaining)
+        w = self.writers[i][0].weight
+        x = inputs[i, 0].to(w.device).float()
+        axes, coeff, _ = self.regression(i, x, target, basis, p, guards=guards)
+        metrics = writer_geometry(
+            axes, coeff, w, x[n:], planes[i][n:].float(), mix[i][n:]
+        )
+        metrics["remaining_fraction"] = float(
+            remaining.norm() / goal.norm().clamp_min(1e-12)
+        )
+        return (axes, coeff), metrics
+
     @torch.no_grad()
     def _edit(self, p):
         digest = hashlib.sha256()
@@ -814,7 +858,7 @@ class Session:
             if self.injection:
                 window = [i for i, j in p["writers"]]
                 mix = window_injection(self.injection, window, self.retention)
-                basis, allocated = stream_targets(
+                basis, goal, allocated = stream_plan(
                     self.g,
                     self.b,
                     mix,
@@ -831,6 +875,9 @@ class Session:
                     p["source"],
                     geometry=p.get("geometry", "centroid"),
                 )
+            sequential = p.get("sequential", False)
+            if sequential:
+                stream_axes = basis
             fits, metrics = {}, {}
             for i, j in p["writers"]:
                 w = self.writers[i][j].weight
@@ -847,11 +894,18 @@ class Session:
                     self.b[i],
                     mix[i][len(self.good) :] if self.injection else None,
                 )
+                if sequential and not p.get("normalize"):
+                    break
             if p.get("normalize"):
                 amounts = balanced_amounts(amounts, metrics)
-        for i, j in p["writers"]:
+        for pos, (i, j) in enumerate(p["writers"]):
             w = self.writers[i][j].weight
             if p["fit"] == "regression":
+                if sequential and pos:
+                    fits[i], metrics[i] = self._remaining_fit(
+                        p, window[pos:], goal, stream_axes
+                    )
+
                 fit_basis, coeff = fits[i]
                 amount = amounts[i]
                 if "center" in p:

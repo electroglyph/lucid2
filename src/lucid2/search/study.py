@@ -301,6 +301,8 @@ def run_study(
                 load_if_exists=True,
             )
         protocol = 5 if getattr(session, "injection", None) else 4
+        if getattr(session, "sequential", False):
+            protocol += 65536  # Sequential residual fits.
         if getattr(session, "projections", ()):
             protocol += 2048  # Expanded direct PTQ projection choices.
             protocol += 8192  # Check scale budgets after binary16 rounding.

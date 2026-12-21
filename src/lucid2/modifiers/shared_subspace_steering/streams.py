@@ -70,12 +70,28 @@ def allocation(mix, steps):
 
 def stream_targets(good, bad, injection, source, window, rank, *, geometry="centroid"):
     """Allocate the target stream displacements across the active writers."""
+    basis, _, targets = stream_plan(
+        good, bad, injection, source, window, rank, geometry=geometry
+    )
+    return basis, targets
+
+
+def stream_plan(good, bad, injection, source, window, rank, *, geometry):
     n = len(good[source])
+    alloc = stream_allocation(good, bad, injection, window, n)
+    basis, goal = stream_goal(good, bad, source, rank, geometry)
+    return basis, goal, distribute(alloc, goal, n, window)
+
+
+def stream_allocation(good, bad, injection, window, n):
     contrast = torch.stack([good[i].mean(0) - bad[i].mean(0) for i in window])
     changes = contrast.diff(dim=0).norm(dim=(1, 2))
     first = changes.median() if len(changes) else contrast.new_tensor(1.0)
     mix = torch.stack([injection[i][n:].double().mean(0) for i in window])
-    alloc = allocation(mix, torch.cat([first[None], changes]).double()).float()
+    return allocation(mix, torch.cat([first[None], changes]).double()).float()
+
+
+def stream_goal(good, bad, source, rank, geometry):
     basis = stream_basis(good[source].mean(0) - bad[source].mean(0), rank)
     if geometry == "centroid":
         goal = (good[source].mean(0) - bad[source]) @ basis
@@ -89,9 +105,13 @@ def stream_targets(good, bad, injection, source, window, rank, *, geometry="cent
             ],
             1,
         )
-    targets = torch.zeros(len(window), n + len(goal), basis.shape[1])
+    return basis, goal
+
+
+def distribute(alloc, goal, n, window):
+    targets = torch.zeros(len(window), n + len(goal), goal.shape[-1])
     targets[:, n:] = torch.einsum("ws,bsr->wbr", alloc, goal)
-    return basis, dict(zip(window, targets))
+    return dict(zip(window, targets))
 
 
 class StreamFit:
