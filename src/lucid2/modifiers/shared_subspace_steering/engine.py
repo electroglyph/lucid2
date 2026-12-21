@@ -3,7 +3,7 @@
 """Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from typing import NamedTuple
@@ -51,28 +51,35 @@ class Prompt(NamedTuple):
     user: str
 
 
-def _storage_key(tensor):
-    return tensor.device, tensor.untyped_storage().data_ptr()
-
-
-def _storage_counts(roots):
-    counts = Counter()
+def _shared_tensors(roots):
+    """Find overlapping byte spans per device, conservatively including stride gaps."""
+    spans = defaultdict(list)
     for root in roots:
         if not isinstance(root, torch.nn.Module):
             continue
         for named in (root.named_parameters, root.named_buffers):
-            counts.update(
-                _storage_key(t)
-                for _, t in named(remove_duplicate=False)
-                if not t.is_meta and t.layout == torch.strided and t.numel()
-            )
-    return counts
+            for _, t in named(remove_duplicate=False):
+                if t.is_meta or t.layout != torch.strided or not t.numel():
+                    continue
+                start = t.data_ptr()
+                last = sum((n - 1) * stride for n, stride in zip(t.shape, t.stride()))
+                spans[t.device].append((start, start + (last + 1) * t.element_size(), id(t)))
+
+    shared = set()
+    for ranges in spans.values():
+        end, owner = 0, None
+        for start, stop, key in sorted(ranges):
+            if start < end:
+                shared.update((owner, key))
+            if stop > end:
+                end, owner = stop, key
+    return shared
 
 
-def inventory(layers, *, storage_counts=None):
-    if storage_counts is None:
+def inventory(layers, *, shared=None):
+    if shared is None:
         layers = list(layers)
-        storage_counts = _storage_counts(layers)
+        shared = _shared_tensors(layers)
     result = {}
     seen = set()
     for i, layer in enumerate(layers):
@@ -99,11 +106,11 @@ def inventory(layers, *, storage_counts=None):
             if (
                 w.is_meta
                 or (not w.is_floating_point() and not hasattr(m, "s3_deploy"))
-                or _storage_key(w) in seen
-                or storage_counts[_storage_key(w)] > 1
+                or id(w) in seen
+                or id(w) in shared
             ):
                 raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
-            seen.add(_storage_key(w))
+            seen.add(id(w))
     if not result:
         raise ValueError("No supported output writers")
     return result
@@ -270,8 +277,8 @@ class Session:
         if getattr(raw, "is_quantized", False):
             raise ValueError("Dense floating-point model required")
         layers = local.get_layers()
-        storage_counts = _storage_counts([raw])
-        self.writers = inventory(layers, storage_counts=storage_counts)
+        shared = _shared_tensors([raw])
+        self.writers = inventory(layers, shared=shared)
         self.codec = getattr(raw, "s3_codec", None)
         if self.codec is not None and any(
             not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
@@ -289,7 +296,7 @@ class Session:
                 value = getattr(module, "in_proj_qkv", None) or getattr(
                     module, "v_proj", None
                 )
-            if value is not None and storage_counts[_storage_key(value.weight)] > 1:
+            if value is not None and id(value.weight) in shared:
                 print(
                     f"[lucid2] Skipping memory refinement at layer {i} due to shared value storage"
                 )

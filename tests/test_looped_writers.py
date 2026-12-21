@@ -160,3 +160,25 @@ def test_branch_probe_rejects_missing_repeat_and_restores_hooks():
     with pytest.raises(IneligibleFit, match="Unstable decoder visits"):
         joint.active_paths(local, inventory([layer]), [0])
     assert not any(m._forward_hooks for m in layer.modules())
+
+
+def test_disjoint_flat_writer_slices_remain_editable():
+    layers = [Block(), Block()]
+    flat = torch.arange(18.0)
+    for block, chunk in zip(layers, flat.chunk(2)):
+        block.self_attn.o_proj.linear.weight = nn.Parameter(chunk.view(3, 3))
+    writers = inventory(layers)
+    with torch.no_grad():
+        writers[0][0].weight.zero_()
+    assert torch.equal(writers[1][0].weight.flatten(), torch.arange(9., 18.))
+
+
+def test_inventory_rejects_overlap_across_distinct_storage_handles():
+    raw = bytearray(40)
+    layer = Block()
+    layer.self_attn.o_proj.linear.weight = nn.Parameter(
+        torch.frombuffer(raw, dtype=torch.float32, count=9).view(3, 3)
+    )
+    layer.register_buffer("tail", torch.frombuffer(raw, dtype=torch.float32, offset=32))
+    with pytest.raises(ValueError, match="shared"):
+        inventory([layer])
