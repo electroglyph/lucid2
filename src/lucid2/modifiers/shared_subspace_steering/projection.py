@@ -40,7 +40,7 @@ def projected_fit(project, good, bad, targets, ridge, extra=None):
     from .geometry import fit_coefficients
 
     if extra is not None:
-        good = torch.cat((good, extra))
+        good = torch.cat((extra, good))
         targets = torch.cat((targets.new_zeros(len(extra), targets.size(1)), targets))
     design = project(torch.cat((good, bad)))
     return project(fit_coefficients(design, targets, len(good), ridge))
