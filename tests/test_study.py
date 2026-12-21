@@ -374,3 +374,15 @@ def test_invalid_budget_cannot_mutate_journal(tmp_path, budget):
     with pytest.raises(ValueError, match="budget"):
         run(tmp_path, Model(), budget)
     assert not (tmp_path / "s3.journal").exists()
+
+
+@pytest.mark.parametrize("empty_file", [False, True])
+def test_replay_cannot_initialize_a_journal(tmp_path, empty_file):
+    journal = tmp_path / "s3.journal"
+    if empty_file:
+        journal.touch()
+    with pytest.raises((FileNotFoundError, ValueError), match="journal"):
+        run(tmp_path, Model(), None)
+    assert journal.exists() == empty_file
+    if empty_file:
+        assert journal.read_bytes() == b""

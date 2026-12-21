@@ -213,6 +213,8 @@ def run_study(
         )
         return hashlib.sha256(payload.encode()).hexdigest()
 
+    if budget is None and not (directory / "s3.journal").is_file():
+        raise FileNotFoundError(directory / "s3.journal")
     directory.mkdir(parents=True, exist_ok=True)
     path = str(directory / "s3.journal")
 
@@ -261,13 +263,19 @@ def run_study(
 
     with FileLock(path + ".runner", timeout=0), ExitStack() as screening_resources:
         storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
-        study = optuna.create_study(
-            storage=storage,
-            study_name="s3",
-            directions=["maximize", "minimize"] if kl_prompts else ["maximize"],
-            sampler=sampler,
-            load_if_exists=True,
-        )
+        if budget is None:
+            try:
+                study = optuna.load_study(storage=storage, study_name="s3")
+            except KeyError as exc:
+                raise ValueError("Missing S³ study in replay journal") from exc
+        else:
+            study = optuna.create_study(
+                storage=storage,
+                study_name="s3",
+                directions=["maximize", "minimize"] if kl_prompts else ["maximize"],
+                sampler=sampler,
+                load_if_exists=True,
+            )
         protocol = 5 if getattr(session, "injection", None) else 4
         if getattr(session, "adaptive_ptq", False):
             protocol += 32
@@ -306,6 +314,8 @@ def run_study(
                 if budget is not None
                 else attrs.get("kl_controls"),
             )
+        if budget is None and "identity" not in attrs:
+            raise ValueError("Missing study identity in replay journal")
         if "identity" not in attrs and not study.trials:
             study.set_user_attr("protocol", protocol)
             if controls_id:
