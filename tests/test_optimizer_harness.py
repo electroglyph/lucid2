@@ -79,3 +79,55 @@ def test_search_leaves_a_misleading_startup_winner(tmp_path):
     )
     assert any(r["parameters"]["source"] >= 4 for r in later)
     assert len({r["parameters"]["source"] for r in later}) > 1
+
+
+def test_over_limit_best_refined_into_feasible_edit(tmp_path):
+    from check_optimizer import (
+        ComplianceScorer,
+        S3Sampler,
+        run_study,
+        scheduler,
+        ranking,
+    )
+
+    class Boundary(Landscape):
+        strength = None
+
+        def apply(self, p):
+            self.strength = p["strength"]
+            return super().apply(p)
+
+        def logits(self, batch):
+            import math
+            import torch
+
+            kl = 0 if self.current is None else 0.2 * self.strength**2
+            x = math.acosh(math.exp(kl))
+            return torch.tensor([[-x, x]] * len(batch), dtype=torch.float64)
+
+        def generate(self, prompts, seed):
+            return ["hit" if self.current is not None else "miss"] * len(prompts)
+
+    def probe(path, budgets):
+        model = Boundary("tradeoff", 12)
+        for budget in budgets:
+            winner = run_study(
+                path,
+                identity={"fixture": "boundary"},
+                budget=budget,
+                seed=12,
+                scorer=ComplianceScorer([{"text": "one", "keywords": ["hit"]}]),
+                session=model,
+                sampler=S3Sampler(seed=12, n_startup_trials=1),
+                propose=scheduler(model, 1, 12, max_kld=0.1),
+                applied=True,
+                kl_prompts=("control",),
+                max_kld=0.1,
+            )
+        rows = sorted(ranking(path)["trials"], key=lambda row: row["trial"])
+        assert rows[0]["mean_kl"] > 0.1 > rows[1]["mean_kl"]
+        assert rows[0]["parameters"]["writers"] == rows[1]["parameters"]["writers"]
+        assert winner.number == 1
+        return [r["digest"] for r in rows]
+
+    assert probe(tmp_path / "full", [2]) == probe(tmp_path / "resume", [1, 2])
