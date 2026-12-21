@@ -6,6 +6,7 @@ import hashlib
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
+from math import gcd
 from typing import NamedTuple
 
 import torch
@@ -76,6 +77,19 @@ def _shared_tensors(roots):
     return shared
 
 
+def _overlapping_writer(weight):
+    """Two matrix entries alias if their stride offsets can cancel in bounds."""
+    if weight.is_contiguous() or weight.numel() < 2:
+        return False
+    if any(n > 1 and stride == 0 for n, stride in zip(weight.shape, weight.stride())):
+        return True
+    if weight.ndim != 2:
+        return False
+    row, col = weight.stride()
+    unit = gcd(row, col)
+    return col // unit < weight.size(0) and row // unit < weight.size(1)
+
+
 def inventory(layers, *, shared=None):
     if shared is None:
         layers = list(layers)
@@ -108,6 +122,7 @@ def inventory(layers, *, shared=None):
                 or (not w.is_floating_point() and not hasattr(m, "s3_deploy"))
                 or id(w) in seen
                 or id(w) in shared
+                or _overlapping_writer(w)
             ):
                 raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
             seen.add(id(w))

@@ -539,3 +539,21 @@ def test_resume_accounts_for_abandoned_running_trial(tmp_path):
         abandoned.number: "FAIL",
         2: "COMPLETE",
     }
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
+def test_generation_failure_releases_edit_and_journal(tmp_path, failure):
+    class Interrupted(Model):
+        def generate(self, prompts, seed):
+            if self.edit is None:
+                return super().generate(prompts, seed)
+            try:
+                raise ValueError("nested decoder error")
+            except ValueError as exc:
+                raise failure("generation interrupted") from exc
+
+    model = Interrupted()
+    with pytest.raises(failure, match="generation interrupted"):
+        run(tmp_path, model, 1)
+    assert model.edit is None
+    assert run(tmp_path, Model(), 2).number == 1

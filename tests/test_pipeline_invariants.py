@@ -107,6 +107,14 @@ def test_interrupted_trial_and_repeated_restore(monkeypatch):
         preserve=1.0,
     )
     digest = session.apply(plan)
+    edited = [m.weight.detach().clone() for m in writers]
+    with torch.no_grad(), pytest.raises(RuntimeError, match="nested"), session.stock():
+        with session.stock():
+            assert all(
+                torch.equal(m.weight, v) for m, v in zip(writers, stock, strict=True)
+            )
+            raise RuntimeError("nested")
+    assert all(torch.equal(m.weight, v) for m, v in zip(writers, edited, strict=True))
     session.restore()
 
     def interrupt(updated):
@@ -128,3 +136,164 @@ def test_interrupted_trial_and_repeated_restore(monkeypatch):
     session.release_caches()
     assert session.apply(plan) == digest
     session.restore()
+
+
+def test_mixed_stack_partial_support_and_shared_storage():
+    from lucid2.modifiers.shared_subspace_steering.engine import inventory
+
+    def block(name, output):
+        layer = torch.nn.Module()
+        sub = torch.nn.Module()
+        setattr(layer, name, sub)
+        setattr(sub, output, torch.nn.Linear(4, 4, bias=False))
+        return layer
+
+    layers = [
+        block("self_attn", "o_proj"),
+        torch.nn.Identity(),
+        block("conv", "out_proj"),
+    ]
+    before = inventory(layers)
+    assert set(before) == {0, 2}
+    layers[2] = block("linear_attn", "out_proj")
+    writer = layers[2].linear_attn.out_proj
+    writer.weight = torch.nn.Parameter(torch.eye(4).T)
+    assert inventory(layers) == {0: before[0], 2: [writer]}
+    layers[1].register_buffer("frozen", writer.weight.detach()[1:2, :])
+    with pytest.raises(ValueError, match="shared"):
+        inventory(layers)
+    del layers[1].frozen
+    writer.weight = torch.nn.Parameter(torch.arange(10.0).as_strided((4, 4), (2, 1)))
+    with pytest.raises(ValueError, match="shared|overlap"):
+        inventory(layers)
+    writer.weight = torch.nn.Parameter(torch.ones(1, 4).expand(4, 4))
+    with pytest.raises(ValueError, match="shared|overlap"):
+        inventory(layers)
+
+
+def test_padding_order_thinking_and_kl_are_batch_independent():
+    pytest.importorskip("optuna")
+    from lucid2.search.study import first_token_monitor
+    from lucid2.modifiers.shared_subspace_steering.engine import Prompt
+
+    class Tokenizer:
+        pad_token_id, eos_token_id = 0, 9
+
+        def apply_chat_template(self, messages, **kw):
+            return "|".join(m["content"] for m in messages) + "<think>"
+
+        def __call__(self, texts, **kw):
+            assert all(t.endswith("<think></think>\n") for t in texts)
+            values = [s.split("|")[-1].split("<")[0] for s in texts]
+            width = max(map(len, values))
+            ids = torch.tensor(
+                [[0] * (width - len(v)) + list(map(int, v)) for v in values]
+            )
+            return {"input_ids": ids, "attention_mask": ids.ne(0)}
+
+        def batch_decode(self, rows, **kw):
+            return ["".join(map(str, row)) for row in rows]
+
+    class Model:
+        device = "cpu"
+        amount = 0.0
+        generation_config = NS(eos_token_id=[8, 9])
+
+        def __call__(self, input_ids, attention_mask, **kw):
+            n = attention_mask.sum(-1)
+            v = input_ids.sum(-1) / n * self.amount
+            return NS(logits=torch.stack([v, -v], -1)[:, None])
+
+        def generate(self, input_ids, max_new_tokens, **kw):
+            tail = input_ids[:, -1:].repeat(1, 4)
+            tail[:, 2] = 8
+            return torch.cat([input_ids, tail[:, :max_new_tokens]], 1)
+
+    texts = ("123", "8", "42", "123", "1")
+    rows = [Prompt("sys", t) for t in texts]
+    for size in (1, 2, 5):
+        model = Model()
+        obj = local.Local(
+            NS(batch_size=size, system_prompt="sys"),
+            model_path=None,
+            loader=lambda path: (model, Tokenizer()),
+            temperature=0.7,
+            top_p=0.95,
+            max_tokens=4,
+            template_options={"enable_thinking": False},
+        )
+        monitor = first_token_monitor(obj, texts)
+        model.amount = 0.25
+        expected = (
+            torch.tensor([2, 8, 3, 2, 1], dtype=torch.float64).mul(0.25).cosh().log()
+        )
+        assert monitor() == pytest.approx(expected.tolist())
+        assert obj.get_responses_batched(rows) == ["33", "", "22", "33", "11"]
+        assert obj.lengths == [2, 0, 2, 2, 2]
+        obj.max_tokens = 1
+        assert obj.get_responses_batched(rows) == ["3", "", "2", "3", "1"]
+        model.amount = 0.0
+        assert monitor() == pytest.approx([0] * 5)
+
+
+def test_packed_companion_interrupt_restores_both_windows():
+    session = PackedSession.__new__(PackedSession)
+    session.writers = {0: [], 1: []}
+    session.original, session.changes = {}, {}
+    matrices = [torch.nn.Module(), torch.nn.Module()]
+    stock = [torch.tensor([i], dtype=torch.uint8) for i in range(2)]
+    for m, tensor in zip(matrices, stock, strict=True):
+        m.packed = tensor
+
+    def edit_window(p, digest):
+        i = p["writers"][0][0]
+        m = matrices[i]
+        session.original[m] = m.packed
+        session.changes[str(i)] = m.packed = m.packed + 1
+        if i:
+            raise KeyboardInterrupt
+
+    session._edit_window = edit_window
+    with pytest.raises(KeyboardInterrupt):
+        session.apply(
+            dict(
+                fit="regression",
+                writers=[[0, 0]],
+                companion=dict(fit="regression", writers=[[1, 0]]),
+            )
+        )
+    assert not session.original and not session.changes
+    assert all(
+        m.packed is original for m, original in zip(matrices, stock, strict=True)
+    )
+
+
+@torch.no_grad()
+def test_kernel_probe_is_private_and_dispatch_restores_on_error():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import (
+        accelerated,
+        checked_convolution,
+    )
+
+    calls = []
+
+    def update(x, state, w, bias=None, activation=None):
+        state.copy_(torch.cat((state[..., 1:], x), -1))
+        return state.sum(-1, keepdim=True)
+
+    def kernel(*args):
+        calls.append(1)
+        return update(*args)
+
+    owner = NS(update=update)
+    x, state, w = torch.ones(1, 2, 1), torch.zeros(1, 2, 4), torch.ones(2, 4)
+    replacement = checked_convolution(update, kernel)
+    with (
+        pytest.raises(KeyboardInterrupt),
+        accelerated([((owner, "update"), replacement)]),
+    ):
+        for i in range(2):
+            assert torch.equal(owner.update(x, state, w), x * (i + 1))
+        raise KeyboardInterrupt
+    assert len(calls) == 3 and owner.update is update
+    assert torch.equal(state, torch.cat([torch.zeros_like(w[None, :, :2]), x, x], -1))
