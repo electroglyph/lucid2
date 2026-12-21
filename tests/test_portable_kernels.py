@@ -549,3 +549,24 @@ def test_rms_probe_declines_unsupported_precision(monkeypatch):
     layer.weight = torch.nn.Parameter(torch.ones(128, device="cuda"))
     assert not fast_decode.backends(layer)
     assert "forward" not in vars(layer)
+
+
+@torch.no_grad()
+def test_scaled_clipping_preserves_promoted_output(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    class Promote(torch.nn.Module):
+        threshold = 8.0
+
+        def forward(self, hidden_states, position_ids=None):
+            x = hidden_states * self.scale
+            norm = x.norm(dim=-1, keepdim=True)
+            return x * (self.threshold / (norm + 1e-6)).clamp(max=1)
+
+    layer = Promote().eval()
+    layer.scale = torch.nn.Parameter(torch.full((2, 128), 1.3, device="cuda"))
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    x = torch.ones(2, 1, 2, 128, device="cuda", dtype=torch.bfloat16)
+    expected = layer(x)
+    with fast_decode.accelerated(fast_decode.backends(layer)):
+        torch.testing.assert_close(layer(x), expected)

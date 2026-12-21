@@ -86,6 +86,7 @@ def backends(model):
                         layer,
                         args,
                         head_clip.clip if len(args) == 1 else head_clip.scaled_clip,
+                        head_clip.matches_precision,
                     )
                 check_forward(
                     targets,
