@@ -81,12 +81,7 @@ def test_cost_allocation_conserves_each_projection_budget():
         assert sum(factors[i, name] ** 2 for i in range(3)) == pytest.approx(3)
 
 
-@pytest.mark.parametrize("multimodal", [False, True])
-@torch.no_grad()
-def test_fused_delta_cache_and_weight_round_trip(tmp_path, multimodal):
-
-    from lucid2.modifiers.shared_subspace_steering import memory as rm
-
+def fused_wrapper(multimodal):
     qwen = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
     torch.manual_seed(19)
     cfg = qwen.Qwen4MoeTextConfig(
@@ -146,6 +141,18 @@ def test_fused_delta_cache_and_weight_round_trip(tmp_path, multimodal):
         get_layers=lambda: getattr(model.model, "language_model", model.model).layers,
         tokenizer=NS(eos_token_id=2, pad_token_id=0),
     )
+    return wrapper
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+@torch.no_grad()
+def test_fused_delta_cache_and_weight_round_trip(tmp_path, multimodal):
+
+    from lucid2.modifiers.shared_subspace_steering import memory as rm
+
+    wrapper = fused_wrapper(multimodal)
+    model = wrapper.model
+    batch = wrapper.batch
     layers = delta_writers(wrapper)
     assert list(layers) == [0]
     m = layers[0]
@@ -322,3 +329,57 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
     monkeypatch.setattr(MemoryFit, "fit", fit)
     session._apply_memory({"parent": 2, "balance": 0}, {})
     assert session.memory_cache[0] == 2
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+@torch.no_grad()
+def test_dynamic_hybrid_writer_study(multimodal):
+    from lucid2 import S3Settings
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.search.writer_experiment import Design, Experiment
+
+    wrapper = fused_wrapper(multimodal)
+    wrapper.batch_size = 2
+    wrapper.settings = S3Settings(batch_size=2, max_tokens=4)
+    wrapper.batch = lambda rows: {
+        "input_ids": torch.stack([r.user for r in rows]),
+        "attention_mask": torch.ones(len(rows), 6, dtype=torch.long),
+    }
+    wrapper.get_logits = lambda rows: wrapper.model(
+        **wrapper.batch(rows), use_cache=False
+    ).logits[:, -1]
+    wrapper.draw = lambda rows, *a, **kw: torch.tensor([[4, 5, 6, 7]] * len(rows))
+    rows = list(torch.randint(3, 120, (8, 6)))
+    session = Session(wrapper, rows[:4], rows[4:])
+    design = Design(
+        pairs=4, methods_per_window=14, hybrid_steps=4, branch_exchange=False
+    )
+    exp = Experiment(design, NS(resume=lambda _: None))
+    exp.prepare(session, wrapper.settings, design.block)
+    exp.start(NS(get_trials=lambda **kw: []))
+    weight = session.memory[0].in_proj_qkv.weight
+    stock = weight.clone()
+    assert "branch_exchange" not in design.arms
+    rotating = Design(hybrid_steps=8, branch_exchange=False)
+    assert all(
+        {"stream_prior", "memory_write"} <= set(rotating.methods(i, 888))
+        for i in range(25)
+    )
+    for arm in design.arms:
+        attrs = {}
+        try:
+            p = exp(NS(set_user_attr=attrs.__setitem__))
+            assert p["arm"] == arm
+            if arm == "memory_write":
+                assert torch.equal(weight[:-24], stock[:-24])
+                assert not torch.equal(weight[-24:], stock[-24:])
+            if arm == "stream_prior":
+                assert len(attrs["displacement"]["readout_gains"]) == len(p["writers"])
+            for row in attrs["displacement"]["trajectory"]["target"]:
+                assert (
+                    len(row["shared_gate_change"]) == len(row["router_turnover"]) == 5
+                )
+                assert all(0 <= x <= 1 for x in row["shared_gate"])
+        finally:
+            session.restore()
+        assert torch.equal(stock, weight)

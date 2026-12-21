@@ -622,19 +622,24 @@ class Session:
         try:
             if value_updates is None:
                 return self._edit(p)
-            if (
-                fit != "joint"
-                or not value_updates
-                or any(
-                    name != "wv"
-                    or i not in self.memory
-                    or getattr(self.memory[i], "recurrent_value", None)
-                    is not getattr(self.memory[i], name, None)
-                    or delta.shape != self.memory[i].wv.weight.shape
-                    for (i, name), delta in value_updates.items()
-                )
-            ):
+            from .properties import fused_delta_writer
+
+            if fit != "joint" or not value_updates:
                 raise ValueError("Unsupported recurrent value update")
+            for (i, name), delta in value_updates.items():
+                m = self.memory.get(i)
+                if name == "in_proj_qkv" and fused_delta_writer(m):
+                    shape = (m.num_v_heads * m.head_v_dim, m.in_proj_qkv.in_features)
+                elif (
+                    name == "wv"
+                    and getattr(m, "recurrent_value", None) is not None
+                    and m.recurrent_value is m.wv
+                ):
+                    shape = m.wv.weight.shape
+                else:
+                    raise ValueError("Unsupported recurrent value update")
+                if delta.shape != shape:
+                    raise ValueError("Invalid recurrent value update shape")
             return self._edit(p, value_updates=value_updates)
         except BaseException:
             self.restore()

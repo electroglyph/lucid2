@@ -17,8 +17,8 @@ import torch
 
 from lucid2.modifiers.shared_subspace_steering.engine import Prompt
 from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
-
 from lucid2.progress import duration
+
 from . import hybrid_experiment as hybrid
 from .study import DEFAULT_MAX_KLD, validate_max_kld
 
@@ -50,17 +50,27 @@ class Design:
     signed: bool = True
     methods_per_window: int = 10
     hybrid_steps: int = 0
+    branch_exchange: bool = True
+
+    @property
+    def fixed(self):
+        if self.hybrid_steps and not self.branch_exchange:
+            return CONTROLS + ("stream_prior", "memory_write")
+        return CONTROLS
 
     @property
     def arms(self):
+        if self.hybrid_steps and not self.branch_exchange:
+            return self.fixed + ARMS[len(CONTROLS) :]
         return ARMS + hybrid.METHODS if self.hybrid_steps else ARMS
 
     def __post_init__(self):
         if (
-            type(self.hybrid_steps) is not int
+            type(self.branch_exchange) is not bool
+            or type(self.hybrid_steps) is not int
             or self.hybrid_steps < 0
             or type(self.methods_per_window) is not int
-            or not len(CONTROLS) < self.methods_per_window <= len(self.arms)
+            or not len(self.fixed) < self.methods_per_window <= len(self.arms)
             or type(self.signed) is not bool
             or type(self.pairs) is not int
             or self.pairs < 2
@@ -88,8 +98,8 @@ class Design:
 
     def methods(self, block, seed):
         """Hold controls fixed. Rotate challengers evenly, independently of outcomes."""
-        pool = list(self.arms[len(CONTROLS) :])
-        count = self.methods_per_window - len(CONTROLS)
+        pool = list(self.arms[len(self.fixed) :])
+        count = self.methods_per_window - len(self.fixed)
         if count == len(pool):
             return self.arms
         # Shuffle once per balanced cycle so method and branch order don't lock.
@@ -97,7 +107,7 @@ class Design:
         Random(f"{seed}/{cycle}").shuffle(pool)
         start = index * count % len(pool)
         selected = (pool + pool)[start : start + count]
-        return CONTROLS + tuple(a for a in self.arms if a in selected)
+        return self.fixed + tuple(a for a in self.arms if a in selected)
 
 
 def solve(gram, rhs, prior, penalty, ceiling, *, signed=True):
@@ -231,7 +241,7 @@ class Fit:
         if arm == "memory_write":
             return self.weights("protected", strength)
         if arm == "stream_prior":
-            gains = hybrid.readout_gains(self.session.local, self.params["writers"])
+            gains = self.stream_gains
             prior *= gains / gains.square().mean().sqrt()
         if arm == "uniform":
             return prior
@@ -422,7 +432,7 @@ class Experiment:
             Prompt(session.system, x) for x in session.good[:n] + session.bad[:n]
         ]
         windows = balanced_windows(joint_locations(session))
-        if self.design.hybrid_steps:
+        if self.design.hybrid_steps and self.design.branch_exchange:
             windows = filter(hybrid.matched, windows)
         self.plan = [dict(p, location=i) for i, p in enumerate(windows)]
         if not self.plan or budget > self.design.block * len(self.plan):
@@ -444,6 +454,11 @@ class Experiment:
         else:
             # Keep earlier non-hybrid journals resumable.
             self.config["design"].pop("hybrid_steps")
+        if self.design.branch_exchange:
+            self.config["design"].pop("branch_exchange")
+        else:
+            self.config["protocol"] = "writer-response-v5"
+            self.config["fixed_methods"] = self.design.fixed
         self.checkpoint.config = self.config
         return dict(self.config, windows=self.plan)
 
@@ -501,6 +516,8 @@ class Experiment:
                     reference=self.reference,
                     max_kld=self.max_kld,
                 )
+                if self.design.hybrid_steps:
+                    self.current.stream_gains = self.hybrid.gains(params["writers"])
                 return
             except IneligibleFit as exc:
                 if self.index % self.design.block:
@@ -543,9 +560,7 @@ class Experiment:
                 self.hybrid.cache.clear()
             metrics["trajectory"] = self.hybrid.metrics(digest, fit.shift)
             if arm == "stream_prior":
-                metrics["readout_gains"] = hybrid.readout_gains(
-                    self.session.local, params["writers"]
-                ).tolist()
+                metrics["readout_gains"] = fit.stream_gains.tolist()
         if not self.index % self.design.block:
             # Sufficient statistics for re-solving the linear fit offline.
             triangle = torch.triu_indices(len(weights), len(weights))

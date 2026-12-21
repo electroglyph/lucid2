@@ -7,6 +7,7 @@ from unittest.mock import patch
 import torch
 
 from lucid2.modifiers.shared_subspace_steering.local import generation_stops
+from lucid2.modifiers.shared_subspace_steering.properties import fused_delta_writer
 
 METHODS = ("branch_exchange", "stream_prior", "memory_write")
 
@@ -64,6 +65,36 @@ def readout_gains(local, sites):
 
 
 @torch.no_grad()
+def dynamic_gains(local, rows):
+    """Combine each prompt's branch injection with its final mixer gates."""
+    gates = {}
+
+    def save(key):
+        def hook(module, args, out):
+            gates[key] = out[2][:, -1].float().cpu().clone()
+
+        return hook
+
+    decoder = local.model.model
+    mixer = getattr(decoder, "language_model", decoder).hyper_connection_mixer
+
+    def read(module, args, out):
+        gains = out[:, -1].float().sigmoid().unflatten(-1, (mixer.hc_count, -1))
+        gates["read"] = gains.mean(-1).cpu()
+
+    with ExitStack() as stack:
+        for i, layer in enumerate(local.get_layers()):
+            for slot, link in enumerate(
+                (layer.attn_hyper_connection, layer.mlp_hyper_connection)
+            ):
+                stack.enter_context(link.register_forward_hook(save((i, slot))))
+        stack.enter_context(mixer.input_mix_weight_up.register_forward_hook(read))
+        local.get_logits(rows)
+    final = gates.pop("read")
+    return {k: (value * final).mean(-1).double() for k, value in gates.items()}
+
+
+@torch.no_grad()
 def value_updates(session, rows):
     """Fit stock recurrent value writes on the coefficient training split only."""
     from lucid2.modifiers.shared_subspace_steering.memory import (
@@ -81,7 +112,17 @@ def value_updates(session, rows):
         data = {}
         with ExitStack() as stack:
             for i, m in session.memory.items():
-                stack.enter_context(_capture_writes(m, data, i))
+                if not fused_delta_writer(m):
+                    stack.enter_context(_capture_writes(m, data, i))
+                    continue
+                for name in ("in_proj_qkv", "in_proj_a", "in_proj_b"):
+
+                    def capture(module, args, out, i=i, name=name):
+                        data[i, name] = out
+                        if name == "in_proj_qkv":
+                            data[i, "input"] = args[0]
+
+                    stack.enter_context(getattr(m, name).register_forward_hook(capture))
             cache = _forward(local.model.model, local.batch(group[::2][:size]))
         means = {i: _state(cache, i).float().mean(0) for i in session.memory}
         return data, means
@@ -89,7 +130,9 @@ def value_updates(session, rows):
     good, refs = collect(rows[:n])
     bad, targets = collect(rows[n:])
     return {
-        (i, "wv"): _write(i, m, good, bad, refs[i] - targets[i]).cpu()
+        (i, "in_proj_qkv" if fused_delta_writer(m) else "wv"): _write(
+            i, m, good, bad, refs[i] - targets[i]
+        ).cpu()
         for i, m in session.memory.items()
     }
 
@@ -100,17 +143,46 @@ class Hybrid:
     @torch.no_grad()
     def __init__(self, session, rows, steps):
         self.local = local = session.local
-        if not session.memory or any(
-            getattr(m, "recurrent_value", None) is None for m in session.memory.values()
-        ):
-            raise ValueError("Hybrid study requires separate recurrent value writers")
-        self.routers = [
-            layer.mlp
-            for layer in local.get_layers()
-            if getattr(getattr(layer, "mlp", None), "routed", False)
-        ]
-        if not self.routers or not hasattr(local.model.model, "readout"):
-            raise ValueError("Hybrid study requires routed outputs and stream readout")
+        if not session.memory:
+            raise ValueError("Hybrid study requires measured recurrent value writers")
+        self.dynamic = None
+        if all(fused_delta_writer(m) for m in session.memory.values()):
+            layers = local.get_layers()
+            self.routers = [
+                layer.mlp
+                for layer in layers
+                if hasattr(layer.mlp, "shared_expert_gate")
+                and hasattr(layer.mlp, "gate")
+            ]
+            if not self.routers or not all(
+                hasattr(layer, "attn_hyper_connection")
+                and hasattr(layer, "mlp_hyper_connection")
+                for layer in layers
+            ):
+                raise ValueError("Missing gated stream connections or expert routers")
+            training = rows[len(rows) // 2 :: 2]
+            parts = [
+                dynamic_gains(local, training[i : i + local.batch_size])
+                for i in range(0, len(training), local.batch_size)
+            ]
+            self.dynamic = {
+                key: torch.cat([part[key] for part in parts]) for key in parts[0]
+            }
+        else:
+            if any(
+                getattr(m, "recurrent_value", None) is None
+                for m in session.memory.values()
+            ):
+                raise ValueError("Unsupported recurrent value layout")
+            self.routers = [
+                layer.mlp
+                for layer in local.get_layers()
+                if getattr(getattr(layer, "mlp", None), "routed", False)
+            ]
+            if not self.routers or not hasattr(local.model.model, "readout"):
+                raise ValueError(
+                    "Hybrid study requires routed outputs and stream readout"
+                )
         self.updates = value_updates(session, rows)
         n = len(rows) // 2
         self.panels = []
@@ -136,29 +208,68 @@ class Hybrid:
                 self.panels.append((data, keep, self.trace(data, keep.size(1)), start))
         self.cache = {}
 
+    def gains(self, sites):
+        if self.dynamic is None:
+            return readout_gains(self.local, sites)
+        values = torch.stack([self.dynamic[i, int(j != 0)] for i, j in sites])
+        gains = values.square().mean(1).sqrt()
+        if not gains.isfinite().all() or gains.min() <= 0:
+            raise ValueError("Invalid dynamic stream gain")
+        return gains
+
     def trace(self, data, width):
         routes = [[] for _ in self.routers]
+        shared = []
+
+        def save_gate(module, args, out):
+            shared.append(
+                out.reshape(len(data["input_ids"]), -1)[:, -width:].float().sigmoid()
+            )
+
         with ExitStack() as stack:
             for layer, chunks in zip(self.routers, routes, strict=True):
-                stack.enter_context(
-                    patch.object(layer, "observe_routes", chunks.append, create=True)
-                )
-            hidden = self.local.model.model(**data).last_hidden_state[:, -width:]
+                if self.dynamic is None:
+                    stack.enter_context(
+                        patch.object(
+                            layer, "observe_routes", chunks.append, create=True
+                        )
+                    )
+                else:
+
+                    def save_route(module, args, out, chunks=chunks):
+                        chunks.append(out[2])
+
+                    stack.enter_context(layer.gate.register_forward_hook(save_route))
+                    stack.enter_context(
+                        layer.shared_expert_gate.register_forward_hook(save_gate)
+                    )
+            options = {"use_cache": False} if self.dynamic is not None else {}
+            hidden = self.local.model.model(**data, **options).last_hidden_state[
+                :, -width:
+            ]
+        if any(not part for part in routes) or (
+            self.dynamic is not None and len(shared) != len(routes)
+        ):
+            raise ValueError("Incomplete router observations")
         ids = torch.stack(
             [
                 torch.cat(parts).reshape(len(hidden), -1, parts[0].size(-1))[:, -width:]
                 for parts in routes
             ]
         )
-        return hidden.float().cpu().clone(), ids.cpu()
+        return (
+            hidden.float().cpu().clone(),
+            ids.cpu(),
+            torch.stack(shared).cpu() if shared else None,
+        )
 
     @torch.no_grad()
     def metrics(self, digest, shift):
         if digest in self.cache:
             return self.cache[digest]
         out = []
-        for data, keep, (stock, base), start in self.panels:
-            now, ids = self.trace(data, keep.size(1))
+        for data, keep, (stock, base, old_gate), start in self.panels:
+            now, ids, gate = self.trace(data, keep.size(1))
             # Count set replacements, ignoring rank swaps within top-k.
             replaced = (
                 (~(base[..., None] == ids[..., None, :]).any(-1)).float().mean((0, 3))
@@ -168,7 +279,9 @@ class Hybrid:
             norm = delta.norm(dim=-1) / shift.norm()
             if start == 0:
                 out.append([])
-            for k, p, d, r in zip(keep, progress, norm, replaced, strict=True):
+            for i, (k, p, d, r) in enumerate(
+                zip(keep, progress, norm, replaced, strict=True)
+            ):
                 out[-1].append(
                     {
                         "progress": p[k].tolist(),
@@ -176,6 +289,14 @@ class Hybrid:
                         "router_turnover": r[k].tolist(),
                     }
                 )
+                if gate is not None:
+                    out[-1][-1].update(
+                        shared_gate=gate[:, i, k].mean(0).tolist(),
+                        shared_gate_change=(gate[:, i, k] - old_gate[:, i, k])
+                        .abs()
+                        .mean(0)
+                        .tolist(),
+                    )
         result = {"reference": out[0], "target": out[1]}
         self.cache[digest] = result
         return result
