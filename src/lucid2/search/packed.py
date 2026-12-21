@@ -4,11 +4,11 @@
 import json
 from collections import Counter, defaultdict
 from itertools import combinations
-from math import exp, isclose, sqrt
+from math import exp, isclose, isfinite, sqrt
 from statistics import median
 
 from .balance import confidence
-from .sampler import STRENGTH, joint_projections, strength_range
+from .sampler import joint_projections
 
 
 def _params(t):
@@ -148,11 +148,9 @@ def tune(done, limit):
         leader = max(family, key=lambda t: (t.score, -_kl(t)))
         if not leader.score:
             continue
-        bounds = STRENGTH
-        if _params(leader).get("fit") in ("joint", "oblique"):
-            bounds = strength_range(family, limit)
         for values, parent in _probes(family, leader, limit):
-            values = [min(bounds.high, max(bounds.low, v)) for v in values]
+            if not all(isfinite(v) and v > 0 for v in values):
+                continue
             p = dict(_params(parent), strength=values[0])
             if len(values) == 2:
                 p["companion"] = dict(p["companion"], strength=values[1])

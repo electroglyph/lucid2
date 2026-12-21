@@ -3,6 +3,7 @@
 """Conditional GP proposals adapted from Heretic ternary raven_sampler.py."""
 
 from random import Random
+from sys import float_info
 
 import optuna
 import torch
@@ -48,8 +49,8 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
     space = {"location": IntDistribution(0, size - 1)}
     if fit == "regression":
         space.update(
-            decay=FloatDistribution(0.1, 1.0),
-            edge=FloatDistribution(0.1, 1.0),
+            decay=FloatDistribution(0.0, 1.0),
+            edge=FloatDistribution(0.0, 1.0),
             rank=CategoricalDistribution([1, 2, 4, 8]),
             ridge=FloatDistribution(0.001, 100.0, log=True),
             strength=STRENGTH,
@@ -65,7 +66,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             ["centroid", "translation", "quantile", "covariance", "excess"]
         )
         if not parallel:
-            space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
+            space["local_fraction"] = FloatDistribution(0.0, 1.0)
         if projections:
             space["projection"] = CategoricalDistribution(projections)
     elif fit in ("joint", "oblique"):
@@ -78,7 +79,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["projection"] = CategoricalDistribution(joint_projections(projections))
         space.update(
             strength=FloatDistribution(0.1, 2.0, log=True),
-            protection=FloatDistribution(0.0, 0.99),
+            protection=FloatDistribution(0.0, 1.0),
             weighted=CategoricalDistribution([False, True]),
             basis=CategoricalDistribution(["local", "shared"]),
         )
@@ -89,7 +90,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
         if fit == "redirection":
             space.update(
                 gamma=FloatDistribution(0.1, 4.0, log=True),
-                fraction=FloatDistribution(0.01, 1.0),
+                fraction=FloatDistribution(float_info.min, 1.0),
                 orientation=CategoricalDistribution(
                     ["contrast", "projection", "unsigned"]
                 ),
@@ -246,7 +247,7 @@ def regularize(params, leader, space, evidence):
             continue
         a, b = leader[name], params[name]
         value = (
-            exp(log(a) + weight * log(b / a))
+            exp((1 - weight) * log(a) + weight * log(b))
             if distribution.log
             else a + weight * (b - a)
         )
@@ -254,20 +255,33 @@ def regularize(params, leader, space, evidence):
     return result
 
 
-def strength_range(history, limit):
-    """Expand only around a competitive, eligible boundary observation."""
-    high = max([2.0, *(t.user_attrs["parameters"]["strength"] for t in history)])
-    eligible = [
-        t
-        for t in history
-        if limit is None or t.user_attrs.get("mean_kl", float("inf")) < limit
-    ]
+def adaptive_range(name, initial, history, limit):
+    """Keep every observation representable and extend a winning log-scale edge."""
+    from math import isfinite
+
+    low, high = initial.low, initial.high
+    eligible = []
+    for t in history:
+        x = t.user_attrs["parameters"].get(name)
+        if x is None:
+            continue
+        low, high = min(low, x), max(high, x)
+        if isinstance(t, Observation) and t.score == 0:
+            continue
+        if limit is None or t.user_attrs.get("mean_kl", float("inf")) < limit:
+            eligible.append(t)
     if eligible:
         leader = max(eligible, key=lambda t: t.value)
-        strength = leader.user_attrs["parameters"]["strength"]
-        if strength >= high * 0.8:
-            high = strength * 2
-    return FloatDistribution(0.1, high, log=True)
+        x = leader.user_attrs["parameters"][name]
+        if x >= high * 0.8 and isfinite(x * 2):
+            high = x * 2
+        if x <= low / 0.8 and x / 2 >= float_info.min:
+            low = x / 2
+    return FloatDistribution(low, high, log=True)
+
+
+def strength_range(history, limit):
+    return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
 def proposals(
@@ -339,7 +353,6 @@ def proposals(
             guarded=guarded,
         )
         if fit in ("joint", "oblique"):
-            space["strength"] = strength_range(history[fit], max_kld)
             if "attenuation" in choices[0]:
                 space["attenuation"] = FloatDistribution(0.0, 1.0)
             if "width" in choices[0]:
@@ -348,7 +361,7 @@ def proposals(
                         ["local", "shared", "depth", "agreement"]
                     ),
                     start=FloatDistribution(0.0, 1.0),
-                    width=FloatDistribution(0.01, 1.0),
+                    width=FloatDistribution(float_info.min, 1.0),
                 )
             if choices[0]["modes"]:
                 space["modes"] = CategoricalDistribution([False, True])
@@ -360,6 +373,9 @@ def proposals(
                 space["sequential"] = CategoricalDistribution([False, True])
             space["normalize"] = CategoricalDistribution([False, True])
             space["independent"] = CategoricalDistribution([False, True])
+        for name, dist in space.items():
+            if isinstance(dist, FloatDistribution) and dist.log:
+                space[name] = adaptive_range(name, dist, history[fit], max_kld)
         if windows:
             base = next(windows)
             full_space = space

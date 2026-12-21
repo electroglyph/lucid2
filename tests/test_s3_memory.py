@@ -638,3 +638,10 @@ def test_null_readout_cannot_be_counted_as_protected_write(rotated):
     assert torch.equal(m.v_proj.weight, stock + 1)
     s.restore()
     assert torch.equal(m.v_proj.weight, stock)
+
+
+def test_large_balance_preserves_finite_unit_rms():
+    from lucid2.modifiers.shared_subspace_steering.memory import allocation
+
+    gains = allocation({(0, "read"): 1.0, (1, "read"): 2.0}, 4096.0)
+    assert sum(v * v for v in gains.values()) == pytest.approx(2.0)

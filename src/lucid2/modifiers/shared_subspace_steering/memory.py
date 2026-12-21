@@ -468,7 +468,13 @@ def allocation(costs, balance):
         median = group[len(group) // 2][0]
         if median <= 0:
             continue
-        weights = {i: (1 + cost / median) ** -balance for cost, i in group}
+        # A common factor cancels in RMS normalization. Keep the largest
+        # weight at one even if all raw powers would underflow.
+        offset = math.log1p(group[0][0] / median)
+        weights = {
+            i: math.exp(-balance * (math.log1p(cost / median) - offset))
+            for cost, i in group
+        }
         rms = math.sqrt(sum(v * v for v in weights.values()) / len(weights))
         scales.update({(i, name): v / rms for i, v in weights.items()})
     return scales

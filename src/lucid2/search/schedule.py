@@ -5,7 +5,7 @@
 import json
 from collections import Counter, defaultdict
 from itertools import chain, zip_longest
-from math import exp, isqrt, sqrt
+from math import exp, isfinite, isqrt, sqrt
 
 from .balance import Observation, observations, confidence, uncertainty
 
@@ -179,6 +179,57 @@ def _locations(session):
             }
 
 
+def memory_refinement(done, n, tried, limit, protect_read):
+    """Refine one deployed gain at a time around an improved memory edit."""
+    if limit is None or not isinstance(done[0], Observation):
+        return None
+    family = [
+        t
+        for t in done
+        if t.number == n or t.user_attrs["parameters"].get("parent") == n
+    ]
+    eligible = [t for t in family if t.user_attrs["mean_kl"] < limit]
+    leader = max(eligible, key=lambda t: t.value)
+    if leader.number == n or family[-1] is not leader:
+        return None
+    p = leader.user_attrs["parameters"]
+    protected = p.get("protect_read", False)
+    if protected and not protect_read:
+        return None
+    # Backtracking may have deployed a smaller step than was proposed.
+    seen = set(tried)
+    for t in family[1:]:
+        q = t.user_attrs["parameters"]
+        seen.add((q["read"], q["write"], q.get("protect_read", False), q["balance"]))
+    axes = ["read", "write", "balance"]
+    # Prefer less explored coordinates when a gain has been refined.
+    axes.sort(
+        key=lambda name: len({t.user_attrs["parameters"][name] for t in family[1:]})
+    )
+    for name in axes:
+        x = p[name]
+        if not x and name != "balance":
+            continue
+        # Use the nearest measured interval, bisecting when a trial lost.
+        values = {
+            t.user_attrs["parameters"][name]
+            for t in family[1:]
+            if t.user_attrs["parameters"].get("protect_read", False) == protected
+        }
+        for sign in (1, -1):
+            neighbor = min(
+                (abs(v - x) for v in values if (v - x) * sign > 0), default=None
+            )
+            step = neighbor / 2 if neighbor else (x or 1.0) / sqrt(len(family))
+            value = x + sign * step
+            if not isfinite(value) or value < 0 or value == x:
+                continue
+            q = dict(p, **{name: value})
+            if (q["read"], q["write"], protected, q["balance"]) not in seen:
+                return q
+    return None
+
+
 def memory_candidate(done, *, protect_read=False, max_kld=None):
     """Share uncertainty across parents that edit the same span."""
     parents = {}
@@ -238,6 +289,10 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
         return -(score + bonus), n
 
     for n in sorted(parents, key=priority):
+        if n in tried:
+            refinement = memory_refinement(done, n, tried[n], max_kld, protect_read)
+            if refinement is not None:
+                return refinement
         choices = [
             (1.0, 0.0, False),
             (0.0, 1.0, False),
@@ -313,7 +368,6 @@ def _recoverable(p, max_kld):
 
 def tied_boundary(done, used, limit):
     """Test a tied near miss when the cutoff lies within measured KL uncertainty."""
-    from .sampler import space_for
 
     eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
     if not eligible:
@@ -335,8 +389,7 @@ def tied_boundary(done, used, limit):
             or p["fit"] not in ("regression", "joint", "oblique", "convolution")
         ):
             continue
-        low = space_for(p["fit"], 1)["strength"].low
-        strength = max(low, p["strength"] * sqrt((anchor + limit) / (2 * kl)))
+        strength = p["strength"] * sqrt((anchor + limit) / (2 * kl))
         if strength >= p["strength"] or kl * (strength / p["strength"]) ** 2 >= limit:
             continue
         if any(
@@ -351,7 +404,6 @@ def tied_boundary(done, used, limit):
 
 def bracket_step(done, used, limit):
     """Interpolate between measured deployments of exactly the same fit."""
-    from .sampler import STRENGTH
 
     feasible = [t for t in done if t.user_attrs["mean_kl"] < limit]
     if not feasible:
@@ -386,7 +438,7 @@ def bracket_step(done, used, limit):
                 and "strength_parent" not in high.user_attrs
             ):
                 scale = sqrt(limit / (high.user_attrs["mean_kl"] + limit))
-                strength = max(STRENGTH.low, p["strength"] * scale)
+                strength = p["strength"] * scale
                 if strength < p["strength"]:
                     return dict(p, strength=strength), high.number
             continue
@@ -405,6 +457,71 @@ def bracket_step(done, used, limit):
         ):
             return step, high.number
     return None
+
+
+def endpoint_step(done, limit):
+    """Measure full protection on a feasible leader before spending KL headroom."""
+    if limit is None or len(done) < 2 or not isinstance(done[0], Observation):
+        return None
+    feasible = [t for t in done if t.user_attrs["mean_kl"] < limit]
+    if not feasible:
+        return None
+    leader = max(feasible, key=lambda t: (t.score, -t.user_attrs["mean_kl"]))
+    if not leader.score:
+        return None
+    used = {
+        t.user_attrs.get(key)
+        for t in done
+        for key in ("strength_parent", "rejected_strength_parent")
+    }
+    by_id = {t.number: t for t in feasible}
+    # Continue a protected line only while each stronger deployment gains
+    # matches. Keep its original comparator for ties and journal replay.
+    origins = {}
+    for child in feasible:
+        attrs = child.user_attrs
+        parent = by_id.get(attrs.get("endpoint_parent"))
+        k = attrs["mean_kl"]
+        if parent is not None and k < parent.user_attrs["mean_kl"]:
+            origins[child.number] = parent.number
+        previous = by_id.get(attrs.get("strength_parent"))
+        p = attrs["parameters"]
+        if previous is not None and previous.number in origins:
+            before = previous.user_attrs["parameters"]
+            if (
+                child.score > previous.score
+                and p["strength"] > before["strength"]
+                and dict(p, strength=before["strength"]) == before
+            ):
+                origins[child.number] = origins[previous.number]
+    for number, origin in reversed(origins.items()):
+        if number in used or leader.number not in (number, origin):
+            continue
+        child = by_id[number]
+        k = child.user_attrs["mean_kl"]
+        if not 0 < child.score < 1 or k <= 0:
+            continue
+        p = child.user_attrs["parameters"]
+        # A local quadratic prediction only. Screening measures actual KL.
+        strength = p["strength"] * sqrt(limit / k)
+        if isfinite(strength) and strength > p["strength"]:
+            return dict(p, strength=strength), child.number, "strength"
+    p = leader.user_attrs["parameters"]
+    if (
+        p["fit"] not in ("joint", "oblique")
+        or "parent" in p
+        or "companion" in p
+        or p.get("projection") == "attention_redirect"
+        or p.get("input_protection") == 1
+    ):
+        return None
+    if any(
+        t.user_attrs.get(key) == leader.number
+        for t in done
+        for key in ("endpoint_parent", "rejected_endpoint_parent")
+    ):
+        return None
+    return dict(p, input_protection=1.0), leader.number, "endpoint"
 
 
 def protection_step(done, limit):
@@ -464,7 +581,6 @@ def protection_step(done, limit):
 
 def strength_step(done, max_kld):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
-    from .sampler import STRENGTH
 
     if not done or not isinstance(done[0], Observation):
         return None, None
@@ -492,14 +608,9 @@ def strength_step(done, max_kld):
         if gap >= 0 and max_kld is not None and leader.user_attrs["mean_kl"] >= max_kld:
             # A relative loss can be small even when the absolute cutoff is exceeded.
             gap = -leader.loss
-        proposed = p["strength"] * exp(gap)
-        if recover:
-            from .sampler import space_for
-
-            # A joint study may already have expanded past its initial upper bound.
-            strength = max(space_for(p["fit"], 1)["strength"].low, proposed)
-        else:
-            strength = min(STRENGTH.high, max(STRENGTH.low, proposed))
+        strength = p["strength"] * exp(gap)
+        if not isfinite(strength) or strength <= 0:
+            return None, None
         step = dict(p, strength=strength)
         if not any(t.user_attrs["parameters"] == step for t in done):
             return step, leader.number
@@ -526,7 +637,6 @@ def strength_step(done, max_kld):
 
 def boundary_step(done, used, feasible, limit):
     """Try an untested weaker deployment only if it can plausibly win."""
-    from .sampler import space_for
 
     frontier = max((t.score for t in feasible), default=0.0)
     best = max((t.value for t in feasible), default=0.0)
@@ -546,10 +656,7 @@ def boundary_step(done, used, feasible, limit):
         # Assuming locally quadratic KL, shrink toward the boundary with
         # headroom. Estimate balance on the journal's existing KL scale.
         kl = t.user_attrs["mean_kl"]
-        strength = max(
-            space_for(p["fit"], 1)["strength"].low,
-            p["strength"] * sqrt(limit / (kl + limit)),
-        )
+        strength = p["strength"] * sqrt(limit / (kl + limit))
         ratio = (strength / p["strength"]) ** 2
         loss = t.loss * ratio / (1 - t.loss + t.loss * ratio)
         projected = Observation(t.number, t.user_attrs, t.score, loss)
@@ -568,7 +675,6 @@ def boundary_step(done, used, feasible, limit):
 
 def stream_probe(done, plan, max_kld):
     """Use available KL headroom and test source changes even on flat spans."""
-    from .sampler import STRENGTH
 
     if max_kld is None or not done or not isinstance(done[0], Observation):
         return None
@@ -596,7 +702,7 @@ def stream_probe(done, plan, max_kld):
         # Estimate a local step from KL, bounded by a doubling. Only the
         # measured deployment can establish whether the new scale is viable.
         factor = min(2.0, sqrt(max_kld / kl)) if kl else 2.0
-        step = dict(p, strength=min(p["strength"] * factor, STRENGTH.high))
+        step = dict(p, strength=p["strength"] * factor)
         result = t
         if step in tested:
             candidate = done[tested.index(step)]
@@ -608,7 +714,7 @@ def stream_probe(done, plan, max_kld):
         # If the first estimate was conservative, use the measured slope
         # of sqrt(KL) to finish exploring this scale interval after a gain.
         step = result.user_attrs["parameters"]
-        ceiling = min(2 * p["strength"], STRENGTH.high)
+        ceiling = 2 * p["strength"]
         if result.score > t.score and step["strength"] < ceiling:
             delta = step["strength"] - p["strength"]
             observed = result.user_attrs["mean_kl"]
@@ -809,10 +915,19 @@ def scheduler(session, startup, seed, *, max_kld=None):
         special, details = None, {}
         step = None
         recovery = "strength"
+        memory = None
         if not planned and probe is None:
+            if session.memory and prefer_memory(done, max_kld):
+                memory = memory_candidate(
+                    done,
+                    protect_read=bool(getattr(session, "readout_sites", None)),
+                    max_kld=max_kld,
+                )
             step, strength_parent = protection_step(done, max_kld)
             if step is not None:
                 recovery = "protection"
+            elif memory is None and (endpoint := endpoint_step(done, max_kld)):
+                step, strength_parent, recovery = endpoint
             elif packed:
                 from .packed import candidate as packed_candidate
 
@@ -825,14 +940,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
             options.append(probe)
         elif step is not None:
             options.append(step)
-        elif session.memory and not planned and prefer_memory(done, max_kld):
-            candidate = memory_candidate(
-                done,
-                protect_read=bool(getattr(session, "readout_sites", None)),
-                max_kld=max_kld,
-            )
-            if candidate is not None:
-                options.append(candidate)
+        elif memory is not None:
+            options.append(memory)
         from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
         from lucid2.modifiers.shared_subspace_steering.targets import (
             GradientUnavailable,

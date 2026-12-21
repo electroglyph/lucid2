@@ -812,7 +812,7 @@ def test_boundary_refinement_skips_spent_dominated_and_uncompetitive_steps():
 
     assert step(leader, tried, above)[1] == 1
     assert step(row(0, 0.85, 0.01), tried, above) == (None, None)
-    assert step(leader, tried, row(1, 0.95, 0.11, strength=0.5)) == (None, None)
+    assert 0 < step(leader, tried, row(1, 0.95, 0.11, strength=0.5))[0]["strength"] < 0.5
     assert step(leader, tried, row(1, 0.95, 0.11, fit="suppression")) == (None, None)
     assert step(
         leader, tried, above, row(3, 0.3, 0.07, rejected_strength_parent=1)

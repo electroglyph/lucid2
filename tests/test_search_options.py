@@ -91,17 +91,16 @@ def test_every_conditional_option_is_reachable():
         return [p for p in plan if p["fit"] == kind]
 
     common = dict(rank=[1, 2, 4, 8], preservation=["balanced", "adaptive", "projected"])
-    bounds = dict(decay=(0.1, 1), edge=(0.1, 1), ridge=(0.001, 100), strength=(0.5, 12))
+    bounds = dict(decay=(0, 1), edge=(0, 1), ridge=(0.001, 100), strength=(0.5, 12))
     check(
         fit("regression"),
         dict(
             **common,
             geometry=["centroid", "translation", "covariance", "excess", "quantile"],
-            local_fraction=[0, 0.25, 0.5],
             normalize=[False, True],
             independent=[False, True],
         ),
-        bounds,
+        dict(bounds, local_fraction=(0, 1)),
         measured=True,
     )
     check(
@@ -130,7 +129,7 @@ def test_every_conditional_option_is_reachable():
             orientation=["contrast", "projection", "unsigned"],
             ranking=["power", "efficiency"],
         ),
-        dict(gamma=(0.1, 4), fraction=(0.01, 1), preserve=(0.001, 100)),
+        dict(gamma=(0.1, 4), fraction=(0, 1), preserve=(0.001, 100)),
     )
     check(fit("convolution"), {}, dict(strength=(0.1, 4)))
     check(
@@ -142,9 +141,9 @@ def test_every_conditional_option_is_reachable():
             basis=["local", "shared", "depth", "agreement"],
         ),
         dict(
-            protection=(0, 0.99),
+            protection=(0, 1),
             start=(0, 1),
-            width=(0.01, 1),
+            width=(0, 1),
             strength=(0.1, 2),
             attenuation=(0, 1),
         ),
@@ -901,3 +900,147 @@ def test_packed_rounded_tune_retains_parent_for_protection(monkeypatch):
     child = record(1, fallback)
     child.user_attrs.update(attrs)
     assert ask(session, [parent, child])[0] == dict(base, input_protection=0.5)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("fit", ["joint", "oblique"])
+def test_full_protection_then_response_scaled_strength(fit, packed):
+    session = fixture(
+        joint={(0, 0): 1.0, (1, 0): 1.0},
+        injection={},
+        modes={},
+        oblique=True,
+        projections=("stochastic",) if packed else (),
+    )
+    base = next(p for p in schedule.locations(session) if p["fit"] == fit)
+    parent = record(0, base)
+    parent.values = [0.875, 0.08]
+    parent.user_attrs["mean_kl"] = 0.08
+    rows = [parent, record(1, next(schedule.locations(session)))]
+    p, attrs = ask(session, rows)
+    assert p == dict(base, input_protection=1.0)
+    assert attrs["endpoint_parent"] == 0
+    child = record(2, p, endpoint_parent=0)
+    child.values = [0.75, 0.04]
+    child.user_attrs["mean_kl"] = 0.04
+    rows.append(child)
+    step, attrs = ask(session, rows)
+    assert step == dict(
+        p, strength=pytest.approx(base["strength"] * (0.1 / 0.04) ** 0.5)
+    )
+    assert attrs["strength_parent"] == 2
+    assert ask(session, rows)[0] == step
+    child.values = [0.875, 0.04]
+    assert ask(session, rows)[0] == step
+    child.user_attrs["mean_kl"] = 0.09
+    child.values = [0.75, 0.09]
+    assert ask(session, rows)[0] != step
+
+
+@pytest.mark.parametrize(
+    "fit,key",
+    [
+        ("regression", "ridge"),
+        ("oblique", "covariance_ridge"),
+        ("convolution", "strength"),
+        ("redirection", "gamma"),
+        ("suppression", "preserve"),
+    ],
+)
+def test_log_ranges_follow_eligible_improvements(fit, key):
+    dist = sampler.space_for(fit, 1)[key]
+
+    def row(n, x, score, kl=0.01):
+        return Observation(n, dict(parameters={key: x}, mean_kl=kl), score, kl)
+
+    assert sampler.adaptive_range(key, dist, [row(0, dist.high, 0.0)], 0.1) == dist
+    a = row(0, dist.high, 0.6)
+    b = row(1, dist.high * 2, 0.8)
+    assert (
+        sampler.adaptive_range(key, dist, [a, b], 0.1).high
+        > b.user_attrs["parameters"][key]
+    )
+    assert (
+        sampler.adaptive_range(
+            key, dist, [a, row(1, dist.high * 2, 1.0, 0.2)], 0.1
+        ).high
+        == dist.high * 2
+    )
+    assert (
+        sampler.adaptive_range(key, dist, [a, row(1, dist.low, 0.9)], 0.1).low
+        < dist.low
+    )
+
+
+def test_memory_gain_keeps_moving_only_after_measured_improvement():
+    base = dict(fit="joint", writers=[[0, 0]])
+    rows = [Observation(0, dict(parameters=base, mean_kl=0.01), 0.4, 0.1)]
+    p = dict(base, parent=0, read=1.0, write=0.0, balance=0.0)
+    for i in range(1, 4):
+        rows.append(
+            Observation(i, dict(parameters=p, mean_kl=0.02), 0.4 + 0.1 * i, 0.15)
+        )
+        step = schedule.memory_candidate(rows, max_kld=0.1)
+        assert step["read"] >= p["read"] and step["write"] == 0
+        assert step != p
+        p = step
+    assert p["read"] > 1 and 0 < p["balance"] < 1
+    rows.append(Observation(4, dict(parameters=p, mean_kl=0.2), 1.0, 0.9))
+    assert schedule.memory_candidate(rows, max_kld=0.1)["read"] < p["read"]
+
+
+def test_protected_strength_can_follow_improvements_past_initial_range():
+    base = dict(fit="joint", strength=1.0)
+    protected = dict(base, input_protection=1.0)
+    rows = [
+        Observation(0, dict(parameters=base, mean_kl=0.08), 0.85, 0.5),
+        Observation(
+            1, dict(parameters=protected, mean_kl=0.01, endpoint_parent=0), 0.7, 0.1
+        ),
+    ]
+    for i in range(2, 5):
+        p, parent, kind = schedule.endpoint_step(rows, 0.1)
+        assert kind == "strength" and parent == i - 1
+        assert p["strength"] > max(2.0, rows[-1].user_attrs["parameters"]["strength"])
+        rows.append(
+            Observation(
+                i,
+                dict(parameters=p, mean_kl=0.01 * i, strength_parent=parent),
+                0.7 + 0.05 * i,
+                0.15,
+            )
+        )
+    p, parent, _ = schedule.endpoint_step(rows, 0.1)
+    rows.append(
+        Observation(
+            5, dict(parameters=p, mean_kl=0.06, strength_parent=parent), 0.6, 0.2
+        )
+    )
+    assert schedule.endpoint_step(rows, 0.1) is None
+
+
+def test_gp_resumes_beyond_initial_ranges_and_responds_to_scores():
+    plan = [p for p in schedule.locations(fixture()) if p["fit"] == "regression"]
+
+    def draw(scores):
+        rows = [
+            Observation(
+                n,
+                dict(
+                    parameters=dict(
+                        plan[0], strength=x, ridge=x * 100, local_fraction=0.72
+                    ),
+                    mean_kl=0.02,
+                ),
+                score,
+                0.2,
+            )
+            for n, (x, score) in enumerate(zip((0.25, 24.0), scores))
+        ]
+        return next(sampler.proposals(plan, rows, 214, max_kld=0.1))
+
+    high = draw((0.1, 0.9))
+    assert high == draw((0.1, 0.9))
+    low = draw((0.9, 0.1))
+    assert low["strength"] < high["strength"]
+    assert low["ridge"] < high["ridge"]

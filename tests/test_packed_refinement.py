@@ -225,11 +225,16 @@ def test_exhausted_actions_return_to_optimizer():
     blank = trial(0, 0, 0, packed_action="optimizer", rejected_packed_action="tune")
     assert candidate([blank], ("a", "b"), 0.1) == (None, {})
     weak = trial(1, 0.5, 0.2, strength=0.5, packed_action="optimizer")
-    assert tune([weak], 0.1) is None
+    assert 0 < tune([weak], 0.1)[0]["strength"] < 0.5
     assert compare_projection([weak], ("a",), 0.1) is None
     safe = trial(2, 0.4, 0.01, strength=1.0)
     assert list(_steps([safe, weak], weak, 0.1))[0][0] < 0.5
     assert list(_steps([safe], safe, 0.1))[-1][0] < 1.0
+    assert candidate([weak], ("a", "b"), 0.1)[1]["packed_action"] == "tune"
+    weak.user_attrs["rejected"] = [
+        dict(weak.user_attrs["parameters"], strength=v)
+        for (v,) in _steps([weak], weak, 0.1)
+    ]
     assert candidate([weak], ("a", "b"), 0.1)[1]["packed_action"] == "projection"
     other = trial(3, 0.6, 0.02, method="b", packed_parents=[1])
     assert compare_projection([weak, other], ("a", "b"), 0.1)[0]["projection"] == "a"
