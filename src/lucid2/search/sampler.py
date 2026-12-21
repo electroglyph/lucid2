@@ -68,7 +68,12 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
         if projections:
             space["projection"] = CategoricalDistribution(projections)
-    elif fit == "joint":
+    elif fit in ("joint", "oblique"):
+        if fit == "oblique":
+            space.update(
+                covariance_ridge=FloatDistribution(0.001, 10.0, log=True),
+                healing=FloatDistribution(0.0, 1.0),
+            )
         if projections:
             space["projection"] = CategoricalDistribution(joint_projections(projections))
         space.update(
@@ -99,7 +104,7 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
 
     def key(p):
         return (
-            (p["branches"] if p["fit"] == "joint" else p["source"]),
+            (p["branches"] if p["fit"] in ("joint", "oblique") else p["source"]),
             tuple(map(tuple, p["writers"])),
             p["source"],
         )
@@ -169,7 +174,7 @@ def stream_space(space, base):
     for name in ("decay", "edge"):
         if name not in base:
             active.pop(name, None)
-    if base["fit"] == "joint":
+    if base["fit"] in ("joint", "oblique"):
         # Gains are normalized within each layer, so a solitary branch
         # always receives full strength even in a multi-layer window.
         if len({i for i, _ in base["writers"]}) == len(base["writers"]):
@@ -309,13 +314,13 @@ def proposals(
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
         windows = None
-        if fit == "joint" or (parallel and fit == "regression"):
+        if fit in ("joint", "oblique") or (parallel and fit == "regression"):
             windows = stream_windows(
                 choices,
                 history[fit],
                 seed,
                 attempts=completed,
-                limit=max_kld if fit == "joint" and not projections else None,
+                limit=max_kld if fit in ("joint", "oblique") and not projections else None,
             )
         space = space_for(
             fit,
@@ -324,7 +329,7 @@ def proposals(
             projections=projections,
             guarded=guarded,
         )
-        if fit == "joint":
+        if fit in ("joint", "oblique"):
             space["strength"] = strength_range(history[fit], max_kld)
             if "attenuation" in choices[0]:
                 space["attenuation"] = FloatDistribution(0.0, 1.0)
@@ -357,7 +362,7 @@ def proposals(
             sampler=sampler,
         )
         for t in history[fit]:
-            if windows and fit != "joint":
+            if windows and fit not in ("joint", "oblique"):
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices
@@ -407,7 +412,7 @@ def proposals(
                 space = stream_space(full_space, base)
             params = shadow.ask(fixed_distributions=space).params
             if not attempt and joint:
-                if fit == "joint" and "basis" in params and not projections:
+                if fit in ("joint", "oblique") and "basis" in params and not projections:
                     params["basis"] = preferred_basis(params["basis"], history[fit], max_kld)
                 leader = max(history[fit], key=lambda t: t.value)
                 params = regularize(

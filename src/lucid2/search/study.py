@@ -337,6 +337,8 @@ def run_study(
             # KL-aware stream and memory proposals change the resume sequence.
             if getattr(session, "injection", None) or getattr(session, "memory", None):
                 protocol += 64
+        if getattr(session, "oblique", False):
+            protocol += 131072  # Covariance-aware projection and restoration.
         if getattr(session, "measured_regression", False):
             protocol += 16
             if getattr(session, "injection", None):

@@ -14,7 +14,11 @@ def locations(session):
     counters = {}
     parallel = bool(getattr(session, "injection", None))
     existing = stream_locations(session) if parallel else _locations(session)
-    for p in chain.from_iterable(zip_longest(existing, joint_locations(session))):
+    oblique = (
+        dict(p, fit="oblique", covariance_ridge=0.1, healing=1.0)
+        for p in joint_locations(session)
+    ) if getattr(session, "oblique", False) else ()
+    for p in chain.from_iterable(zip_longest(existing, joint_locations(session), oblique)):
         if p is None:
             continue
         fit = p["fit"]
@@ -238,7 +242,7 @@ def strength_candidate(done, max_kld=None):
 
 
 def _recoverable(p, max_kld):
-    return max_kld is not None and p["fit"] in ("joint", "convolution")
+    return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution")
 
 
 def tied_boundary(done, used, limit):
@@ -262,7 +266,7 @@ def tied_boundary(done, used, limit):
             or not error
             or not limit <= kl <= limit + error
             or "parent" in p
-            or p["fit"] not in ("regression", "joint", "convolution")
+            or p["fit"] not in ("regression", "joint", "oblique", "convolution")
         ):
             continue
         low = space_for(p["fit"], 1)["strength"].low
@@ -296,7 +300,7 @@ def bracket_step(done, used, limit):
         if (
             high.number in used
             or "parent" in p
-            or p["fit"] not in ("joint", "regression", "convolution")
+            or p["fit"] not in ("joint", "oblique", "regression", "convolution")
         ):
             continue
         # Use adjacent observations only. Never interpolate across another

@@ -1,0 +1,180 @@
+import pytest
+import torch
+
+from lucid2.modifiers.shared_subspace_steering.engine import Session
+from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+
+@pytest.mark.parametrize(
+    "width,visits,grid", [(5, 1, False), (7, 2, False), (32, 1, True)]
+)
+def test_oblique_replay(width, visits, grid):
+    s = Session.__new__(Session)
+    s.original, s.joint_cache, s.codec = {}, {}, None
+    s.g = {0: torch.eye(4)[[0, 0, 0]]}
+    s.b = {0: s.g[0] + torch.eye(4)[1]}
+    s.joint = {(0, 0): 1.0}
+    m = torch.nn.Linear(width, 4, bias=False).requires_grad_(False)
+    rng = torch.Generator().manual_seed(25)
+    m.weight.copy_(torch.randn(4, width, generator=rng))
+    if grid:
+        m.s3_grid = (torch.ones(4, 1), 32)
+        m.weight.copy_(m.weight.to(torch.float8_e4m3fn).float())
+    s.writers = {0: [m]}
+    s.x = {(0, 0): torch.randn(6, width, generator=rng)}
+    s.visits = (
+        {(0, 0): torch.randn(6, visits, width, generator=rng)} if visits > 1 else {}
+    )
+    p = {
+        "fit": "oblique",
+        "basis": "local",
+        "rank": 1,
+        "strength": 0.75,
+        "source": 0,
+        "writers": [[0, 0]],
+        "weighted": False,
+        "modes": False,
+        "protection": 0.0,
+        "covariance_ridge": 0.1,
+        "healing": 1.0,
+    }
+    stock = m.weight.clone()
+    digest = s.apply(p)
+    assert digest
+    healed = m.weight.clone()
+    assert s.writer_stats["0.0"]["executions"] == visits
+    if grid:
+        assert "encoding_noise_ratio" in s.writer_stats["0.0"]
+        x = s.x[0, 0][:3]
+        assert s.writer_stats["0.0"]["deployed_reference_rms"] == pytest.approx(
+            float((x @ (healed - stock).T).square().mean().sqrt())
+        )
+    s.restore()
+    assert torch.equal(stock, m.weight)
+    assert s.apply(p) == digest
+    s.restore()
+    s.apply(dict(p, healing=0.0))
+    if not grid:
+        x = s.visits.get((0, 0), s.x[0, 0])[:3]
+        assert torch.allclose(healed[1], stock[1] * 0.25, atol=1e-6)
+        assert (x @ (healed - stock).T).norm() < (x @ (m.weight - stock).T).norm()
+    s.restore()
+    s.x[0, 0].zero_()
+    s.visits.clear()
+    assert not s.apply(p)
+    assert "skipped" in s.writer_stats["0.0"]
+    assert torch.equal(stock, m.weight)
+
+
+def test_hybrid_inventory_and_oblique_search(tmp_path):
+    from lucid2.modifiers.shared_subspace_steering.engine import inventory
+    from lucid2.search.sampler import proposals, space_for
+    from lucid2.search.schedule import locations
+
+    def block(branch, output):
+        layer = torch.nn.Module()
+        module = torch.nn.Module()
+        module.add_module(output, torch.nn.Linear(4, 4, bias=False))
+        layer.add_module(branch, module)
+        return layer.requires_grad_(False)
+
+    layers = torch.nn.ModuleList(
+        [
+            block("self_attn", "o_proj"),
+            block("conv", "out_proj"),
+            block("linear_attn", "out_proj"),
+        ]
+    )
+    s = Session.__new__(Session)
+    s.writers = inventory(layers)
+    layers.name_or_path = "renamed"
+    assert inventory(layers) == s.writers
+    layers[1] = block("self_attn", "out_proj")
+    changed = inventory(layers)
+    assert [i for i in changed if changed[i] != s.writers[i]] == [1]
+    layers[1] = block("conv", "out_proj")
+    s.writers = inventory(layers)
+    s.original, s.joint_cache, s.codec = {}, {}, None
+    s.injection, s.visits, s.modes, s.eligible = {}, {}, {}, set()
+    s.oblique = True
+    s.windows = [(1, [0, 1, 2])]
+    s.joint = {(i, 0): 1.0 for i in s.writers}
+    rng = torch.Generator().manual_seed(4)
+    for group in s.writers.values():
+        group[0].weight.copy_(torch.randn(4, 4, generator=rng))
+    s.x = {k: torch.randn(8, 4, generator=rng) for k in s.joint}
+    s.g = {i: torch.randn(4, 4, generator=rng) for i in s.writers}
+    s.b = {i: s.g[i] + torch.eye(4)[i] for i in s.writers}
+    plan = [p for p in locations(s) if p["fit"] == "oblique"]
+    assert plan[0]["writers"] == [[0, 0], [1, 0], [2, 0]]
+    assert "healing" not in space_for("joint", 1)
+    candidate = next(proposals(plan, [], 12))
+    assert candidate == next(proposals(plan, [], 12))
+    assert 0 < candidate["healing"] < 1
+    p = dict(plan[0], basis="shared")
+    stock = {k: v.clone() for k, v in layers.state_dict().items()}
+    digest = s.apply(p)
+    assert digest and len(s.original) == 3
+    path = tmp_path / "edited.pt"
+    torch.save(layers.state_dict(), path)
+    s.restore()
+    s.x[2, 0].zero_()
+    with pytest.raises(IneligibleFit):
+        s.apply(p)
+    assert not s.original
+    assert all(torch.equal(stock[k], v) for k, v in layers.state_dict().items())
+    layers.load_state_dict(torch.load(path, weights_only=True))
+    assert all(not torch.equal(stock[k], v) for k, v in layers.state_dict().items())
+
+
+def test_multi_axis_oblique_matches_primal_and_keeps_experts_frozen():
+    from lucid2.modifiers.shared_subspace_steering.engine import inventory
+    from lucid2.modifiers.shared_subspace_steering.oblique import factors
+
+    layer = torch.nn.Module()
+    layer.self_attn = torch.nn.Module()
+    layer.self_attn.o_proj = torch.nn.Linear(4, 4, bias=False)
+    layer.mlp = torch.nn.Module()
+    layer.mlp.shared_expert = torch.nn.Module()
+    layer.mlp.shared_expert.down_proj = torch.nn.Linear(7, 4, bias=False)
+    layer.mlp.routed_output = torch.nn.Linear(6, 4, bias=False)
+    layer.mlp.register_buffer("experts", torch.arange(64, dtype=torch.uint8))
+    frozen = layer.mlp.experts.clone()
+    s = Session.__new__(Session)
+    s.writers = inventory([layer.requires_grad_(False)])
+    assert len(s.writers[0]) == 3
+    rng = torch.Generator().manual_seed(3)
+    s.joint_cache, s.original, s.visits, s.codec = {}, {}, {}, None
+    s.joint = {(0, 1): 1.0, (0, 2): 1.0}
+    s.g = {0: torch.eye(4)[[0] * 5]}
+    s.b = {0: s.g[0] + torch.eye(4)[1]}
+    s.modes = {"extra": {0: (torch.zeros(4), torch.eye(4)[2])}}
+    s.x = {}
+    u = torch.eye(4)[:, 1:3]
+    p = {
+        "fit": "oblique",
+        "rank": 2,
+        "basis": "local",
+        "modes": True,
+        "weighted": False,
+        "source": 0,
+        "writers": [[0, 1], [0, 2]],
+        "strength": 1.0,
+        "protection": 0.0,
+        "healing": 0.0,
+        "covariance_ridge": 0.2,
+    }
+    for _, j in s.joint:
+        w = s.writers[0][j].weight
+        w.copy_(torch.randn(w.shape, generator=rng))
+        x = s.x[0, j] = torch.randn(10, w.size(1), generator=rng)
+        left, right = factors(s, 0, j, w, u, -u.T @ w, p)
+        y = (x[:5] @ w.T).double()
+        penalty = (y - y @ u.double() @ u.T.double()).square().sum() / 5 * 0.2
+        raw = torch.linalg.solve(y.T @ y + penalty * torch.eye(4), u.double())
+        expected = raw @ torch.linalg.inv(u.T.double() @ raw)
+        torch.testing.assert_close(left @ right, -expected.float() @ u.T @ w)
+    assert s.apply(dict(p, healing=0.8))
+    assert len(s.original) == 2
+    assert torch.equal(layer.mlp.experts, frozen)
+    s.restore()

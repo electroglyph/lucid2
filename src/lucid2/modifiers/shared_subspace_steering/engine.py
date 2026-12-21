@@ -376,6 +376,7 @@ class Session:
         from .joint import calibrate
 
         calibrate(self, rows, capture)
+        self.oblique = bool(self.joint)
         self.discover()
 
     def discover(self):
@@ -571,6 +572,7 @@ class Session:
             "redirection",
             "convolution",
             "joint",
+            "oblique",
         }:
             raise ValueError("Unknown S³ fit")
         sites = [tuple(site) for site in p["writers"]]
@@ -588,7 +590,11 @@ class Session:
             j != 0 or i not in self.writers for i, j in sites
         ):
             raise ValueError("Invalid regression writer")
-        if fit == "joint":
+        if fit == "oblique" and not (
+            0 <= p["healing"] <= 1 and 0 < p["covariance_ridge"] < float("inf")
+        ):
+            raise ValueError("Invalid oblique restoration parameters")
+        if fit in ("joint", "oblique"):
             if (
                 "parent" in p
                 or not set(sites) <= self.joint.keys()
@@ -951,13 +957,16 @@ class Session:
                     coeff,
                     alpha=amount,
                 )
-            elif p["fit"] == "joint":
+            elif p["fit"] in ("joint", "oblique"):
                 from .joint import projection
-
                 from .projection import IneligibleFit
 
                 try:
                     fit_basis, coeff, stats = projection(self, i, j, w, p)
+                    if p["fit"] == "oblique":
+                        from .oblique import factors, references
+
+                        fit_basis, coeff = factors(self, i, j, w, fit_basis, coeff, p)
                 except IneligibleFit as exc:
                     if p["basis"] != "local":
                         raise
@@ -984,14 +993,17 @@ class Session:
                     **details,
                     "preserve_column_norms": True,
                 }
-            if p["fit"] in ("joint", "regression"):
+            if p["fit"] in ("joint", "oblique", "regression"):
                 self.factors[w] = (
                     fit_basis.cpu(),
                     (coeff * (amount if p["fit"] == "regression" else 1.0)).cpu(),
                 )
             project = getattr(self.writers[i][j], "s3_project", None)
             grid = getattr(self.writers[i][j], "s3_grid", None)
-            basis = fit_basis if p["fit"] in ("joint", "regression") else None
+            basis = fit_basis if p["fit"] in ("joint", "oblique", "regression") else None
+            if p["fit"] == "oblique":
+                # The remaining columns restore off-axis output drift.
+                basis = fit_basis[:, : stats["rank"]]
             target = updated
             if grid is not None:
                 from .grid import deploy
@@ -1015,6 +1027,12 @@ class Session:
                 )
             if not updated.isfinite().all():
                 raise ValueError("Nonfinite projected weight")
+            if p["fit"] == "oblique":
+                x = references(self, i, j, w, basis)
+                drift = x @ (updated.float() - w.float()).T
+                self.writer_stats[f"{i}.{j}"]["deployed_reference_rms"] = float(
+                    drift.square().mean().sqrt()
+                )
             if torch.equal(updated, w):
                 self.writer_stats[f"{i}.{j}"]["skipped"] = "Unchanged after rounding"
                 continue
@@ -1022,7 +1040,7 @@ class Session:
             if hasattr(writer, "s3_deploy"):
                 w, updated = writer.s3_storage, writer.s3_deploy()
             self.original[w] = (
-                w.to("cpu", copy=True) if p["fit"] == "joint" else w.clone()
+                w.to("cpu", copy=True) if p["fit"] in ("joint", "oblique") else w.clone()
             )
             w.copy_(updated)
             touched[w] = f"{i}.{j}"

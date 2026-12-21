@@ -218,6 +218,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
+    "oblique": "Oblique projection uses reference covariance and constrained writer restoration.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
     "regression": "Regression fits writer inputs to a shared change in residual activations.",
     "suppression": "Suppression reduces the target signal in the measured subspace.",
@@ -233,7 +234,7 @@ def _method_lines(row, title, modes):
     if fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
-    if fit == "joint":
+    if fit in ("joint", "oblique"):
         lines.extend(
             [
                 f"- **Writer group** {params['branches']}",
@@ -281,21 +282,23 @@ def _method_lines(row, title, modes):
         ("source", "Source layer"),
         ("rank", "Rank"),
         ("strength", "Strength"),
+        ("covariance_ridge", "Relative covariance and restoration penalty"),
+        ("healing", "Restoration strength"),
         ("ridge", "Ridge penalty"),
         ("preserve", "Preservation penalty"),
         ("gamma", "Redirection gain"),
         ("fraction", "Redirection fraction"),
     ):
-        if fit == "joint":
+        if fit in ("joint", "oblique"):
             if key == "rank" or (key == "source" and params["basis"] == "local"):
                 continue
             if key == "source" and params["basis"] in ("depth", "agreement"):
                 label = "Reference layer"
         if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
             lines.append(f"- **{label}** {params[key]:.6g}")
-    if fit == "joint" and params.get("modes") and modes:
+    if fit in ("joint", "oblique") and params.get("modes") and modes:
         lines.append("- **Extra calibration modes** " + ", ".join(modes))
-    if fit == "joint":
+    if fit in ("joint", "oblique"):
         stats = list(row.get("writer_stats", {}).values())
         trace = next((v for v in stats if "visit_start" in v), None)
         if trace:
@@ -428,9 +431,9 @@ def _run_summary(row, table, trials=()):
             values = sorted({p[key].replace("_", " ") for p in screened if p.get(key)})
             if values:
                 lines.append(f"- **{label}** {', '.join(values)}.")
-        if modes and any(p["fit"] == "joint" and p.get("modes") for p in screened):
+        if modes and any(p["fit"] in ("joint", "oblique") and p.get("modes") for p in screened):
             lines.append(
-                "- **Reasoning calibration** Joint trials tested additional modes "
+                "- **Reasoning calibration** Projection trials tested additional modes "
                 f"({', '.join(modes)}) alongside direct answers."
             )
     if row.get("generation", {}).get("enable_thinking") is False:

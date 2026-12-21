@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Covariance-minimizing writer edits with constrained local restoration."""
+
+import torch
+
+from .projection import IneligibleFit
+
+
+def dual(rows, targets, ridge):
+    """Ridge solve in sample space, scaled by mean sample energy."""
+    gram = rows @ rows.T
+    energy = gram.diagonal().mean()
+    if not torch.isfinite(energy) or energy <= 0:
+        raise IneligibleFit("No finite calibration energy outside steering span")
+    gram.diagonal().add_(ridge * energy)
+    return torch.linalg.solve(gram, targets)
+
+
+def references(session, i, j, weight, axes):
+    # Reuse every execution of a tied writer, with only reference inputs.
+    rows = session.visits.get((i, j), session.x[i, j])[: len(session.g[i])]
+    if (
+        weight.ndim != 2
+        or rows.shape[-1] != weight.shape[1]
+        or weight.shape[0] != len(axes)
+    ):
+        raise IneligibleFit("Oblique fit requires aligned linear writer inputs")
+    return rows.flatten(0, -2).to(device=weight.device, dtype=torch.float32)
+
+
+def factors(session, i, j, weight, axes, coeff, p):
+    if axes.size(1) >= axes.size(0):
+        raise IneligibleFit("No output dimensions remain for restoration")
+    x = references(session, i, j, weight, axes)
+    y = (x @ weight.float().T).double()
+    x = x.double()
+    u = axes.double()
+    ridge = p["covariance_ridge"]
+    # L = U + D, U.T D = 0. Minimize ||Y L||² + lambda ||D||²
+    # without constructing a hidden-width covariance or projector.
+    along = y @ u
+    outside = y - along @ u.T
+    d = -outside.T @ dual(outside, along, ridge)
+    d -= u @ (u.T @ d)
+    if not torch.isfinite(d).all() or d.norm() <= 1e-10:
+        raise IneligibleFit("No usable oblique correction")
+    # Fit the negative off-axis output drift on X. Keeping D as the
+    # left factor constrains the repair to the steering null space.
+    c = coeff.double()
+    repaired = c - p["healing"] * (dual(x, x @ c.T, ridge).T @ x)
+    return torch.cat((axes, d.float()), 1), torch.cat((coeff, repaired.float()))
