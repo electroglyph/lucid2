@@ -17,6 +17,10 @@ A source layer supplies the direction. A window selects which output projections
 
 Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
 
+Regression, joint and oblique fits can use `input_protection` from 0 to 1 to subtract a fraction of the ridge estimate of the edit on reference inputs. Oblique healing additionally corrects the remaining off-axis drift. Packed attention redirection uses a separate update without this control.
+
+When a high-scoring edit exceeds the KL limit, the scheduler can try a weaker edit. If that still exceeds the limit, it can add input protection at the weaker strength. If weakening loses matches within the limit or produces duplicate weights, it can protect the original edit instead. These attempts count toward the trial budget. Start a fresh study for this search protocol.
+
 ### Protecting recurrent readouts
 
 A recurrent readout maps memory features back into the residual stream. After a regression, joint or oblique edit meets the KL limit, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.

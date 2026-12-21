@@ -407,6 +407,61 @@ def bracket_step(done, used, limit):
     return None
 
 
+def protection_step(done, limit):
+    """Compare a missed strength recovery with a protected sibling."""
+    if limit is None:
+        return None, None
+    by_id = {t.number: t for t in done}
+    best = max((t.score for t in done if t.user_attrs["mean_kl"] < limit), default=0.0)
+    used = {
+        t.user_attrs.get(field)
+        for t in done
+        for field in ("protection_parent", "rejected_protection_parent")
+    }
+    for child in reversed(done):
+        duplicate = "rejected_strength_parent" in child.user_attrs
+        number = child.user_attrs.get(
+            "rejected_strength_parent", child.user_attrs.get("strength_parent")
+        )
+        if child.user_attrs.get("packed_action") == "tune":
+            parents = child.user_attrs.get("packed_parents", ())
+            if len(parents) == 1:
+                number = parents[0]
+        parent = by_id.get(number)
+        if parent is None or parent.number in used or parent.score <= best:
+            continue
+        p = parent.user_attrs["parameters"]
+        if (
+            p["fit"] not in ("regression", "joint", "oblique")
+            or "parent" in p
+            or "companion" in p
+            or p.get("projection") == "attention_redirect"
+            or parent.user_attrs["mean_kl"] < limit
+            or (
+                not duplicate
+                and child.user_attrs["parameters"]["strength"] >= p["strength"]
+            )
+        ):
+            continue
+        # Restore the original strength when weakening lost matches. If
+        # still over budget, combine the weaker step with input protection.
+        base = (
+            child.user_attrs["parameters"]
+            if not duplicate and child.user_attrs["mean_kl"] >= limit
+            else p
+        )
+        alpha = base.get("input_protection", 0.0)
+        if alpha >= 1:
+            continue
+        candidate = dict(base, input_protection=(1 + alpha) / 2)
+        if not any(
+            candidate in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
+            for t in done
+        ):
+            return candidate, parent.number
+    return None, None
+
+
 def strength_step(done, max_kld):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
     from .sampler import STRENGTH
@@ -752,13 +807,18 @@ def scheduler(session, startup, seed, *, max_kld=None):
         options = plan[cursor:] if planned else []
         count = len(options)
         special, details = None, {}
-        if packed and not planned:
-            from .packed import candidate as packed_candidate
-
-            special, details = packed_candidate(done, session.projections, max_kld)
         step = None
-        if not planned and not packed and probe is None:
-            step, strength_parent = strength_step(done, max_kld)
+        recovery = "strength"
+        if not planned and probe is None:
+            step, strength_parent = protection_step(done, max_kld)
+            if step is not None:
+                recovery = "protection"
+            elif packed:
+                from .packed import candidate as packed_candidate
+
+                special, details = packed_candidate(done, session.projections, max_kld)
+            else:
+                step, strength_parent = strength_step(done, max_kld)
         if special is not None:
             options.append(special)
         elif probe is not None:
@@ -865,7 +925,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 trial.set_user_attr("redirect_unavailable", disabled)
                 continue
             if digest and digest not in seen:
-                if packed and not planned:
+                if packed and not planned and p is not step:
                     if p is special:
                         for name, value in details.items():
                             trial.set_user_attr(name, value)
@@ -875,9 +935,16 @@ def scheduler(session, startup, seed, *, max_kld=None):
                             trial.set_user_attr(
                                 "rejected_packed_action", details["packed_action"]
                             )
+                            if details["packed_action"] == "tune":
+                                trial.set_user_attr(
+                                    "rejected_strength_parent",
+                                    details["packed_parents"][0],
+                                )
                 if step is not None:
                     name = (
-                        "strength_parent" if p is step else "rejected_strength_parent"
+                        f"{recovery}_parent"
+                        if p is step
+                        else f"rejected_{recovery}_parent"
                     )
                     trial.set_user_attr(name, strength_parent)
                 trial.set_user_attr(

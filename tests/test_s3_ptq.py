@@ -391,7 +391,8 @@ def test_grouped_recurrent_cache_matches_trainer_scan(device):
         )
 
 
-def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch):
+@pytest.mark.parametrize("alpha", [0.0, 0.5])
+def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch, alpha):
     import sys
     from types import SimpleNamespace as NS
     import numpy as np
@@ -452,6 +453,7 @@ def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch)
         protection=0.0,
         covariance_ridge=0.1,
         healing=0.7,
+        input_protection=alpha,
     )
     digest = s.apply(p)
     assert digest and torch.equal(rotated[0], examples[:3])

@@ -16,6 +16,16 @@ def dual(rows, targets, ridge):
     return torch.linalg.solve(gram, targets)
 
 
+def protect(x, coeff, p):
+    """Subtract a ridge fit to the update on reference inputs only."""
+    strength = p.get("input_protection", 0.0)
+    if not strength:
+        return coeff
+    x, c = x.double(), coeff.double()
+    repair = dual(x, x @ c.T, 0.1).T @ x
+    return (c - strength * repair).to(coeff.dtype)
+
+
 def references(session, i, j, weight, axes):
     # Reuse every execution of a tied writer, with only reference inputs.
     rows = session.visits.get((i, j), session.x[i, j])[: len(session.g[i])]
@@ -57,5 +67,10 @@ def fit(x, weight, axes, coeff, p):
     # Fit the negative off-axis output drift on X. Keeping D as the
     # left factor constrains the repair to the steering null space.
     c = coeff.double()
-    repaired = c - p["healing"] * (dual(x, x @ c.T, ridge).T @ x)
-    return torch.cat((axes, d.float()), 1), torch.cat((coeff, repaired.float()))
+    repair = dual(x, x @ c.T, ridge).T @ x
+    alpha = p.get("input_protection", 0.0)
+    # Heal only the remaining fraction off-axis. At full input protection
+    # the two corrections coincide and must not be subtracted twice.
+    along = c - alpha * repair
+    repaired = c - (alpha + (1 - alpha) * p["healing"]) * repair
+    return torch.cat((axes, d.float()), 1), torch.cat((along, repaired)).float()

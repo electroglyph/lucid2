@@ -615,16 +615,19 @@ class PackedSession(Session):
                     weight = (codes * scale[..., None]).flatten(1)
                     try:
                         fit_basis, rotated, details = projection(self, i, j, weight, p)
-                        if p["fit"] == "oblique":
-                            from .oblique import fit
+                        if p["fit"] == "oblique" or p.get("input_protection"):
+                            from .oblique import fit, protect
 
                             # Examples are reference then target. Leave independent
                             # probes for the packed projection selector.
                             n = len(writer.examples) // 2
                             refs = matrix.rotate(writer.examples[:n].to(device)).float()
-                            fit_basis, rotated = fit(
-                                refs, weight, fit_basis, rotated, p
-                            )
+                            if p["fit"] == "oblique":
+                                fit_basis, rotated = fit(
+                                    refs, weight, fit_basis, rotated, p
+                                )
+                            else:
+                                rotated = protect(refs, rotated, p)
                         del weight
                     except IneligibleFit as exc:
                         if p["basis"] != "local":

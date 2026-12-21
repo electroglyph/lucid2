@@ -218,6 +218,8 @@ def compare_projection(done, methods, limit):
             joint_projections(ordered) if _params(t).get("fit") in ("joint", "oblique") else ordered
         )
         for method in choices:
+            if method == "attention_redirect" and _params(t).get("input_protection"):
+                continue
             if method == _params(t).get("projection", "stochastic"):
                 continue
             p = dict(_params(t), projection=method)

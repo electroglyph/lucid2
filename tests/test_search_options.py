@@ -819,3 +819,85 @@ def test_memory_over_limit_child_consumes_attempt_without_rewarding_direction():
         1.0,
         1.0,
     )
+
+
+@pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
+@pytest.mark.parametrize("packed", [True, False])
+def test_protection_recovery_uses_measured_strength_result(fit, packed):
+    session = fixture(
+        joint={(0, 0): 1.0, (1, 0): 1.0},
+        injection={},
+        modes={},
+        oblique=True,
+        projections=("stochastic",) if packed else (),
+    )
+    base = next(p for p in schedule.locations(session) if p["fit"] == fit)
+    parent = record(0, base)
+    parent.values = [0.875, 0.14]
+    parent.user_attrs["mean_kl"] = 0.14
+    step = dict(base, strength=base["strength"] / 2)
+    child = record(
+        1,
+        step,
+        **(
+            dict(packed_action="tune", packed_parents=[0])
+            if packed
+            else dict(strength_parent=0)
+        ),
+    )
+    rows = [parent, child]
+    p, attrs = ask(session, rows)
+    assert p == dict(base, input_protection=0.5)
+    assert attrs["protection_parent"] == 0
+    assert ask(session, rows)[0] == p
+    assert (
+        "protection_parent"
+        not in ask(session, rows + [record(2, p, protection_parent=0)])[1]
+    )
+    child.values = [0.5, 0.11]
+    child.user_attrs["mean_kl"] = 0.11
+    assert ask(session, rows)[0] == dict(step, input_protection=0.5)
+    child.values = [0.875, 0.05]
+    child.user_attrs["mean_kl"] = 0.05
+    assert "protection_parent" not in ask(session, rows)[1]
+
+
+def test_duplicate_strength_recovery_protects_original_not_fallback():
+    from lucid2.search.balance import Observation
+
+    base = dict(fit="regression", strength=2.0)
+    parent = record(0, base)
+    parent.values = [0.875, 0.14]
+    parent.user_attrs["mean_kl"] = 0.14
+    fallback = record(
+        1, dict(fit="convolution", strength=4.0), rejected_strength_parent=0
+    )
+    assert schedule.protection_step(
+        [
+            Observation(0, parent.user_attrs, 0.875, 0.14),
+            Observation(1, fallback.user_attrs, 0.25, 0.03),
+        ],
+        0.1,
+    ) == (dict(base, input_protection=0.5), 0)
+
+
+def test_packed_rounded_tune_retains_parent_for_protection(monkeypatch):
+    from lucid2.search import packed
+
+    session = fixture(projections=("stochastic",))
+    base = next(schedule.locations(session))
+    parent = record(0, base)
+    parent.values = [0.875, 0.14]
+    parent.user_attrs["mean_kl"] = 0.14
+    weak = dict(base, strength=base["strength"] / 2)
+    session.apply = lambda p: repr(base if p == weak else p)
+    monkeypatch.setattr(
+        packed,
+        "candidate",
+        lambda *_: (weak, dict(packed_action="tune", packed_parents=[0])),
+    )
+    fallback, attrs = ask(session, [parent])
+    assert attrs["rejected_strength_parent"] == 0
+    child = record(1, fallback)
+    child.user_attrs.update(attrs)
+    assert ask(session, [parent, child])[0] == dict(base, input_protection=0.5)

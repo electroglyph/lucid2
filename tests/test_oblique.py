@@ -190,7 +190,8 @@ def test_roundoff_outside_noncoordinate_steering_span_is_not_covariance():
 
 
 @pytest.mark.parametrize("healing", [0.0, 0.35, 1.0])
-def test_oblique_healing_matches_primal_with_dependent_inputs(healing):
+@pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0])
+def test_oblique_healing_matches_primal_with_dependent_inputs(healing, alpha):
     from lucid2.modifiers.shared_subspace_steering.oblique import fit
 
     rng = torch.Generator().manual_seed(88)
@@ -198,7 +199,9 @@ def test_oblique_healing_matches_primal_with_dependent_inputs(healing):
     w = torch.randn(7, 5, generator=rng)
     x = torch.randn(3, 5, generator=rng).repeat(3, 1)
     c = -0.7 * u.T @ w
-    left, right = fit(x, w, u, c, dict(covariance_ridge=0.03, healing=healing))
+    left, right = fit(
+        x, w, u, c, dict(covariance_ridge=0.03, healing=healing, input_protection=alpha)
+    )
     delta = (left @ right).double()
     y = (x @ w.T).double()
     u, x, c = u.double(), x.double(), c.double()
@@ -208,6 +211,26 @@ def test_oblique_healing_matches_primal_with_dependent_inputs(healing):
     ridge = 0.03 * x.square().sum() / len(x)
     repair = torch.linalg.solve(x.T @ x + ridge * torch.eye(5), x.T @ x @ c.T)
     torch.testing.assert_close(
-        delta, u @ c + d @ (c - healing * repair.T), atol=2e-5, rtol=2e-5
+        delta,
+        u @ (c - alpha * repair.T)
+        + d @ (c - (alpha + (1 - alpha) * healing) * repair.T),
+        atol=2e-5,
+        rtol=2e-5,
     )
-    torch.testing.assert_close(u.T @ delta, c, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(u.T @ delta, c - alpha * repair.T, atol=2e-6, rtol=2e-6)
+
+
+def test_soft_input_protection_matches_primal():
+    from lucid2.modifiers.shared_subspace_steering.oblique import protect
+
+    rng = torch.Generator().manual_seed(421)
+    x = torch.randn(4, 7, generator=rng, dtype=torch.double).repeat(2, 1)
+    c = torch.randn(2, 7, generator=rng, dtype=torch.double)
+    ridge = 0.1 * x.square().sum() / len(x)
+    repair = torch.linalg.solve(
+        x.T @ x + ridge * torch.eye(7, dtype=x.dtype), x.T @ x @ c.T
+    )
+    assert protect(x, c, {}) is c
+    torch.testing.assert_close(
+        protect(x, c, dict(input_protection=0.6)), c - 0.6 * repair.T
+    )

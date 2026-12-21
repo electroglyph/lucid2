@@ -565,7 +565,8 @@ def test_protection_skips_only_unusable_readouts():
 @pytest.mark.parametrize("multimodal", [False, True])
 @torch.no_grad()
 @pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
-def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit):
+@pytest.mark.parametrize("alpha", [0.0, 0.6])
+def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit, alpha):
     from lucid2.search import audit
     from lucid2.search.schedule import locations
 
@@ -580,6 +581,7 @@ def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit):
         parent=1,
         protect_read=True,
         require_read_change=True,
+        input_protection=alpha,
         read=2.0,
         write=0.25,
         balance=0.0,

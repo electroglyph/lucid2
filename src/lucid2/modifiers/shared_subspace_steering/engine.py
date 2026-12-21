@@ -569,6 +569,11 @@ class Session:
         self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]
+        if "input_protection" in p and (
+            fit not in ("regression", "joint", "oblique")
+            or not 0 <= p["input_protection"] <= 1
+        ):
+            raise ValueError("Invalid input protection")
         if p.get("protect_read") and ("parent" not in p or not p.get("read")):
             raise ValueError("Readout protection requires a memory read update")
         if fit not in {
@@ -844,8 +849,10 @@ class Session:
         if p.get("independent") and coeff.shape[0] > 1:
             gains = secondary_gains(x, target, n, solve)
             coeff = coeff * gains[:, None]
+        from .oblique import protect
+
         if stream_fit:
-            return basis, coeff, None
+            return basis, protect(x[:n], coeff, p), None
         if p.get("local_fraction"):
             axis, local_request = local_displacement(self.g[i], self.b[i])
             local = regression_coefficients(x, align(local_request.to(x.device)), n, p)
@@ -855,7 +862,7 @@ class Session:
         guards = None
         if p.get("preservation") == "adaptive":
             coeff, guards = adaptive_protect(x[:n], coeff, basis)
-        return basis, coeff, guards
+        return basis, protect(x[:n], coeff, p), guards
 
     @cached_property
     def ridge_cache(self):
@@ -1012,6 +1019,10 @@ class Session:
                         from .oblique import factors, references
 
                         fit_basis, coeff = factors(self, i, j, w, fit_basis, coeff, p)
+                    elif p.get("input_protection"):
+                        from .oblique import protect, references
+
+                        coeff = protect(references(self, i, j, w, fit_basis), coeff, p)
                 except IneligibleFit as exc:
                     if p["basis"] != "local":
                         raise

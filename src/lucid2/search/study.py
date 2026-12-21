@@ -327,6 +327,7 @@ def run_study(
                 load_if_exists=True,
             )
         protocol = 5 if getattr(session, "injection", None) else 4
+        protocol += 4194304  # Continuous input protection and measured recovery.
         if getattr(session, "sequential", False):
             protocol += 65536  # Sequential residual fits.
         if getattr(session, "projections", ()):

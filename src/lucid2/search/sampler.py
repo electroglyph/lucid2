@@ -95,6 +95,8 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
                 ),
                 ranking=CategoricalDistribution(["power", "efficiency"]),
             )
+    if fit in ("regression", "joint", "oblique"):
+        space["input_protection"] = FloatDistribution(0.0, 1.0)
     return space
 
 
@@ -375,12 +377,19 @@ def proposals(
                     params["rank"] not in space["rank"].choices
                     or not (
                         space.keys()
-                        - {"normalize", "independent", "geometry", "sequential"}
+                        - {
+                            "normalize",
+                            "independent",
+                            "geometry",
+                            "sequential",
+                            "input_protection",
+                        }
                     )
                     <= params.keys()
                 ):
                     continue
             p = {
+                "input_protection": 0.0,
                 "input_fit": "displacement",
                 "orientation": "contrast",
                 "ranking": "power",
@@ -436,6 +445,8 @@ def proposals(
                 )
             if not windows:
                 base = choices[params["location"]]
+            if params.get("projection") == "attention_redirect":
+                params.pop("input_protection", None)
             yield {**base, **params}
             attempt += 1
 

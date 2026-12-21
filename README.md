@@ -294,6 +294,10 @@ Lucid2 compares staged weights with the original checkpoint format before publis
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
 
+Regression, joint and oblique fits can use `input_protection` from 0 to 1 to subtract a fraction of the ridge estimate of the edit on reference inputs. Oblique healing additionally corrects the remaining off-axis drift. Packed attention redirection uses a separate update without this control.
+
+When a high-scoring edit exceeds the KL limit, the scheduler can try a weaker edit. If that still exceeds the limit, it can add input protection at the weaker strength. If weakening loses matches within the limit or produces duplicate weights, it can protect the original edit instead. These attempts count toward the trial budget. Start a fresh study for this search protocol.
+
 The `oblique` fit can use a single measured writer. It uses reference covariance to choose a projection and fits a correction orthogonal to the steering directions. The optimizer learns its regularization and restoration strength separately from the `joint` fit. Both fits share the search budget. Disabling joint writer probes disables both fits.
 
 Synthetic tests cover mixed decoder blocks, parallel streams and recurrent refinement. The PTQ1_0 test uses a simulated codec to check input rotation and replay. Real checkpoint performance for these combinations remains unverified.
