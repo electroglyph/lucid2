@@ -139,3 +139,20 @@ def test_covariance_constant_rows_have_no_supported_variation(copies):
     reference = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=x.dtype)
     moved = x + transport_targets(reference, x, "covariance")
     torch.testing.assert_close(moved, reference.mean(0).expand_as(x))
+
+
+@pytest.mark.parametrize(
+    "magnitude,expected",
+    [(1.0, 2.0), (1e-12, 2.0), (1e-25, 2.0), (1e20, 2.0), (0.0, 0.0)],
+)
+@pytest.mark.parametrize(
+    "device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
+)
+def test_stable_rank_is_independent_of_nonzero_update_scale(
+    magnitude, expected, device
+):
+    eye = torch.eye(2, device=device)
+    stats = writer_geometry(eye, magnitude * eye, eye, eye, eye)
+    assert stats["stable_rank"] == pytest.approx(expected)
+    for metric in ("relative_update", "relative_displacement"):
+        assert stats[metric] == pytest.approx(magnitude, abs=0, rel=1e-6)

@@ -226,6 +226,12 @@ def secondary_gains(x, targets, n, fit):
 def writer_geometry(basis, coeff, weight, inputs, residuals, injection=None):
     """Measure the low-rank operator without forming a full weight-space SVD."""
     r = torch.linalg.qr(basis, mode="r").R
+    # Rescale before squaring, so small and large updates retain the same
+    # stable rank. A binary scale preserves the original coefficient bits.
+    peak = coeff.abs().amax()
+    exponent = torch.frexp(peak).exponent
+    scale = torch.ldexp(torch.ones_like(peak), exponent - 1)
+    coeff = coeff / scale
     gram = r @ (coeff @ coeff.T) @ r.T
     energy = gram.trace().clamp_min(0)
     largest = torch.linalg.eigvalsh(gram)[-1]
@@ -233,12 +239,12 @@ def writer_geometry(basis, coeff, weight, inputs, residuals, injection=None):
     if injection is not None:
         displacement = displacement * injection.to(inputs).norm(dim=-1, keepdim=True)
     return {
-        "stable_rank": float(energy / largest.clamp_min(1e-20)),
+        "stable_rank": float(energy / torch.where(largest > 0, largest, 1.0)),
         "relative_update": float(
-            energy.sqrt() / weight.float().norm().clamp_min(1e-12)
+            scale * energy.sqrt() / weight.float().norm().clamp_min(1e-12)
         ),
         "relative_displacement": float(
-            displacement.norm() / residuals.norm().to(inputs).clamp_min(1e-12)
+            scale * displacement.norm() / residuals.norm().to(inputs).clamp_min(1e-12)
         ),
     }
 
