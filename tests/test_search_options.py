@@ -317,3 +317,20 @@ def test_rejected_window_counts_even_when_another_fit_succeeds():
     first = first_joint([])
     assert first["location"] == joint[0]["location"]
     assert first_joint([first])["location"] != first["location"]
+
+
+def test_joint_single_span_can_use_both_calibrated_axes():
+    from lucid2.modifiers.shared_subspace_steering.joint import basis
+
+    # The anchor span already covers every writer. An extra calibrated
+    # direction still supplies a second independent axis at this site.
+    session = fixture(
+        windows=[(0, [0])], injection={}, joint={(0, 0), (0, 1)}, modes={"second": {}}
+    )
+    g = torch.zeros(3, 3)
+    b = torch.eye(3)[0].expand_as(g)
+    axes, _ = basis(g, b, [(g[0], torch.eye(3)[1])], 0.0)
+    assert axes.size(1) == 2
+    plan = [p for p in schedule.locations(session) if p["fit"] == "joint"]
+    draws = list(sampler.proposals(plan, [], 123))
+    assert any(p["modes"] and p["rank"] == 2 for p in draws)

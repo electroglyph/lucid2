@@ -54,12 +54,13 @@ def joint_locations(session):
             if name == "all" and len({j for i, j in available}) < 2:
                 continue
             writers = tuple(k for k in available if k[1] in slots)
-            if (
-                not writers
-                or (source, writers, index if depth and index < 2 else None) in seen
-            ):
+            # The first full-span comparison also advertises the available
+            # rank to the sampler, even if its writer set matches the anchor.
+            comparison = index if (depth or capacity > 1) and index < 2 else None
+            key = source, writers, comparison
+            if not writers or key in seen:
                 continue
-            seen.add((source, writers, index if depth and index < 2 else None))
+            seen.add(key)
             variant = (
                 ("local", "depth", "shared", "agreement")[index % 4]
                 if depth
