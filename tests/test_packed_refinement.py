@@ -369,3 +369,10 @@ def test_packed_joint_revisits_kl_misses_and_compares_direct_projections():
     assert parents == [0] and p["projection"] == "stochastic"
     other = trial(1, 0.8, 0.08, hits=[1], layer=4)
     assert combine([row, other], 0.1) is None
+
+
+def test_projection_comparisons_require_a_live_attention_site():
+    a, b = trial(0, .95, .02), trial(1, .8, .03, layer=1)
+    p, ids = compare_projection([a, b], ("a", "attention_redirect"), .1, attention_sites={1})
+    assert ids == [1] and p["projection"] == "attention_redirect"
+    assert compare_projection([a], ("a", "attention_redirect"), .1, attention_sites={1}) is None

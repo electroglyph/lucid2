@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 """Conditional GP proposals adapted from Heretic ternary raven_sampler.py."""
 
+from math import ceil
 from random import Random
 from sys import float_info
 
@@ -43,6 +44,17 @@ def joint_projections(projections):
     from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import METHODS
 
     return tuple(m for m in projections if m not in METHODS)
+
+
+def window_projections(methods, base, attention_sites):
+    """Filter packed methods against the writers in the selected window."""
+    if base.get("fit") in ("joint", "oblique"):
+        return joint_projections(methods)
+    if attention_sites is not None and not any(
+        i in attention_sites for i, _ in base["writers"]
+    ):
+        return tuple(m for m in methods if m != "attention_redirect")
+    return methods
 
 
 def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
@@ -110,6 +122,9 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
     def key(p):
         if p["fit"] == "principal":
             return p["basis"], tuple(map(tuple, p["writers"])), p.get("template_digest")
+        if p["fit"] in ("redirection", "suppression"):
+            # These use each writer's own direction, independent of the anchor.
+            return p["fit"], tuple(map(tuple, p["writers"]))
         return (
             (p["branches"] if p["fit"] in ("joint", "oblique") else p["source"]),
             tuple(map(tuple, p["writers"])),
@@ -174,14 +189,14 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
         yield ordered[(attempt // len(order)) % len(ordered)]
 
 
-def stream_space(space, base):
+def stream_space(space, base, *, attention_sites=None):
     """Keep only coordinates that can change this deployment."""
     active = dict(space)
     del active["location"]
     for name in ("decay", "edge"):
         if name not in base:
             active.pop(name, None)
-    if base["fit"] == "principal":
+    if base["fit"] not in ("joint", "oblique", "regression"):
         return active
     if base["fit"] in ("joint", "oblique"):
         # Gains are normalized within each layer, so a solitary branch
@@ -191,6 +206,12 @@ def stream_space(space, base):
         return active
     if len(base.get("writers", ())) < 2:
         active.pop("sequential", None)
+        active.pop("normalize", None)
+    if "projection" in active:
+        methods = window_projections(active["projection"].choices, base, attention_sites)
+        active["projection"] = CategoricalDistribution(methods)
+    if "input_fit" not in space:
+        return active
     rank = base["rank"]
     active["rank"] = CategoricalDistribution(
         [r for r in space["rank"].choices if r < rank] + [rank]
@@ -301,6 +322,8 @@ def proposals(
     parallel=False,
     projections=(),
     guarded=False,
+    attention_sites=None,
+    depth_shape=None,
 ):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -311,7 +334,9 @@ def proposals(
             or "companion" in t.user_attrs["parameters"]
         ):
             continue
-        history[t.user_attrs["parameters"]["fit"]].append(t)
+        fit = t.user_attrs["parameters"]["fit"]
+        if fit in history:
+            history[fit].append(t)
 
     # Rejected attempts consume effort without adding synthetic GP measurements.
     from collections import Counter
@@ -342,17 +367,28 @@ def proposals(
 
     def draws(fit):
         choices = [p for p in plan if p["fit"] == fit]
-        windows = None
         if fit == "principal" and not history[fit]:
             yield choices[0]
-        if fit in ("joint", "oblique", "principal") or (parallel and fit == "regression"):
+        # Packed methods and parallel rank limits depend on the window.
+        # Keep dense locations in the GP so it can learn interactions.
+        windows = None
+        if (
+            fit in ("joint", "oblique", "principal")
+            or (fit == "regression" and (parallel or projections))
+        ):
             windows = stream_windows(
-                choices,
-                history[fit],
-                seed,
-                attempts=completed,
-                limit=max_kld if fit in ("joint", "oblique", "principal") else None,
+                choices, history[fit], seed, attempts=completed, limit=max_kld
             )
+        missed = set()
+        if not windows and max_kld is not None:
+            feasible = set()
+            for t in history[fit]:
+                attrs = t.user_attrs
+                target = feasible if attrs["mean_kl"] < max_kld else missed
+                target.add(attrs["parameters"]["location"])
+            # A first GP suggestion on a window with only misses can be
+            # redirected. Retain unseen windows and allow independent retries.
+            missed = missed - feasible if feasible else set()
         space = space_for(
             fit,
             len(choices),
@@ -374,7 +410,10 @@ def proposals(
             if choices[0]["modes"]:
                 space["modes"] = CategoricalDistribution([False, True])
             capacity = max(p["rank"] for p in choices)
-            if capacity > 1:
+            if depth_shape:
+                visits, streams, modes = depth_shape
+                space["rank"] = IntDistribution(1, visits * streams * modes, log=True)
+            elif capacity > 1:
                 space["rank"] = CategoricalDistribution(list(range(1, capacity + 1)))
         if fit == "regression" and measured:
             if sequential and parallel:
@@ -387,7 +426,7 @@ def proposals(
         if windows:
             base = next(windows)
             full_space = space
-            space = stream_space(full_space, base)
+            space = stream_space(full_space, base, attention_sites=attention_sites)
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
         joint = bool(history[fit]) and isinstance(history[fit][0], Observation)
         shadow = optuna.create_study(
@@ -395,23 +434,6 @@ def proposals(
             sampler=sampler,
         )
         for t in history[fit]:
-            if windows and fit == "regression":
-                params = t.user_attrs["parameters"]
-                if (
-                    params["rank"] not in space["rank"].choices
-                    or not (
-                        space.keys()
-                        - {
-                            "normalize",
-                            "independent",
-                            "geometry",
-                            "sequential",
-                            "input_protection",
-                        }
-                    )
-                    <= params.keys()
-                ):
-                    continue
             p = {
                 "input_protection": 0.0,
                 "input_fit": "displacement",
@@ -428,6 +450,20 @@ def proposals(
                 "projection": "stochastic",
                 **t.user_attrs["parameters"],
             }
+            if windows and fit == "regression":
+                if p["rank"] not in space["rank"].choices:
+                    continue
+                if (
+                    "projection" in space
+                    and p["projection"] not in space["projection"].choices
+                ):
+                    continue
+                # A single writer never observed the effect of decay or edge.
+                if any(
+                    k in space and k not in t.user_attrs["parameters"]
+                    for k in ("decay", "edge")
+                ):
+                    continue
             shadow.add_trial(
                 optuna.trial.create_trial(
                     params={k: p[k] for k in space},
@@ -449,7 +485,7 @@ def proposals(
                 )
             if windows and attempt:
                 base = next(windows)
-                space = stream_space(full_space, base)
+                space = stream_space(full_space, base, attention_sites=attention_sites)
             params = shadow.ask(fixed_distributions=space).params
             if not attempt and joint:
                 if fit in ("joint", "oblique") and "basis" in params:
@@ -457,7 +493,7 @@ def proposals(
                         params["basis"], history[fit], max_kld
                     )
                 anchors = history[fit]
-                if fit in ("joint", "oblique", "principal") and max_kld is not None:
+                if max_kld is not None:
                     # Keep misses in the GP while centering sparse proposals on
                     # a feasible deployment whenever one has been measured.
                     anchors = [
@@ -477,7 +513,28 @@ def proposals(
                 leader = max(anchors, key=lambda t: t.value)
                 params = regularize(params, leader.user_attrs["parameters"], space, evidence)
             if not windows:
+                if not attempt and params["location"] in missed:
+                    alternative = next(
+                        stream_windows(
+                            choices, history[fit], seed, attempts=completed, limit=max_kld
+                        )
+                    )
+                    params["location"] = alternative["location"]
                 base = choices[params["location"]]
+                if fit == "regression":
+                    for name in ("decay", "edge"):
+                        if name not in base:
+                            params.pop(name, None)
+                    if len(base["writers"]) == 1:
+                        params.pop("normalize", None)
+            if depth_shape and fit in ("joint", "oblique"):
+                # Each selected visit contributes one contrast per active
+                # stream and calibration mode. The SVD removes dependencies.
+                count = 1
+                if params["basis"] in ("depth", "agreement"):
+                    count = ceil(visits * params["width"])
+                axes = count * streams * (modes if params.get("modes") else 1)
+                params["rank"] = min(params["rank"], axes)
             if params.get("projection") == "attention_redirect":
                 params.pop("input_protection", None)
             yield {**base, **params}

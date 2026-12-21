@@ -564,7 +564,7 @@ def test_protection_skips_only_unusable_readouts():
 
 @pytest.mark.parametrize("multimodal", [False, True])
 @torch.no_grad()
-@pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
+@pytest.mark.parametrize("fit", ["regression", "joint", "oblique", "principal"])
 @pytest.mark.parametrize("alpha", [0.0, 0.6])
 def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit, alpha):
     from lucid2.search import audit
@@ -576,6 +576,16 @@ def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit, a
     fused = m.in_proj_qkv.weight
     stock = fused.clone()
     width = m.num_v_heads * m.head_v_dim
+    if fit == "principal":
+        from lucid2.search.balance import Observation
+        from lucid2.search.schedule import memory_candidate
+
+        assert (0, 0) in session.principal_sites
+        a, b = m.out_proj.weight.shape
+        session.principal_factors = {(0, 0): (torch.eye(a, 1), torch.eye(1, b))}
+        base = next(locations(session))
+        trial = Observation(1, dict(parameters=base, mean_kl=.02), .9, .2)
+        assert memory_candidate([trial], max_kld=.1)["parent"] == 1
     params = dict(
         next(p for p in locations(session) if p["fit"] == fit),
         parent=1,

@@ -746,3 +746,18 @@ def test_local_strength_backtracking_is_one_resumable_trial(tmp_path, monkeypatc
     assert study.ranking(tmp_path)["trials"] == rows
     assert replay(model, row) == row["digest"]
     model.restore()
+
+
+@pytest.mark.parametrize("attribute", ["writes", "projections"])
+def test_packed_window_capabilities_are_part_of_resume_identity(tmp_path, attribute):
+    session = Model()
+    session.projections = ("stochastic", "attention_redirect")
+    session.writes = {1: object()}
+    run(tmp_path, session, 1)
+    if attribute == "writes":
+        session.writes = {2: object()}
+    else:
+        session.projections += ("iterative",)
+    with pytest.raises(ValueError, match="projection bindings"):
+        run(tmp_path, session, 2)
+    assert run(tmp_path, session, None) is None

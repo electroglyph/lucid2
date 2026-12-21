@@ -9,6 +9,8 @@ def export_lora(session, directory):
     import torch
     from safetensors.torch import save_file
 
+    from lucid2.modifiers.shared_subspace_steering.properties import plain_linear
+
     originals = getattr(session, "original", {})
     factors = getattr(session, "factors", {})
     if not originals or any(w not in factors for w in originals):
@@ -22,7 +24,7 @@ def export_lora(session, directory):
             continue
         if (
             not name
-            or type(module) is not torch.nn.Linear
+            or not plain_linear(module)
             or not w.is_floating_point()
             or any(
                 hasattr(module, attr) for attr in ("s3_grid", "s3_deploy", "native_key")

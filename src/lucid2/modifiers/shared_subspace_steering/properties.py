@@ -70,6 +70,17 @@ def parallel(model):
     return getattr(model, "parallel_streams", False)
 
 
+def plain_linear(module):
+    """Include subclasses that retain the standard dense linear operation."""
+    return (
+        isinstance(module, nn.Linear)
+        and getattr(module.forward, "__func__", None) is nn.Linear.forward
+        and type(module).__call__ is nn.Linear.__call__
+        and module._parameters.get("weight") is module.weight
+        and type(module.weight) is nn.Parameter
+    )
+
+
 def linear_output(module, width):
     if (
         not isinstance(module, nn.Linear)

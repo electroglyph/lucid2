@@ -6,6 +6,7 @@ import math
 import torch
 
 from .projection import IneligibleFit
+from .properties import plain_linear
 
 
 class UnavailableSource(IneligibleFit):
@@ -98,7 +99,7 @@ def sites(session):
             continue
         x = session.x[i, j]
         if (
-            type(module) is torch.nn.Linear
+            plain_linear(module)
             and module.weight.is_floating_point()
             and module.weight.ndim == 2
             and min(module.weight.shape) > 1
@@ -118,7 +119,7 @@ def prepare(session, params, writers):
     if (
         not set(writers) <= session.principal_sites
         or not 0 < params["strength"] < math.inf
-        or "parent" in params
+        or ("parent" in params and not getattr(session, "memory", None))
     ):
         raise ValueError("Invalid principal writer selection")
     if params["basis"] == "adapter":

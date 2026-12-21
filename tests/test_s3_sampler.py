@@ -838,3 +838,52 @@ def test_boundary_refinement_skips_spent_dominated_and_uncompetitive_steps():
         )[1]
         == 1
     )
+
+
+def test_startup_recognizes_repeatedly_rejected_fits():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import startup_decision
+
+    done = [
+        Observation(i, dict(parameters=dict(fit="regression"),
+                            rejected=[dict(fit="oblique", location=i)]), .6, .2)
+        for i in range(2)
+    ]
+    assert startup_decision(done, {"regression", "oblique"}) == "stalled"
+    assert startup_decision(done, {"regression", "joint"}) == "coverage"
+
+
+@pytest.mark.parametrize("fit", ["regression", "parallel", "suppression", "redirection", "convolution"])
+def test_window_selection_respects_kl_and_responds_to_evidence(fit):
+    from types import SimpleNamespace as NS
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import locations
+    from lucid2.search.sampler import proposals
+
+    parallel = fit == "parallel"
+    sites = {(0, 0), (3, 0)}
+    s = stream_session() if parallel else NS(eligible=sites, convolutions=sites)
+    s.windows = [(i, [i]) for i in (0, 3)]
+    plan = [p for p in locations(s) if p["fit"] == ("regression" if parallel else fit)]
+    for winner in [0, 1]:
+        history = [
+            Observation(i, dict(parameters=p, mean_kl=.01 if i == winner else .1),
+                        .4 if i == winner else 1., .1 if i == winner else .52)
+            for i, p in enumerate(plan)
+        ]
+        params = next(proposals(plan, history, 35, max_kld=.1, parallel=parallel))
+        assert params["writers"] == plan[winner]["writers"]
+        assert not {"decay", "edge"} & params.keys()
+
+
+def test_packed_windows_only_sample_supported_methods():
+    from types import SimpleNamespace as NS
+    from lucid2.search.sampler import proposals
+    from lucid2.search.schedule import locations
+
+    s = NS(eligible=set(), windows=[(0, [0]), (1, [1])])
+    plan = list(locations(s))
+    methods = ("stochastic", "attention_redirect")
+    attempts = list(proposals(plan, [], 3, projections=methods, attention_sites={1}))
+    assert {p["projection"] for p in attempts if p["source"] == 0} == {"stochastic"}
+    assert {p["projection"] for p in attempts if p["source"] == 1} == set(methods)

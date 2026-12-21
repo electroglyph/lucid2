@@ -5,7 +5,7 @@ description: "Shared directions, calibration and matched writer windows"
 
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Choose a group of layers to edit and identify its **writers**, the projections that add information to the residual stream. Measure how each write reaches the block output.
-3. Choose one eligible base fit from the [techniques](#techniques) below. A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
+3. Choose an eligible [base fit](#techniques) or a principal refit. A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. For selection and export, require mean KL below the configured limit (default 0.1 nats). Use balance to guide screening.
 5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
 
@@ -26,6 +26,10 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 | `joint` | Projects selected writers along a common set of directions. Compares attention, feed-forward, shared and routed branches separately or together, with optional weighting by measured effect. | At least two writers pass the branch probes. A trial can select a subset. |
 | `oblique` | Uses reference output covariance to find a projection that limits disturbance on reference examples. Can restore part of the remaining disturbance through an orthogonal correction. | One measured writer can suffice if its reference inputs align and usable output dimensions remain outside the steering subspace. |
 
+### Principal refits
+
+A `principal` trial extracts one direction per eligible dense writer from a scored base edit or a supplied LoRA. It removes row rescaling, restores the stock weights and tests the extracted update independently. The optimizer can vary strength and input protection. See [principal fitting](/projection#principal-fitting) for source and storage requirements.
+
 ### Choosing directions and distributing the edit
 
 - **Regression targets.** The search compares centroid, translation, quantile, covariance and excess targets. It can mix shared and layer-local estimates, shrink secondary directions that predict poorly across calibration folds, and balance layer strengths using relative weight and residual changes.
@@ -38,9 +42,9 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 | --- | --- | --- |
 | Regression preservation | `balanced` gives reference and target groups equal total weight. `projected` projects out the reference input span. `adaptive` prioritizes reference directions most affected by the proposed edit. | Regression |
 | Reference principal component analysis (PCA) | Removes the reference mean direction and optionally high-variance components from the contrasts before extracting the steering basis. | Joint and oblique |
-| Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint and oblique |
+| Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint, oblique and principal |
 | Healing | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |
-| Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint and oblique parents with compatible recurrent layers |
+| Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint, oblique and principal parents with compatible recurrent layers |
 
 **Weight rounding matters.** Lucid2 scores the edit the checkpoint can actually store. Depending on the format, it can adjust codes, fit group scales, compensate for rounding error or redistribute strength across writers. Frozen packed experts stay unchanged. See [packed weights](/formats-and-baking#how-packed-weights-are-handled) for the choices available to each backend.
 
@@ -62,7 +66,7 @@ When a high-scoring edit exceeds the KL limit, the scheduler can try a weaker ed
 
 ### Protecting recurrent readouts
 
-A recurrent readout maps memory features back into the residual stream. After a regression, joint or oblique edit meets the KL limit, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.
+A recurrent readout maps memory features back into the residual stream. After a regression, joint, oblique or principal edit meets the KL limit, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.
 
 For a trial with `protect_read=true`, let `D` be the fitted readout change and let the rows of `Q` form an orthonormal basis for the reference inputs. Each repeated visit contributes a row before the basis is computed. The search uses `D - (D @ Q.T) @ Q` so the change vanishes on the retained reference directions in exact arithmetic. The computation never constructs a square projection matrix.
 

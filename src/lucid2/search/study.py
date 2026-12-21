@@ -330,6 +330,7 @@ def run_study(
                 load_if_exists=True,
             )
         protocol = 5 if getattr(session, "injection", None) else 4
+        protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
         protocol += 8388608  # Full protection probes and KL-scaled follow-ups.
@@ -390,6 +391,9 @@ def run_study(
         )
         if getattr(session, "principal_sites", None):
             bindings["principal"] = [list(k) for k in sorted(session.principal_sites)]
+        if getattr(session, "projections", ()):
+            bindings["projections"] = list(session.projections)
+            bindings["attention_sites"] = sorted(getattr(session, "writes", {}))
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
             if kl_prompts

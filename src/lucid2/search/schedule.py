@@ -28,12 +28,28 @@ def principal_locations(session):
 
 
 def principal_trials(session, done, offset, *, max_kld=None):
-    """Offer the strongest measured multi-direction edit in each source family."""
+    """Start with each family's leader and expand to measured alternatives."""
     sites = getattr(session, "principal_sites", None)
     if not sites:
         return
     unavailable = {digest for t in done for digest in t.user_attrs.get("unavailable_principal", ())}
-    best = {}
+    # A successful refit remains useful even if a newer unrefitted source
+    # takes the lead. Reconstruct its original unit proposal from the journal.
+    retained = {
+        p["template_digest"]
+        for t in done
+        if (p := t.user_attrs["parameters"]).get("basis") == "trial"
+        and p["fit"] == "principal"
+        and "parent" not in p
+        and (t.score if isinstance(t, Observation) else t.value) > 0
+    }
+    attempted = {
+        p["template_digest"]
+        for t in done
+        for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
+        if "template_digest" in p
+    }
+    best, previous, windows = {}, [], {}
     for trial in done:
         a = trial.user_attrs
         p = a["parameters"]
@@ -54,9 +70,27 @@ def principal_trials(session, done, offset, *, max_kld=None):
         score = trial.score if isinstance(trial, Observation) else trial.value
         kl = a.get("mean_kl", 0)
         quality = (max_kld is None or kl < max_kld, score, -kl)
-        if score > 0 and (fit not in best or quality > best[fit][0]):
+        if score <= 0:
+            continue
+        if fit not in best or quality > best[fit][0]:
             best[fit] = quality, trial, writers
-    for _, trial, writers in sorted(best.values(), key=lambda pair: pair[0], reverse=True):
+        window = fit, tuple(map(tuple, writers))
+        if window not in windows or quality > windows[window][0]:
+            windows[window] = quality, trial, writers
+        if a.get("digest") in retained:
+            previous.append((quality, trial, writers))
+    leaders = sorted(best.values(), key=lambda pair: pair[0], reverse=True)
+    seen = set()
+    # Once the leading source has been tried, compare distinct writer sets
+    # within that family without multiplying variants for the same window.
+    alternatives = (
+        row for (fit, _), row in windows.items()
+        if best[fit][1].user_attrs["digest"] in attempted
+    )
+    for _, trial, writers in chain(leaders, previous, alternatives):
+        if trial.number in seen:
+            continue
+        seen.add(trial.number)
         a = trial.user_attrs
         p = a["parameters"]
         yield dict(
@@ -172,10 +206,6 @@ def stream_locations(session):
             p.update(rank=rank, strength=1.0, input_fit="displacement")
             if session.guards:
                 p["guard"] = True
-            if len(p["writers"]) == 1:
-                del p["decay"]
-            if p["center"] == p["writers"][-1][0]:
-                del p["edge"]
     for group in zip_longest(*groups.values()):
         yield from (p for p in group if p is not None)
 
@@ -184,6 +214,7 @@ def _locations(session):
     conv_sites = set()
     ridge_sites = set()
     for source, window in session.windows:
+        center = min(window, key=lambda i: abs(2 * i - window[0] - window[-1]))
         yield {
             "source": source,
             "fit": "regression",
@@ -192,9 +223,9 @@ def _locations(session):
             "preservation": "balanced",
             "ridge": 1.0,
             "strength": 4.0,
-            "center": min(window, key=lambda i: abs(2 * i - window[0] - window[-1])),
-            "decay": 1.0,
-            "edge": 1.0,
+            "center": center,
+            **({"decay": 1.0} if len(window) > 1 else {}),
+            **({"edge": 1.0} if center != window[-1] else {}),
         }
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
         conv = [
@@ -300,7 +331,7 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
 
     for trial in done:
         p = trial.user_attrs["parameters"]
-        if p["fit"] not in ("regression", "joint", "oblique"):
+        if p["fit"] not in ("regression", "joint", "oblique", "principal"):
             continue
         if "parent" not in p:
             # Backtracking needs a feasible endpoint at zero memory gain.
@@ -688,6 +719,13 @@ def strength_step(done, max_kld):
             # A relative loss can be small even when the absolute cutoff is exceeded.
             gap = -leader.loss
         strength = p["strength"] * exp(gap)
+        if max_kld is not None and all(
+            t.user_attrs["mean_kl"] >= max_kld for t in done
+        ):
+            # With no feasible anchor, a relative step can leave every
+            # deployment above the limit. Allow headroom for rounding.
+            kl = leader.user_attrs["mean_kl"]
+            strength = min(strength, p["strength"] * sqrt(max_kld / (kl + max_kld)))
         if not isfinite(strength) or strength <= 0:
             return None, None
         step = dict(p, strength=strength)
@@ -871,6 +909,11 @@ def startup_decision(done, remaining):
     if not remaining:
         return "exhausted"
     counts = Counter(t.user_attrs["parameters"]["fit"] for t in done)
+    # Repeatedly rejected windows are evidence too. Do not require an
+    # impossible successful deployment before moving on to refinement.
+    counts.update(
+        p.get("fit") for t in done for p in t.user_attrs.get("rejected", ())
+    )
     # A single window gives no within-fit comparison.
     if any(counts[fit] < 2 for fit in remaining):
         return "coverage"
@@ -935,6 +978,12 @@ def coverage_due(done, candidate, limit):
 
 def scheduler(session, startup, seed, *, max_kld=None):
     plan = list(locations(session))
+    depth_shape = None
+    visits = len(getattr(session, "trace", ()))
+    if visits > 1 and any(p["fit"] in ("joint", "oblique") for p in plan):
+        anchor = session.windows[0][0]
+        streams = session.g[anchor].shape[1] if session.injection else 1
+        depth_shape = visits, streams, len(session.modes) + 1
     if startup is None:
         # Interleave fits without disturbing the screened order within each.
         plan.sort(key=lambda p: p["location"])
@@ -1023,7 +1072,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
             elif packed:
                 from .packed import candidate as packed_candidate
 
-                special, details = packed_candidate(done, session.projections, max_kld)
+                special, details = packed_candidate(
+                    done, session.projections, max_kld, getattr(session, "writes", None),
+                )
             else:
                 step, strength_parent = strength_step(done, max_kld)
         if special is not None:
@@ -1063,6 +1114,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 guarded=bool(getattr(session, "guards", None)),
                 parallel=bool(getattr(session, "injection", None)),
                 projections=getattr(session, "projections", ()),
+                attention_sites=getattr(session, "writes", None),
+                depth_shape=depth_shape,
             ):
                 yield candidate
 

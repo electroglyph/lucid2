@@ -546,3 +546,94 @@ def test_scheduler_records_unavailable_source_once(monkeypatch):
                 set_user_attr=attrs.__setitem__))
     assert q["fit"] != "principal"
     assert attempted == attrs["unavailable_principal"] == [digest]
+
+
+def test_principal_retains_successful_refits_when_source_leader_changes():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_trials
+
+    s = sample()
+    def row(n, p, score):
+        return Observation(n, dict(parameters=p, mean_kl=.03, digest=str(n)), score, .3)
+    a = row(0, dict(fit="oblique", writers=[[0, 0]]), .6)
+    b = row(2, dict(fit="oblique", writers=[[1, 0]]), .7)
+    base, = principal_trials(s, [a], 0)
+    child = row(1, dict(base, strength=.5), .95)
+    choices = list(principal_trials(s, [a, child, b], 0))
+    assert [p["template_digest"] for p in choices] == ["2", "0"]
+    assert choices[1] == base
+
+
+def test_plain_linear_subclasses_and_custom_forward(tmp_path):
+    from lucid2.infra.lora import export_lora
+    from lucid2.search.schedule import locations
+
+    class Dense(torch.nn.Linear):
+        pass
+
+    class Scaled(Dense):
+        def forward(self, x):
+            return 2 * super().forward(x)
+
+    s = sample()
+    for i, cls in enumerate((Dense, Scaled)):
+        s.writers[i][0].__class__ = cls
+    s.principal_sites = principal.sites(s)
+    assert s.principal_sites == {(0, 0)}
+    s.principal_factors = {(0, 0): (torch.ones(6, 1), torch.ones(1, 9))}
+    assert s.apply(next(locations(s)))
+    assert export_lora(s, tmp_path / "adapter")["modules"] == 1
+    s.restore()
+
+
+def test_measured_refit_unlocks_other_source_windows():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_trials
+
+    s = sample()
+    rows = [
+        Observation(i, dict(parameters=dict(fit="oblique", writers=[[i, 0]]),
+                            digest=str(i), mean_kl=.01), score, .2)
+        for i, score in enumerate([.9, .7])
+    ]
+    base, = principal_trials(s, rows, 0)
+    rows.append(Observation(2, dict(parameters=base, mean_kl=.02, digest="2"), .1, .3))
+    assert [p["template_digest"] for p in principal_trials(s, rows, 0)] == ["0", "1"]
+
+
+@pytest.mark.parametrize("fit", ["joint", "oblique"])
+@pytest.mark.parametrize("basis,width,rank", [("depth", .6, 3), ("local", 1., 1)])
+def test_depth_rank_follows_measured_visits_and_replays(monkeypatch, fit, basis, width, rank):
+    from lucid2.search.sampler import S3Sampler
+    from lucid2.search.schedule import scheduler
+
+    s = sample()
+    s.memory = {}
+    s.trace = [(i % 2, torch.zeros(6), torch.eye(6)[i]) for i in range(5)]
+    original = S3Sampler.sample_independent
+
+    def upper_rank(self, study, trial, name, distribution):
+        if name == "rank":
+            return max(distribution.choices) if hasattr(distribution, "choices") else distribution.high
+        if name in ("basis", "width", "protection"):
+            return dict(basis=basis, width=width, protection=0.)[name]
+        return original(self, study, trial, name, distribution)
+
+    monkeypatch.setattr(S3Sampler, "sample_independent", upper_rank)
+    apply = s.apply
+
+    def only_projection(p):
+        if p["fit"] != fit:
+            raise IneligibleFit("skip other families")
+        return apply(p)
+
+    monkeypatch.setattr(s, "apply", only_projection)
+    attrs = {}
+    p = scheduler(s, 0, 12, max_kld=.1)(
+        NS(number=0, study=NS(get_trials=lambda **kw: []), set_user_attr=attrs.__setitem__)
+    )
+    assert p["basis"] == basis and p["rank"] == rank
+    assert {stats["rank"] for stats in s.writer_stats.values()} == {rank}
+    s.restore()
+    assert s.apply(p) == attrs["digest"]
+    s.restore()

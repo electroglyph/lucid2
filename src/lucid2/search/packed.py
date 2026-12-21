@@ -8,7 +8,7 @@ from math import exp, isclose, isfinite, sqrt
 from statistics import median
 
 from .balance import confidence
-from .sampler import joint_projections
+from .sampler import window_projections
 
 
 def _params(t):
@@ -191,7 +191,7 @@ def _probes(family, leader, limit):
         yield values, leader
 
 
-def compare_projection(done, methods, limit):
+def compare_projection(done, methods, limit, *, attention_sites=None):
     """Compare methods at fixed settings, crediting same-method KL recovery."""
     singles = [t for t in done if "companion" not in _params(t)]
     seen = _seen(done)
@@ -212,9 +212,7 @@ def compare_projection(done, methods, limit):
     for t in sorted(singles, key=lambda t: _value(t, limit), reverse=True):
         if not t.score:
             continue
-        choices = (
-            joint_projections(ordered) if _params(t).get("fit") in ("joint", "oblique") else ordered
-        )
+        choices = window_projections(ordered, _params(t), attention_sites)
         for method in choices:
             if method == "attention_redirect" and _params(t).get("input_protection"):
                 continue
@@ -225,7 +223,7 @@ def compare_projection(done, methods, limit):
                 return p, [t.number]
 
 
-def candidate(done, methods, limit):
+def candidate(done, methods, limit, attention_sites=None):
     """Compete with independent GP proposals using observed returns."""
     rewards = defaultdict(list)
     for t in done:
@@ -242,7 +240,7 @@ def candidate(done, methods, limit):
     # The regular optimizer wins ties and handles all lower priorities.
     for action in ordered[: ordered.index("optimizer")]:
         if action == "projection":
-            result = compare_projection(done, methods, limit)
+            result = compare_projection(done, methods, limit, attention_sites=attention_sites)
         elif action == "combine":
             result = combine(done, limit)
         else:
