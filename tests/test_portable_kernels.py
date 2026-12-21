@@ -309,6 +309,9 @@ def test_hybrid_generation_dispatch(monkeypatch):
     calls = []
 
     def record(fn):
+        from functools import wraps
+
+        @wraps(fn)
         def wrapped(*args, **kwargs):
             result = fn(*args, **kwargs)
             if result is not None:

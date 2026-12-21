@@ -268,7 +268,21 @@ def test_default_decode_dispatch(monkeypatch):
     monkeypatch.delenv("LUCID2_TRITON_DECODE", raising=False)
     module = sys.modules[__name__]
     key = "torch_recurrent_gated_delta_rule"
-    monkeypatch.setattr(module, key, lambda *a, **kw: "reference", raising=False)
+
+    def reference(
+        query,
+        key,
+        value,
+        g,
+        beta,
+        initial_state=None,
+        output_final_state=False,
+        use_qk_l2norm_in_kernel=False,
+        **kwargs,
+    ):
+        return "reference"
+
+    monkeypatch.setattr(module, key, reference, raising=False)
     import torch.utils._triton as support
 
     monkeypatch.setattr(support, "has_triton", lambda: True)
@@ -278,7 +292,7 @@ def test_default_decode_dispatch(monkeypatch):
     package = properties.__package__
     monkeypatch.setitem(sys.modules, f"{package}.delta_kernel", None)
     assert not fast_decode.backends(model)
-    assert getattr(module, key)() == "reference"
+    assert getattr(module, key) is reference
 
     # Stub the entire optional import boundary, including modules that this
     # particular layer never calls. The release environment has no Triton.
@@ -305,14 +319,62 @@ def test_default_decode_dispatch(monkeypatch):
         monkeypatch.setitem(sys.modules, f"{package}.{name}", stub)
         monkeypatch.setattr(sys.modules[package], name, stub, raising=False)
 
+    def changed(
+        query,
+        key,
+        value,
+        g,
+        beta,
+        initial_state=None,
+        output_final_state=True,
+        use_qk_l2norm_in_kernel=False,
+        **kwargs,
+    ):
+        return output_final_state
+
+    monkeypatch.setattr(module, key, changed)
+    with fast_decode.accelerated(fast_decode.backends(model)):
+        assert getattr(module, key)(1, 2, 3, 4, 5) is True
+    monkeypatch.setattr(module, key, reference)
     targets = fast_decode.backends(model)
     assert targets
     with fast_decode.accelerated(targets):
         assert getattr(module, key)(1, 2, 3, 4, 5, 6, True, True) == "kernel"
         assert getattr(module, key)(1, 2, 3, 4, 5, 6, False, True) == "reference"
-    assert getattr(module, key)() == "reference"
+    assert getattr(module, key) is reference
     monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
     assert not fast_decode.backends(model)
     monkeypatch.delenv("LUCID2_TRITON_DECODE")
     monkeypatch.setattr(support, "has_triton", lambda: False)
     assert not fast_decode.backends(model)
+
+
+def test_kernel_dispatch_respects_different_argument_defaults():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import compatible
+
+    def original(scores, include_tail=False):
+        return scores if not include_tail else scores + 1
+
+    def kernel(scores, include_tail=True):
+        return scores if not include_tail else scores + 1
+
+    assert not compatible(original, kernel)
+    assert not compatible(torch.add, kernel)
+
+
+def test_forward_probe_cannot_override_different_defaults():
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import check_forward
+
+    class Layer(torch.nn.Module):
+        def forward(self, x, factor=2):
+            return x * factor
+
+    def kernel(layer, x, factor=1):
+        return x * factor
+
+    layer = Layer()
+    targets = {}
+    x = torch.ones(2)
+    check_forward(targets, layer, (x, 3), kernel)
+    selected = targets.get((layer, "forward"), layer.forward)
+    assert torch.equal(selected(x), layer(x))

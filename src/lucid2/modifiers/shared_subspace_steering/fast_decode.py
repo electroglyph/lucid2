@@ -126,18 +126,24 @@ def backends(model):
         if module is None:
             continue
         key = "torch_recurrent_gated_delta_rule"
+        original = getattr(module, key, None)
         if (
             layer.head_k_dim in (32, 64, 128)
             and layer.head_v_dim % 16 == 0
-            and callable(getattr(module, key, None))
+            and callable(original)
         ):
-            targets[module, key] = dispatch(getattr(module, key), cached)
-        key = "torch_chunk_gated_delta_rule"
-        if callable(getattr(module, key, None)):
-            targets[module, key] = fallback(getattr(module, key), prefill)
-        key = "causal_conv1d_update"
-        if callable(getattr(module, key, None)):
-            targets[module, key] = fallback(getattr(module, key), step)
+            replacement = dispatch(original, cached)
+            if compatible(getattr(original, "forward", original), replacement):
+                targets[module, key] = replacement
+        for key, kernel in (
+            ("torch_chunk_gated_delta_rule", prefill),
+            ("causal_conv1d_update", step),
+        ):
+            original = getattr(module, key, None)
+            if callable(original) and compatible(
+                getattr(original, "forward", original), kernel
+            ):
+                targets[module, key] = fallback(original, kernel)
     return tuple(targets.items())
 
 
@@ -150,12 +156,16 @@ def compatible(original, kernel):
 
     def named(fn):
         return [
-            (p.name, p.kind)
+            (p.name, p.kind, p.default)
             for p in signature(fn).parameters.values()
             if not accepts_extra or p.kind != Parameter.VAR_KEYWORD
         ]
 
-    return named(original) == named(kernel)
+    try:
+        return named(original) == named(kernel)
+    except (TypeError, ValueError):
+        # Some native callables have no inspectable signature.
+        return False
 
 
 def matches_precision(layer, *args):
@@ -183,7 +193,7 @@ def check_forward(targets, layer, args, kernel, validate=None):
 
     fn = partial(kernel, layer)
     try:
-        if list(signature(layer.forward).parameters) != list(signature(fn).parameters):
+        if not compatible(layer.forward, fn):
             return
         if validate is not None and not validate(layer, *args):
             return
