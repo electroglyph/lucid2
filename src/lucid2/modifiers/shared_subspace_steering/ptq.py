@@ -112,7 +112,16 @@ class _Bonsai:
         ids = pad_sequence(rows, batch_first=True)
         positions = torch.arange(ids.size(1), device=ids.device).repeat(len(rows))
         # Both attention paths are causal. Gather before the padding on every row.
-        hidden = self.model._backbone(ids.flatten(), positions)
+        backbone = self.model._backbone
+        if len(rows) == 1:
+            hidden = backbone(ids.flatten(), positions)
+        else:
+            from inspect import signature
+
+            if "batch" not in signature(backbone).parameters:
+                # Older trainers have no recurrent sequence boundary argument.
+                return torch.cat([self.get_logits([p]) for p in prompts])
+            hidden = backbone(ids.flatten(), positions, batch=len(rows))
         last = hidden.index_select(0, self.last_indices(rows))
         return (
             self.model.lm_head(rms(last, self.model.final_norm, self.model.spec.eps))

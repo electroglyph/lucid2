@@ -262,3 +262,31 @@ def test_ptq_file_roundtrip_and_failed_export(tmp_path):
     with pytest.raises(ValueError, match="payload"):
         export(original, {key: edited, other: edited[:1]}, broken)
     assert not broken.exists()
+
+
+def test_packed_kl_keeps_each_recurrent_prefix_independent(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering.ptq import _Bonsai
+
+    monkeypatch.setitem(sys.modules, "bonsai_trainer.graph", NS(rms=lambda x, *_: x))
+
+    def backbone(ids, positions, *, batch=1):
+        state = ids.view(batch, -1).cumsum(1).flatten()
+        return torch.stack((state, positions), dim=1)
+
+    model = NS(
+        layers=[],
+        _backbone=backbone,
+        lm_head=lambda x: x,
+        final_norm=None,
+        spec=NS(eps=0),
+    )
+    local = _Bonsai(None, model, None)
+    local.sequences = lambda rows: rows
+    rows = [torch.tensor([1, 2]), torch.tensor([5]), torch.tensor([4, 3, 2])]
+    expected = torch.cat([local.get_logits([row]) for row in rows])
+    assert torch.equal(local.get_logits(rows), expected)
+    assert torch.equal(local.get_logits(rows[::-1]), expected.flip(0))
+    model._backbone = lambda ids, positions: backbone(ids, positions)
+    assert torch.equal(local.get_logits(rows), expected)

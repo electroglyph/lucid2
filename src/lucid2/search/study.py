@@ -301,6 +301,7 @@ def run_study(
                 protocol += 128
             elif applied:
                 protocol += 256  # Packed refinement tracks measured midpoint outcomes.
+                protocol += 1024  # Packed KL isolates each control sequence.
             if getattr(session, "memory", None):
                 protocol += 2
             # KL-aware stream and memory proposals change the resume sequence.

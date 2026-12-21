@@ -338,7 +338,7 @@ def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
         optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
-    journal.set_user_attr("protocol", 9)
+    journal.set_user_attr("protocol", journal.user_attrs["protocol"] - 1024)
     with pytest.raises(ValueError, match="protocol"):
         run(3)
     assert run(None) is None
