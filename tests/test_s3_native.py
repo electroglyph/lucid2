@@ -293,12 +293,11 @@ def test_ple_table_round_trip(tmp_path):
         torch.testing.assert_close(table, x)
 
 
-def test_native_token_batches_and_stream_edit():
+def native_session():
     from transformers import BatchEncoding
 
     from lucid2 import S3Settings
     from lucid2.modifiers.shared_subspace_steering.engine import Session
-    from lucid2.search.schedule import locations
 
     class Tokenizer:
         eos_token_id = 1
@@ -320,7 +319,42 @@ def test_native_token_batches_and_stream_edit():
         loader=lambda _: (net, Tokenizer()),
         max_tokens=2,
     )
-    session = Session(model, ["12", "3"], ["45", "6"])
+    return Session(model, ["12", "3"], ["45", "6"])
+
+
+def test_native_writer_experiment():
+    from lucid2.search.writer_experiment import ARMS, Design, Experiment, capture
+
+    session = native_session()
+    design = Design(pairs=2, methods_per_window=len(ARMS))
+    exp = Experiment(design, NS(resume=lambda _: None))
+    exp.prepare(session, session.local.settings, design.block * 5)
+    exp.start(NS(get_trials=lambda **kw: []))
+    stock = capture(session, exp.rows)
+    assert stock.shape == (4, 32)
+    torch.testing.assert_close(
+        session.local.model.lm_head(stock), session.local.get_logits(exp.rows)
+    )
+    branches = set()
+    for method in ARMS * (5 * design.repeats * len(design.strengths)):
+        attrs = {}
+        try:
+            p = exp(NS(set_user_attr=attrs.__setitem__))
+            branches.add(p["branches"])
+            assert p["arm"] == method
+            assert attrs["digest"]
+            assert len(attrs["displacement"]["calibration_reference_kl"]) == 2
+        finally:
+            session.restore()
+        assert torch.equal(stock, capture(session, exp.rows))
+    assert {"all", "feed_forward", "attention", "shared"} <= branches
+
+
+def test_native_token_batches_and_stream_edit():
+    from lucid2.search.schedule import locations
+
+    session = native_session()
+    net = session.local.model
     stock = [w.detach().clone() for w in net.parameters()]
     joint = [p for p in locations(session) if p["fit"] == "joint"]
     assert joint and any([1, 2] in p["writers"] for p in joint)

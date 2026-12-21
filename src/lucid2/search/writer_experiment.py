@@ -109,16 +109,20 @@ def solve(gram, rhs, prior, penalty, ceiling, *, signed=True):
 def capture(session, rows, *, observe=None):
     """Measure after all writer paths merge, immediately before the language head."""
     local = session.local
-    head = local.model.get_output_embeddings()
+    getter = getattr(local.model, "get_output_embeddings", None)
+    head = getter() if callable(getter) else getattr(local.model, "lm_head", None)
     if head is None:
         raise ValueError("Writer experiment requires an observable output projection")
     parts = []
 
     def hook(module, args):
         x = args[0]
-        if x.ndim != 3 or len(x) != len(batch):
+        # Some decoders select the final position before calling the head.
+        if x.ndim == 3:
+            x = x[:, -1]
+        if x.ndim != 2 or len(x) != len(batch):
             raise ValueError("Unrecognized output projection input layout")
-        parts.append(x[:, -1].detach().float().cpu().clone())
+        parts.append(x.detach().float().cpu().clone())
 
     with head.register_forward_pre_hook(hook):
         for offset in range(0, len(rows), local.batch_size):

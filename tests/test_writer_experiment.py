@@ -362,3 +362,14 @@ def test_first_balanced_cycle_covers_available_bases_and_branches():
     first = exp.plan[:5]
     assert {p["basis"] for p in first} == {p["basis"] for p in exp.plan}
     assert {p["branches"] for p in first} == {p["branches"] for p in exp.plan}
+
+
+def test_reject_flattened_native_head_with_multiple_tokens_per_row():
+    from lucid2.search.writer_experiment import capture
+
+    m = Fake()
+    m.local.model = NS(lm_head=m.head)
+    m.local.get_logits = lambda batch: m.head(torch.ones(len(batch) * 3, 4))
+    with pytest.raises(ValueError, match="input layout"):
+        capture(m, [1, 2])
+    assert not m.head._forward_pre_hooks
