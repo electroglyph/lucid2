@@ -26,7 +26,13 @@ def _value(t, limit):
 
 def _key(p):
     # Startup omits the default used by PackedSession._edit_window.
-    defaults = dict(projection="stochastic", geometry="centroid", local_fraction=0.0)
+    defaults = {
+        "projection": "stochastic",
+        "geometry": "centroid",
+        "local_fraction": 0.0,
+        "independent": False,
+        "normalize": False,
+    }
     canonical = {**defaults, **p}
     if "companion" in p:
         canonical["companion"] = {**defaults, **p["companion"]}
@@ -223,6 +229,8 @@ def candidate(done, methods, limit):
         action = t.user_attrs.get("packed_action")
         if action:
             rewards[action].append(_value(t, limit))
+    # Paired windows and adaptive projections require regression coefficients.
+    done = [t for t in done if _params(t).get("fit", "regression") == "regression"]
     actions = ("optimizer", "tune", "combine", "projection")
     ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True

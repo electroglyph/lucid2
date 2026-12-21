@@ -55,14 +55,20 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             )
             if guarded:
                 space["guard"] = CategoricalDistribution([False, True])
-        else:
-            space["geometry"] = CategoricalDistribution(
-                ["centroid", "translation", "quantile", "covariance", "excess"]
-            )
+        space["geometry"] = CategoricalDistribution(
+            ["centroid", "translation", "quantile", "covariance", "excess"]
+        )
+        if not parallel:
             space["local_fraction"] = CategoricalDistribution([0.0, 0.25, 0.5])
         if projections:
             space["projection"] = CategoricalDistribution(projections)
     elif fit == "joint":
+        if projections:
+            from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import METHODS
+
+            space["projection"] = CategoricalDistribution(
+                [m for m in projections if m not in METHODS]
+            )
         space.update(
             strength=FloatDistribution(0.1, 2.0, log=True),
             protection=FloatDistribution(0.0, 0.99),
@@ -281,7 +287,7 @@ def proposals(
             capacity = max(p["rank"] for p in choices)
             if capacity > 1:
                 space["rank"] = CategoricalDistribution(list(range(1, capacity + 1)))
-        if fit == "regression" and measured and not projections:
+        if fit == "regression" and measured:
             space["normalize"] = CategoricalDistribution([False, True])
             space["independent"] = CategoricalDistribution([False, True])
         if windows:
@@ -299,7 +305,7 @@ def proposals(
                 params = t.user_attrs["parameters"]
                 if (
                     params["rank"] not in space["rank"].choices
-                    or not (space.keys() - {"normalize", "independent"})
+                    or not (space.keys() - {"normalize", "independent", "geometry"})
                     <= params.keys()
                 ):
                     continue

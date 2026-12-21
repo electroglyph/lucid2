@@ -195,3 +195,108 @@ def test_memory_draw_respects_generation_stops():
         max_tokens=3,
     )
     assert _draw(wrapper, ["test"], {}, 1).tolist() == [[3, 8, 4]]
+
+
+@torch.no_grad()
+def test_codec_stock_suspends_native_code_overrides():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+
+    session = Session.__new__(Session)
+    edits = {"w": torch.tensor([2])}
+    session.codec = NS(edited=edits)
+    w = torch.tensor([2.0])
+    session.original = {w: torch.tensor([1.0])}
+    with pytest.raises(KeyboardInterrupt), session.stock():
+        assert w.item() == 1 and not edits
+        raise KeyboardInterrupt
+    assert edits["w"].item() == 2 and w.item() == 2
+
+
+@pytest.mark.parametrize("format", ["nvfp4", "q4"])
+@torch.no_grad()
+def test_codec_memory_roundtrip(tmp_path, format):
+    import json
+    from contextlib import ExitStack
+    from functools import partial
+    from safetensors.torch import save_file, load_file
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import PackedQ4
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import FractionalLinear
+
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "config.json").write_text("{}")
+    model = nn.Module()
+    state = {}
+    names = ("out_proj", "in_proj_qkv")
+    for name in names:
+        setattr(model, name, nn.Linear(256, 4, bias=False, dtype=torch.bfloat16))
+        state[name + ".weight_packed"] = torch.full((4, 128), 0x22, dtype=torch.uint8)
+        if format == "nvfp4":
+            state[name + ".weight_packed"][0].fill_(0x88)
+            state[name + ".weight_scale"] = torch.ones(4, 16).to(torch.float8_e4m3fn)
+            state[name + ".weight_global_scale"] = torch.ones(1)
+        else:
+            state[name + ".weight_scale"] = torch.ones(4, 1).half()
+            state[name + ".weight_offset"] = torch.zeros(4, 1).half()
+    save_file(state, root / "model.safetensors")
+    (root / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(state, "model.safetensors")})
+    )
+    with ExitStack() as stack:
+        if format == "nvfp4":
+            codec = Codec(root)
+            model.load_state_dict(codec.state({}))
+        else:
+            codec = PackedQ4(root, model, stack)
+            for name in names:
+                parts = [
+                    state[name + ".weight_" + k] for k in ("packed", "scale", "offset")
+                ]
+                linear = FractionalLinear(getattr(model, name), parts, "cpu")
+                linear.s3_deploy = partial(codec.deploy, name, "cpu")
+                setattr(model, name, linear)
+        session = Session.__new__(Session)
+        session.codec = codec
+        codec.record = True
+        session.memory = {0: model}
+        session.original, session.factors = {}, {}
+        session.memory_cache = (0, {(0, names[1]): torch.ones(2, 256)}, {})
+        stock = model.in_proj_qkv.weight.clone()
+        for name in names:
+            getattr(model, name).s3_project = partial(codec.project, name)
+        storage = getattr(model.in_proj_qkv, "s3_storage", model.in_proj_qkv.weight)
+        assert session._memory_supported(model, set())
+        assert not session._memory_supported(model, {id(storage)})
+        session._apply_memory(dict(parent=0, balance=0, write=1, read=0), {})
+        deployed = model.in_proj_qkv.weight.clone()
+        assert torch.equal(stock[:2], deployed[:2]) and not torch.equal(stock, deployed)
+        out = tmp_path / "out"
+        codec.export(out, model, session.original)
+        saved = load_file(out / "model.safetensors")
+        for key, value in state.items():
+            if value.ndim == 2:
+                length = 2 if key.startswith("in_proj") else 4
+                assert torch.equal(
+                    saved[key][:length].view(torch.uint8),
+                    value[:length].view(torch.uint8),
+                )
+        if format == "nvfp4":
+            actual = Codec(out).state({})["in_proj_qkv.weight"]
+        else:
+            parts = [
+                saved["in_proj_qkv.weight_" + k] for k in ("packed", "scale", "offset")
+            ]
+            actual = FractionalLinear(model.in_proj_qkv, parts, "cpu").weight
+        assert torch.equal(actual, deployed)
+        session.restore()
+        assert torch.equal(model.in_proj_qkv.weight, stock) and not codec.edited
+        if format == "q4":
+            touched = {}
+            session._apply_memory(dict(parent=0, balance=0, write=1, read=0), touched)
+            session._apply_memory(dict(parent=0, balance=0, write=-1, read=0), touched)
+            assert not session.original and not touched and not codec.edited
+            assert torch.equal(model.in_proj_qkv.weight, stock)
+        del model.out_proj.s3_project
+        assert not session._memory_supported(model, set())

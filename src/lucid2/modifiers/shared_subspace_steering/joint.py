@@ -82,6 +82,7 @@ def mode(local, options):
                 stack.callback(vars(local).pop, key, None)
         for obj, name, value in [
             (local, "cache", {}),
+            (local, "tokens", {}),
             (local, "template_options", options),
             (tok, "_lucid2_answer_prefix", ""),
             (tok, "prefill_closed_thinking", False),
@@ -106,7 +107,9 @@ def alternatives(local):
 
 
 @torch.no_grad()
-def calibrate(session, rows, capture):
+def calibrate(session, rows, capture, *, writers=None):
+    if writers is None:
+        writers = session.writers
     local = session.local
     session.joint = {}
     session.modes = {}
@@ -114,7 +117,7 @@ def calibrate(session, rows, capture):
     session.mode_traces = {}
     if (
         not getattr(local.settings, "joint_writers", True)
-        or sum(map(len, session.writers.values())) < 2
+        or sum(map(len, writers.values())) < 2
     ):
         return
     sample = [rows[0], rows[len(session.good)]]
@@ -122,7 +125,7 @@ def calibrate(session, rows, capture):
     gains = {}
     try:
         for batch in batches:
-            for site, gain in active_paths(local, session.writers, batch).items():
+            for site, gain in active_paths(local, writers, batch).items():
                 gains[site] = max(gain, gains.get(site, 0.0))
     except IneligibleFit as exc:
         print(f"[lucid2] Skipping joint fit: {exc}")
@@ -156,7 +159,7 @@ def calibrate(session, rows, capture):
             print(f"[lucid2] Calibrating additional reasoning mode {label}", flush=True)
             trace = []
             planes = capture(
-                local, session.writers, rows, trace=trace, trace_split=len(session.good)
+                local, writers, rows, trace=trace, trace_split=len(session.good)
             )[0]
             if [k for k, *_ in trace] != [k for k, *_ in session.trace]:
                 continue

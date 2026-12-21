@@ -543,7 +543,8 @@ def run_search(
                 size = auto_batch_size(device, len(scorer.prompts))
             settings = replace(settings, batch_size=size)
             loaded.settings = settings
-            loaded.batch_size = size
+            if not ptq:
+                loaded.batch_size = size
         print(f"[lucid2] Batch size {settings.batch_size}", flush=True)
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
@@ -575,7 +576,11 @@ def run_search(
         if ptq:
             from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
 
+            if trial is not None and not metadata.get("plan_counts", {}).get("joint"):
+                # Legacy packed journals predate joint calibration.
+                loaded.settings = replace(settings, joint_writers=False)
             session = PackedSession(loaded, g, b)
+            loaded.settings = settings
         else:
             from lucid2.modifiers import MODIFIERS
 

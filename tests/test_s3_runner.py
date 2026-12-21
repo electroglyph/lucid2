@@ -233,8 +233,10 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     from lucid2.modifiers.shared_subspace_steering import fast_decode, properties
 
     def grid_memory(local):
-        writer = torch.nn.Linear(4, 4)
-        writer.s3_grid = torch.ones(4, 1), 4
+        writer = torch.nn.Module()
+        writer.o_proj = torch.nn.Linear(4, 4)
+        writer.v_proj = torch.nn.Linear(4, 4)
+        writer.v_proj.s3_grid = torch.ones(4, 1), 4
         return {0: writer}
 
     # Reusing the same study with a different deployment or decoding

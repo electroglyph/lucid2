@@ -108,12 +108,20 @@ def test_every_conditional_option_is_reachable():
         [dict(fit("regression")[0], rank=8)],
         dict(
             **common,
+            geometry=["centroid", "translation", "covariance", "excess", "quantile"],
             guard=[True, False],
             input_fit=["gate", "scaled_gate", "displacement", "scaled_displacement"],
         ),
         bounds,
         parallel=True,
         guarded=True,
+    )
+    check(
+        fit("regression"),
+        dict(independent=[True, False], normalize=[False, True]),
+        bounds,
+        projections=("stochastic",),
+        measured=True,
     )
     check(fit("suppression"), {}, dict(preserve=(0.001, 100)))
     check(
@@ -334,3 +342,29 @@ def test_joint_single_span_can_use_both_calibrated_axes():
     plan = [p for p in schedule.locations(session) if p["fit"] == "joint"]
     draws = list(sampler.proposals(plan, [], 123))
     assert any(p["modes"] and p["rank"] == 2 for p in draws)
+
+
+def test_packed_joint_sampling_excludes_regression_only_methods():
+    from lucid2.modifiers.shared_subspace_steering.ptq import projection_methods
+    from lucid2.search import packed
+
+    methods = search_projections(6, attention=True)
+    session = fixture(
+        joint={(0, 0), (0, 1)}, injection={}, modes={}, projections=methods
+    )
+    plan = [p for p in schedule.locations(session) if p["fit"] == "joint"]
+    rows = [
+        Observation(
+            0, record(0, plan[0], packed_action="optimizer").user_attrs, 0.5, 0.1
+        )
+    ]
+    assert packed.candidate(rows, methods, 0.1) == (None, {})
+    seen = set()
+    for seed in range(0, 512, 16):
+        seen.update(
+            p["projection"]
+            for p in sampler.proposals(plan, rows, seed, projections=methods)
+        )
+        if seen == set(projection_methods(6)):
+            break
+    assert seen == set(projection_methods(6))

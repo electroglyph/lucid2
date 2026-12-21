@@ -211,7 +211,11 @@ def _fused_inputs(m, qkv, a, b):
     key = key.repeat_interleave(m.num_v_heads // m.num_k_heads, dim=1)
     decay = (-m.A_log.float().exp() * F.softplus(a + m.dt_bias.float())).exp()
     beta = (
-        b.to(m.in_proj_b.weight.dtype).sigmoid().float().transpose(1, 2).unsqueeze(-1)
+        b.to(getattr(m.in_proj_b, "weight", b).dtype)
+        .sigmoid()
+        .float()
+        .transpose(1, 2)
+        .unsqueeze(-1)
     )
     keys = transport(key, decay.transpose(1, 2).unsqueeze(-1), beta, beta)
     return qkv[..., 2 * k :], kernel[2 * k :], keys
@@ -310,6 +314,13 @@ def _solve(keys, x, conv, raw, target):
     return torch.linalg.solve_triangular(chol.T, w.detach(), upper=True).T
 
 
+def projection_names(module):
+    if hasattr(module, "in_proj_qkv"):
+        return "out_proj", "in_proj_qkv"
+    value = "wv" if getattr(module, "recurrent_value", None) is not None else "v_proj"
+    return "o_proj", value
+
+
 class MemoryFit:
     """Calibrate the measured parent's readout and value writes."""
 
@@ -372,11 +383,7 @@ class MemoryFit:
                 _forward(decoder, model.batch(panel[start : start + size]))
         updates = {}
         for i, m in self.layers.items():
-            fused = hasattr(m, "in_proj_qkv")
-            output = "out_proj" if fused else "o_proj"
-            value = "in_proj_qkv" if fused else "v_proj"
-            if getattr(m, "recurrent_value", None) is not None:
-                value = "wv"
+            output, value = projection_names(m)
             updates[i, output] = _readout(i, m, reference, student, guards[i]).cpu()
             updates[i, value] = _write(i, m, reference, student, shift[i]).cpu()
             for name, x in (

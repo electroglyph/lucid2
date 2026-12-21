@@ -308,6 +308,8 @@ def run_study(
                 protocol += 64
         if getattr(session, "measured_regression", False):
             protocol += 16
+            if getattr(session, "injection", None):
+                protocol += 512  # Per-stream target transport.
         attrs = study.user_attrs
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()

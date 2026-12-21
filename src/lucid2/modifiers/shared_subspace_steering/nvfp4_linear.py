@@ -129,6 +129,14 @@ def install(model, codec, device):
     writers = {
         m for group in inventory(resolve_stack(model)[1]).values() for m in group
     }
+    # A supported recurrent value projection is an edit target too.
+    from .properties import delta_writer, fused_delta_writer
+
+    for module in model.modules():
+        if fused_delta_writer(module):
+            writers.add(module.in_proj_qkv)
+        elif delta_writer(module):
+            writers.add(module.v_proj)
     counts = {"native": 0, "packed": 0, "bf16": 0}
     codec.backends = {}
     keep = mode == "packed" or native

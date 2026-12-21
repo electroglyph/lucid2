@@ -242,7 +242,18 @@ class Codec:
         with safe_open(self.source / self.index[key], framework="pt") as f:
             return f.get_tensor(key)
 
-    def project(self, name, target):
+    def memory_writer(self, writer):
+        project = getattr(writer, "s3_project", None)
+        if getattr(project, "func", None) != self.project or not hasattr(
+            writer, "weight"
+        ):
+            return False
+        (name,) = project.args
+        return torch.equal(
+            self.decode(name, self.get).bfloat16(), writer.weight.detach().cpu()
+        )
+
+    def project(self, name, target, *, rows=None):
         kind = self.formats[name]
         key = self.storage[name]
         if not target.isfinite().all():
@@ -278,6 +289,11 @@ class Codec:
             decoded = codes.bfloat16()
         else:
             raise ValueError(f"Unsupported writer {name}")
+        if rows is not None and rows < len(target):
+            # Preserve the exact original Q/K bytes, including signed zeros.
+            codes = codes.clone()
+            codes[:-rows].copy_(self.get(key)[:-rows])
+            decoded[:-rows].copy_(target[:-rows])
         if self.record:
             self.edited[key] = codes
         return decoded

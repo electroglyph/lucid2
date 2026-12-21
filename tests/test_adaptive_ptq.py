@@ -129,6 +129,8 @@ def test_packed_window_stock_and_replay(monkeypatch):
     for method in ("iterative", "attention_redirect", "adaptive_budget"):
         params = {
             "projection": method,
+            "normalize": method != "attention_redirect",
+            "independent": True,
             "source": 0,
             "writers": [[0, 0]],
             "fit": "regression",
@@ -138,6 +140,8 @@ def test_packed_window_stock_and_replay(monkeypatch):
         }
         digest = session.apply(params)
         assert digest
+        if params["normalize"]:
+            assert session.writer_stats[name]["stable_rank"] == pytest.approx(1)
         assert torch.all(matrix.packed[..., :26] == 17)
         record = session.projection_stats
         session.restore()
@@ -231,3 +235,102 @@ def test_adaptive_limit_changes_deployed_norm_when_request_saturates():
     assert norm(0.0) == 0.0
     with pytest.raises(ValueError, match="distortion share"):
         norm(1.1)
+
+
+def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+    from lucid2.modifiers.shared_subspace_steering import ptq
+    from lucid2.search.schedule import locations
+    from lucid2.search.replay import replay
+
+    class Matrix(torch.nn.Module):
+        rows = 128
+        signs = torch.ones(1)
+        packed = None
+        rotate = staticmethod(lambda x: x)
+
+        def forward(self, x):
+            return x * 0.25
+
+    class Block(torch.nn.Module):
+        full = True
+
+        def __init__(self):
+            super().__init__()
+            self.attn_output, self.ffn_down = Matrix(), Matrix()
+
+        def forward(self, x):
+            x = x + self.attn_output(x)
+            return x + self.ffn_down(x)
+
+    class Tokenizer:
+        chat_template = "enable_thinking"
+
+        def apply_chat_template(self, messages, enable_thinking, **kwargs):
+            return messages[-1]["content"] + str(int(enable_thinking))
+
+        def encode(self, text, **kwargs):
+            return [int(text)]
+
+    block = Block()
+    names = ptq.writer_names(0, 1)
+    source = NS(
+        tensors=dict.fromkeys(names),
+        blocks=lambda t: None,
+        meta={"qwen35.full_attention_interval": 1},
+    )
+    model = NS(
+        layers=[block], final_norm=torch.ones(2), source=source, spec=NS(context=100)
+    )
+    settings = NS(system_prompt="", seed=4, max_tokens=1, joint_writers=True)
+    local = ptq._Bonsai(settings, model, Tokenizer())
+
+    def forward(rows):
+        token = local.sequences(rows)[0].float()
+        return block(torch.stack([token, 1 + token % 2], 1).repeat(1, 64))
+
+    local.get_logits = forward
+    monkeypatch.setattr(
+        ptq.PackedSession, "discover", lambda s: setattr(s, "windows", [(0, [0])])
+    )
+    session = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])
+    assert set(session.joint) == {(0, 0), (0, 1)}
+    assert list(session.modes) == ["thinking"]
+    assert local.sequences([ptq.Prompt("", "1")])[0].item() == 10
+    p = next(
+        p for p in locations(session) if p["fit"] == "joint" and p["branches"] == "all"
+    )
+    p.update(protection=0, strength=0.04, projection="bounded_scales")
+
+    def unpack(blocks):
+        return np.ones((128, 1, 128), dtype=np.int8), np.ones(
+            (128, 1), dtype=np.float16
+        )
+
+    def pack(codes, scales):
+        out = np.zeros((128, 1, 28), dtype=np.uint8)
+        out[..., 26:] = scales.view(np.uint8).reshape(128, 1, 2)
+        return out
+
+    source.blocks = lambda t: np.zeros((128, 1, 28), dtype=np.uint8)
+    monkeypatch.setitem(
+        sys.modules, "bonsai_trainer.codec", NS(pack=pack, unpack=unpack)
+    )
+    digest = session.apply(p)
+    assert digest and set(session.changes) == set(names)
+    record = session.projection_stats
+    session.restore()
+    assert block.attn_output.packed is None and block.ffn_down.packed is None
+    assert replay(session, {"parameters": p, "encoded_projections": record}) == digest
+    session.restore()
+    settings.reasoning_calibration = False
+    plain = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])
+    assert plain.joint and not plain.modes
+    settings.joint_writers = False
+    assert not ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"]).joint
+    block.ffn_down = block.attn_output
+    with pytest.raises(ValueError, match="Shared packed"):
+        ptq._Bonsai(settings, model, Tokenizer())

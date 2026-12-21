@@ -2,7 +2,7 @@
 # Copyright 2026 electroglyph
 import torch
 
-from .geometry import fit_coefficients
+from .geometry import fit_coefficients, transport_targets
 
 
 def stream_retention(layers, injection):
@@ -68,7 +68,7 @@ def allocation(mix, steps):
     return torch.linalg.solve(gram, weighted.mT).mT
 
 
-def stream_targets(good, bad, injection, source, window, rank):
+def stream_targets(good, bad, injection, source, window, rank, *, geometry="centroid"):
     """Allocate the target stream displacements across the active writers."""
     n = len(good[source])
     contrast = torch.stack([good[i].mean(0) - bad[i].mean(0) for i in window])
@@ -77,7 +77,18 @@ def stream_targets(good, bad, injection, source, window, rank):
     mix = torch.stack([injection[i][n:].double().mean(0) for i in window])
     alloc = allocation(mix, torch.cat([first[None], changes]).double()).float()
     basis = stream_basis(good[source].mean(0) - bad[source].mean(0), rank)
-    goal = (good[source].mean(0) - bad[source]) @ basis
+    if geometry == "centroid":
+        goal = (good[source].mean(0) - bad[source]) @ basis
+    else:
+        # Transport each stream separately before allocating across writers.
+        ref, inputs = good[source] @ basis, bad[source] @ basis
+        goal = torch.stack(
+            [
+                transport_targets(g, b, geometry)
+                for g, b in zip(ref.unbind(1), inputs.unbind(1), strict=True)
+            ],
+            1,
+        )
     targets = torch.zeros(len(window), n + len(goal), basis.shape[1])
     targets[:, n:] = torch.einsum("ws,bsr->wbr", alloc, goal)
     return basis, dict(zip(window, targets))

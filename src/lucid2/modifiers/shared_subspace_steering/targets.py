@@ -134,8 +134,9 @@ def render_chat(tokenizer, messages, **options):
     return text
 
 
-def render_prefill_texts(tokenizer, prompts, system_prompt):
-    supports = chat_template_supports_system_role(tokenizer, enable_thinking=False)
+def render_prefill_texts(tokenizer, prompts, system_prompt, **options):
+    options.setdefault("enable_thinking", False)
+    supports = chat_template_supports_system_role(tokenizer, **options)
     return [
         render_chat(
             tokenizer,
@@ -146,7 +147,7 @@ def render_prefill_texts(tokenizer, prompts, system_prompt):
                 ],
                 supports,
             ),
-            enable_thinking=False,
+            **options,
         )
         for p in prompts
     ]

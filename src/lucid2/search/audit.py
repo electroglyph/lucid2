@@ -269,6 +269,9 @@ def _tensors(local):
     ):
         for i, writer in local.writers.items():
             yield f"packed.{i}", writer.matrix
+        for (i, j), writer in getattr(local, "branches", {}).items():
+            if j:
+                yield f"packed.{i}.{j}", writer.matrix
     else:
         yield from model.named_parameters()
         yield from model.named_buffers()

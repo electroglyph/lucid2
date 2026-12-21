@@ -557,3 +557,13 @@ def test_generation_failure_releases_edit_and_journal(tmp_path, failure):
         run(tmp_path, model, 1)
     assert model.edit is None
     assert run(tmp_path, Model(), 2).number == 1
+
+
+def test_stream_transport_protocol_rejects_older_proposals(tmp_path):
+    model = Model()
+    model.injection = {0: True}
+    run(tmp_path, model, 1)
+    model.measured_regression = True
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, model, 2)
+    assert run(tmp_path, model, None) is None

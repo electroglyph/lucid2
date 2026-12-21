@@ -12,7 +12,7 @@ import torch
 
 from . import adaptive_ptq, block_projection, packed_projection
 from .engine import Prompt, Session
-from .geometry import shared_targets, window_amounts
+from .geometry import balanced_amounts, shared_targets, window_amounts, writer_geometry
 from .targets import render_prefill_texts
 
 
@@ -38,6 +38,34 @@ class _Bonsai:
             for i, block in enumerate(model.layers)
         }
         self.tokens = {}
+        self.template_options = {}
+        self.branches = {(i, 0): w for i, w in self.writers.items()}
+        for i, layer in enumerate(model.layers):
+            matrix = getattr(layer, "ffn_down", None)
+            if (
+                matrix is not None
+                and hasattr(matrix, "packed")
+                and hasattr(matrix, "rotate")
+            ):
+                self.branches[i, 1] = _Writer(matrix)
+
+        matrices = [w.matrix for w in self.branches.values()]
+        if len({id(m) for m in matrices}) != len(matrices):
+            raise ValueError("Shared packed writer")
+        for (i, j), writer in self.branches.items():
+            tensor = getattr(writer.matrix, "tensor", None)
+            if tensor is not None:
+                name = writer_names(
+                    i, model.source.meta["qwen35.full_attention_interval"]
+                )[j]
+                if tensor.name != name:
+                    raise ValueError("Packed writer does not match source tensor")
+
+    # The calibration backbone consumes a single unpadded prompt.
+    batch_size = 1
+
+    def batch(self, prompts):
+        return {"input_ids": torch.stack(self.sequences(prompts))}
 
     def get_layers(self):
         return self.model.layers
@@ -49,7 +77,9 @@ class _Bonsai:
         for p in prompts:
             key = p.system, p.user
             if key not in self.tokens:
-                (text,) = render_prefill_texts(self.tokenizer, [p.user], p.system)
+                (text,) = render_prefill_texts(
+                    self.tokenizer, [p.user], p.system, **self.template_options
+                )
                 ids = self.tokenizer.encode(text, add_special_tokens=False)
                 if (
                     not ids
@@ -164,6 +194,18 @@ def trace_layers(model, indices, tensors, *, writes=True):
                 tensors[f"residual.{i}"] = select(output)
 
             hooks.callback(writer.matrix.register_forward_hook(writer_hook).remove)
+            if (
+                writes
+                and (i, 1) in getattr(model, "branches", {})
+                and getattr(model.settings, "joint_writers", True)
+            ):
+
+                def ffn_hook(module, args, output, i=i):
+                    tensors[f"ffn.{i}"] = select(args[0])
+
+                hooks.callback(
+                    model.branches[i, 1].matrix.register_forward_hook(ffn_hook).remove
+                )
             hooks.callback(
                 model.model.layers[i].register_forward_hook(block_hook).remove
             )
@@ -287,7 +329,25 @@ def encode_projection(
     return q, d, stats, carry
 
 
+def _mode_capture(local, writers, rows, *, trace, trace_split):
+    planes = defaultdict(list)
+    for row in rows:
+        indices = local.last_indices(local.sequences([row]))
+        values = {}
+        with trace_layers(local, indices, values, writes=False):
+            local.get_logits([row])
+        for i in writers:
+            planes[i].append(values[f"residual.{i}"].float())
+    result = {i: torch.cat(parts) for i, parts in planes.items()}
+    trace.extend(
+        (i, x[:trace_split].mean(0), x[trace_split:].mean(0)) for i, x in result.items()
+    )
+    return (result,)
+
+
 class PackedSession(Session):
+    measured_regression = True
+
     @torch.no_grad()
     def __init__(self, local, good, bad):
         self.local = local
@@ -309,6 +369,8 @@ class PackedSession(Session):
                 local.get_logits(batch)
             for i in self.writers:
                 x[i, 0].append(trace[f"x.{i}"].float())
+                if f"ffn.{i}" in trace:
+                    x[i, 1].append(trace[f"ffn.{i}"].float())
                 if local.model.layers[i].full:
                     writes[i].append(trace[f"y.{i}"].float())
                 planes[i].append(trace[f"residual.{i}"].float())
@@ -320,11 +382,23 @@ class PackedSession(Session):
         self.projections = search_projections(count, attention=bool(self.writes))
         self.adaptive_ptq = "iterative" in self.projections
         k = min(8, count // 3)
-        for i, writer in self.writers.items():
-            x = self.x[i, 0]
+        for site, writer in local.branches.items():
+            if site not in self.x:
+                continue
+            x = self.x[site]
             ref, target = x[:count], x[len(good) : len(good) + count]
             writer.examples = torch.cat([ref[: count - k], target[: count - k]])
             writer.probes = torch.cat([ref[count - k :], target[count - k :]])
+        from .joint import calibrate
+
+        self.trace = [(i, self.g[i].mean(0), self.b[i].mean(0)) for i in self.writers]
+        groups = defaultdict(list)
+        for (i, j), writer in sorted(local.branches.items()):
+            if (i, j) in self.x:
+                groups[i].append(writer.matrix)
+        calibrate(self, rows, _mode_capture, writers=groups)
+        # The packed joint fit only needs the split examples and probes.
+        self.x = {site: x for site, x in self.x.items() if site[1] == 0}
         self.discover()
 
     @staticmethod
@@ -389,7 +463,11 @@ class PackedSession(Session):
 
         method = p.get("projection", "stochastic")
         adaptive = None
-        if method in adaptive_ptq.METHODS:
+        joint = p.get("fit") == "joint"
+        if joint:
+            if method not in projection_methods(min(len(self.good), len(self.bad))):
+                raise ValueError("Unsupported joint packed projection")
+        elif method in adaptive_ptq.METHODS:
             adaptive = adaptive_ptq.AdaptiveWindow(self, p)
         else:
             _, basis, t = shared_targets(
@@ -400,12 +478,12 @@ class PackedSession(Session):
                 geometry=p.get("geometry", "centroid"),
             )
         carry = None
-        amounts = window_amounts(p)
+        amounts = {} if joint else window_amounts(p)
         source = self.local.model.source
 
-        def decode(i):
-            matrix = self.writers[i].matrix
-            name = writer_names(i, source.meta["qwen35.full_attention_interval"])[0]
+        def decode(i, j=0):
+            matrix = (self.local.branches[i, j] if joint else self.writers[i]).matrix
+            name = writer_names(i, source.meta["qwen35.full_attention_interval"])[j]
             blocks = source.blocks(source.tensors[name])
             codes, scales = unpack(blocks)
             device = matrix.signs.device
@@ -414,6 +492,32 @@ class PackedSession(Session):
             return matrix, name, blocks, device, codes, scale
 
         sites = sorted(p["writers"]) if adaptive else p["writers"]
+        metrics = {}
+        if (
+            not joint
+            and p.get("normalize")
+            and method != "attention_redirect"
+            and not (adaptive and adaptive.recorded)
+        ):
+            # Measure on fit rows only. Never retain a decoded window of weights.
+            def measure(i):
+                fit = adaptive.fit if adaptive else self
+                x = self.x[i, 0]
+                if adaptive:
+                    x = x[adaptive.train]
+                axes, coeff, _ = fit.regression(
+                    i,
+                    x,
+                    adaptive.t if adaptive else t,
+                    adaptive.basis if adaptive else basis,
+                    p,
+                )
+                _, _, _, _, codes, scales = decode(i)
+                norm = (codes * scales[..., None]).norm().cpu()
+                return writer_geometry(axes, coeff, norm, x[len(fit.good) :], fit.b[i])
+
+            metrics = {i: measure(i) for i, _ in sites}
+            amounts = balanced_amounts(amounts, metrics)
         if method == "adaptive_budget" and not adaptive.recorded:
 
             def pilot(i):
@@ -429,7 +533,7 @@ class PackedSession(Session):
                 i: gain / peak if peak else 0.0 for i, gain in gains.items()
             }
         for i, j in sites:
-            matrix, name, blocks, device, codes, scale = decode(i)
+            matrix, name, blocks, device, codes, scale = decode(i, j)
             if adaptive:
                 if adaptive.recorded:
                     amounts[i] = adaptive.recorded[name]["amount"]
@@ -457,13 +561,34 @@ class PackedSession(Session):
                     "probe_gain": gain,
                 }
             else:
-                writer = self.writers[i]
-                fit_basis, coeff, writer.adaptive_guards = self.regression(
-                    i, self.x[i, j], t, basis, p
-                )
-                writer.preservation = p.get("preservation", "balanced")
-                rotated = matrix.rotate(coeff.to(device))
-                change = (fit_basis.to(device) @ rotated).view_as(codes) * amounts[i]
+                details = {}
+                if joint:
+                    from .joint import projection
+                    from .projection import IneligibleFit
+
+                    writer = self.local.branches[i, j]
+                    writer.adaptive_guards = None
+                    writer.preservation = "balanced"
+                    # Left projection commutes with the packed input rotation.
+                    weight = (codes * scale[..., None]).flatten(1)
+                    try:
+                        fit_basis, rotated, details = projection(self, i, j, weight, p)
+                        del weight
+                    except IneligibleFit as exc:
+                        if p["basis"] != "local":
+                            raise
+                        self.writer_stats[name] = {"skipped": str(exc)}
+                        continue
+                    amount = 1.0
+                else:
+                    writer = self.writers[i]
+                    fit_basis, coeff, writer.adaptive_guards = self.regression(
+                        i, self.x[i, j], t, basis, p
+                    )
+                    writer.preservation = p.get("preservation", "balanced")
+                    rotated = matrix.rotate(coeff.to(device))
+                    amount = amounts[i]
+                change = (fit_basis.to(device) @ rotated).view_as(codes) * amount
                 if not change.isfinite().all():
                     raise ValueError("Invalid packed update")
                 rounded, updated, stats, carry = encode_projection(
@@ -478,10 +603,12 @@ class PackedSession(Session):
                 )
                 self.projection_stats[name] = stats["selected"]
                 self.writer_stats[name] = {
-                    "requested": amounts[i],
+                    **details,
+                    "requested": p["strength"] if joint else amounts[i],
                     "rank": fit_basis.shape[1],
                     "deployed_relative_norm": stats["deployed_relative_norm"],
                 }
+            self.writer_stats[name].update(metrics.get(i, {}))
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 continue
             trits = rounded.cpu().to(torch.int8).numpy()

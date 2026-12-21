@@ -227,13 +227,33 @@ class PackedQ4:
     storage_version = "fractional-q4-v1"
 
     def deploy(self, name, device):
+        if name + ".weight_packed" not in self.edited:
+            # A refinement can cancel the entire parent update.
+            return None
         parts = [
             self.edited[name + suffix]
             for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
         ]
         return FractionalLinear.pack(parts, device)
 
-    def project(self, name, target):
+    def memory_writer(self, writer):
+        project = getattr(writer, "s3_project", None)
+        if (
+            not isinstance(writer, FractionalLinear)
+            or getattr(project, "func", None) != self.project
+        ):
+            return False
+        (name,) = project.args
+        keys = [
+            name + suffix
+            for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
+        ]
+        return all(
+            torch.equal(v.cpu(), self.files[self.index[k]].get_tensor(k))
+            for k, v in zip(keys, writer.parts(), strict=True)
+        )
+
+    def project(self, name, target, *, rows=None):
         keys = [
             name + suffix
             for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
@@ -254,6 +274,11 @@ class PackedQ4:
             if self.record:
                 for key, value in zip(keys, values, strict=True):
                     self.edited[key][part].copy_(value)
+        if rows is not None and rows < len(target):
+            result[:-rows].copy_(target[:-rows])
+            if self.record:
+                for k, v in zip(keys, src, strict=True):
+                    self.edited[k][:-rows].copy_(v[:-rows])
         if self.record and all(
             torch.equal(self.edited[k], v) for k, v in zip(keys, src, strict=True)
         ):
@@ -284,12 +309,18 @@ class PackedQ4:
         from lucid2.infra.weight_format import PACKING
 
         metadata = {
-            "config.json", "model.safetensors.index.json", "processor_config.json",
-            "LICENSE", "USAGE_POLICY.md", *PACKING,
+            "config.json",
+            "model.safetensors.index.json",
+            "processor_config.json",
+            "LICENSE",
+            "USAGE_POLICY.md",
+            *PACKING,
         }
         for path in (*self.source.iterdir(), *tokenizer_assets(self.source)):
             relative = path.relative_to(self.source)
-            if path.is_file() and (str(relative) in metadata or inference_asset(relative)):
+            if path.is_file() and (
+                str(relative) in metadata or inference_asset(relative)
+            ):
                 dest = output / relative
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest)

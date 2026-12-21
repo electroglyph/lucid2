@@ -112,7 +112,8 @@ def test_secondary_generalization_and_cost():
 
 
 @pytest.mark.parametrize("streams", [False, True])
-def test_measured_replay(streams):
+@pytest.mark.parametrize("encoded", [False, True])
+def test_measured_replay(streams, encoded):
     from lucid2.modifiers.shared_subspace_steering.engine import Session
 
     torch.manual_seed(17)
@@ -125,6 +126,10 @@ def test_measured_replay(streams):
     session.b = {i: torch.randn(6, 4) for i in range(2)}
     session.x = {(i, 0): torch.randn(12, 5) for i in range(2)}
     session.writers = {i: [torch.nn.Linear(5, 4, bias=False)] for i in range(2)}
+    if encoded:
+        session.codec = SimpleNamespace(edited={})
+        for group in session.writers.values():
+            group[0].s3_project = lambda w: w.bfloat16().float()
     stock = [v[0].weight.detach().clone() for v in session.writers.values()]
     p = {
         "source": 0,
@@ -378,3 +383,22 @@ def test_forward_probe_cannot_override_different_defaults():
     check_forward(targets, layer, (x, 3), kernel)
     selected = targets.get((layer, "forward"), layer.forward)
     assert torch.equal(selected(x), layer(x))
+
+
+@pytest.mark.parametrize(
+    "geometry", ["translation", "quantile", "excess", "covariance"]
+)
+def test_stream_transport_preserves_stream_identity(geometry):
+    from lucid2.modifiers.shared_subspace_steering.geometry import transport_targets
+    from lucid2.modifiers.shared_subspace_steering.streams import stream_targets
+
+    rng = torch.Generator().manual_seed(12)
+    good = torch.randn(5, 2, 4, generator=rng)
+    bad = torch.randn(7, 2, 4, generator=rng)
+    mix = torch.tensor([[1.0, 0.0]]).expand(12, -1)
+    basis, targets = stream_targets(
+        {0: good}, {0: bad}, {0: mix}, 0, [0], 2, geometry=geometry
+    )
+    expected = transport_targets(good[:, 0] @ basis, bad[:, 0] @ basis, geometry)
+    torch.testing.assert_close(targets[0][5:], expected * (1.1 / 1.2))
+    assert not targets[0][:5].count_nonzero()

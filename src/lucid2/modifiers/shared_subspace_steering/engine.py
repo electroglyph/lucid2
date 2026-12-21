@@ -304,16 +304,10 @@ class Session:
         self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}
         if self.codec is not None:
             self.codec.record = True
-            self.memory = {}
         for i, module in list(self.memory.items()):
-            value = getattr(module, "recurrent_value", None)
-            if value is None:
-                value = getattr(module, "in_proj_qkv", None) or getattr(
-                    module, "v_proj", None
-                )
-            if value is not None and id(value.weight) in shared:
+            if not self._memory_supported(module, shared):
                 print(
-                    f"[lucid2] Skipping memory refinement at layer {i} due to shared value storage"
+                    f"[lucid2] Skipping memory refinement at layer {i}: shared or unmapped storage"
                 )
                 del self.memory[i]
         self.memory_cache = None
@@ -334,7 +328,7 @@ class Session:
             else None,
             trace_split=len(good),
         )
-        self.measured_regression = self.codec is None
+        self.measured_regression = True
         self.retention = stream_retention(layers, self.injection)
         self.guards = {
             key: torch.cat(parts)
@@ -621,14 +615,40 @@ class Session:
             self.restore()
             raise
 
+    def _memory_supported(self, module, shared):
+        from .memory import projection_names
+
+        for name in projection_names(module):
+            writer = getattr(module, name, None)
+            storage = getattr(writer, "s3_storage", None)
+            if storage is None:
+                storage = getattr(writer, "weight", None)
+            if (
+                storage is None
+                or storage.is_meta
+                or id(storage) in shared
+                or _overlapping_writer(storage)
+            ):
+                return False
+            if self.codec is not None:
+                verify = getattr(self.codec, "memory_writer", None)
+                if verify is None or not verify(writer):
+                    return False
+        return True
+
     @contextmanager
     def stock(self):
         current = {w: w.clone() for w in self.original}
+        # Native packed matmuls read the code overrides directly.
+        edits = getattr(getattr(self, "codec", None), "edited", {})
+        saved = edits.copy()
+        edits.clear()
         try:
             for w, x in self.original.items():
                 w.copy_(x)
             yield
         finally:
+            edits.update(saved)
             for w, x in current.items():
                 w.copy_(x)
 
@@ -652,13 +672,34 @@ class Session:
             gain = p["read"] if name in ("o_proj", "out_proj") else p["write"]
             if not gain:
                 continue
-            w = getattr(self.memory[i], name).weight
+            writer = getattr(self.memory[i], name)
+            w = writer.weight
+            if getattr(self, "codec", None) is not None:
+                target = w.clone()
+                apply_delta(target, delta, gain * scales.get((i, name), 1.0))
+                rounded = writer.s3_project(target, rows=len(delta))
+                storage = getattr(writer, "s3_storage", w)
+                updated = (
+                    writer.s3_deploy() if hasattr(writer, "s3_deploy") else rounded
+                )
+                if updated is None:
+                    if storage in self.original:
+                        storage.copy_(self.original.pop(storage))
+                        touched.pop(storage, None)
+                    continue
+                if torch.equal(updated, storage):
+                    continue
+                if storage not in self.original:
+                    self.original[storage] = storage.clone()
+                storage.copy_(updated)
+                self.factors.pop(storage, None)
+                touched.setdefault(storage, f"{i}.{name}")
+                continue
             if w not in self.original:
                 self.original[w] = w.clone()
             apply_delta(w, delta, gain * scales.get((i, name), 1.0))
             # The previous factorization no longer describes this writer.
             self.factors.pop(w, None)
-            writer = getattr(self.memory[i], name)
             grid = getattr(writer, "s3_grid", None)
             project = getattr(writer, "s3_project", None)
             if grid is not None:
@@ -778,6 +819,7 @@ class Session:
                     p["source"],
                     window,
                     p["rank"],
+                    geometry=p.get("geometry", "centroid"),
                 )
             else:
                 _, basis, targets_ = shared_targets(
@@ -795,20 +837,15 @@ class Session:
                     targets_ = allocated[i]
                 fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
                 fits[i] = fit_basis, coeff
-                if getattr(self, "codec", None) is None:
-                    metrics[i] = writer_geometry(
-                        fit_basis,
-                        coeff,
-                        w,
-                        x[len(self.good) :],
-                        self.b[i],
-                        mix[i][len(self.good) :] if self.injection else None,
-                    )
+                metrics[i] = writer_geometry(
+                    fit_basis,
+                    coeff,
+                    w,
+                    x[len(self.good) :],
+                    self.b[i],
+                    mix[i][len(self.good) :] if self.injection else None,
+                )
             if p.get("normalize"):
-                if not metrics:
-                    raise ValueError(
-                        "Measured allocation requires floating-point writers"
-                    )
                 amounts = balanced_amounts(amounts, metrics)
         for i, j in p["writers"]:
             w = self.writers[i][j].weight
