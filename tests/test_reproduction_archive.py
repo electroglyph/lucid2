@@ -93,3 +93,15 @@ def test_publish_checks_members_before_contacting_hub(tmp_path):
     with pytest.raises(ValueError, match="contents"):
         publish(renamed, "org/study", api=hub)
     assert not hub.mock_calls
+
+
+def test_archive_retry_checks_current_credentials(tmp_path):
+    from lucid2.infra.reproduction import build, publish
+
+    (tmp_path / "s3.journal").write_text("journal")
+    secret = "synthetic-test-credential"
+    bundle = build(tmp_path, {}, {"origin": secret}, {})
+    api = Mock()
+    with pytest.raises(ValueError, match="credential"):
+        publish(bundle, "org/run", api=api, token=secret)
+    api.create_repo.assert_not_called()

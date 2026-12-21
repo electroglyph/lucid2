@@ -106,3 +106,23 @@ def test_api_and_job_forwarding(tmp_path):
         .diagnostics_interval
         == 10
     )
+
+
+def test_periodic_diagnostics_reject_credentials(capsys):
+    token = "hf_" + "X" * 32
+    ranking = dict(
+        study="run",
+        baseline=0,
+        max_kld=0.1,
+        convergence={},
+        early_stop=None,
+        trials=[{"parameters": {"note": token}}],
+    )
+    api = Mock()
+    with (
+        patch("huggingface_hub.HfApi", return_value=api),
+        patch("lucid2.search.study._ranking", return_value=ranking),
+    ):
+        PeriodicDiagnostics("org/model", token=token)(Mock(user_attrs={}), 10)
+    assert token not in capsys.readouterr().out
+    api.upload_file.assert_not_called()

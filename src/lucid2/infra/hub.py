@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .credentials import check_credentials
 from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
 
 _INFERENCE_FILES = {
@@ -203,6 +204,9 @@ def push_model_to_hub(
                 if path.is_symlink() or not path.is_file():
                     raise ValueError(f"Missing or unsafe adapter file: lora/{name}")
                 shutil.copyfile(path, dest / name)
+        for path in Path(tmp).rglob("*"):
+            if path.suffix in {".json", ".md", ".jinja", ".py"} and path.is_file():
+                check_credentials(path.read_bytes(), token)
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True
         )
@@ -286,6 +290,8 @@ class PeriodicDiagnostics:
             payload["trials"] = [
                 {k: t[k] for k in fields if k in t} for t in ranking["trials"]
             ]
+            data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+            check_credentials(data, self.token)
             if self.api is None:
                 api = HfApi(token=self.token or os.environ.get("HF_TOKEN") or None)
                 api.create_repo(
@@ -302,9 +308,7 @@ class PeriodicDiagnostics:
                 )
                 return
             self.api.upload_file(
-                path_or_fileobj=json.dumps(
-                    payload, allow_nan=False, separators=(",", ":")
-                ).encode(),
+                path_or_fileobj=data,
                 path_in_repo="diagnostics/progress.json",
                 repo_id=self.repo_id,
                 repo_type="model",

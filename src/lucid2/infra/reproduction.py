@@ -13,6 +13,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 from filelock import FileLock
 
+from .credentials import check_credentials
+
 
 def encode(value):
     return json.dumps(
@@ -88,12 +90,8 @@ def build(work, manifest, config, inputs, *, token=None):
             files["source/lucid2/" + path.relative_to(root).as_posix()] = (
                 path.read_bytes()
             )
-    secrets = [s.encode() for s in (token, os.getenv("HF_TOKEN")) if s and len(s) >= 8]
     for data in files.values():
-        if re.search(rb"hf_[A-Za-z0-9]{25,}", data) or any(
-            secret in data for secret in secrets
-        ):
-            raise ValueError("Possible credential detected in reproducibility archive")
+        check_credentials(data, token)
     files["checksums.json"] = encode({k: digest(v) for k, v in files.items()})
     with tempfile.NamedTemporaryFile(dir=work, delete=False) as tmp:
         path = Path(tmp.name)
@@ -127,7 +125,7 @@ def unpack(bundle, destination):
     return target
 
 
-def _verify_members(bundle, stage=None):
+def _verify_members(bundle, stage=None, *, token=None):
     with ZipFile(bundle) as archive:
         checks = json.loads(archive.read("checksums.json"))
         if (
@@ -144,7 +142,9 @@ def _verify_members(bundle, stage=None):
             data = archive.read(name)
             if digest(data) != expected:
                 raise ValueError(f"Invalid checksum for {name}")
-            if stage is not None:
+            if stage is None:
+                check_credentials(data, token)
+            else:
                 path = stage / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
@@ -158,7 +158,7 @@ def publish(bundle, repo, *, token=None, api=None, private=False):
         or bundle.name != f"study-{digest(bundle.read_bytes())}.zip"
     ):
         raise ValueError("Expected a verified Lucid2 archive")
-    _verify_members(bundle)
+    _verify_members(bundle, token=token)
     if api is None:
         from huggingface_hub import HfApi
 

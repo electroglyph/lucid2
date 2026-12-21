@@ -545,3 +545,22 @@ def test_interrupted_publication_retries_cleanly(tmp_path, hub):
     hub.list_repo_files.return_value = ["README.md", "docs/notes.md", model.name]
     lucid2.push_model_to_hub(tmp_path, "org/model", api=hub)
     assert hub.files[model.name] == original
+
+
+@pytest.mark.parametrize("name", ["s3.json", "reproduce.json", "config.json"])
+def test_staged_metadata_cannot_publish_credentials(tmp_path, hub, name):
+    secret = "hf_" + "X" * 32
+    write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, tmp_path)
+    path = tmp_path / name
+    meta = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(
+        json.dumps(dict(meta, origin="https://user:" + secret + "@example.invalid"))
+    )
+    with pytest.raises(ValueError, match="credential") as exc:
+        lucid2.push_model_to_hub(
+            tmp_path, "org/model", api=hub, upload_diagnostics=True
+        )
+    assert secret not in str(exc.value)
+    hub.create_repo.assert_not_called()
+    hub.upload_folder.assert_not_called()

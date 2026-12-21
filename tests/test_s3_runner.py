@@ -181,6 +181,13 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     restored = tmp_path / "restored"
     assert main(["restore-study", bundle, "--work-dir", str(restored)]) == 0
     assert ranking(restored) == ranking(work)
+    required = {
+        "s3.journal", "s3.json", "run.json", "good.jsonl", "bad.jsonl",
+        "evaluation.jsonl", "holdout.jsonl", "controls.jsonl",
+        "source/lucid2/search/controls.txt", "source/lucid2/search/schedule.py",
+        "source/lucid2/infra/credentials.py",
+    }
+    assert all((restored / name).is_file() for name in required)
     assert (
         main(
             [
