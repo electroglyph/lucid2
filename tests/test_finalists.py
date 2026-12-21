@@ -182,3 +182,34 @@ def test_clear_lead_compares_all_eligible_edits_without_generation():
     assert clear_lead([a])
     result = select(NS(user_attrs={}), [a, b], None, None, 1, 0.1, Finalists())
     assert result["winner"] == 0 and not result["rounds"]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("draws", 3), ("digest", "other"), ("hits", [2]), ("hits", [1, 1])]
+)
+def test_reject_invalid_paired_cache(field, value):
+    entry = dict(digest="0", draws=2, hits=[1])
+    entry[field] = value
+    study = NS(user_attrs={"paired_v1/0/12": entry})
+    with pytest.raises(ValueError, match="mismatch|indices"):
+        select(
+            study,
+            [row(0, 0.8), row(1, 0.7)],
+            Session(),
+            NS(prompts=["x", "y"]),
+            10,
+            0.1,
+            Finalists(),
+        )
+
+
+def test_stop_paired_passes_on_decisive_margin():
+    session = Session()
+    session.generate = lambda prompts, seed: ["yes" if not session.edit else "no"] * 2
+    cache = {}
+    study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+    result = select(
+        study, [row(0, 0.8), row(1, 0.7)], session, scorer, 10, 0.1, Finalists(2, 2, 8)
+    )
+    assert result["winner"] == 0 and len(result["rounds"]) == 1

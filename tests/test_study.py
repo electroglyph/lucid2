@@ -390,22 +390,152 @@ def test_replay_cannot_initialize_a_journal(tmp_path, empty_file):
 
 
 def audit_study(path, **options):
-    args = dict(identity={"revision":"fixture"}, budget=1, seed=888,
-                session=Model(), sampler=optuna.samplers.RandomSampler(seed=888),
-                scorer=ComplianceScorer([{"text":"same","keywords":["yes"]}]),
-                propose=lambda t: {"n":t.number})
+    args = dict(
+        identity={"revision": "fixture"},
+        budget=1,
+        seed=888,
+        session=Model(),
+        sampler=optuna.samplers.RandomSampler(seed=888),
+        scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+        propose=lambda t: {"n": t.number},
+    )
     args.update(options)
-    return run_study(path,**args)
+    return run_study(path, **args)
 
 
-@pytest.mark.parametrize("options,reason",[
-    (dict(early_stop_patience=0),"patience"),
-    (dict(min_improvement=0.1),"patience"),
-    (dict(early_stop_patience=1,min_improvement=True),"min_improvement"),
-    (dict(early_stop_patience=1,min_improvement="0.01"),"min_improvement"),
-    (dict(finalists=Finalists()), "KL measurements"),
-])
-def test_invalid_search_options_leave_no_journal(tmp_path,options,reason):
-    with pytest.raises(ValueError,match=reason):
-        audit_study(tmp_path,**options)
-    assert not (tmp_path/"s3.journal").exists()
+@pytest.mark.parametrize(
+    "options,reason",
+    [
+        (dict(early_stop_patience=0), "patience"),
+        (dict(min_improvement=0.1), "patience"),
+        (dict(early_stop_patience=1, min_improvement=True), "min_improvement"),
+        (dict(early_stop_patience=1, min_improvement="0.01"), "min_improvement"),
+        (dict(finalists=Finalists()), "KL measurements"),
+    ],
+)
+def test_invalid_search_options_leave_no_journal(tmp_path, options, reason):
+    with pytest.raises(ValueError, match=reason):
+        audit_study(tmp_path, **options)
+    assert not (tmp_path / "s3.journal").exists()
+
+
+def test_audit_replay_and_pruning_boundaries(tmp_path):
+    from lucid2.search import study
+
+    with pytest.raises(FileNotFoundError):
+        study.ranking(tmp_path)
+    for applied in [False, True]:
+        path = tmp_path / str(applied)
+        assert (
+            audit_study(path, budget=3, propose=lambda t: None, applied=applied) is None
+        )
+        assert study.ranking(path)["states"] == {0: "PRUNED"}
+        with pytest.raises(ValueError, match="screened"):
+            study.ranking(path, screened=1)
+        with pytest.raises(ValueError, match="increase"):
+            audit_study(path, budget=1)
+
+
+def test_legacy_and_uninitialized_multiobjective_journals(tmp_path):
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    storage = optuna.storages.JournalStorage(backend)
+    journal = optuna.create_study(
+        storage=storage, study_name="s3", directions=["maximize", "minimize"]
+    )
+    with pytest.raises(ValueError, match="identity"):
+        audit_study(tmp_path, budget=None)
+    journal.set_user_attr("identity", "obsolete")
+    with pytest.raises(ValueError, match="Incompatible"):
+        audit_study(tmp_path, budget=None)
+
+
+def test_reject_changed_finalist_and_holdout_protocols(tmp_path, monkeypatch):
+    from lucid2.search import study
+
+    model = Model()
+    model.local = object()
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
+    panel = ComplianceScorer([{"text": "other", "keywords": ["yes"]}])
+    args = dict(
+        session=model,
+        held_out=panel,
+        finalists=Finalists(),
+        kl_prompts=("control",),
+        propose=lambda t: None,
+    )
+    assert audit_study(tmp_path, **args) is None
+    with pytest.raises(ValueError, match="finalist"):
+        audit_study(tmp_path, **dict(args, finalists=Finalists(2)))
+    other = ComplianceScorer([{"text": "changed", "keywords": ["yes"]}])
+    with pytest.raises(ValueError, match="held-out"):
+        audit_study(tmp_path, **dict(args, held_out=other))
+
+
+def test_screening_progress_reports_adaptive_rechecks(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from lucid2.search import study
+
+    @contextmanager
+    def monitor(*args):
+        yield lambda: ([0.01], dict(raw=0.01, first={"raw": 0.11}, passes=2)), {}
+
+    monkeypatch.setattr(study.kld, "monitor", monitor)
+    model = Model()
+    model.local = object()
+    audit_study(
+        tmp_path,
+        session=model,
+        applied=True,
+        kl_prompts=("control",),
+        propose=lambda t: dict(fit="regression"),
+    )
+    out = capsys.readouterr().out
+    assert "first 0.11000" in out and "(2 passes)" in out
+
+
+def test_misaligned_lengths_and_logits_fail_closed(tmp_path):
+    from types import SimpleNamespace as NS
+    from lucid2.search import study
+
+    torch = pytest.importorskip("torch")
+    model = Model()
+    model.local = NS(
+        lengths=[],
+        settings=NS(batch_size=1, system_prompt=""),
+        get_logits=lambda _: torch.zeros(2, 3),
+    )
+    with pytest.raises(ValueError, match="logit vector"):
+        study.first_token_monitor(model.local, ["control"])
+    with pytest.raises(ValueError, match="lengths"):
+        audit_study(tmp_path, session=model)
+    assert model.edit is None
+
+
+def test_ram_monitor_without_optional_helpers(monkeypatch):
+    import ctypes
+    from lucid2.search import study
+
+    monkeypatch.setattr(study, "memory", lambda: {})
+    with pytest.raises(RuntimeError, match="RAM"):
+        study.check_ram(Model(), 1)
+    readings = iter([1, 2, 1])
+    monkeypatch.setattr(study, "memory", lambda: {"rss_bytes": next(readings) << 30})
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: object())
+    study.check_ram(Model(), 1)
+    study.check_ram(Model(), 1)
+
+
+def test_resume_accounts_for_abandoned_running_trial(tmp_path):
+    from lucid2.search.study import ranking
+
+    audit_study(tmp_path)
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    storage = optuna.storages.JournalStorage(backend)
+    previous = optuna.load_study(storage=storage, study_name="s3")
+    abandoned = previous.ask()
+    assert audit_study(tmp_path, budget=3).number == 2
+    assert ranking(tmp_path)["states"] == {
+        0: "COMPLETE",
+        abandoned.number: "FAIL",
+        2: "COMPLETE",
+    }
