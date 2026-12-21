@@ -142,6 +142,7 @@ def _fit(
     *,
     validation=None,
     stats=None,
+    legacy_rounding=False,
 ):
     """Regress the remaining output error after any trit changes."""
     design = torch.bmm(codes.transpose(0, 1), x.view(len(x), -1, 128).permute(1, 2, 0))
@@ -190,7 +191,17 @@ def _fit(
     if method == "bounded_scales":
         return bounded_fit(codes, scales, change, delta, limit)
     factor = (limit / (codes * change[..., None]).norm().clamp_min(1e-20)).clamp_max(1)
-    updated = (scales + factor * change).half()
+    # A continuous fit just inside the safety margin can round outside the
+    # actual decoded budget. Only move outward-rounded scales back one ULP.
+    step = factor * change
+    updated = (scales + step).half()
+    actual = updated.float() - scales
+    if not legacy_rounding and (codes * actual[..., None]).norm() > limit:
+        updated = torch.where(
+            actual.abs() > step.abs(),
+            torch.nextafter(updated, scales.half()),
+            updated,
+        )
     if not updated.isfinite().all():
         raise ValueError("Nonfinite PTQ scale fit")
     return updated
@@ -252,6 +263,7 @@ def project(
     probe_residual=None,
     responses=None,
     scale_fraction=1.0,
+    legacy_rounding=False,
 ):
     """Evaluate candidate codes and binary16 scales. Encode only the selected pair."""
     row_hybrid = method == "row_hybrid"
@@ -323,6 +335,7 @@ def project(
                 name,
                 validation=validation,
                 stats=hybrid_stats,
+                legacy_rounding=legacy_rounding,
             )
         elif name in ("stochastic", "nearest"):
             d = scales.half()

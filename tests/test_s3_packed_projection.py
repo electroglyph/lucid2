@@ -365,3 +365,127 @@ def test_packed_norm_cap_is_independent_of_storage_layout(nearest):
         codes.contiguous(), scales.contiguous(), target.contiguous(), limit, 19, nearest
     )
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("method", ["scales", "balanced_scales"])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA required"
+            ),
+        ),
+    ],
+)
+def test_scale_rounding_respects_decoded_radius(method, device):
+    from lucid2.modifiers.shared_subspace_steering.ptq import encode_projection
+
+    writer = SimpleNamespace(
+        matrix=SimpleNamespace(rotate=lambda x: x),
+        examples=torch.ones(4, 128),
+        probes=torch.ones(2, 128),
+    )
+    codes = torch.ones(1, 1, 128, device=device)
+    scales = torch.full((1, 1), 1 + 3 / 128, device=device)
+    q, updated, _, _ = encode_projection(writer, codes, scales, codes * 0.5, method, 1)
+    base = codes.double() * scales.double()[..., None]
+    actual = q.double() * updated.double()[..., None]
+    assert 0 < (actual - base).norm() <= 0.1 * base.norm()
+    # The next representable scale in the requested direction is outside the ball.
+    assert torch.nextafter(updated, updated + 1).double().item() > scales.item() * 1.1
+
+
+def test_balanced_scale_rounding_respects_smaller_requested_norm():
+    from lucid2.modifiers.shared_subspace_steering.ptq import encode_projection
+
+    writer = SimpleNamespace(
+        matrix=SimpleNamespace(rotate=lambda x: x), examples=torch.ones(4, 128)
+    )
+    q = torch.ones(1, 1, 128)
+    scales = torch.ones(1, 1)
+    delta = q * 0.0007
+    r, d, _, _ = encode_projection(writer, q, scales, delta, "balanced_scales", 7)
+    assert (r * d.float()[..., None] - q).norm() <= delta.norm()
+    # A pre-fix journal must still reproduce the exact original bytes.
+    _, legacy, _, _ = encode_projection(
+        writer, q, scales, delta, "balanced_scales", 7, legacy_rounding=True
+    )
+    assert legacy.item() == 1 + 2**-10
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("method", ["scales", "balanced_scales"])
+def test_scale_fit_matches_dense_augmented_least_squares(device, method):
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _fit
+
+    rng = torch.Generator().manual_seed(302)
+    codes = torch.randint(-1, 2, (3, 4, 128), generator=rng).float()
+    scales = torch.ones(3, 4)
+    x = torch.randn(11, 512, generator=rng)
+    delta = torch.randn(3, 512, generator=rng) * 0.012
+    desired = delta @ x.T
+    args = (codes, scales, codes, delta.reshape_as(codes), x, desired)
+    fitted = _fit(
+        *(t.to(device) for t in args), 0.1, torch.tensor(100.0, device=device), method
+    )
+    # Materialize the full operator from scale offsets to decoded weights.
+    reference = []
+    for i, q in enumerate(codes.double()):
+        linear = torch.block_diag(*q.unbind()).T
+        design = x.double() @ linear
+        penalty = 0.1 * design.square().sum() / design.size(1)
+        a = [design, penalty.sqrt() * torch.eye(4, dtype=torch.double)]
+        b = [desired[i].double(), torch.zeros(4, dtype=torch.double)]
+        if method == "balanced_scales":
+            ratio = desired.double().norm() / delta.double().norm()
+            a.append(ratio * linear)
+            b.append(ratio * delta[i].double())
+        reference.append(torch.linalg.lstsq(torch.cat(a), torch.cat(b)).solution)
+    expected = torch.stack(reference)
+    assert (expected[..., None] * codes).norm() < delta.norm()
+    assert torch.equal(fitted.cpu(), (1 + expected).half())
+
+
+def test_adaptive_step_matches_dense_weight_metric_line_search():
+    from lucid2.modifiers.shared_subspace_steering.adaptive_ptq import fit_scales
+
+    rng = torch.Generator().manual_seed(450)
+    q = torch.randint(-1, 2, (2, 3, 128), generator=rng).float()
+    q[:, 0, 6:] = 0
+    s = torch.ones(2, 3)
+    s[:, 2] = 0
+    x = torch.randn(7, 384, generator=rng)
+    goal = torch.randn(7, 2, generator=rng) * 0.1
+    updated, _, gain = fit_scales(q, s, x, goal, x, goal, replay=1)
+    expected = s.double()
+    for i, codes in enumerate(q.double()):
+        # Normalize the two visible block directions in weight space, leaving
+        # the third block frozen. Minimize along the projected dense gradient.
+        basis = torch.nn.functional.normalize(
+            torch.block_diag(*codes.unbind())[:2], dim=1
+        )
+        gradient = goal[:, i].double() @ x.double()
+        direction = gradient @ basis.T @ basis
+        response = x.double() @ direction
+        rate = torch.linalg.lstsq(response[:, None], goal[:, i].double()).solution
+        expected[i, :2] += (direction @ basis.T) * rate / codes[:2].norm(dim=1)
+    assert torch.equal(updated, expected.half())
+    actual = ((updated.float() - s)[..., None] * q).flatten(1)
+    residual = goal.double() - x.double() @ actual.double().T
+    assert gain == pytest.approx(
+        float(1 - residual.square().sum() / goal.double().square().sum()), abs=1e-6
+    )

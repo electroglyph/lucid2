@@ -300,7 +300,16 @@ def search_projections(count, *, attention):
 
 
 def encode_projection(
-    writer, codes, scales, delta, method, seed, carry=None, *, selected=None
+    writer,
+    codes,
+    scales,
+    delta,
+    method,
+    seed,
+    carry=None,
+    *,
+    selected=None,
+    legacy_rounding=False,
 ):
     """Fit the packed representation on calibration rows only."""
     base = codes * scales[..., None]
@@ -311,7 +320,17 @@ def encode_projection(
         if selected not in (*RIDGES, "stochastic", "hybrid"):
             raise ValueError("Invalid recorded packed projection")
         q, d, stats = packed_projection.project(
-            writer, base, scales, delta, None, None, selected, RIDGES, 0.1, seed
+            writer,
+            base,
+            scales,
+            delta,
+            None,
+            None,
+            selected,
+            RIDGES,
+            0.1,
+            seed,
+            legacy_rounding=legacy_rounding,
         )
     elif method in block_projection.METHODS:
         q, d, stats = block_projection.project(
@@ -322,7 +341,17 @@ def encode_projection(
         d, stats = scales.half(), {"selected": method}
     else:
         q, d, stats = packed_projection.project(
-            writer, base, scales, delta, None, None, method, RIDGES, 0.1, seed
+            writer,
+            base,
+            scales,
+            delta,
+            None,
+            None,
+            method,
+            RIDGES,
+            0.1,
+            seed,
+            legacy_rounding=legacy_rounding,
         )
     # Preserve invisible trits, including any noncanonical stock encoding.
     d = torch.where(scales == 0, scales.half(), d)
@@ -359,6 +388,7 @@ def _mode_capture(local, writers, rows, *, trace, trace_split):
 
 class PackedSession(Session):
     measured_regression = True
+    legacy_rounding = False
 
     @torch.no_grad()
     def __init__(self, local, good, bad):
@@ -612,6 +642,7 @@ class PackedSession(Session):
                     self.local.settings.seed + i,
                     carry,
                     selected=p.get("_encoded_projections", {}).get(name),
+                    legacy_rounding=self.legacy_rounding,
                 )
                 self.projection_stats[name] = stats["selected"]
                 self.writer_stats[name] = {

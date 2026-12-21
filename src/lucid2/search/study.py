@@ -294,6 +294,7 @@ def run_study(
         protocol = 5 if getattr(session, "injection", None) else 4
         if getattr(session, "projections", ()):
             protocol += 2048  # Expanded direct PTQ projection choices.
+            protocol += 8192  # Check scale budgets after binary16 rounding.
         if getattr(session, "adaptive_ptq", False):
             protocol += 32
         if kl_prompts:

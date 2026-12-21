@@ -580,6 +580,7 @@ def run_search(
                 # Legacy packed journals predate joint calibration.
                 loaded.settings = replace(settings, joint_writers=False)
             session = PackedSession(loaded, g, b)
+            session.legacy_rounding = trial is not None and not metadata.get("ptq_scale_bounds")
             loaded.settings = settings
         else:
             from lucid2.modifiers import MODIFIERS
@@ -674,6 +675,7 @@ def run_search(
             min_improvement=min_improvement,
             metadata={
                 **kernel_info,
+                **({"ptq_scale_bounds": 1} if ptq else {}),
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
                 "answer_prefix": prefix,
