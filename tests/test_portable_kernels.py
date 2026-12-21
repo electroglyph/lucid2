@@ -334,7 +334,7 @@ def test_hybrid_generation_dispatch(monkeypatch):
         assert calls == ["prefill", "decode", "decode"]
         assert torch.equal(run(), first)
     calls.clear()
-    run()
+    assert torch.equal(run(), first)
     assert not calls
 
 
