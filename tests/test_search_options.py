@@ -370,3 +370,28 @@ def test_packed_joint_sampling_excludes_regression_only_methods():
         if seen == set(projection_methods(6)):
             break
     assert seen == set(projection_methods(6))
+
+
+@pytest.mark.parametrize("fit", ["joint", "convolution"])
+def test_kl_recovery_uses_the_selected_fit_strength_range(fit):
+    from lucid2.search.balance import observations
+
+    p = dict(fit=fit, strength=0.25, writers=[[0, 0]], source=0)
+    miss = record(1, p)
+    miss.user_attrs["mean_kl"] = 0.11
+    miss.values = [0.95, 0.11]
+    proposal, parent = schedule.strength_step(observations([miss]), 0.1)
+    assert parent == 1
+    assert 0.1 <= proposal["strength"] < p["strength"]
+    assert proposal == dict(p, strength=proposal["strength"])
+
+    leader = record(0, dict(fit="regression", strength=1.0))
+    leader.user_attrs["mean_kl"] = 0.07
+    leader.values = [0.85, 0.07]
+    child = record(2, dict(fit="regression", strength=0.75), strength_parent=0)
+    child.user_attrs["mean_kl"] = 0.05
+    child.values = [0.60, 0.05]
+    proposal, parent = schedule.strength_step(observations([leader, miss, child]), 0.1)
+    assert parent == 1
+    assert 0.1 <= proposal["strength"] < p["strength"]
+    assert proposal == dict(p, strength=proposal["strength"])

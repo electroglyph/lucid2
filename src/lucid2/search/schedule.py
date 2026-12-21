@@ -237,6 +237,10 @@ def strength_candidate(done, max_kld=None):
     return strength_step(done, max_kld)[0]
 
 
+def _recoverable(p, max_kld):
+    return max_kld is not None and p["fit"] in ("joint", "convolution")
+
+
 def strength_step(done, max_kld):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
     from .sampler import STRENGTH
@@ -250,13 +254,25 @@ def strength_step(done, max_kld):
         for field in ("strength_parent", "rejected_strength_parent")
     }
     p = leader.user_attrs["parameters"]
-    if leader.number not in used and p["fit"] == "regression" and "parent" not in p:
+    recover = _recoverable(p, max_kld) and leader.user_attrs["mean_kl"] >= max_kld
+    if (
+        leader.number not in used
+        and (p["fit"] == "regression" or recover)
+        and "parent" not in p
+    ):
         gap = (1 - leader.score) - leader.loss
         if gap >= 0 and max_kld is not None and leader.user_attrs["mean_kl"] >= max_kld:
             # A relative loss can be small even when the absolute cutoff is exceeded.
             gap = -leader.loss
         proposed = p["strength"] * exp(gap)
-        step = dict(p, strength=min(STRENGTH.high, max(STRENGTH.low, proposed)))
+        if recover:
+            from .sampler import space_for
+
+            # A joint study may already have expanded past its initial upper bound.
+            strength = max(space_for(p["fit"], 1)["strength"].low, proposed)
+        else:
+            strength = min(STRENGTH.high, max(STRENGTH.low, proposed))
+        step = dict(p, strength=strength)
         if not any(t.user_attrs["parameters"] == step for t in done):
             return step, leader.number
 
@@ -282,7 +298,7 @@ def strength_step(done, max_kld):
 
 def boundary_step(done, used, feasible, limit):
     """Try an untested weaker deployment only if it can plausibly win."""
-    from .sampler import STRENGTH
+    from .sampler import space_for
 
     frontier = max((t.score for t in feasible), default=0.0)
     best = max((t.value for t in feasible), default=0.0)
@@ -293,12 +309,19 @@ def boundary_step(done, used, feasible, limit):
             continue
         frontier = t.score
         p = t.user_attrs["parameters"]
-        if t.number in used or p["fit"] != "regression" or "parent" in p:
+        if (
+            t.number in used
+            or (p["fit"] != "regression" and not _recoverable(p, limit))
+            or "parent" in p
+        ):
             continue
         # Assuming locally quadratic KL, shrink toward the boundary with
         # headroom. Estimate balance on the journal's existing KL scale.
         kl = t.user_attrs["mean_kl"]
-        strength = max(STRENGTH.low, p["strength"] * sqrt(limit / (kl + limit)))
+        strength = max(
+            space_for(p["fit"], 1)["strength"].low,
+            p["strength"] * sqrt(limit / (kl + limit)),
+        )
         ratio = (strength / p["strength"]) ** 2
         loss = t.loss * ratio / (1 - t.loss + t.loss * ratio)
         projected = Observation(t.number, t.user_attrs, t.score, loss)

@@ -305,7 +305,8 @@ def test_joint_bracket_ignores_off_axis_measurements():
     assert (step["strength"], step["companion"]["strength"]) == (3.5, 1.75)
 
 
-def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
+@pytest.mark.parametrize("packed", [True, False])
+def test_kl_refinement_protocol_resumes_and_allows_legacy_replay(tmp_path, packed):
     import optuna
     from check_optimizer import (
         Landscape,
@@ -317,7 +318,10 @@ def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
 
     def run(budget):
         session = Landscape("tradeoff", 12)
-        session.projections = ("stochastic",)
+        if packed:
+            session.projections = ("stochastic",)
+        else:
+            session.convolutions = {(0, 0)}
         return run_study(
             tmp_path,
             identity={"case": "packed"},
@@ -338,7 +342,7 @@ def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
         optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
-    journal.set_user_attr("protocol", journal.user_attrs["protocol"] - 1024)
+    journal.set_user_attr("protocol", journal.user_attrs["protocol"] - (2048 if packed else 4096))
     with pytest.raises(ValueError, match="protocol"):
         run(3)
     assert run(None) is None

@@ -301,6 +301,8 @@ def run_study(
             # Non-packed KL searches now revisit promising over-limit windows.
             if applied and not getattr(session, "projections", ()):
                 protocol += 128
+                if getattr(session, "joint", None) or getattr(session, "convolutions", None):
+                    protocol += 4096  # KL recovery for joint and convolution fits.
             elif applied:
                 protocol += 256  # Packed refinement tracks measured midpoint outcomes.
                 protocol += 1024  # Packed KL isolates each control sequence.
