@@ -25,5 +25,7 @@ def unpack(codes, scale, offset):
         (codes.size(0), codes.size(1) * 2), device=codes.device, dtype=torch.bfloat16
     )
     with torch.cuda.device(codes.device):
-        _unpack[(scale.numel(),)](codes, scale, offset, out, num_warps=1)
+        _unpack[(scale.numel(),)](
+            codes.contiguous(), scale.contiguous(), offset.contiguous(), out, num_warps=1
+        )
     return out

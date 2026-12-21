@@ -600,3 +600,53 @@ def test_capped_gate_preserves_promoted_dtype(monkeypatch):
     expected = layer(x, x)
     with fast_decode.accelerated(fast_decode.backends(model)):
         torch.testing.assert_close(layer(x, x), expected)
+
+
+@pytest.mark.parametrize("strided", ["codes", "scale", "offset"])
+@torch.no_grad()
+def test_fractional_decode_respects_strided_parts(strided):
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import decode
+
+    parts = dict(
+        codes=torch.arange(4 * 256, device="cuda").reshape(4, 256).byte(),
+        scale=torch.arange(1, 9, device="cuda").reshape(4, 2).half(),
+        offset=torch.arange(8, device="cuda").reshape(4, 2).half(),
+    )
+    expected = decode(*(v.cpu() for v in parts.values()))
+    part = parts[strided]
+    parts[strided] = torch.stack((part, torch.zeros_like(part)), -1)[..., 0]
+    torch.testing.assert_close(decode(**parts).cpu(), expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_grouped_delta_rebatching_and_nonsquare_state(dtype):
+    from lucid2.modifiers.shared_subspace_steering.gated_delta import prefill, decode
+
+    gen = torch.Generator(device="cuda").manual_seed(13)
+
+    def rand(*shape):
+        return torch.randn(*shape, device="cuda", generator=gen)
+
+    # Strided activations, three value heads per key and unequal head widths.
+    q, k = rand(2, 3, 9, 2, 64).to(dtype)[..., ::2]
+    v = rand(3, 9, 6, 96).to(dtype)[..., ::2]
+    g, b = rand(2, 3, 9, 6)
+    args = (q, k, v, -g.abs(), b.sigmoid())
+    state = rand(3, 6, 32, 48)
+    original = state.clone()
+    y, last = prefill(
+        *args,
+        initial_state=state,
+        output_final_state=True,
+        use_qk_l2norm_in_kernel=True,
+    )
+    order = torch.tensor([2, 0, 2, 1], device="cuda")
+    carry = state[order]
+    outputs = []
+    for i in range(9):
+        out, carry = decode(*(x[order, i : i + 1] for x in args), carry)
+        outputs.append(out)
+    torch.testing.assert_close(torch.cat(outputs, 1), y[order], atol=0.001, rtol=0.01)
+    torch.testing.assert_close(carry, last[order], atol=2e-6, rtol=1e-5)
+    assert torch.equal(state, original)
