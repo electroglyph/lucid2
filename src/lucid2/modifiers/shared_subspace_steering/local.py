@@ -82,11 +82,12 @@ def load_text(model_path):
     _adapt_hybrid_cache(model)
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     compat = Path(model_path) / "tokenizer-compat"
-    if (
-        not getattr(tokenizer, "chat_template", None)
-        and (compat / "chat_template.jinja").is_file()
-    ):
-        tokenizer = AutoTokenizer.from_pretrained(compat, local_files_only=True)
+    if not getattr(tokenizer, "chat_template", None):
+        config_path = compat / "tokenizer_config.json"
+        if (compat / "chat_template.jinja").is_file() or (
+            config_path.is_file() and json.loads(config_path.read_text()).get("chat_template")
+        ):
+            tokenizer = AutoTokenizer.from_pretrained(compat, local_files_only=True)
     return model, tokenizer
 
 

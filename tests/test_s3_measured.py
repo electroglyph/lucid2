@@ -5,7 +5,8 @@ import pytest
 torch = pytest.importorskip("torch")
 
 
-def test_compat_template(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inline", [False, True])
+def test_compat_template(tmp_path, monkeypatch, inline):
     import transformers
 
     from lucid2.modifiers.shared_subspace_steering.local import load_text
@@ -13,7 +14,10 @@ def test_compat_template(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text("{}")
     compat = tmp_path / "tokenizer-compat"
     compat.mkdir()
-    (compat / "chat_template.jinja").write_text("chat")
+    if inline:
+        (compat / "tokenizer_config.json").write_text('{"chat_template":"chat"}')
+    else:
+        (compat / "chat_template.jinja").write_text("chat")
 
     def load(path, **kwargs):
         return SimpleNamespace(eval=lambda: SimpleNamespace(config={}, modules=list))
