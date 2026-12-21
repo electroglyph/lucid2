@@ -395,3 +395,46 @@ def test_kl_recovery_uses_the_selected_fit_strength_range(fit):
     assert parent == 1
     assert 0.1 <= proposal["strength"] < p["strength"]
     assert proposal == dict(p, strength=proposal["strength"])
+
+
+def test_tied_near_limit_edit_gets_one_recovery():
+    from lucid2.search.balance import observations
+
+    top = record(0, dict(fit="joint", strength=1.5))
+    top.values = [0.5, 0.03566]
+    top.user_attrs["mean_kl"] = top.values[1]
+    miss = record(
+        1, dict(fit="regression", strength=2.507), kl_measurement={"prompt_se": 0.026}
+    )
+    miss.values = [0.5, 0.10135]
+    miss.user_attrs["mean_kl"] = miss.values[1]
+    rows = observations([top, miss])
+    step, parent = schedule.strength_step(rows, 0.1)
+    assert parent == 1 and 0.5 <= step["strength"] < 2.507
+    top.user_attrs["rejected_strength_parent"] = 1
+    assert schedule.strength_step(rows, 0.1) == (None, None)
+    top.user_attrs.pop("rejected_strength_parent")
+    miss.user_attrs["kl_measurement"]["prompt_se"] = 0.0001
+    assert schedule.strength_step(rows, 0.1) == (None, None)
+
+
+def test_joint_basis_redirects_only_when_dominated():
+    rows = [
+        Observation(i, dict(parameters=dict(basis=b), mean_kl=0.02), score, 0.2)
+        for i, (b, score) in enumerate(
+            [("agreement", 0.125)] * 7 + [("local", 0.5)] * 3
+        )
+    ]
+    assert sampler.preferred_basis("agreement", rows, 0.1) == "local"
+    assert sampler.preferred_basis("depth", rows, 0.1) == "depth"
+    assert sampler.preferred_basis("agreement", rows[:7], 0.1) == "agreement"
+
+
+def test_joint_basis_reacts_to_repeated_misses_since_leader():
+    rows = [
+        Observation(i, dict(parameters=dict(basis=b), mean_kl=0.02), score, 0.2)
+        for i, (b, score) in enumerate(
+            [("local", 0.25)] * 8 + [("local", 0.5)] + [("agreement", 0.125)] * 3
+        )
+    ]
+    assert sampler.preferred_basis("agreement", rows, 0.1) == "local"

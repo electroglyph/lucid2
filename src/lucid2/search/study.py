@@ -301,6 +301,7 @@ def run_study(
             protocol += 4
             # Non-packed KL searches now revisit promising over-limit windows.
             if applied and not getattr(session, "projections", ()):
+                protocol += 16384  # Near-cutoff ties and joint basis allocation.
                 protocol += 128
                 if getattr(session, "joint", None) or getattr(session, "convolutions", None):
                     protocol += 4096  # KL recovery for joint and convolution fits.

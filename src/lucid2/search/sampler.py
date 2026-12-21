@@ -179,6 +179,46 @@ def stream_space(space, base):
     return active
 
 
+def preferred_basis(suggested, history, limit):
+    """Redirect an over-sampled basis only on stronger observed evidence."""
+    if limit is None:
+        return suggested
+    groups = {}
+    for t in history:
+        basis = t.user_attrs["parameters"].get("basis")
+        if basis is not None:
+            groups.setdefault(basis, []).append(t)
+    current = groups.get(suggested)
+    if not current:
+        return suggested
+
+    def quality(rows):
+        peak = max(
+            (t.score for t in rows if t.user_attrs["mean_kl"] < limit), default=0
+        )
+        mean = sum(t.value for t in rows) / len(rows)
+        return peak, mean
+
+    # Older exploration can conceal a recent run of misses. Count exposures
+    # again from the best feasible observation, including that observation.
+    feasible = [t for t in history if t.user_attrs["mean_kl"] < limit]
+    if not feasible:
+        return suggested
+    leader = max(feasible, key=lambda t: (t.score, t.value, -t.number))
+
+    def recent(rows):
+        return sum(t.number >= leader.number for t in rows)
+
+    peak, mean = quality(current)
+    candidates = {}
+    for name, rows in groups.items():
+        if len(rows) < len(current) or 0 < recent(rows) < recent(current):
+            other_peak, other_mean = quality(rows)
+            if other_peak > peak and other_mean > mean:
+                candidates[name] = confidence([t.value for t in rows], len(history))
+    return max(candidates, key=candidates.get) if candidates else suggested
+
+
 def regularize(params, leader, space, evidence):
     """Shrink sparse continuous suggestions toward the best measured fit.
 
@@ -349,6 +389,8 @@ def proposals(
                 space = stream_space(full_space, base)
             params = shadow.ask(fixed_distributions=space).params
             if not attempt and joint:
+                if fit == "joint" and "basis" in params and not projections:
+                    params["basis"] = preferred_basis(params["basis"], history[fit], max_kld)
                 leader = max(history[fit], key=lambda t: t.value)
                 params = regularize(
                     params, leader.user_attrs["parameters"], space, len(history[fit])

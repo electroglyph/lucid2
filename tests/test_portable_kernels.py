@@ -841,3 +841,25 @@ def test_float_causal_prefill_dispatch(monkeypatch):
 
     monkeypatch.setattr(module, "causal_conv1d_fn", incompatible)
     assert not fast_decode.backends(layer)
+
+
+@torch.no_grad()
+def test_fused_silu_convolution_dispatch():
+    from lucid2.modifiers.shared_subspace_steering.conv_step import step
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import checked_convolution
+
+    def fused(x, state, w, bias, activation):
+        state.copy_(torch.cat([state[..., 1:], x], -1))
+        y = (state.float() * w.float()).sum(-1, keepdim=True)
+        return torch.nn.functional.silu(y).to(x.dtype)
+
+    run = checked_convolution(fused, step)
+    z = torch.arange(8 * 8192 * 4, device="cuda").float().reshape(8, 8192, 4)
+    x = z[..., -1:].cos().bfloat16().contiguous()
+    w = z[0].cos().bfloat16()
+    state = z.sin().bfloat16()
+    ref = state.clone()
+    expected = fused(x, ref, w, None, "silu")
+    assert torch.equal(run(x, state, w, activation="silu"), expected)
+    assert torch.equal(state, ref)
+    assert list(run._convolution_checks.values()) == [True]

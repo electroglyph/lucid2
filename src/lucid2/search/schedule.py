@@ -241,6 +241,44 @@ def _recoverable(p, max_kld):
     return max_kld is not None and p["fit"] in ("joint", "convolution")
 
 
+def tied_boundary(done, used, limit):
+    """Test a tied near miss when the cutoff lies within measured KL uncertainty."""
+    from .sampler import space_for
+
+    eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
+    if not eligible:
+        return None
+    best = max(t.score for t in eligible)
+    if best <= 0:
+        return None
+    anchor = min(t.user_attrs["mean_kl"] for t in eligible if t.score == best)
+    for t in sorted(done, key=lambda t: (t.user_attrs["mean_kl"], t.number)):
+        kl = t.user_attrs["mean_kl"]
+        error = (t.user_attrs.get("kl_measurement") or {}).get("prompt_se")
+        p = t.user_attrs["parameters"]
+        if (
+            t.score != best
+            or t.number in used
+            or not error
+            or not limit <= kl <= limit + error
+            or "parent" in p
+            or p["fit"] not in ("regression", "joint", "convolution")
+        ):
+            continue
+        low = space_for(p["fit"], 1)["strength"].low
+        strength = max(low, p["strength"] * sqrt((anchor + limit) / (2 * kl)))
+        if strength >= p["strength"] or kl * (strength / p["strength"]) ** 2 >= limit:
+            continue
+        if any(
+            dict(q, strength=p["strength"]) == p and q["strength"] < p["strength"]
+            for row in done
+            for q in (row.user_attrs["parameters"], *row.user_attrs.get("rejected", ()))
+        ):
+            continue
+        return dict(p, strength=strength), t.number
+    return None
+
+
 def strength_step(done, max_kld):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
     from .sampler import STRENGTH
@@ -253,6 +291,10 @@ def strength_step(done, max_kld):
         for t in done
         for field in ("strength_parent", "rejected_strength_parent")
     }
+    if max_kld is not None:
+        step = tied_boundary(done, used, max_kld)
+        if step is not None:
+            return step
     p = leader.user_attrs["parameters"]
     recover = _recoverable(p, max_kld) and leader.user_attrs["mean_kl"] >= max_kld
     if (

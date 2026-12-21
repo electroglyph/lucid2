@@ -175,3 +175,26 @@ def test_diagnostics_failure_cannot_mask_restore_error(monkeypatch):
     assert trace.data["before"] == {"unavailable": True}
     with pytest.raises(ValueError, match="restore failed"):
         trace.restore(session, NS(set_user_attr=fail))
+
+
+def test_template_closed_thinking_is_reported_without_extra_prefix():
+    from lucid2.modifiers.shared_subspace_steering.local import Local
+    from lucid2.modifiers.shared_subspace_steering.engine import Prompt
+
+    class Tokenizer:
+        padding_side = "left"
+
+        def apply_chat_template(self, messages, **kwargs):
+            return "<think></think>"
+
+        def __call__(self, *args, **kwargs):
+            return {}
+
+    local = Local.__new__(Local)
+    local.tokenizer = Tokenizer()
+    local.cache = {}
+    local.template_options = {"enable_thinking": False}
+    local.supports_system_role = True
+    local.batch([Prompt("", "fixture")])
+    result = audit.environment(NS(local=local), 1, {}, NS(prompts=[], keywords=[]))
+    assert result["closed_thinking"]

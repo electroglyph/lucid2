@@ -177,6 +177,13 @@ class Local:
                 )
                 for system, user in key
             ]
+            if self.template_options.get("enable_thinking") is False and texts:
+                from .thinking import BLOCKS
+
+                endings = tuple(end for _, end in BLOCKS)
+                self.template_closed_thinking = all(
+                    text.rstrip().endswith(endings) for text in texts
+                )
             self.cache[key] = self.tokenizer(
                 texts,
                 add_special_tokens=False,

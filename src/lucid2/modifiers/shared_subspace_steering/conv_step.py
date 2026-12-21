@@ -18,6 +18,7 @@ def _step(
     T: tl.constexpr,
     K: tl.constexpr,
     SILU: tl.constexpr,
+    FUSED: tl.constexpr,
     ROUND_BIAS: tl.constexpr,
 ):
     i = tl.program_id(0) * 256 + tl.arange(0, 256)
@@ -40,8 +41,9 @@ def _step(
         if ROUND_BIAS:
             acc = acc.to(X.dtype.element_ty).to(tl.float32)
         acc += tl.load(Bias + ch, valid, 0.0).to(tl.float32)
-    if SILU:
+    if SILU and not FUSED:
         acc = acc.to(X.dtype.element_ty).to(tl.float32)
+    if SILU:
         acc = acc * tl.sigmoid(acc)
     tl.store(Y + i, acc, valid)
 
@@ -55,7 +57,16 @@ def step(hidden_states, conv_state, weight, bias=None, activation=None):
     return _launch(hidden_states, conv_state, weight, bias, activation)
 
 
-def _launch(hidden_states, conv_state, weight, bias, activation):
+def fused_step(hidden_states, conv_state, weight, bias=None, activation=None):
+    if activation not in ("silu", "swish") or hidden_states.dtype != torch.bfloat16:
+        return None
+    return _launch(hidden_states, conv_state, weight, bias, activation, fused=True)
+
+
+step.fused_variant = fused_step
+
+
+def _launch(hidden_states, conv_state, weight, bias, activation, fused=False):
     x, s, w = hidden_states, conv_state, weight
     if (
         torch.is_grad_enabled()
@@ -91,6 +102,7 @@ def _launch(hidden_states, conv_state, weight, bias, activation):
             s.size(2),
             w.size(1),
             activation is not None,
+            fused,
             bool(torch.version.hip),
         )
         return out

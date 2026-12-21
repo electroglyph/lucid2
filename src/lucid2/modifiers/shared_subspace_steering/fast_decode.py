@@ -232,6 +232,7 @@ def checked_convolution(original, kernel):
     import torch
 
     verified = {}
+    selected = {}
 
     def run(hidden_states, conv_state, weight, bias=None, activation=None):
         x, state = hidden_states, conv_state
@@ -255,14 +256,24 @@ def checked_convolution(original, kernel):
                     raise
                 except (RuntimeError, ValueError, TypeError, NotImplementedError):
                     expected = None
-                verified[key] = (
-                    isinstance(expected, torch.Tensor)
-                    and expected.dtype == result.dtype
-                    and torch.equal(candidate, reference)
-                    and torch.equal(result, expected)
-                )
+                verified[key] = False
+                for variant in (kernel, getattr(kernel, "fused_variant", None)):
+                    if variant is None or not isinstance(expected, torch.Tensor):
+                        break
+                    if variant is not kernel:
+                        candidate = probe.sin().to(state)
+                        result = variant(sample, candidate, *args)
+                    if (
+                        result is not None
+                        and expected.dtype == result.dtype
+                        and torch.equal(candidate, reference)
+                        and torch.equal(result, expected)
+                    ):
+                        selected[key] = variant
+                        verified[key] = True
+                        break
         if verified.get(key):
-            result = kernel(x, state, *args)
+            result = selected[key](x, state, *args)
             if result is not None:
                 return result
         return original(x, state, *args)

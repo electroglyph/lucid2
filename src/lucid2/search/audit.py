@@ -101,7 +101,9 @@ def environment(session, seed, identity, scorer):
             getattr(local, "tokenizer", None), "padding_side", None
         ),
         calibration=observe(calibration, session),
-        closed_thinking=bool(identity.get("answer_prefix")),
+        closed_thinking=bool(
+            identity.get("answer_prefix") or getattr(local, "template_closed_thinking", False)
+        ),
         memory=resources(),
     )
     torch = sys.modules.get("torch")
