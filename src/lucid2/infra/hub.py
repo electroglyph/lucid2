@@ -109,6 +109,7 @@ def _stage(source, stage, diagnostics, adapter_repo=None):
             meta = json.loads(pack.read_text())
             declared.update(meta["files"])
             declared.update(meta.get("lookup", {}).values())
+        declared = {Path(name).as_posix() for name in declared}
         for name in declared:
             relative = Path(name)
             if (

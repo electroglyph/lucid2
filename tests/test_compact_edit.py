@@ -236,3 +236,24 @@ def test_compact_retains_compat_tokenizer_and_rejects_missing_shard(tmp_path, mi
     dest = apply_compact_edit(src, stage / NAME, tmp_path / "restored")
     assert (dest / "tokenizer-compat/chat_template.jinja").read_text() == "template"
     assert not (dest / "tokenizer-compat/private.txt").exists()
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_relative_index_paths_survive_staging_and_compact_rebuild(tmp_path, publish):
+    from lucid2.infra.hub import _stage
+
+    src, stage, dest = (tmp_path / name for name in ("stock", "edited", "dest"))
+    name = "./nested/shard.safetensors"
+    for root in (src, stage):
+        (root / "nested").mkdir(parents=True)
+        (root / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"a": name}})
+        )
+        save_file({"a": torch.tensor([int(root == stage)])}, root / name)
+    if publish:
+        dest.mkdir()
+        _stage(stage, dest, False)
+    else:
+        build(src, stage, {"checkpoint": checkpoint_id(src)}, NS())
+        apply_compact_edit(src, stage / NAME, dest)
+    assert (dest / name).read_bytes() == (stage / name).read_bytes()

@@ -130,7 +130,10 @@ def _check_shards(source, files):
     """An index copied from stock must still resolve in the reconstruction."""
     if source.is_dir():
         for index in source.glob("*.safetensors.index.json"):
-            required = set(json.loads(index.read_text())["weight_map"].values())
+            required = {
+                Path(name).as_posix()
+                for name in json.loads(index.read_text())["weight_map"].values()
+            }
             if missing := required.difference(files):
                 raise ValueError(f"Missing compact edit shards: {sorted(missing)}")
 
