@@ -324,7 +324,9 @@ def proposals(
             )
         # Failed proposals supply no observation. Use independent seeded
         # retries instead of asking an unchanged GP for the same maximum.
-        for attempt in range(16):
+        # The round-robin caller owns the retry budget across all fits.
+        attempt = 0
+        while True:
             if attempt == 1 or (windows and attempt):
                 shadow = optuna.create_study(
                     direction="maximize",
@@ -344,6 +346,7 @@ def proposals(
             if not windows:
                 base = choices[params["location"]]
             yield {**base, **params}
+            attempt += 1
 
     streams = [draws(fit) for fit in ordered]
     for i in range(16):

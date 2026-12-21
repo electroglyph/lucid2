@@ -217,3 +217,39 @@ def test_implicit_stochastic_projection_is_not_a_new_comparison():
     del stock.user_attrs["parameters"]["projection"]
     alternate = trial(1, 0.9, 0.05, method="b")
     assert compare_projection([stock, alternate], ("stochastic", "b"), 0.1) is None
+
+
+def test_exhausted_actions_return_to_optimizer():
+    from lucid2.search.packed import candidate, _steps
+
+    blank = trial(0, 0, 0, packed_action="optimizer", rejected_packed_action="tune")
+    assert candidate([blank], ("a", "b"), 0.1) == (None, {})
+    weak = trial(1, 0.5, 0.2, strength=0.5, packed_action="optimizer")
+    assert tune([weak], 0.1) is None
+    assert compare_projection([weak], ("a",), 0.1) is None
+    safe = trial(2, 0.4, 0.01, strength=1.0)
+    assert list(_steps([safe, weak], weak, 0.1))[0][0] < 0.5
+    assert list(_steps([safe], safe, 0.1))[-1][0] < 1.0
+    assert candidate([weak], ("a", "b"), 0.1)[1]["packed_action"] == "projection"
+    other = trial(3, 0.6, 0.02, method="b", packed_parents=[1])
+    assert compare_projection([weak, other], ("a", "b"), 0.1)[0]["projection"] == "a"
+
+
+def test_packed_combinations_respect_recorded_and_rejected_pairs():
+    a = trial(0, 0.5, 0.01, hits=[1])
+    b = trial(1, 0.5, 0.02, hits=[2], layer=2)
+    c = trial(2, 0.4, 0.03, hits=[3], layer=4)
+    pair, parents = combine([a, b, c], 0.1)
+    assert parents == [0, 1]
+    previous = trial(3, 0.6, 0.03, second=2, packed_parents=parents)
+    assert combine([a, b, previous], 0.1) is None
+    c.user_attrs["rejected"] = [pair]
+    assert combine([a, b, c], 0.1)[1] == [0, 2]
+
+
+def test_zero_hit_probes_supply_no_tuning_target():
+    from lucid2.search.packed import candidate
+
+    blank = trial(0, 0, 0.01)
+    assert candidate([blank], ("a", "b"), 0.1) == (None, {})
+    assert tune([blank], 0.1) is None

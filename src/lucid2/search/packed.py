@@ -197,11 +197,11 @@ def candidate(done, methods, limit):
         if action:
             rewards[action].append(_value(t, limit))
     actions = ("optimizer", "tune", "combine", "projection")
-    for action in sorted(
+    ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True
-    ):
-        if action == "optimizer":
-            break
+    )
+    # The regular optimizer wins ties and handles all lower priorities.
+    for action in ordered[:ordered.index("optimizer")]:
         if action == "projection":
             result = compare_projection(done, methods, limit)
         elif action == "combine":
