@@ -15,7 +15,18 @@ import torch
 from lucid2.modifiers.shared_subspace_steering.engine import Prompt
 from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
-ARMS = ("uniform", "diagonal", "joint", "protected", "corrected")
+ARMS = (
+    "uniform",
+    "diagonal",
+    "joint",
+    "protected",
+    "corrected",
+    "secant",
+    "transport",
+    "mirror",
+    "catchup",
+    "differential",
+)
 
 
 @dataclass(frozen=True)
@@ -151,16 +162,57 @@ class Fit:
         rhs = self.rhs * strength
         if arm == "diagonal":
             gram = gram.diag().diag()
-        if arm in ("protected", "corrected"):
+        if arm not in ARMS:
+            raise ValueError(f"Unknown writer method {arm}")
+        if arm in ("mirror", "transport"):
+            ref, target = (x[::2] for x in self.stock.double().chunk(2))
+            if arm == "transport":
+                # Match without reusing a reference, minimizing squared distance.
+                from scipy.optimize import linear_sum_assignment
+
+                _, order = linear_sum_assignment(
+                    torch.cdist(target, ref).square().numpy()
+                )
+                delta = ref[order] - target
+            else:
+                # Reflect only points on the target side of the centroid bisector.
+                axis = self.shift / self.shift.norm()
+                twice_distance = (ref.mean(0) + target.mean(0) - 2 * target) @ axis
+                delta = twice_distance.clamp_min(0)[:, None] * axis
+            rhs = self.bad.T @ delta.flatten() * strength
+        if arm == "differential":
+            # Reject movement shared with the average reference response.
+            common = self.jac.chunk(2)[0][::2].mean(0)
+            relative = (self.jac.chunk(2)[1][::2] - common).flatten(0, 1)
+            gram = relative.T @ relative
+            rhs = relative.T @ self.goal * strength
+        if arm not in ("diagonal", "joint"):
             lam = self.design.preservation
             gram = gram + lam * self.guard
-            if arm == "corrected":
+            if arm in ("corrected", "secant", "catchup"):
                 initial = self.weights("protected", strength)
                 actual = self.measure(initial)
                 residual = actual.double() - self.jac @ initial
                 ref, target = residual.chunk(2)
-                rhs -= self.bad.T @ target[::2].flatten()
-                rhs -= lam * (self.good.T @ ref[::2].flatten())
+                if arm == "corrected":
+                    rhs -= self.bad.T @ target[::2].flatten()
+                    rhs -= lam * (self.good.T @ ref[::2].flatten())
+                elif arm == "secant" and initial.square().sum() > 0:
+                    # Broyden update makes the linear map exact at the measured edit.
+                    direction = initial / initial.square().sum()
+                    b = self.bad + torch.outer(target[::2].flatten(), direction)
+                    g = self.good + torch.outer(ref[::2].flatten(), direction)
+                    gram = b.T @ b + lam * (g.T @ g)
+                    rhs = b.T @ self.goal * strength
+                elif arm == "catchup":
+                    # Give more influence to rows the protected fit left behind.
+                    error = actual.double().chunk(2)[1][::2] - self.shift * strength
+                    loss = error.square().sum(1)
+                    if loss.sum() > 0:
+                        w = (loss / loss.mean()).repeat_interleave(self.shift.numel())
+                        weighted = self.bad.T * w
+                        gram = weighted @ self.bad + lam * self.guard
+                        rhs = weighted @ self.goal * strength
         return solve(
             gram,
             rhs,
@@ -223,7 +275,7 @@ class Experiment:
             raise ValueError("Insufficient multi-writer windows for this experiment")
         self.plan_counts = {"joint": len(self.plan)}
         self.config = {
-            "protocol": "writer-response-v1",
+            "protocol": "writer-response-v2",
             "design": asdict(self.design),
             "arms": ARMS,
             "seeds": self.seeds,
@@ -327,7 +379,7 @@ def run(
     token,
     settings,
     work_dir,
-    n_trials=500,
+    n_trials=1000,
     max_kld=0.1,
     design=Design(),
     interval=10,

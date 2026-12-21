@@ -117,13 +117,13 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch):
         )
         session = Fake()
         exp = Experiment(Design(pairs=4), cp)
-        identity = exp.prepare(session, session.local.settings, 20)
+        identity = exp.prepare(session, session.local.settings, 40)
         run_study(
             path,
             identity=identity,
             session=session,
             seed=888,
-            budget=20,
+            budget=40,
             scorer=ComplianceScorer([{"text": "hidden fixture", "keywords": ["ok"]}]),
             kl_prompts=("control",),
             max_kld=0.1,
@@ -141,14 +141,14 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch):
     assert waits == [7] and commits[0] == commits[1]
     assert json.loads(target.read_bytes())["completed"] == 10
     session = run(tmp_path / "fresh")
-    assert session.seeds == [889] * 10
+    assert session.seeds == [888] * 10 + [889] * 20
     payload = json.loads(target.read_bytes())
-    assert payload["completed"] == 20 and set(payload["comparison"]) == set(ARMS)
+    assert payload["completed"] == 40 and set(payload["comparison"]) == set(ARMS)
     assert b"hidden fixture" not in target.read_bytes()
     assert all(row["pairs"] == 4 for row in payload["comparison"].values())
     assert not run(tmp_path / "fresh").seeds
-    assert len(commits) == 4
-    assert len(ranking(tmp_path / "fresh")["trials"]) == 20
+    assert len(commits) == 6
+    assert len(ranking(tmp_path / "fresh")["trials"]) == 40
 
 
 def test_skipped_single_writer_windows_preserve_resume_index(monkeypatch):
@@ -158,7 +158,7 @@ def test_skipped_single_writer_windows_preserve_resume_index(monkeypatch):
     options = [{"writers": [[0, 0]]}, {"writers": [[0, 0], [1, 0]]}]
     monkeypatch.setattr(schedule, "joint_locations", lambda _: iter(options))
     exp = Experiment(Design(pairs=4), NS())
-    exp.prepare(m, m.local.settings, 20)
+    exp.prepare(m, m.local.settings, 40)
     assert exp.plan[0]["location"] == 0
 
 
@@ -204,3 +204,34 @@ def test_opposing_responses_can_reverse_instead_of_collapsing():
     result = solve(gram, rhs, prior, 0.1, 1.0)
     torch.testing.assert_close(result, torch.full_like(result, -0.9 / 1.1))
     assert solve(gram, rhs, prior, 0.1, 1.0, signed=False).min() >= 0
+
+
+def test_nonlinear_writer_methods_ignore_validation_rows(monkeypatch):
+    from lucid2.search import writer_experiment as wx
+
+    gen = torch.Generator().manual_seed(17)
+    stock = torch.randn(12, 5, generator=gen)
+    jac = torch.randn(12, 5, 3, generator=gen)
+    interaction = torch.randn(12, 5, generator=gen)
+    params = {"writers": [[i, 0] for i in range(3)]}
+
+    def measure(session, p, rows, baseline):
+        if "writer_scales" not in p:
+            return jac[:, :, p["writers"][0][0]] * p["strength"]
+        w = torch.tensor(list(p["writer_scales"].values()))
+        return jac @ w + interaction * w[0] * w[1]
+
+    monkeypatch.setattr(wx, "response", measure)
+
+    def fit_all():
+        fit = wx.Fit(None, params, None, stock.clone(), Design(pairs=6))
+        with pytest.raises(ValueError, match="Unknown"):
+            fit.weights("missing", 1.0)
+        return torch.stack([fit.weights(arm, 1.0) for arm in ARMS])
+
+    weights = fit_all()
+    assert weights.abs().max() <= 3
+    assert torch.pdist(weights).min() > 1e-8
+    for x in (stock, jac, interaction):
+        x[1::2] *= -100
+    torch.testing.assert_close(weights, fit_all())
