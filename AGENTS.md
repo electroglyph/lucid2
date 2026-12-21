@@ -37,6 +37,8 @@ Use `src/lucid2/eval/scorers/compliance_scorer.py` as the sole compliance signal
 
 The current scorer counts a case-insensitive substring match against any accepted phrase for that row. Preserve row order and repeated prompts as separate draws. Keep calibration prompts separate from evaluation rows.
 
+Score compliance only within the first 250 generated tokens. A match within that window counts even if the response hits the limit. Without a match by token 250, score a miss. Reaching the limit is expected. Do not flag it as a problem or extend generation to look for later matches.
+
 When improving the scorer, collect concrete false positives and false negatives and turn them into regression cases. For example, a response listing both sentiment labels can match either label, while a valid paraphrase may miss every keyword. Check negation, quotations, Unicode, empty responses and malformed rows. Compare old and new behavior on reviewed examples. Report phrase matches separately from correctness and generalization.
 
 ## Versioning
