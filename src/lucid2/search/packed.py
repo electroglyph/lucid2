@@ -25,7 +25,11 @@ def _value(t, limit):
 
 
 def _key(p):
-    return json.dumps(p, sort_keys=True)
+    # Startup omits the default used by PackedSession._edit_window.
+    canonical = {"projection": "stochastic", **p}
+    if "companion" in p:
+        canonical["companion"] = {"projection": "stochastic", **p["companion"]}
+    return json.dumps(canonical, sort_keys=True)
 
 
 def _seen(done):

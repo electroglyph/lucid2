@@ -210,3 +210,10 @@ def test_pair_rolls_back_on_second_window_failure(monkeypatch):
     with pytest.raises(RuntimeError, match="second writer"):
         session.apply(trial(0, 0.9, 0.08, second=2.0).user_attrs["parameters"])
     assert not session.original and not session.changes and m.packed == b"stock"
+
+
+def test_implicit_stochastic_projection_is_not_a_new_comparison():
+    stock = trial(0, 0.8, 0.04)
+    del stock.user_attrs["parameters"]["projection"]
+    alternate = trial(1, 0.9, 0.05, method="b")
+    assert compare_projection([stock, alternate], ("stochastic", "b"), 0.1) is None
