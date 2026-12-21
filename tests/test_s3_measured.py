@@ -1,3 +1,4 @@
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -403,3 +404,98 @@ def test_stream_transport_preserves_stream_identity(geometry):
     expected = transport_targets(good[:, 0] @ basis, bad[:, 0] @ basis, geometry)
     torch.testing.assert_close(targets[0][5:], expected * (1.1 / 1.2))
     assert not targets[0][:5].count_nonzero()
+
+
+@pytest.mark.skipif(not hasattr(os, "preadv"), reason="requires positional reads")
+def test_sharded_embedding_reads_only_requested_rows(tmp_path, monkeypatch):
+    core = pytest.importorskip("transformers.core_model_loading")
+    from lucid2.modifiers.shared_subspace_steering.ngram import load_sharded
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    weights = torch.arange(32 * 128).reshape(32, 128).bfloat16()
+
+    def load(path, **kwargs):
+        op = core.Concatenate(dim=0, num_shards_attribute="split_ngram_parts")
+        table = op.convert({"x": list(weights.chunk(2))}, ["x"], ["w"])["w"]
+        return torch.nn.Embedding.from_pretrained(table)
+
+    layer = load_sharded(SimpleNamespace(from_pretrained=load), tmp_path, {}).eval()
+    assert not list(tmp_path.rglob("*.partial"))
+    ids = torch.tensor([[31, 0, 3], [2, 2, 3]]).T
+    calls = []
+    original = os.preadv
+
+    def read(fd, buffers, offset):
+        calls.append(offset)
+        return original(fd, buffers, offset)
+
+    monkeypatch.setattr(os, "preadv", read)
+    assert torch.equal(layer(ids), weights[ids])
+    assert set(calls) == {i * 256 for i in (0, 2, 3, 31)}
+    assert torch.equal(layer(ids.int()), weights[ids])
+    assert layer(ids[:0]).shape == (0, 2, 128)
+    with pytest.raises(IndexError):
+        layer(torch.tensor([-1]))
+    with pytest.raises(IndexError):
+        layer(torch.tensor([32]))
+    layer.weight[2].zero_()
+    assert not layer(torch.tensor([2])).any()
+    layer.weight = torch.nn.Parameter(weights.clone())
+    assert torch.equal(layer(ids), weights[ids])
+
+
+@pytest.mark.skipif(not hasattr(os, "preadv"), reason="requires positional reads")
+def test_sharded_embedding_actual_transformers_reload(tmp_path, monkeypatch):
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    from safetensors.torch import load_file
+    from lucid2.modifiers.shared_subspace_steering.ngram import load_sharded
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    config = hf.Qwen4MoeTextConfig(
+        vocab_size=128,
+        hidden_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=16,
+        linear_num_value_heads=4,
+        linear_num_key_heads=2,
+        linear_key_head_dim=8,
+        linear_value_head_dim=6,
+        layer_types=["linear_attention"],
+        hc_count=4,
+        hc_lowrank=8,
+        ple_layer_ids=[1],
+        ple_embed_dim=32,
+        ngram_vocab_size_base=101,
+        split_ngram_parts=2,
+        eos_token_id=2,
+        num_experts=4,
+        num_experts_per_tok=2,
+        moe_intermediate_size=16,
+        shared_expert_intermediate_size=16,
+        indexer_head_dim=16,
+        indexer_num_heads=2,
+        pad_token_id=0,
+    )
+    model = hf.Qwen4MoeForCausalLM(config).bfloat16().eval()
+    model.save_pretrained(tmp_path)
+    stock = load_file(tmp_path / "model.safetensors")
+    keys = [k for k in stock if "ngram_embedding.shard_" in k]
+    assert len(keys) == 2
+    ids = torch.tensor([[0, 1, 3, 77]])
+    expected = model.model.layers[0].ple.ple_embedding.ngram_embedding(ids)
+    options = dict(device_map="cpu", dtype=torch.bfloat16, use_kernels=False)
+    for source in (tmp_path, tmp_path / "export"):
+        loaded = load_sharded(hf.Qwen4MoeForCausalLM, source, options)
+        layer = loaded.model.layers[0].ple.ple_embedding.ngram_embedding
+        assert "forward" in vars(layer)
+        with torch.inference_mode():
+            assert torch.equal(layer(ids), expected)
+        if source == tmp_path:
+            loaded.save_pretrained(tmp_path / "export")
+            exported = load_file(tmp_path / "export/model.safetensors")
+            for key in keys:
+                assert torch.equal(
+                    stock[key].view(torch.uint8), exported[key].view(torch.uint8)
+                )

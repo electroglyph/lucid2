@@ -12,7 +12,13 @@ _load_lock = RLock()
 
 
 def ngram_disk_table(
-    directory: Path, tensors: list, expected, cache_key: str | None, cleanup
+    directory: Path,
+    tensors: list,
+    expected,
+    cache_key: str | None,
+    cleanup,
+    *,
+    readers=None,
 ):
     import torch
 
@@ -60,9 +66,59 @@ def ngram_disk_table(
             destination = temporary
         else:
             temporary.replace(destination)
-    return torch.from_file(
-        str(destination), shared=False, size=expected.numel(), dtype=expected.dtype
+    # Only share a private scratch file, never a checkpoint or reusable cache.
+    stream = readers is not None and cache_key is None and hasattr(os, "preadv")
+    table = torch.from_file(
+        str(destination), shared=stream, size=expected.numel(), dtype=expected.dtype
     ).view(expected.shape)
+    if stream:
+        # This descriptor outlives the unlinked scratch path while the model is live.
+        handle = destination.open("rb", buffering=0)
+        if hasattr(os, "posix_fadvise"):
+            try:
+                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+        readers[table.data_ptr()] = handle
+    return table
+
+
+def _lookup(layer, input, *, handle, address):
+    """Read only selected rows without faulting a model-sized mapping into RSS."""
+    import torch
+
+    weight = layer.weight
+    if (
+        weight.device.type != "cpu"
+        or weight.data_ptr() != address
+        or not weight.is_contiguous()
+        or input.device.type != "cpu"
+        or input.dtype not in (torch.int32, torch.int64)
+        or (torch.is_grad_enabled() and weight.requires_grad)
+        or layer.max_norm is not None
+    ):
+        return torch.nn.Embedding.forward(layer, input)
+
+    rows, width = weight.shape
+    result = weight.new_empty((*input.shape, width))
+    if not result.numel():
+        return result
+    stride = width * weight.element_size()
+    buf = memoryview(result.view(torch.uint8).numpy()).cast("B")
+    fd = handle.fileno()
+    for pos, index in enumerate(input.reshape(-1).tolist()):
+        if not 0 <= index < rows:
+            raise IndexError("index out of range in self")
+        dest = buf[pos * stride : (pos + 1) * stride]
+        offset = index * stride
+        while dest:
+            count = os.preadv(fd, [dest], offset)
+            if not count:
+                raise OSError("Short read from n-gram embedding table")
+            dest = dest[count:]
+            offset += count
+    return result
 
 
 def split_table(path):
@@ -87,6 +143,7 @@ def load_sharded(loader, path, options):
     from .scoped import override
 
     with _load_lock, ExitStack() as stack:
+        readers = {}
         original = core.Concatenate.convert
         device = core.get_device
         materialize = core._materialize_copy
@@ -114,7 +171,9 @@ def load_sharded(loader, path, options):
                 / "lucid2"
             )
             directory.mkdir(parents=True, exist_ok=True)
-            table = ngram_disk_table(directory, parts, expected, None, stack)
+            table = ngram_disk_table(
+                directory, parts, expected, None, stack, readers=readers
+            )
             return {op.get_target_pattern(target_patterns): table}
 
         def copy(tensor, device=None, dtype=None):
@@ -122,7 +181,7 @@ def load_sharded(loader, path, options):
                 return tensor[...].clone().to(device=device, dtype=dtype)
             return materialize(tensor, device, dtype)
 
-        # Limit overrides to this load. The private mapping stays live after unlink.
+        # Limit overrides to this load. The scratch mapping stays live after unlink.
         enabled = core.is_env_variable_true
 
         def sync(name):
@@ -135,4 +194,23 @@ def load_sharded(loader, path, options):
         stack.enter_context(override(core, "get_device", placement))
         stack.enter_context(override(core, "_materialize_copy", copy))
         stack.enter_context(override(core.Concatenate, "convert", convert))
-        return loader.from_pretrained(path, **options)
+        model = loader.from_pretrained(path, **options)
+        if readers and isinstance(model, torch.nn.Module):
+            from functools import partial
+            from types import MethodType
+
+            streamed = 0
+            for layer in model.modules():
+                if type(layer) is not torch.nn.Embedding or "forward" in vars(layer):
+                    continue
+                address = layer.weight.data_ptr()
+                if address in readers:
+                    lookup = partial(_lookup, handle=readers[address], address=address)
+                    layer.forward = MethodType(lookup, layer)
+                    streamed += layer.weight.nbytes
+            if streamed:
+                print(
+                    f"[lucid2] Streaming {streamed / 2**30:.2f} GiB of n-gram embeddings by row",
+                    flush=True,
+                )
+        return model
