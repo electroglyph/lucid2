@@ -673,3 +673,21 @@ def test_replay_with_local_override_recovers_archived_base_model(tmp_path):
     with patch("lucid2.search.study.ranking", return_value=report), patch("lucid2.auto.realign") as run:
         replay_s3(manifest, model=tmp_path / "local", work_dir=tmp_path)
     assert run.call_args.kwargs["base_model"] == "org/stock"
+
+
+def test_require_lora_blocks_merged_only_publication(tmp_path):
+    with (
+        patch("lucid2.auto.run_search") as search,
+        patch("lucid2.auto.push_model_to_hub") as push,
+    ):
+        search.return_value.output = tmp_path
+        search.return_value.artifact = {"lora_unavailable": "unsupported fit"}
+        with pytest.raises(ValueError, match="unsupported fit"):
+            lucid2.realign(tmp_path, push_to_hub="org/model", require_lora=True)
+        push.assert_not_called()
+        assert search.call_args.kwargs["settings"].lora
+        assert "require_lora" not in search.call_args.kwargs
+        search.return_value.artifact = {"lora": {"rank": 2, "modules": 3}}
+        lucid2.realign(tmp_path, push_to_hub="org/model", require_lora=True)
+        push.assert_called_once()
+        assert push.call_args.kwargs["upload_lora"] is True

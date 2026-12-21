@@ -356,12 +356,14 @@ def realign(
     base_model=None,
     upload_diagnostics=False,
     upload_lora=False,
+    require_lora=False,
     diagnostics_interval=10,
     **kwargs,
 ) -> RealignResult:
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
     n_startup_trials overrides settings.startup within the total n_trials budget.
+    require_lora=True requests adapter upload and prevents merged-only publication.
     For local models, base_model="org/model" links the source on the model card.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
     A principal_adapter directory or Hub ID seeds rank-one writer refits.
@@ -375,6 +377,8 @@ def realign(
             output = Path(work_dir) / "exports" / uuid4().hex
     preset = BUDGET_PRESETS[budget]
     settings = settings or Settings(startup=preset["n_startup_trials"])
+    if require_lora:
+        upload_lora = True
     if upload_lora:
         if not push_to_hub:
             raise ValueError("upload_lora requires a destination repository")
@@ -428,6 +432,11 @@ def realign(
         **kwargs,
     )
     if push_to_hub and result.output:
+        if require_lora and not (result.artifact or {}).get("lora"):
+            reason = (result.artifact or {}).get("lora_unavailable", "No adapter was exported")
+            raise ValueError(
+                f"LoRA required for publication: {reason}. Export retained at {result.output}"
+            )
         if upload_lora and result.artifact and "lora_unavailable" in result.artifact:
             print("[lucid2] Publishing the merged model without an adapter", flush=True)
             upload_lora = False
