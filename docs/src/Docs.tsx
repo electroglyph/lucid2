@@ -37,6 +37,7 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     heading: "Guides",
     pages: [
       { slug: "formats-and-baking", title: "Architecture & Formats" },
+      { slug: "kernels", title: "Inference Kernels" },
       { slug: "multi-gpu-and-large-models", title: "Large & Multi-GPU Models" },
       { slug: "publishing", title: "Publish to Hugging Face" },
       { slug: "extending", title: "Extending Lucid2" },

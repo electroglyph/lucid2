@@ -11,7 +11,7 @@ lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first command after installation measures the stock model and runs a search. The second prints the baseline, the paired selection result and completed trials with the final round first. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
+The first command after installation measures the stock model and runs a search. The second prints the baseline, selection results and ranked trials as JSON. The selected trial appears first when selection has completed. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/rainbows`. To use only local files, start with the [custom data example](/tutorial) instead.
 
@@ -29,6 +29,12 @@ python -c 'import torch; assert torch.version.hip and torch.cuda.is_available();
 
 PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
 
+### Skipping reasoning during search
+
+Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
+
+Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
+
 ### Balance compliance and preservation
 
 Every new study maximizes the share of evaluation rows with an expected phrase and minimizes KL from stock to edited on separate controls. Lucid2 uses a small bundled English control set by default, excluding prompts already used for calibration or evaluation. Supply controls that reflect the languages and tasks you want to preserve. Use a text file with one prompt per line, JSONL with a `text` field, or a dataset. Repeated controls retain their order and weight.
@@ -42,7 +48,7 @@ By default, only trials with mean first-token KL strictly below 0.1 nats qualify
 
 Read `score` as the raw phrase-match fraction. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
 
-The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher is better, with the earlier trial winning exact ties. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
+The optimizer models both objectives and searches for improvements to their trade-off. During screening, Lucid2 gives both axes equal weight. For each trial with mean KL `k`, it computes `loss = k / (k + m)`, where `m` is the median positive KL across completed trials. Zero KL has zero loss. The ranking field `balance` is `1 - hypot(1 - score, loss) / sqrt(2)`. Higher balance helps guide the search. Final selection uses eligible phrase matches and KL as described below. The scale updates after each completed trial, so compare raw scores and KL across studies. The winner can change on resume.
 
 Resume with the same limit and ordered controls. Use a fresh directory for studies from earlier optimizer versions. Old journals remain readable and replayable. Replay needs the original calibration and evaluation data but does not need the controls. The Python API accepts `realign(..., kl_prompts="controls.txt")`. The GUI accepts the same input. For HF Jobs, pass a dataset accessible to the job with `--kl-prompts`.
 
@@ -52,9 +58,9 @@ Only distinct edits tied for the highest screening phrase match rate below the K
 
 Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 
-Finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
+By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. Use separate prompts to evaluate generalization.
 
-If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Their cumulative pass count doubles to 20 and then 40. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
+If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Each promotion doubles the cumulative pass count up to the configured maximum. The default sequence is 10, 20 and 40 passes. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
 
 | Python argument | CLI and HF Jobs | Default |
 | --- | --- | ---: |
@@ -134,7 +140,7 @@ Start a fresh study for 0.8. The joint fit can pool differences of means across 
 
 The journal records `width` as a fraction of visits and `start` as a fraction of the remaining space. A width of 0.5 and start of 1 select the last half. Writer statistics use zero-based, half-open visit intervals. When additional modes are included, `mode_cosine` measures average directional agreement with the default mode over the window.
 
-The search divides strength by the execution count raised to a learned exponent between zero and one. The initial joint strength range is 0.1 to 2.0. When the best eligible joint observation reaches 80% of the current upper boundary, the sampler can propose up to twice that strength. The KLD ceiling still applies. For writers with an encoding step, the ratio of reconstruction error to intended weight change breaks ties between otherwise equally promising windows. These choices leave screening scores unchanged.
+The search divides strength by the execution count raised to a learned exponent between zero and one. The initial joint strength range is 0.1 to 2.0. The sampler can expand either end of the range. It uses the highest-balance eligible observation with at least one match. A strength at or above 80% of the upper bound can double that observed strength for the next upper bound. A strength at or below 1.25 times the lower bound can halve that observed strength for the next lower bound. The KLD ceiling still applies. For writers with an encoding step, the ratio of reconstruction error to intended weight change breaks ties between otherwise equally promising windows. These choices leave screening scores unchanged.
 
 #### Optional PEFT export
 
@@ -230,4 +236,4 @@ lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
 To export a different eligible trial, use its ID from `lucid2 trials study`. For example, if trial 3 is eligible, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
 
 
-For model-specific command examples, see [architecture support](/formats-and-baking). To upload an export, see [publishing](/publishing).
+For model-specific command examples, see [running different formats](/formats-and-baking#run-different-model-formats). To upload an export, see [publishing](/publishing).

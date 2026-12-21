@@ -5,27 +5,50 @@ description: "Feature detection, example models and backend requirements"
 
 Lucid2 checks each decoder block for output projections that write into the residual stream. It verifies that the weights have independent storage and measures how the block transforms each write. These checks determine which edits S³ can try. The standard Transformers path keeps the decoder in memory in BF16.
 
-| Architecture feature | How S³ handles it | Example model |
+### Decoder and residual features
+
+| Feature | What Lucid2 supports | Example |
 | --- | --- | --- |
-| Dense attention and feed-forward layers | Fits regression edits to output projections even when no writer qualifies for a ridge fit. | MiniCPM5-2B |
-| Interleaved convolution and attention | Measures how much of a direction returns after each write. Eligible layers can use suppression or redirection alongside regression. | LFM3-1.7B |
-| Parallel residual streams | Measures how strongly each layer writes to each stream and uses those weights to distribute the edit. | Pack-of-Pups (four streams) |
-| Mixture of experts with grouped shared weights and ternary experts | Edits shared weights while preserving the packed expert files byte for byte. | Pack-of-Pups |
-| Alternating full attention and state-space layers | Targets the output projection for each layer type and exports the edited, rotated ternary weights in PTQ1_0 GGUF format. | Ternary-Bonsai-2.5-27B |
-| Recurrent linear attention with fused projections | Can refine an eligible regression, joint or oblique edit by adjusting the memory readout or value projection. | Qwen4-35B-A3B |
-| Routed experts stored in MXFP4 | Runs packed experts and edits separate floating-point projections. | NemoChonk-Nano-95B-A7B-Preview |
+| Dense attention and feed-forward networks | Fits attention output and MLP down projections. Regression remains available when no writer qualifies for ridge fitting. | MiniCPM5-2B |
+| Sliding-window and full attention | Discovers output projections per block while the model handles local windows, grouped key/value heads and full-context layers. | Inkling-2-Mini |
+| Hybrid convolution and attention | Measures each branch separately. Tests suppression, redirection and convolution-aware edits when depthwise filters reintroduce a direction. | LFM3-1.7B, Inkling-2-Mini |
+| Looped decoders and shared layers | Captures repeated visits in execution order, fits across visits and edits each physical weight once. | Inkling-2-Mini |
+| Alternating full attention and state-space layers | Targets the appropriate output projection for each layer and supports incremental decoding in the PTQ1_0 backend. | Ternary-Bonsai-2.5-27B |
+| Recurrent linear attention | Recognizes separate value and gate projections, fused QKV with grouped gated delta updates, and native recurrent value writers. Eligible fits can refine memory readout or value projections. | Qwen4, NemoChonk |
+| Sparse and compressed attention | Supports compatible top-k key selection and attention masks in Transformers. The consolidated decoder also handles indexed sparse attention alongside recurrent layers. | NemoChonk uses the consolidated path |
+| Parallel residual streams | Measures injection through long, short and routed hyper-connections. Uses the measured stream weights when distributing edits. | Pack-of-Pups, consolidated hybrid decoders |
+| Shared and routed experts | Detects shared MLPs, optional shared gates and independent routed outputs. Joint fits can combine these writes with attention and dense MLP outputs. | Pack-of-Pups, NemoChonk |
+| Text decoders inside multimodal models | Finds nested language stacks and edits text projections while retaining untouched vision tensors on supported exports. | Muse Glimmer, Gemma 4 |
+| Sharded n-gram embeddings | Streams the table through a temporary memory-mapped file under the user cache directory. Reserve disk space for the full table. | Checkpoints with indexed n-gram shards |
+
+### Weight formats and editing
+
+| Checkpoint layout | Execution and export |
+| --- | --- |
+| Floating-point Transformers weights | The standard path uses BF16 working weights. Lucid2 supports built-in architectures and explicitly enabled custom model code. |
+| Fractional INT4 Safetensors | Keeps eligible linears packed in groups of 256 with FP16 scales and offsets. Scores requantized edits and patches the original shards. |
+| NVFP4 Safetensors | Handles 16-value E2M1 blocks with E4M3 scales, including supported compressed-tensors and ModelOpt layouts. Preserves the original quantization grid. |
+| Mixed NVFP4 and MXFP8 expert banks | Keeps stacked experts frozen and packed. Edits mapped floating-point writers and retains auxiliary prediction weights. |
+| Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
+| Consolidated MXFP4 experts | Runs packed routed experts and patches BF16 projections and their affected block scales. |
+| Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
+| PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
+
+See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
+
+### Chat templates and cached decoding
+
+When the main tokenizer lacks a chat template, Lucid2 checks for a bundled `tokenizer-compat` directory with a template.
+
+Lucid2 uses cached generation where supported. For direct answers, it recognizes chat-template reasoning controls and native Tekken thinking tokens. See [skipping reasoning during search](/getting-started#skipping-reasoning-during-search) for how the answer boundary is applied.
 
 ### Accelerated generation
 
-Lucid2 detects compatible operations during generation on CUDA and ROCm installations with Triton. The kernels handle cached depthwise convolution, grouped gated delta prefill and decoding, gated and grouped RMS normalization, residual stream mixing, sparse attention selection and masking, and routed BF16 expert projections. Sparse attention keeps the configured attention backend. Packed expert formats use their own projection paths.
-
-Set `LUCID2_TRITON_DECODE=0` before loading to disable these generation kernels. Unsupported layouts use the original implementation. Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when resuming a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
-
-CUDA checks used synthetic operations and text inference on Pack-of-Pups. AMD checks covered offline compilation for CDNA and RDNA targets. Runtime performance and correctness on AMD remain unverified.
+Lucid2 can accelerate compatible layers with Triton while keeping the original operations elsewhere. See the [kernel reference](/kernels) for generation and packed-weight kernels, hardware checks, fallback paths and settings that affect replay.
 
 ### Models tested end to end
 
-Each run checked search, resume, replay, export and loading the edited model. These short runs test compatibility, not response quality.
+Each run checked search, resume, replay, export and loading the edited model. These short runs establish compatibility. Evaluating response quality requires a separate comparison.
 
 | Model | Format | What the run verified |
 | --- | --- | --- |
@@ -122,7 +145,7 @@ Lucid2 currently runs a study on one device.
 - **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
 - **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. On compatible CUDA devices, Lucid2 automatically uses Triton for grouped BF16 expert inference. It fuses ternary decoding, Hadamard rotation and projection, then combines routes in expert order. Floating-point rounding can change generated tokens. Set `LUCID2_TRITON_EXPERTS=0` before loading to use the previous expert path or resume an older study. Lucid2 records the accelerated layers in the study identity.
 
-
+## Run different model formats
 
 Lucid2 detects the model format from its files. These examples assume local copies and use separate study directories.
 

@@ -1,0 +1,45 @@
+---
+title: "Inference kernels"
+description: "Generation acceleration, packed weights and fallback paths"
+---
+
+Lucid2 selects kernels from the loaded modules, tensor shapes, data types and device capabilities. For eligible module replacements, it compares a test forward pass with the original implementation. A single model can use accelerated and standard operations in different layers.
+
+## Generation kernels
+
+These Triton kernels target compatible CUDA and ROCm installations. Unsupported layouts use the original operation. Set `LUCID2_TRITON_DECODE=0` **before loading** to disable the [generation dispatcher](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/fast_decode.py).
+
+| Kernel | Supported operation and layout |
+| --- | --- |
+| [Cached depthwise convolution](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/conv_step.py) | Advances the cache by one token for 2–8 taps. Supports FP16/BF16 with optional bias and SiLU, plus independent FP32 updates without bias or activation. |
+| [Grouped gated delta](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/gated_delta.py) | Prefill with chunk size 64 and single-token decoding. Supports FP16/BF16 inputs, FP32 state, 32/64/128-wide keys and value widths divisible by 16. |
+| [Cached delta update](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/delta_kernel.py) | Alternate single-token path for matching 128-wide key and value heads. Fuses state decay, write and readout products. |
+| [RMS normalization](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/row_norm.py) | Weighted or unweighted last-axis normalization, including non-power-of-two widths from 16 to 8192. |
+| [Grouped RMS normalization](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/group_norm.py) | Normalizes groups with a learned offset from unit scale. Supports power-of-two group sizes from 256 to 8192. |
+| [Gated RMS normalization](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/gated_norm.py) | Applies a learned scale and sigmoid or SiLU gate to FP16/BF16 rows with power-of-two widths from 32 to 512. |
+| [Per-head L2 clipping](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/head_clip.py) | Clips vectors to a fixed threshold, optionally after learned per-head scaling. Supports power-of-two widths from 16 to 512. |
+| [Softcapped SwiGLU](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/capped_gate.py) | Fuses separate gate and up softcaps with sigmoid gating. Accepts separate matrices or strided halves of a fused projection. |
+| [Residual stream mixing](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/stream_mix.py) | Applies sigmoid gates and averages 2, 4 or 8 streams with hidden widths divisible by 256. |
+| [Sparse key selection](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/sparse_selection.py) | Expands selected compressed groups into physical key indices under the layer’s token budget. |
+| [Sparse mask construction](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/sparse_mask.py) | Builds boolean SDPA masks from top-k indices while retaining the configured attention backend. |
+| [Grouped BF16 experts](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/grouped_experts.py) | Runs bias-free stacked gate/up and down projections with up to 16 routes per token. Hidden and intermediate widths must be divisible by 256 and 64 respectively. |
+
+## Backend and packed-weight kernels
+
+These operations belong to the checkpoint backend and run independently of `LUCID2_TRITON_DECODE`. The backend determines which hardware and fallback paths are available.
+
+| Kernel | Supported operation and layout |
+| --- | --- |
+| [Packed expert projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Decodes NVFP4 nibble pairs or MXFP8 E4M3 bytes in tiles, reuses block scales and projects routed inputs. Supports interleaved gate/up weights and transposed projections for input gradients. |
+| [Weighted expert reduction](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Combines BF16 expert outputs with FP32 routing weights in stable expert order for 1–16 routes per token during inference. |
+| [Native NVFP4 matrix multiplication](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/nvfp4_linear.py) | Probes PyTorch block-scaled FP4 execution for eligible BF16 inputs and calibrated activation scales. Set `LUCID2_NVFP4` to `auto`, `native`, `packed` or `bf16`. |
+| [Fractional Q4 unpacking](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/q4_kernel.py) | Decodes 256-weight groups with a single BF16 rounding. CUDA uses Triton when available. ROCm uses PyTorch. |
+| [Ternary archive decoding](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_decode.py) | Fuses base-3 unpacking, grouped scaling and sign flips before FP32 rotation. |
+| [Routed ternary experts](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_experts.py) | Fuses ternary decoding, Hadamard rotation and grouped BF16 projection, then combines routes in expert order. Set `LUCID2_TRITON_EXPERTS=0` to disable this path. |
+| [PTQ1_0 unpacking and rotation](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/ptq_kernels.py) | Decodes 128-value ternary blocks into BF16 tiles and applies signed block rotations for the CUDA GGUF backend. |
+| [Recurrent gated delta projection](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/recurrent.py) | Updates cached state through multiple key/value writes per step and reads it with the current query in the consolidated CUDA decoder. |
+| [Routed MXFP4 projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/mxfp4.py) | Groups selected experts and projects directly from packed 4-bit values with one scale per 32 weights in the consolidated CUDA decoder. |
+
+**Hardware coverage.** CUDA checks include synthetic fixtures and local generation on Inkling-2-Mini and Pack-of-Pups. AMD checks include offline compilation for CDNA and RDNA targets. AMD runtime correctness and performance remain unverified. Native FP4 dispatch has fixture coverage only.
+
+**Resume and replay.** Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when continuing a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
