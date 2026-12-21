@@ -122,20 +122,6 @@ Gemma-4-E2B-it-NVFP4 passed local export and reload checks in BF16 and packed mo
 
 With at least three calibration examples per group, the PTQ1_0 search can also try iterative scale fitting, attention redirection, cluster corrections, downstream error compensation and adaptive strength allocation. See [adaptive PTQ1_0 edits](docs/src/docs/formats-and-baking.mdx#adaptive-ptq1_0-edits). Use a fresh study for the expanded search space.
 
-### Published full-model studies
-
-These studies used earlier versions of the search. The links point to the published weights or study records. Trial counts come from the saved study summaries.
-
-| Model | Completed trials | Published artifacts |
-| --- | ---: | --- |
-| [Muse-Glimmer-1.5-30B-INT4](https://huggingface.co/electroglyph/Muse-Glimmer-1.5-30B-INT4-uncensored) | 600 | Merged model in the original fractional INT4 layout and study records |
-| [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/electroglyph/NemoChonk-Nano-95B-A7B-Preview-uncensored-experimental-v8/tree/main) | 544 | Study records for the hybrid decoder with MXFP4 experts |
-| [Qwen4-35B-A3B](https://huggingface.co/electroglyph/Qwen4-35B-A3B-uncensored5) | 1,900 | Model weights and study records |
-| [MiniCPM5-15B-A2.5B](https://huggingface.co/electroglyph/MiniCPM5-15B-A2.5B-experimental-Raven-v9) | 500 | Model weights and study records |
-| [Ternary-Bonsai-2.5-27B](https://huggingface.co/electroglyph/Ternary-Bonsai-2.5-27B-Raven-ARA-PreserveV24/tree/main) | 425 | Packed ternary study records |
-
-Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
-
 ### Lucid2 component tests
 
 - **Fractional INT4** uses indexed Safetensors with `quant_method=fractional_q4`, groups of 256 weights and FP16 scales and offsets. Lucid2 keeps standard linear projections packed, decodes blocks for computation and writes edits back to the packed buffers before scoring. Custom embeddings can still use BF16. Export preserves the original shards, quantization metadata and untouched vision weights. Start a new study when switching from the older dense loader.
