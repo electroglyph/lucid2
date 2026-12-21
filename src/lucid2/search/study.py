@@ -186,10 +186,12 @@ def run_study(
         raise ValueError("early_stop_patience must be a positive integer")
     validate_ram_limit(ram_limit_gib)
     delta = 0.0 if min_improvement is None else min_improvement
-    if not 0 <= delta <= 1 or (
+    if type(delta) not in (int, float) or not 0 <= delta <= 1 or (
         min_improvement is not None and early_stop_patience is None
     ):
         raise ValueError("min_improvement requires patience and a value in [0,1]")
+    if budget is not None and finalists is not None and not kl_prompts:
+        raise ValueError("Finalist selection requires KL measurements")
     limit = validate_max_kld(max_kld) if kl_prompts else None
 
     def fingerprint(identity):
@@ -352,8 +354,6 @@ def run_study(
             if "holdout_panel" not in attrs:
                 study.set_user_attr("holdout_panel", panel_id)
         if finalists is not None:
-            if not kl_prompts:
-                raise ValueError("Finalist selection requires KL measurements")
             if "paired_v1" in attrs and attrs["paired_v1"] != vars(finalists):
                 raise ValueError(
                     "Incompatible finalist settings. Resume with the recorded settings."

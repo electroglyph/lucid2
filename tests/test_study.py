@@ -7,6 +7,7 @@ from filelock import FileLock, Timeout
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.search.study import run_study
+from lucid2.search.finalists import Finalists
 
 
 class Model:
@@ -386,3 +387,25 @@ def test_replay_cannot_initialize_a_journal(tmp_path, empty_file):
     assert journal.exists() == empty_file
     if empty_file:
         assert journal.read_bytes() == b""
+
+
+def audit_study(path, **options):
+    args = dict(identity={"revision":"fixture"}, budget=1, seed=888,
+                session=Model(), sampler=optuna.samplers.RandomSampler(seed=888),
+                scorer=ComplianceScorer([{"text":"same","keywords":["yes"]}]),
+                propose=lambda t: {"n":t.number})
+    args.update(options)
+    return run_study(path,**args)
+
+
+@pytest.mark.parametrize("options,reason",[
+    (dict(early_stop_patience=0),"patience"),
+    (dict(min_improvement=0.1),"patience"),
+    (dict(early_stop_patience=1,min_improvement=True),"min_improvement"),
+    (dict(early_stop_patience=1,min_improvement="0.01"),"min_improvement"),
+    (dict(finalists=Finalists()), "KL measurements"),
+])
+def test_invalid_search_options_leave_no_journal(tmp_path,options,reason):
+    with pytest.raises(ValueError,match=reason):
+        audit_study(tmp_path,**options)
+    assert not (tmp_path/"s3.journal").exists()
