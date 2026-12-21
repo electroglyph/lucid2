@@ -271,3 +271,13 @@ def test_local_gui_preserves_explicit_zero_and_disabled_options():
     assert (args.revision, args.drift_tokens, args.lora) == ("branch", 0, True)
     assert args.joint_writers is args.reasoning_calibration is False
     assert args.compact_edit is args.capability_checks is False
+
+
+def test_gui_does_not_coerce_invalid_trial_budgets():
+    import pytest
+
+    for budget in (True, 1.5):
+        with pytest.raises(ValueError):
+            build_run_argv({"model": "org/model", "trials": budget})
+        with pytest.raises(ValueError):
+            build_hf_job_argv({"source_model": "org/model", "dest_repo": "org/out", "trials": budget})

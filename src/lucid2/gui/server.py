@@ -248,6 +248,12 @@ def _clean_str(val: Any) -> str:
     return str(val).strip() if val is not None else ""
 
 
+def _integer_arg(key, value):
+    if type(value) not in (str, int):
+        raise ValueError(f"{key} must be an integer")
+    return str(int(value))
+
+
 def _bool(val: Any) -> bool:
     if isinstance(val, bool):
         return val
@@ -297,7 +303,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     argv.extend(["--budget",budget])
     for key in ("seed","batch_size","max_tokens","drift_tokens","trials","startup","trial","calibration","finalist_count","final_passes","max_final_passes"):
         if payload.get(key) not in (None,""):
-            argv.extend(["--"+key.replace("_","-"),str(int(payload[key]))])
+            argv.extend(["--"+key.replace("_","-"),_integer_arg(key, payload[key])])
     if payload.get("bad_file") or payload.get("good_file"):
         raise ValueError("Use good and bad dataset fields")
     if payload.get("early_stop_patience") not in (None, ""):
@@ -385,7 +391,7 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.extend(["--dataset", dataset])
     for key in ("batch_size", "trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
         if payload.get(key) not in (None, ""):
-            argv.extend(["--" + key.replace("_", "-"), str(int(payload[key]))])
+            argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
     if controls := _clean_str(payload.get("kl_prompts")):
         argv.extend(["--kl-prompts", controls])
     if _bool(payload.get("upload_lora")):
