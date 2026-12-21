@@ -212,6 +212,9 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
         )
         gain = (probes[0]["read"], probes[0]["write"], True) if probes else direction(p)
         tried.setdefault(number, set()).add((*gain, p["balance"]))
+        if max_kld is not None and trial.user_attrs.get("mean_kl", float("inf")) >= max_kld:
+            scores[number].append(0.0)
+            continue
         scores[number].append(trial.value)
         gains[number, gain] = max(gains.get((number, gain), trial.value), trial.value)
 

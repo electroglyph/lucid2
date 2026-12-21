@@ -101,24 +101,30 @@ def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path
 def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability):
     model = Model()
     run(tmp_path, model, 1)
-    setattr(model, capability, True)
+    setattr(model, capability, {0: 0} if capability == "readout_sites" else True)
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, model, 2)
     assert run(tmp_path, model, None) is None
 
 
+@pytest.mark.parametrize("fit", ["regression", "joint", "oblique"])
 def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, fit
 ):
     from lucid2.search import schedule, study
     from lucid2.search.replay import replay
 
+    startup = 1 if fit == "regression" else 3
     measured = []
     generated = []
 
     class Fixture(Model):
         def __init__(self):
             self.windows = [(0, [0])]
+            if startup == 3:
+                self.joint = {(0, 0): 1., (0, 1): 1.}
+                self.oblique_sites = self.joint.copy()
+                self.injection, self.modes, self.oblique = {}, {}, True
             self.memory = {0: object()}
             self.readout_sites = {0: 0}
             self.eligible = set()
@@ -131,7 +137,7 @@ def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
 
         def generate(self, prompts, seed):
             generated.append(self.edit)
-            if self.edit is None:
+            if self.edit is None or self.edit["fit"] != fit:
                 return ["no", "no"]
             return ["yes", "yes" if self.edit.get("protect_read") else "no"]
 
@@ -153,25 +159,26 @@ def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
             seed=888,
             session=model,
             applied=True,
-            propose=schedule.scheduler(model, 1, 888, max_kld=0.1),
+            propose=schedule.scheduler(model, startup, 888, max_kld=0.1),
             sampler=optuna.samplers.RandomSampler(seed=888),
             scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}] * 2),
             kl_prompts=("control",),
         )
 
-    extend(1)
-    extend(2)
+    extend(startup)
+    extend(startup + 1)
     assert model.edit is None
     rows = study.ranking(tmp_path)["trials"]
-    row = next(r for r in rows if r["trial"] == 1)
+    row = next(r for r in rows if r["trial"] == startup)
+    assert row["parameters"]["fit"] == fit
     probes = row["readout_probes"]
-    assert len(probes) > 2 and len(measured) == 1 + len(probes)
+    assert len(probes) > 2 and len(measured) == startup + len(probes)
     assert all(step["mean_kl"] >= 0.1 for step in probes[:-1])
     assert probes[-1]["mean_kl"] == row["mean_kl"] < 0.1
     assert probes[-1]["digest"] == row["digest"]
     assert row["matches"] == 2 and generated[-1] == row["parameters"]
-    extend(2)
-    assert len(generated) == 3 and study.ranking(tmp_path)["trials"] == rows
+    extend(startup + 1)
+    assert len(generated) == startup + 2 and study.ranking(tmp_path)["trials"] == rows
     assert replay(model, row) == row["digest"]
     model.restore()
 
@@ -653,3 +660,15 @@ def test_default_cleanup_returns_free_heap_without_dropping_live_caches(monkeypa
     assert len(calls) == 1 and calls[0].value == 0
     monkeypatch.setattr(ctypes, "CDLL", lambda _: object())
     study.check_ram(model, None)
+
+
+@pytest.mark.parametrize("binding", ["readout_sites", "oblique_sites"])
+def test_changed_projection_bindings_block_resume_but_allow_replay(tmp_path, binding):
+    m = Model()
+    m.oblique = True
+    setattr(m, binding, {0: 0} if binding == "readout_sites" else {(0, 0): 1.0})
+    run(tmp_path, m, 1)
+    setattr(m, binding, {0: 1} if binding == "readout_sites" else {(0, 1): 1.0})
+    with pytest.raises(ValueError, match="Incompatible"):
+        run(tmp_path, m, 2)
+    assert run(tmp_path, m, None) is None

@@ -303,7 +303,14 @@ def proposals(
 
     def priority(k):
         rows = history[k]
-        return confidence([t.value for t in rows], len(completed), failures[k])
+        # Use the same feasibility rule as window selection. Retain the
+        # actual objectives below so the GP can learn from overshoots.
+        rewards = [
+            0.0 if max_kld is not None and t.user_attrs.get("mean_kl", 0) >= max_kld
+            else t.value
+            for t in rows
+        ]
+        return confidence(rewards, len(completed), failures[k])
 
     if not fits:
         return

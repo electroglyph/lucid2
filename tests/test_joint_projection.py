@@ -305,6 +305,10 @@ def test_single_row_batches_probe_both_calibration_groups(monkeypatch):
     assert s.joint == {(0, 0): 0.2, (1, 0): 0.4}
     assert set(s.modes) == {"high"}
     assert s.local.template_options == {}
+    s.x = {(0, 0)}
+    joint.calibrate(s, ["a", "b"], capture)
+    assert not s.joint and s.oblique_sites == {(0, 0): 0.2}
+    assert set(s.modes) == {"high"}
 
 
 def test_teacher_preserves_padding_and_predicts_every_token():

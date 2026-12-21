@@ -596,7 +596,8 @@ def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit):
 
 
 @torch.no_grad()
-def test_null_readout_cannot_be_counted_as_protected_write():
+@pytest.mark.parametrize("rotated", [False, True])
+def test_null_readout_cannot_be_counted_as_protected_write(rotated):
     from lucid2.modifiers.shared_subspace_steering.engine import Session
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
@@ -610,6 +611,9 @@ def test_null_readout_cannot_be_counted_as_protected_write():
     s.visits, s.original, s.writer_stats, s.factors, s.codec = {}, {}, {}, {}, None
     delta = torch.zeros_like(m.o_proj.weight)
     delta[:, 0] = 1.0
+    if rotated:
+        s.x[0, 0][0] = torch.arange(1., 5.)
+        delta[:] = s.x[0, 0][0]
     before = m.o_proj.weight.clone()
     with pytest.raises(IneligibleFit, match="readout"):
         s._deploy_memory(

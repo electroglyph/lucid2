@@ -46,6 +46,10 @@ def fit(x, weight, axes, coeff, p):
     # without constructing a hidden-width covariance or projector.
     along = y @ u
     outside = y - along @ u.T
+    # Y and the SVD axes were rounded to float32. If projection leaves
+    # only roundoff, scaling ridge by that residual amplifies it instead.
+    if outside.norm() <= torch.finfo(torch.float32).eps * y.norm() * 8:
+        raise IneligibleFit("No resolvable energy outside steering span")
     d = -outside.T @ dual(outside, along, ridge)
     d -= u @ (u.T @ d)
     if not torch.isfinite(d).all() or d.norm() <= 1e-10:

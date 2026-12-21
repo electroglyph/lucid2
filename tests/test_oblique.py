@@ -178,3 +178,36 @@ def test_multi_axis_oblique_matches_primal_and_keeps_experts_frozen():
     assert len(s.original) == 2
     assert torch.equal(layer.mlp.experts, frozen)
     s.restore()
+
+
+def test_roundoff_outside_noncoordinate_steering_span_is_not_covariance():
+    from lucid2.modifiers.shared_subspace_steering.oblique import fit
+
+    u = torch.nn.functional.normalize(torch.arange(1.0, 5.0), dim=0)[:, None]
+    x = torch.tensor([[1.0], [3.0], [7.0]])
+    with pytest.raises(IneligibleFit, match="outside steering span"):
+        fit(x, u, u, -u.T @ u, dict(covariance_ridge=0.1, healing=0.0))
+
+
+@pytest.mark.parametrize("healing", [0.0, 0.35, 1.0])
+def test_oblique_healing_matches_primal_with_dependent_inputs(healing):
+    from lucid2.modifiers.shared_subspace_steering.oblique import fit
+
+    rng = torch.Generator().manual_seed(88)
+    u = torch.linalg.qr(torch.randn(7, 2, generator=rng)).Q
+    w = torch.randn(7, 5, generator=rng)
+    x = torch.randn(3, 5, generator=rng).repeat(3, 1)
+    c = -0.7 * u.T @ w
+    left, right = fit(x, w, u, c, dict(covariance_ridge=0.03, healing=healing))
+    delta = (left @ right).double()
+    y = (x @ w.T).double()
+    u, x, c = u.double(), x.double(), c.double()
+    penalty = 0.03 * (y - y @ u @ u.T).square().sum() / len(x)
+    raw = torch.linalg.solve(y.T @ y + penalty * torch.eye(7), u)
+    d = raw @ torch.linalg.inv(u.T @ raw) - u
+    ridge = 0.03 * x.square().sum() / len(x)
+    repair = torch.linalg.solve(x.T @ x + ridge * torch.eye(5), x.T @ x @ c.T)
+    torch.testing.assert_close(
+        delta, u @ c + d @ (c - healing * repair.T), atol=2e-5, rtol=2e-5
+    )
+    torch.testing.assert_close(u.T @ delta, c, atol=2e-6, rtol=2e-6)

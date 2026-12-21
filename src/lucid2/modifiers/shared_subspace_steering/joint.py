@@ -69,7 +69,7 @@ def active_paths(local, writers, rows):
 @contextmanager
 def mode(local, options):
     """Isolate template options, rendered prompts and Tekken's structured prefix."""
-    tok = local.tokenizer
+    tok = getattr(local, "tokenizer", None)
     with ExitStack() as stack:
         from .local import Local
 
@@ -95,7 +95,7 @@ def mode(local, options):
 
 
 def alternatives(local):
-    tok = local.tokenizer
+    tok = getattr(local, "tokenizer", None)
     template = getattr(tok, "chat_template", "")
     if getattr(tok, "reasoning_effort", None) or (
         isinstance(template, str) and "reasoning_effort" in template
@@ -139,7 +139,8 @@ def calibrate(session, rows, capture, *, writers=None):
     if len(session.joint) < 2:
         print("[lucid2] Skipping joint fit: fewer than two measured writers")
         session.joint.clear()
-        return
+        if not session.oblique:
+            return
     if not getattr(local.settings, "reasoning_calibration", True) or not hasattr(
         local, "batch"
     ):
@@ -149,8 +150,14 @@ def calibrate(session, rows, capture, *, writers=None):
     def rendered():
         return [local.batch(batch)["input_ids"].cpu() for batch in batches]
 
-    seen = [rendered()]
-    for label, opts in alternatives(local):
+    options = list(alternatives(local))
+    if not options:
+        return
+    try:
+        seen = [rendered()]
+    except (TemplateError, ValueError, TypeError, KeyError):
+        return
+    for label, opts in options:
         with mode(local, opts):
             try:
                 ids = rendered()

@@ -776,3 +776,46 @@ def test_oblique_startup_and_summary_keep_separate_basis_evidence():
     stats = summary([dict(t.user_attrs, score=0.5) for t in rows], 0.1, {})
     assert stats["by_oblique_basis"] == stats["by_joint_basis"] == {"local": 1}
     assert stats["by_writer_group"] == {"all": 1, "attention": 1}
+
+
+@pytest.mark.parametrize("best", ["oblique", "joint"])
+def test_projection_fit_priority_respects_kl_and_ignores_children(best):
+    session = fixture(
+        joint={(0, 0): 1.0, (1, 0): 1.0}, injection={}, modes={}, oblique=True
+    )
+    plan = [p for p in schedule.locations(session) if p["fit"] in ("joint", "oblique")]
+    rows = [
+        Observation(
+            i,
+            dict(parameters=p, mean_kl=0.02 if p["fit"] == best else 0.12),
+            0.4 if p["fit"] == best else 1.0,
+            0.5,
+        )
+        for i, p in enumerate(plan[:2])
+    ]
+    proposal = next(sampler.proposals(plan, rows, 17, max_kld=0.1))
+    assert proposal["fit"] == best
+    child = Observation(
+        2, dict(parameters=dict(plan[0], parent=0), mean_kl=0.01), 1.0, 0.0
+    )
+    assert next(sampler.proposals(plan, rows + [child], 17, max_kld=0.1)) == proposal
+
+
+def test_memory_over_limit_child_consumes_attempt_without_rewarding_direction():
+    base = dict(fit="oblique", writers=[[0, 0]])
+    parent = record(0, base)
+    rows = [parent]
+    for i, (read, write) in enumerate(
+        [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)], 1
+    ):
+        p = dict(base, parent=0, read=read, write=write, balance=0.0)
+        child = record(i, p)
+        child.user_attrs["mean_kl"] = 0.2 if i == 1 else 0.03
+        child.value = 1.0 / i
+        rows.append(child)
+    next_edit = schedule.memory_candidate(rows, max_kld=0.1)
+    assert (next_edit["read"], next_edit["write"], next_edit["balance"]) == (
+        0.0,
+        1.0,
+        1.0,
+    )

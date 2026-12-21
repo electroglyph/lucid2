@@ -363,7 +363,23 @@ def run_study(
                 protocol += 512  # Per-stream target transport.
         if finalists is not None:
             protocol += 1048576  # Tied leaders and cross-pass generation batches.
+        if (
+            kl_prompts
+            or getattr(session, "oblique", False)
+            or getattr(session, "memory", None)
+        ):
+            protocol += 2097152  # Feasible fit rewards and numerical projection checks.
         attrs = study.user_attrs
+        # A different measured writer changes the proposal plan even when
+        # the set of enabled fit names stays identical. Check on resume only.
+        sites = getattr(session, "oblique_sites", {})
+        readouts = getattr(session, "readout_sites", {})
+        bindings = dict(
+            oblique=[list(site) for site in sorted(sites)],
+            readout=[list(site) for site in sorted(readouts.items())],
+            modes=list(getattr(session, "modes", {})) if sites else [],
+            trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
+        )
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
             if kl_prompts
@@ -393,6 +409,7 @@ def run_study(
             raise ValueError("Missing study identity in replay journal")
         if "identity" not in attrs and not study.trials:
             study.set_user_attr("protocol", protocol)
+            study.set_user_attr("projection_bindings", bindings)
             if controls_id:
                 study.set_user_attr("kl_controls", controls_id)
                 study.set_user_attr("kl_policy", options)
@@ -414,6 +431,8 @@ def run_study(
             raise ValueError(
                 "Incompatible S³ search protocol. Choose a fresh directory."
             )
+        elif budget is not None and attrs.get("projection_bindings", bindings) != bindings:
+            raise ValueError("Incompatible measured projection bindings. Choose a fresh directory.")
         elif budget is not None and attrs.get("max_kld") != limit:
             raise ValueError("Incompatible max_kld. Choose a fresh study directory.")
         if metadata is not None and "metadata" not in attrs and budget is not None:

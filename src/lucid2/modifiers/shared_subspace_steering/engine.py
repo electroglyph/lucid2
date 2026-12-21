@@ -725,7 +725,7 @@ class Session:
         self._deploy_memory(p, touched, updates, scales)
 
     def _deploy_memory(self, p, touched, updates, scales):
-        from .memory import apply_delta, projection_names, protect_readout
+        from .memory import READOUT_RTOL, apply_delta, projection_names, protect_readout
         from .projection import IneligibleFit
 
         protected = False
@@ -738,6 +738,7 @@ class Session:
             w = writer.weight
             if readout and p.get("protect_read"):
                 try:
+                    unprojected = delta
                     delta, rank = protect_readout(self, i, delta)
                 except IneligibleFit as exc:
                     self.writer_stats[f"{i}.{name}"] = {"skipped": str(exc)}
@@ -747,7 +748,8 @@ class Session:
                 # the entire read update. Preserve that path for exact replay.
                 if not p.get("require_read_change"):
                     protected = True
-                elif not torch.count_nonzero(delta):
+                # Match the relative rank tolerance of the input projector.
+                elif delta.norm() <= READOUT_RTOL * unprojected.float().norm().to(delta.device):
                     self.writer_stats[f"{i}.{name}"]["skipped"] = "Empty projected readout"
                     continue
             if getattr(self, "codec", None) is not None:

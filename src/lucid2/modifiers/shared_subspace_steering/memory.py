@@ -15,6 +15,7 @@ from .projection import IneligibleFit, InputProjection
 
 # Only these continuation states enter the readout solve.
 READOUT_STEPS = 4
+READOUT_RTOL = 1e-5
 
 
 def _cache(output):
@@ -370,7 +371,7 @@ def protect_readout(session, i, delta):
         x = session.visits.get(key, session.x.get(key))
         refs = x[: len(session.good)].flatten(0, -2)
         rows = refs.to(device=device, dtype=torch.float32)
-        projection = InputProjection(rows, dtype=torch.float32, rtol=1e-5)
+        projection = InputProjection(rows, dtype=torch.float32, rtol=READOUT_RTOL)
         if not len(projection.axes):
             raise IneligibleFit("Empty reference span for recurrent readout")
         session.readout_cache[i] = projection
