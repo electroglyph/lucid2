@@ -181,3 +181,51 @@ def test_bonsai_teacher_uses_stock_prefix_at_each_position(monkeypatch):
         [6, 2],
         [7, 3],
     ]
+
+
+@torch.no_grad()
+def test_hybrid_cache_matches_independent_full_prefixes():
+    from types import SimpleNamespace as NS
+
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering.ptq_decode import Decoder
+
+    rng = torch.Generator().manual_seed(128)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=rng) * 0.2
+
+    class Matrix:
+        def __init__(self, width):
+            self.w = rand(8, width)
+
+        def rotate(self, x):
+            return x
+
+        def __call__(self, x, rotated=False):
+            return x @ self.w
+
+    spec = NS(eps=1e-6, heads=2, kv_heads=1, head_dim=4, conv=3,
+              key_heads=1, key_dim=4, value_heads=2, inner=8, gdn_grouped=False)
+    common = dict(spec=spec, attn_norm=torch.ones(8), post_attention_norm=torch.ones(8),
+                  ffn_gate=Matrix(8), ffn_up=Matrix(8), ffn_down=Matrix(8))
+    attention = NS(**common, full=True, q=Matrix(16), k=Matrix(4), v=Matrix(4),
+                   q_norm=torch.ones(4), k_norm=torch.ones(4), attn_output=Matrix(8))
+    recurrent = NS(**common, full=False, qkv=Matrix(16), z=Matrix(8),
+                   beta=rand(2, 8), alpha=rand(2, 8), dt=rand(2), decay=-torch.ones(2),
+                   conv=rand(16, 3), ssm_norm=torch.ones(4), ssm_out=Matrix(8))
+    model = NS(spec=spec, layers=[recurrent, attention], final_norm=torch.ones(8),
+               lm_head=Matrix(16), rope_freq=torch.tensor([1., 0.01]),
+               embed_tokens=torch.nn.Embedding.from_pretrained(rand(16, 8)))
+    decoder = Decoder(model)
+    prefixes = [torch.tensor([1]), torch.tensor([2, 3, 4])]
+    decoder.forward(prefixes)
+    keep = [1, 0, 1]
+    prefixes = [prefixes[i] for i in keep]
+    for step in range(3):
+        tokens = (torch.arange(3) + 5 + step).reshape(3, 1).unbind()
+        actual = decoder.forward(tokens, keep=keep if step == 0 else None)
+        prefixes = [torch.cat((p, t)) for p, t in zip(prefixes, tokens)]
+        expected = torch.cat([Decoder(model).forward([p]) for p in prefixes])
+        torch.testing.assert_close(actual, expected)
