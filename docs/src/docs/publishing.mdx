@@ -44,6 +44,16 @@ print(url)
 
 New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json` with the final model.
 
+### Reading the model card
+
+- **Winning method** describes the selected trial. If you export a different trial, **Exported method** describes the weights you shipped. The headline metrics follow the export.
+- **Run methodology** lists techniques tested across completed trials. For example, a run can test healing and export a regression edit.
+- **[Healing](/projection#oblique-projection-and-healing)** shows the configured setting and its additional off-axis correction after input protection. Full input protection leaves no extra correction for healing.
+- **[Principal fitting](/projection#principal-fitting)** identifies a supplied LoRA or a scored source trial. Source trial healing belongs to the edit used to extract directions. The exported refit starts from stock and applies the extracted rank-one terms with its own strength and input protection.
+- **Fitted writer ranks** reflect the writer statistics when available. They can differ from the requested rank. For packed edits, the card distinguishes the projection requested for each window from the recorded writer choices.
+
+### Including a LoRA
+
 To include a PEFT adapter in the same repository, use `--upload-lora` or `upload_lora=True`. The merged model stays at the root. Only `lora/adapter_config.json` and `lora/adapter_model.safetensors` are added. This option enables adapter export during search and replay. For a saved export, run `lucid2 upload ./export org/model --upload-lora`. Standalone uploads require both files. During a search or replay, if the winning edit cannot produce a LoRA, Lucid2 logs the reason and publishes the merged model alone. In Python, use `realign(..., push_to_hub="org/steered", require_lora=True)` to require both. This enables adapter export and upload. If the edit cannot produce a LoRA, Lucid2 retains the local export and stops before publishing model weights. Earlier progress uploads remain available. When the adapter is included, the model card links to it and shows how to load it with PEFT. Adapter upload is independent of diagnostics and off by default.
 
 ## Diagnostic uploads

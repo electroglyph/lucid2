@@ -691,3 +691,76 @@ def test_require_lora_blocks_merged_only_publication(tmp_path):
         lucid2.realign(tmp_path, push_to_hub="org/model", require_lora=True)
         push.assert_called_once()
         assert push.call_args.kwargs["upload_lora"] is True
+
+
+def _technique_row(fit="oblique", **options):
+    params = dict(fit=fit, writers=[[1, 0]], strength=1.0)
+    if fit == "oblique":
+        params.update(branches="attention", basis="local", rank=2,
+                      weighted=False, protection=0.25, covariance_ridge=0.01)
+    params.update(options)
+    return dict(trial=0, parameters=params, draws=2, matches=1, score=0.5,
+                baseline=0, base_model="org/stock")
+
+
+@pytest.mark.parametrize("alpha,healing,expected", [
+    (0, 0, "Disabled"),
+    (1, 0.5, "No additional correction"),
+    (0.25, 0.5, "37.5%"),
+    (0, 1, "100%"),
+])
+def test_card_describes_effective_healing(alpha, healing, expected):
+    from lucid2.reporting.cards import s3_card, upload_card
+
+    row = _technique_row(input_protection=alpha, healing=healing)
+    card = upload_card(s3_card(row, [row]), record=row)
+    method, run = card.split("## Run methodology")
+    assert f"Input protection** {alpha:.6g}" in method
+    assert expected in method.split("**Healing** ")[1].splitlines()[0]
+    assert ("oblique healing" in run) == bool(healing and alpha < 1)
+    assert "https://huggingface.co/org/stock" in method
+
+
+def test_card_separates_principal_source_corrections_from_deployment():
+    from lucid2.reporting.cards import s3_card
+
+    source = _technique_row(input_protection=.25, healing=.5)
+    row = _technique_row("principal", basis="trial", template=source["parameters"],
+                         input_protection=.8)
+    row["trial"] = 1
+    method, run = s3_card(row, [source, row]).split("## Run methodology")
+    assert "Source trial healing" in method and "37.5%" in method
+    assert "**Healing**" not in method and "Input protection** 0.8" in method
+    assert "Joint bases tested" not in run
+    assert "Oblique bases tested** local" in run
+    assert "Principal sources tested** oblique trial" in run
+
+
+def test_regression_card_distinguishes_windows_and_packed_choices():
+    from lucid2.reporting.cards import s3_card
+
+    second = dict(fit="regression", writers=[[2, 0]], strength=.5,
+                  projection="iterative", input_protection=.75)
+    row = _technique_row("regression", local_fraction=.25, companion=second)
+    row["encoded_projections"] = {"a": "stochastic", "b": {"method": "iterative", "variant": "base"}}
+    method, run = s3_card(row, [row]).split("## Run methodology")
+    assert "Local energy fraction** 0.25" in method
+    assert "Packed projection** stochastic" in method
+    assert "Input protection** 0.75" in method.split("Second regression window")[1]
+    assert "Packed projections tested** iterative, stochastic" in run
+    stream = _technique_row("regression", sequential=True, writers=[[0, 0], [1, 0]])
+    assert "Sequential regression" in s3_card(stream, [])
+
+
+def test_card_omits_skipped_and_unchanged_packed_writers():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row(writers=[[1, 0], [2, 0], [3, 1]], healing=.5)
+    row["writer_stats"] = {
+        "blk.1.attn_output.weight": {"skipped": "no contrast"},
+        "blk.2.ssm_out.weight": {"deployed_relative_norm": 0, "rank": 2},
+        "blk.3.ffn_down.weight": {"deployed_relative_norm": .1, "rank": 1},
+    }
+    card = s3_card(row, [])
+    assert "**Edited layers** 3\n" in card
+    assert "**Fitted writer ranks** 1\n" in card

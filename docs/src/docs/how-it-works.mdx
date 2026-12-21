@@ -32,7 +32,7 @@ A `principal` trial extracts one direction per eligible dense writer from a scor
 
 ### Choosing directions and distributing the edit
 
-- **Regression targets.** The search compares centroid, translation, quantile, covariance and excess targets. It can mix shared and layer-local estimates, shrink secondary directions that predict poorly across calibration folds, and balance layer strengths using relative weight and residual changes.
+- **Regression targets.** The search compares centroid, translation, quantile, covariance and excess targets. For single-stream regression, `local_fraction` sets the share of fitted update energy allocated to the layer-local estimate. The optimizer can shrink secondary directions that predict poorly across calibration folds, and balance layer strengths using relative weight and residual changes.
 - **Projection bases.** `local` extracts directions at each edited layer. `shared` reuses a source layer’s directions. `depth` uses singular value decomposition (SVD) across a window of decoder executions. `agreement` first selects contrasts that point in similar directions. The extraction window can differ from the edited layers. Compatible chat templates also allow contrasts from multiple reasoning modes.
 - **Repeated and parallel writes.** For reused layers, Lucid2 captures repeated visits and can attenuate the edit according to visit count. For parallel streams, it measures how much of each write reaches each stream. Sequential regression can refit later writers against the movement still needed after earlier edits.
 
@@ -43,7 +43,7 @@ A `principal` trial extracts one direction per eligible dense writer from a scor
 | Regression preservation | `balanced` gives reference and target groups equal total weight. `projected` projects out the reference input span. `adaptive` prioritizes reference directions most affected by the proposed edit. | Regression |
 | Reference principal component analysis (PCA) | Removes the reference mean direction and optionally high-variance components from the contrasts before extracting the steering basis. | Joint and oblique |
 | Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint, oblique and principal |
-| Healing | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |
+| [Healing](/projection#oblique-projection-and-healing) | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |
 | Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint, oblique and principal parents with compatible recurrent layers |
 
 **Weight rounding matters.** Lucid2 scores the edit the checkpoint can actually store. Depending on the format, it can adjust codes, fit group scales, compensate for rounding error or redistribute strength across writers. Frozen packed experts stay unchanged. See [packed weights](/formats-and-baking#how-packed-weights-are-handled) for the choices available to each backend.

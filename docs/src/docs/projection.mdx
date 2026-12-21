@@ -34,6 +34,22 @@ After selection, `ranking(work_dir)["validation"]` records teacher-forced KL fro
 
 Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume, export, reload and exact reconstruction. Pack-of-Pups exercised multiple reasoning modes and parallel writers. Synthetic consolidated fixtures cover joint routing and MXFP8 rounding. These checks establish compatibility only.
 
+## Oblique projection and healing
+
+The `oblique` fit uses reference output covariance to reduce disruption outside the steering directions. It can work with one active writer if the reference inputs align and there is usable variation outside the steering subspace. The optimizer searches `covariance_ridge` for regularization, `input_protection` for the correction on reference inputs and `healing` for additional off-axis restoration.
+
+Input protection acts on both parts of the update. Healing acts only on the remaining off-axis correction. With input protection `a` and healing `h`, the extra coefficient is `(1 - a) * h`. The total off-axis correction coefficient is `a + (1 - a) * h`.
+
+| Input protection | Healing | Extra correction from healing | Total off-axis coefficient |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 0% | 0% |
+| 0.25 | 0.5 | 37.5% | 62.5% |
+| 1 | 0.5 | 0% | 100% |
+
+These percentages describe the fitted correction before weight rounding. They do not predict the reduction in KL or output drift. The journal records `deployed_reference_rms` for oblique writers so you can inspect the change in their outputs after deployment.
+
+The `joint` fit also supports input protection. Healing is specific to `oblique`. Disabling joint writer probes disables both fits and principal fitting.
+
 ## Principal fitting
 
 The `principal` fit separates the change in each weight row's scale from a rank-one update. Lucid2 alternates between fitting the row scales and estimating the strongest remaining direction. It restores the stock matrix and applies only the rank-one term. Each writer has its own direction. Strength and protection of reference inputs remain searchable.
@@ -67,8 +83,6 @@ The search divides strength by the execution count raised to a learned exponent 
 ## Parallel-stream search
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
-
-The `oblique` fit can use a single measured writer. It uses reference covariance to choose a projection and fits a correction orthogonal to the steering directions. The optimizer learns its regularization and restoration strength separately from the `joint` fit. Both fits share the search budget. Disabling joint writer probes disables both fits.
 
 Synthetic tests cover mixed decoder blocks, parallel streams and recurrent refinement, including protected readouts after a principal refit. The PTQ1_0 test uses a simulated codec to check input rotation and replay. Real checkpoint performance for these combinations remains unverified.
 

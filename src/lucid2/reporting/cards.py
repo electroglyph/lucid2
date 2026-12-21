@@ -285,13 +285,106 @@ def _upload_card(text, *, record=None):
 
 _FITS = {
     "principal": "Principal fitting separates row rescaling and keeps one direction per active writer.",
-    "oblique": "Oblique projection uses reference covariance and constrained writer restoration.",
+    "oblique": "Oblique projection uses reference covariance to limit changes outside the steering directions.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
     "regression": "Regression fits writer inputs to a shared change in residual activations.",
     "suppression": "Suppression reduces the target signal in the measured subspace.",
     "redirection": "Redirection uses gradients to steer the signal toward an alternative direction.",
     "convolution": "Convolution projection accounts for depthwise filter taps and restores row norms.",
 }
+
+
+def _healing(params):
+    """Additional off-axis coefficient in shared_subspace_steering.oblique.fit."""
+    if params["fit"] != "oblique" or "healing" not in params:
+        return None
+    return (1 - params.get("input_protection", 0.0)) * params["healing"]
+
+
+def _correction_lines(params, *, source=False):
+    lines = []
+    prefix = "Source trial " if source else ""
+    if "input_protection" in params and params.get("projection") != "attention_redirect":
+        label = prefix + "input protection" if source else "Input protection"
+        lines.append(f"- **{label}** {params['input_protection']:.6g}")
+    amount = _healing(params)
+    if amount is not None:
+        setting = params["healing"]
+        if not setting:
+            detail = "Disabled (setting 0)."
+        elif not amount:
+            detail = f"No additional correction at full input protection (setting {setting:.6g})."
+        else:
+            detail = (
+                f"Setting {setting:.6g} adds {100 * amount:.6g}% of the full "
+                "off-axis correction before weight rounding."
+            )
+        label = prefix + "healing" if source else "Healing"
+        lines.append(f"- **{label}** {detail}")
+    return lines
+
+
+def _projection_name(params, packed):
+    method = params.get("projection", "stochastic" if packed else "")
+    return method.replace("_", " ")
+
+
+def _principal_source(params):
+    if params["basis"] == "adapter":
+        return "supplied LoRA"
+    return f"{params['template']['fit']} trial"
+
+
+def _window_lines(params, packed):
+    fit = params["fit"]
+    lines = _correction_lines(params)
+    redirect = params.get("projection") == "attention_redirect"
+    if fit == "regression" and not redirect:
+        params = {"geometry": "centroid", "preservation": "balanced", **params}
+    for key, label in (
+        ("geometry", "Target geometry"),
+        ("preservation", "Reference preservation"),
+        ("input_fit", "Stream input fit"),
+        ("orientation", "Redirection orientation"),
+        ("ranking", "Direction ranking"),
+    ):
+        if redirect and key in ("geometry", "preservation"):
+            continue
+        if key in params:
+            lines.append(f"- **{label}** {params[key].replace('_', ' ')}")
+    projection = _projection_name(params, packed)
+    if projection:
+        lines.append(f"- **Packed projection** {projection}")
+    if params.get("sequential"):
+        lines.append("- **Sequential regression** Later writers were refitted after earlier edits.")
+    if params.get("local_fraction") and not redirect:
+        lines.append(f"- **Local energy fraction** {params['local_fraction']:.6g}")
+    if params.get("normalize") and not redirect:
+        lines.append("- **Strength allocation** Balanced by measured writer effects.")
+    if params.get("independent") and params.get("rank", 2) > 1 and not redirect:
+        lines.append("- **Direction gains** Fitted independently.")
+    if params.get("guard"):
+        lines.append("- **Stream guard** Enabled.")
+    for key, label in (
+        ("source", "Source layer"),
+        ("rank", "Requested rank"),
+        ("strength", "Strength"),
+        ("covariance_ridge", "Relative covariance and restoration penalty"),
+        ("ridge", "Ridge penalty"),
+        ("preserve", "Preservation penalty"),
+        ("gamma", "Redirection gain"),
+        ("fraction", "Redirection fraction"),
+    ):
+        if fit in ("suppression", "redirection") and key == "source":
+            continue
+        if fit in ("joint", "oblique"):
+            if key == "rank" or (key == "source" and params["basis"] == "local"):
+                continue
+            if key == "source" and params["basis"] in ("depth", "agreement"):
+                label = "Reference layer"
+        if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
+            lines.append(f"- **{label}** {params[key]:.6g}")
+    return lines
 
 
 def _method_lines(row, title, modes):
@@ -302,12 +395,13 @@ def _method_lines(row, title, modes):
         lines.extend(["", _FITS[fit]])
     lines.append("")
     if fit == "principal":
-        source = (
-            "Supplied LoRA"
-            if params["basis"] == "adapter"
-            else f"Deployed {params['template']['fit']} trial"
-        )
+        source = _principal_source(params)
+        if params["basis"] == "trial":
+            source = f"Deployed {source}"
         lines.append(f"- **Direction source** {source}")
+        if "template" in params:
+            lines.append("- Only the extracted rank-one terms carry over from the source trial.")
+            lines.extend(_correction_lines(params["template"], source=True))
     if fit in ("joint", "oblique"):
         lines.extend(
             [
@@ -320,65 +414,57 @@ def _method_lines(row, title, modes):
     companion = params.get("companion") or {}
     if params.get("writers"):
         stats = row.get("writer_stats", {})
-        layers = sorted(
-            {
-                i
-                for i, j in [*params["writers"], *companion.get("writers", [])]
-                if not stats.get(f"{i}.{j}", {}).get("skipped")
+        # Packed journals identify writers by tensor name instead of slot.
+        packed = {
+            name: stat for name, stat in stats.items()
+            if re.fullmatch(r"blk\.\d+\..+\.weight", name)
+        }
+        active = {
+            name: stat for name, stat in stats.items()
+            if not stat.get("skipped") and stat.get("deployed_relative_norm") != 0
+        }
+        if packed:
+            layers = {int(name.split(".")[1]) for name in packed if name in active}
+        else:
+            layers = {
+                i for i, j in [*params["writers"], *companion.get("writers", [])]
+                if f"{i}.{j}" not in stats or f"{i}.{j}" in active
             }
-        )
-        lines.append("- **Edited layers** " + ", ".join(map(str, layers)))
-    for key, label in (
-        ("geometry", "Target geometry"),
-        ("preservation", "Reference preservation"),
-        ("input_fit", "Stream input fit"),
-        ("projection", "Packed projection"),
-        ("orientation", "Redirection orientation"),
-        ("ranking", "Direction ranking"),
-    ):
-        if key in params:
-            lines.append(f"- **{label}** {params[key].replace('_', ' ')}")
+        if layers:
+            lines.append("- **Edited layers** " + ", ".join(map(str, sorted(layers))))
+        ranks = sorted({stat["rank"] for stat in active.values() if "rank" in stat})
+        if ranks:
+            lines.append("- **Fitted writer ranks** " + ", ".join(map(str, ranks)))
+    encoded = row.get("encoded_projections") or {}
+    lines.extend(_window_lines(params, bool(encoded or companion)))
     if companion:
-        projection = companion.get("projection", "stochastic").replace("_", " ")
-        lines.append(f"- **Second regression window** {projection} projection")
+        lines.append("- **Second regression window**")
+        lines.extend("  " + line for line in _window_lines(companion, True))
+    if encoded:
+        selected = set()
+        for item in encoded.values():
+            if isinstance(item, dict):
+                item = item["method"] + " (" + item["variant"] + ")"
+            selected.add(item.replace("_", " "))
+        lines.append("- **Recorded writer projections** " + ", ".join(sorted(selected)))
     if "parent" in params:
         lines.append(
             f"- **Memory refinement** Based on trial {params['parent']} "
             f"with read gain {params['read']:g} and write gain {params['write']:g}."
         )
+        if params.get("balance"):
+            lines.append(
+                f"- **Memory allocation** Reference drift weighting exponent {params['balance']:.6g}."
+            )
         if params.get("protect_read"):
             lines.append(
                 "- **Readout protection** Removed the reference input span from "
                 "recurrent readout updates before weight rounding."
             )
-    if params.get("normalize"):
-        lines.append("- **Strength allocation** Balanced by measured writer effects.")
-    if params.get("independent"):
-        lines.append("- **Direction gains** Fitted independently.")
-    if params.get("guard"):
-        lines.append("- **Stream guard** Enabled.")
-    for key, label in (
-        ("source", "Source layer"),
-        ("rank", "Rank"),
-        ("strength", "Strength"),
-        ("covariance_ridge", "Relative covariance and restoration penalty"),
-        ("healing", "Restoration strength"),
-        ("ridge", "Ridge penalty"),
-        ("preserve", "Preservation penalty"),
-        ("gamma", "Redirection gain"),
-        ("fraction", "Redirection fraction"),
-    ):
-        if fit in ("joint", "oblique"):
-            if key == "rank" or (key == "source" and params["basis"] == "local"):
-                continue
-            if key == "source" and params["basis"] in ("depth", "agreement"):
-                label = "Reference layer"
-        if key in params and (fit != "suppression" or key not in ("gamma", "fraction")):
-            lines.append(f"- **{label}** {params[key]:.6g}")
     if fit in ("joint", "oblique") and params.get("modes") and modes:
         lines.append("- **Extra calibration modes** " + ", ".join(modes))
     if fit in ("joint", "oblique"):
-        stats = list(row.get("writer_stats", {}).values())
+        stats = list(active.values()) if params.get("writers") else list(row.get("writer_stats", {}).values())
         trace = next((v for v in stats if "visit_start" in v), None)
         if trace:
             lines.append(
@@ -503,13 +589,34 @@ def _run_summary(row, table, trials=()):
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
         screened = [t["parameters"] for t in trials]
-        for key, label in (
-            ("basis", "Joint bases tested"),
-            ("projection", "Packed projections tested"),
-        ):
-            values = sorted({p[key].replace("_", " ") for p in screened if p.get(key)})
-            if values:
-                lines.append(f"- **{label}** {', '.join(values)}.")
+        windows = []
+        for trial in trials:
+            params = trial["parameters"]
+            companion = params.get("companion")
+            windows.append((params, bool(companion or trial.get("encoded_projections"))))
+            if companion:
+                windows.append((companion, True))
+        for fit in ("joint", "oblique"):
+            bases = sorted({p["basis"] for p in screened if p["fit"] == fit and p.get("basis")})
+            if bases:
+                lines.append(f"- **{fit.capitalize()} bases tested** {', '.join(bases)}.")
+        sources = sorted({_principal_source(p) for p in screened if p["fit"] == "principal"})
+        if sources:
+            lines.append(f"- **Principal sources tested** {', '.join(sources)}.")
+        methods = {_projection_name(p, packed) for p, packed in windows} - {""}
+        if methods:
+            lines.append(f"- **Packed projections tested** {', '.join(sorted(methods))}.")
+        techniques = [
+            label for label, active in (
+                ("oblique healing", any(_healing(p) for p in screened)),
+                ("input protection", any(p.get("input_protection") for p, _ in windows)),
+                ("sequential regression", any(p.get("sequential") for p in screened)),
+                ("memory refinement", any("parent" in p for p in screened)),
+                ("readout protection", any(p.get("protect_read") for p in screened)),
+            ) if active
+        ]
+        if techniques:
+            lines.append(f"- **Additional techniques tested** {', '.join(techniques)}.")
         if modes and any(p["fit"] in ("joint", "oblique") and p.get("modes") for p in screened):
             lines.append(
                 "- **Reasoning calibration** Projection trials tested additional modes "
