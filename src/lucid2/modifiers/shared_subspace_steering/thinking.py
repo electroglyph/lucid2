@@ -102,15 +102,19 @@ def configure(local, recorded=None):
 
     tok = local.tokenizer
     if isinstance(tok, Tokenizer):
-        if recorded is not None:
-            if recorded and not tok.prefill_closed_thinking:
-                raise ValueError("Recorded Tekken thinking controls unavailable")
-            tok.prefill_closed_thinking = bool(recorded)
-        return "[THINK][/THINK]" if tok.prefill_closed_thinking else ""
-    prefix = detect(local) if recorded is None else recorded
-    if prefix != getattr(tok, "_lucid2_answer_prefix", ""):
+        current = "[THINK][/THINK]" if tok.prefill_closed_thinking else ""
+        if recorded is None or recorded == current:
+            return current
+        if recorded != "":
+            raise ValueError("Recorded Tekken thinking controls unavailable")
+        tok.prefill_closed_thinking = False
+        prefix = ""
+    else:
+        prefix = detect(local) if recorded is None else recorded
+        if prefix == getattr(tok, "_lucid2_answer_prefix", ""):
+            return prefix
         tok._lucid2_answer_prefix = prefix
-        for name in ("cache", "tokens"):
-            if hasattr(local, name):
-                getattr(local, name).clear()
+    for name in ("cache", "tokens"):
+        if hasattr(local, name):
+            getattr(local, name).clear()
     return prefix

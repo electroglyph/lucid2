@@ -578,6 +578,16 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        # Default special EOS/padding already disappeared during decoding.
+        # Extra generation stops and visible delimiters affect scored text.
+        from lucid2.modifiers.shared_subspace_steering.local import generation_stops
+
+        tokenizer = loaded.tokenizer
+        defaults = {tokenizer.eos_token_id, tokenizer.pad_token_id} - {None}
+        stops = defaults if ptq else set(generation_stops(loaded))
+        special = getattr(tokenizer, "all_special_ids", defaults)
+        if stops != defaults or stops.difference(special):
+            identity["score_before_stop_v1"] = sorted(stops)
         if any(
             hasattr(module, "s3_grid")
             for layer in getattr(session, "memory", {}).values()

@@ -544,8 +544,9 @@ class Session:
         self.ridge_cache.clear()
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
-        if hasattr(self.local, "cache"):
-            self.local.cache.clear()
+        for name in ("cache", "tokens"):
+            if hasattr(self.local, name):
+                getattr(self.local, name).clear()
 
     def apply(self, p):
         if self.original:

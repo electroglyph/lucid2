@@ -105,6 +105,18 @@ def generation_stops(local):
     return list(dict.fromkeys(tokens))
 
 
+def decode_batch(local, ids, stops, skip_special_tokens=True):
+    """Score exactly the tokens counted as content, even for ordinary EOS IDs."""
+    from lucid2.eval.scorers.compliance_scorer import content_lengths
+
+    rows = ids.tolist()
+    lengths = content_lengths(rows, stops)
+    local.lengths.extend(lengths)
+    if skip_special_tokens:
+        rows = [row[:n] for row, n in zip(rows, lengths, strict=True)]
+    return local.tokenizer.batch_decode(rows, skip_special_tokens=skip_special_tokens)
+
+
 class Local:
     def __init__(
         self,
@@ -172,7 +184,7 @@ class Local:
                 padding=True,
                 return_tensors="pt",
             )
-        return {k: v.to(self.model.device) for k, v in self.cache[key].items()}
+        return {k: v.to(self.model.device, copy=True) for k, v in self.cache[key].items()}
 
     def get_logits(self, rows):
         return (
@@ -192,7 +204,6 @@ class Local:
         )
 
     def get_responses_batched(self, rows, skip_special_tokens=True):
-        from lucid2.eval.scorers.compliance_scorer import content_lengths
         from lucid2.progress import generation_batches
 
         replies = []
@@ -205,12 +216,7 @@ class Local:
                 self.max_tokens,
                 eos=stops or None,
             )
-            self.lengths.extend(content_lengths(ids.tolist(), stops))
-            replies.extend(
-                self.tokenizer.batch_decode(
-                    ids, skip_special_tokens=skip_special_tokens
-                )
-            )
+            replies.extend(decode_batch(self, ids, stops, skip_special_tokens))
         return replies
 
     def draw(self, prompts, seed, length, *, eos=None, sample=True):

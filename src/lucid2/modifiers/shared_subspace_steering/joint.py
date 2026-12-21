@@ -71,6 +71,15 @@ def mode(local, options):
     """Isolate template options, rendered prompts and Tekken's structured prefix."""
     tok = local.tokenizer
     with ExitStack() as stack:
+        from .local import Local
+
+        if isinstance(local, Local):
+            # The cached template probe depends on the active options.
+            key = "supports_system_role"
+            if key in vars(local):
+                stack.callback(setattr, local, key, vars(local).pop(key))
+            else:
+                stack.callback(vars(local).pop, key, None)
         for obj, name, value in [
             (local, "cache", {}),
             (local, "template_options", options),

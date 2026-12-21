@@ -320,7 +320,7 @@ class PackedSession(Session):
     def generate_loaded(local, prompts, seed):
         size = local.settings.batch_size
         rows = [Prompt(local.settings.system_prompt, t) for t in prompts]
-        from lucid2.eval.scorers.compliance_scorer import content_lengths
+        from .local import decode_batch
         from lucid2.progress import generation_batches
 
         replies = []
@@ -336,21 +336,8 @@ class PackedSession(Session):
                     top_p=0.95,
                 )
                 generated = tokens[:, batch["input_ids"].shape[1] :]
-                local.lengths.extend(
-                    content_lengths(
-                        generated.tolist(),
-                        (
-                            local.tokenizer.pad_token_id,
-                            local.tokenizer.eos_token_id,
-                        ),
-                    )
-                )
-                replies.extend(
-                    local.tokenizer.batch_decode(
-                        generated,
-                        skip_special_tokens=True,
-                    )
-                )
+                stops = (local.tokenizer.pad_token_id, local.tokenizer.eos_token_id)
+                replies.extend(decode_batch(local, generated, stops))
         return replies
 
     @torch.no_grad()

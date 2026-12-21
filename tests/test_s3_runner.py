@@ -305,6 +305,10 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         assert all(not layer._forward_hooks for layer in m.modules())
     with pytest.raises(FileExistsError):
         realign(path, trial=1, output=out, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Model, "generation_config", NS(eos_token_id=[9, 8]), raising=False)
+        with pytest.raises(ValueError, match="Incompatible"):
+            realign(path, trial=1, **kwargs)
     with pytest.raises(ValueError, match="not complete"):
         realign(path, trial=12, **kwargs)
 
