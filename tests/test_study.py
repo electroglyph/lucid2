@@ -567,3 +567,18 @@ def test_stream_transport_protocol_rejects_older_proposals(tmp_path):
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, model, 2)
     assert run(tmp_path, model, None) is None
+
+
+def test_default_cleanup_returns_free_heap_without_dropping_live_caches(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    from lucid2.search import study
+
+    calls = []
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: SimpleNamespace(malloc_trim=calls.append))
+    model = Model()
+    model.release_caches = lambda: pytest.fail("discarded reusable fit")
+    study.check_ram(model, None)
+    assert len(calls) == 1 and calls[0].value == 0
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: object())
+    study.check_ram(model, None)

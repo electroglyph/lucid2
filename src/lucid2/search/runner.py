@@ -25,6 +25,7 @@ from .study import (
     run_study,
     validate_max_kld,
     validate_ram_limit,
+    trim_heap,
     collect_responses,
     response_digest,
 )
@@ -536,6 +537,7 @@ def run_search(
     gc.collect()
     with ExitStack() as stack:
         loaded = _load(path, settings, stack, ptq, native)
+        trim_heap()
         if settings.batch_size is None:
             size = previous.get("metadata", {}).get("settings", {}).get("batch_size")
             if size is None:

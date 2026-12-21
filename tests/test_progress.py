@@ -119,3 +119,14 @@ def test_linux_memory_breakdown(tmp_path):
     (group / "job/memory.max").write_text("max")
     assert "cgroup_limit_bytes" not in linux_memory(proc, group)
     assert linux_memory(tmp_path / "missing", group) == {}
+
+
+def test_memory_with_hidden_process_cgroup(tmp_path):
+    from lucid2.progress import linux_memory
+
+    (tmp_path / "memory.current").write_text("1024")
+    (tmp_path / "memory.max").write_text("2048")
+    assert linux_memory(tmp_path / "missing", tmp_path) == {
+        "cgroup_current_bytes": 1024,
+        "cgroup_limit_bytes": 2048,
+    }

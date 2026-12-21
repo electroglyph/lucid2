@@ -68,11 +68,13 @@ def linux_memory(proc=Path("/proc/self"), root=Path("/sys/fs/cgroup")):
         parts = line.split()
         if len(parts) == 3 and parts[0] in names and parts[1].isdigit():
             fields[f"rss_{names[parts[0]]}_bytes"] = int(parts[1]) * 1024
-    for line in read(proc / "cgroup").splitlines():
+    # Some sandboxed runtimes expose a mounted hierarchy but no process entry.
+    membership = read(proc / "cgroup").splitlines()
+    for line in membership or ["0::/"]:
         if not line.startswith("0::/"):
             continue
         relative = Path(line[4:])
-        group = root if ".." in relative.parts else root / relative
+        group = root if relative.is_absolute() or ".." in relative.parts else root / relative
         if not (group / "memory.current").is_file():
             group = root
         for source, name in (

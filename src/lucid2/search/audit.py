@@ -20,9 +20,41 @@ def observe(fn, *args):
         return {"unavailable": True}
 
 
+def allocator_bytes():
+    """glibc accounting remains available when procfs hides page details."""
+    import ctypes
+
+    class Mallinfo(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_size_t)
+            for name in (
+                "arena",
+                "ordblks",
+                "smblks",
+                "hblks",
+                "hblkhd",
+                "usmblks",
+                "fsmblks",
+                "uordblks",
+                "fordblks",
+                "keepcost",
+            )
+        ]
+
+    read = ctypes.CDLL(None).mallinfo2
+    read.restype = Mallinfo
+    info = read()
+    return dict(
+        heap_used_bytes=info.uordblks,
+        heap_free_bytes=info.fordblks,
+        heap_mapped_bytes=info.hblkhd,
+    )
+
+
 def resources():
     result = memory()
     if sys.platform == "linux":
+        result["allocator"] = observe(allocator_bytes)
         try:
             with open("/proc/self/smaps_rollup") as rollup:
                 for line in rollup:

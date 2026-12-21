@@ -112,9 +112,22 @@ def validate_ram_limit(limit):
         raise ValueError("ram_limit_gib must be positive and finite")
 
 
+def trim_heap():
+    """Return free glibc pages without evicting live model or calibration data."""
+    import ctypes
+
+    try:
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is not None:
+            trim(ctypes.c_size_t(0))
+    except OSError:
+        pass
+
+
 def check_ram(session, limit):
     """Check process RSS only at safe boundaries outside Optuna objectives."""
     if limit is None:
+        trim_heap()
         return
 
     def rss():
@@ -126,16 +139,12 @@ def check_ram(session, limit):
     before = rss()
     if before <= limit:
         return
-    import ctypes
     import gc
 
     if hasattr(session, "release_caches"):
         session.release_caches()
     gc.collect()
-    # glibc can return unused heap pages to the OS after tensors are freed.
-    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
-    if trim is not None:
-        trim(ctypes.c_size_t(0))
+    trim_heap()
     after = rss()
     print(f"[lucid2] RAM cleanup {before:.2f} → {after:.2f} GiB", flush=True)
     if after > limit:
@@ -392,6 +401,7 @@ def run_study(
         study.set_user_attr("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
             study.tell(trial.number, state=TrialState.FAIL)
+        trim_heap()
         pre_baseline = audit.observe(audit.resources) if diagnostics is not None else None
         if "baseline" not in attrs:
             if applied:
