@@ -316,6 +316,28 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
     return None
 
 
+def strength_retries(parent, p, limit, probes):
+    """Backtrack only between identical fits with a measured feasible anchor."""
+    base = parent.user_attrs["parameters"]
+    kl = parent.user_attrs["mean_kl"]
+    low = base["strength"]
+    if kl >= limit or p["strength"] <= low or dict(p, strength=low) != base:
+        return
+    root = sqrt(max(0., kl))
+    yield p
+    while probes:
+        high = probes[-1]["strength"]
+        measured = probes[-1]["mean_kl"]
+        if measured < limit:
+            return
+        # Blend the estimated crossing with bisection for strict progress.
+        fraction = (sqrt(limit) - root) / (sqrt(measured) - root)
+        strength = low + (high - low) * (fraction + .5) / 2
+        if not low < strength < high:
+            return
+        yield dict(p, strength=strength)
+
+
 def fit_readout_gains(session, p, digest, base, limit, probe, seen):
     """Backtrack on actual deployed KL along one parent's read/write direction."""
     probes = []
@@ -992,6 +1014,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         seen = {t.user_attrs["digest"] for t in done}
         duplicates = attempts = 0
         rejected = []
+        parents = {t.number: t for t in done if isinstance(t, Observation)}
         for attempt, p in enumerate(candidates):
             if disabled and p["fit"] == "redirection":
                 continue
@@ -1007,6 +1030,45 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 continue
             try:
                 digest = session.apply(p)
+                if probe_kl is not None and max_kld is not None:
+                    parent = None
+                    if p is step and recovery == "strength":
+                        parent = parents.get(strength_parent)
+                    elif p is special and details.get("packed_action") == "tune":
+                        parent = parents.get(details["packed_parents"][0])
+                    if parent is not None:
+                        probes = []
+                        for candidate in strength_retries(parent, p, max_kld, probes):
+                            if candidate is not p:
+                                key = signature(candidate)
+                                if key in tried:
+                                    break
+                                tried.add(key)
+                                rejected.append(candidate)
+                                attempts += 1
+                                if p is step:
+                                    step = candidate
+                                else:
+                                    special = candidate
+                                p = candidate
+                                digest = session.apply(p)
+                            if not digest or digest in seen:
+                                break
+                            measured = probe_kl(digest)
+                            probes.append(
+                                dict(
+                                    strength=p["strength"],
+                                    mean_kl=measured,
+                                    digest=digest,
+                                )
+                            )
+                            if measured < max_kld:
+                                break
+                            seen.add(digest)
+                            session.restore()
+                            digest = None
+                        if probes:
+                            trial.set_user_attr("strength_probes", probes)
                 if (
                     probe_kl is not None
                     and max_kld is not None
@@ -1080,5 +1142,6 @@ def scheduler(session, startup, seed, *, max_kld=None):
         return None
 
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
+    propose.probe_strength = max_kld is not None
     propose.probe_readout = bool(getattr(session, "readout_sites", None))
     return propose

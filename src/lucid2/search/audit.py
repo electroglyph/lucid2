@@ -391,6 +391,7 @@ def payload(report):
         "writer_stats",
         "encoded_projections",
         "readout_probes",
+        "strength_probes",
         "packed_action",
         "rejected_packed_action",
         "packed_parents",

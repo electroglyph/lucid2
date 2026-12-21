@@ -1044,3 +1044,30 @@ def test_gp_resumes_beyond_initial_ranges_and_responds_to_scores():
     low = draw((0.9, 0.1))
     assert low["strength"] < high["strength"]
     assert low["ridge"] < high["ridge"]
+
+
+def test_strength_probe_preserves_parent_and_screens_only_feasible_edit():
+    session = fixture(joint={(0, 0): 1.0, (1, 0): 1.0}, injection={}, modes={})
+    base = next(p for p in schedule.locations(session) if p["fit"] == "joint")
+    parent = record(0, base)
+    parent.values = [0.9, 0.08]
+    parent.user_attrs["mean_kl"] = 0.08
+    protected = dict(base, input_protection=1.0)
+    child = record(1, protected, endpoint_parent=0)
+    child.values = [0.8, 0.025]
+    child.user_attrs["mean_kl"] = 0.025
+    attrs = {}
+    trial = NS(
+        number=2,
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda **kw: [parent, child]),
+    )
+    propose = schedule.scheduler(session, 0, 123, max_kld=0.1)
+    measurements = iter([0.15, 0.07])
+    p = propose(trial, probe_kl=lambda d: next(measurements))
+    assert base["strength"] < p["strength"] < 2 * base["strength"]
+    assert attrs["strength_parent"] == 1
+    assert attrs["digest"] == repr(p)
+    assert attrs["rejected"] == [dict(protected, strength=2 * base["strength"])]
+    assert [v["mean_kl"] for v in attrs["strength_probes"]] == [0.15, 0.07]
+    assert attrs["proposal_attempts"] == 2

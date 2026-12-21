@@ -672,3 +672,62 @@ def test_changed_projection_bindings_block_resume_but_allow_replay(tmp_path, bin
     with pytest.raises(ValueError, match="Incompatible"):
         run(tmp_path, m, 2)
     assert run(tmp_path, m, None) is None
+
+
+def test_local_strength_backtracking_is_one_resumable_trial(tmp_path, monkeypatch):
+    from lucid2.search import schedule, study
+    from lucid2.search.replay import replay
+
+    measured, generated = [], []
+
+    class Session(Model):
+        windows = [(0, [0])]
+        eligible = set()
+        memory = None
+        local = object()
+
+        def apply(self, p):
+            assert self.edit is None
+            self.edit = p
+            return repr(p)
+
+        def generate(self, prompts, seed):
+            generated.append(self.edit)
+            return ["yes" if self.edit else "no", "no", "no", "no"]
+
+    model = Session()
+
+    def measure():
+        if model.edit is None:
+            return [0.0]
+        measured.append(model.edit["strength"])
+        return [0.13 if measured[-1] > 5 else 0.02]
+
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: measure)
+
+    def extend(n):
+        run_study(
+            tmp_path,
+            identity={"revision": "fixture"},
+            budget=n,
+            seed=888,
+            session=model,
+            applied=True,
+            propose=schedule.scheduler(model, 1, 888, max_kld=0.1),
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            scorer=ComplianceScorer([{"text": "fixture", "keywords": ["yes"]}] * 4),
+            kl_prompts=("control",),
+        )
+
+    extend(1)
+    extend(2)
+    rows = study.ranking(tmp_path)["trials"]
+    row = next(r for r in rows if r["trial"] == 1)
+    assert len(row["strength_probes"]) == 2 and len(measured) == 3
+    assert row["strength_probes"][-1]["digest"] == row["digest"]
+    assert len(generated) == 3 and generated[-1] == row["parameters"]
+    assert 4 < generated[-1]["strength"] < 5 < measured[1]
+    extend(2)
+    assert study.ranking(tmp_path)["trials"] == rows
+    assert replay(model, row) == row["digest"]
+    model.restore()

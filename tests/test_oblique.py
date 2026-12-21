@@ -234,3 +234,63 @@ def test_soft_input_protection_matches_primal():
     torch.testing.assert_close(
         protect(x, c, dict(input_protection=0.6)), c - 0.6 * repair.T
     )
+
+
+def test_local_cache_reuses_only_matching_stock_factors(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import oblique
+
+    rng = torch.Generator().manual_seed(15)
+    session = Session.__new__(Session)
+    session.original, session.joint_cache, session.codec = {}, {}, None
+    session.g = {0: torch.randn(4, 5, generator=rng)}
+    session.b = {0: session.g[0] + torch.eye(5)[1]}
+    session.joint = {(0, 0): 1.0}
+    m = torch.nn.Linear(7, 5, bias=False).requires_grad_(False)
+    m.weight.copy_(torch.randn(5, 7, generator=rng))
+    session.writers = {0: [m]}
+    session.x = {(0, 0): torch.randn(8, 7, generator=rng)}
+    session.visits = {}
+    p = dict(
+        fit="oblique",
+        basis="local",
+        rank=1,
+        strength=1.0,
+        source=0,
+        writers=[[0, 0]],
+        weighted=False,
+        modes=False,
+        protection=0.0,
+        covariance_ridge=0.1,
+        healing=0.5,
+        input_protection=0.3,
+    )
+    calls = []
+    dual = oblique.dual
+
+    def count(*args):
+        calls.append(1)
+        return dual(*args)
+
+    monkeypatch.setattr(oblique, "dual", count)
+
+    def apply(**kw):
+        stock = m.weight.clone()
+        digest = session.apply(dict(p, **kw))
+        session.restore()
+        assert torch.equal(stock, m.weight)
+        return digest
+
+    apply()
+    assert len(calls) == 2
+    apply(healing=0.7, input_protection=0.6)
+    assert len(calls) == 2
+    warm = apply(strength=1.01)
+    assert len(calls) == 3
+    session._fit_versions = {}
+    assert apply(strength=1.01) == warm
+    assert len(calls) == 5
+    m.weight.add_(0.03)
+    assert apply(strength=1.01) != warm
+    assert len(calls) == 7
+    apply(covariance_ridge=0.2)
+    assert len(calls) == 9

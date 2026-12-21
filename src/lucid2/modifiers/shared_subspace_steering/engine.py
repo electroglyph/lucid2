@@ -3,6 +3,7 @@
 """Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
+from copy import deepcopy
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
@@ -548,6 +549,9 @@ class Session:
     def restore(self):
         for w, original in self.original.items():
             w.copy_(original)
+            versions = getattr(self, "_fit_versions", {})
+            if w in versions:
+                versions[w] = w._version
         self.original.clear()
         self.factors = {}
         if self.codec is not None:
@@ -555,6 +559,8 @@ class Session:
 
     def release_caches(self):
         """Drop only recomputable state between restored trials."""
+        self._fit_versions = {}
+        self._fit_cache = {}
         self.ridge_cache.clear()
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
@@ -661,6 +667,7 @@ class Session:
                     raise ValueError("Invalid recurrent value update shape")
             return self._edit(p, value_updates=value_updates)
         except BaseException:
+            self._fit_versions, self._fit_cache = {}, {}
             self.restore()
             raise
 
@@ -932,53 +939,99 @@ class Session:
         )
         return (axes, coeff), metrics
 
+    def _local_fit(self, p):
+        """Retain one window of small factors across stock-restored trials."""
+        if (
+            getattr(self, "codec", None) is not None
+            or p.get("sequential")
+            or "parent" in p
+            or p["fit"] not in ("regression", "joint", "oblique")
+        ):
+            self._fit_cache, self._fit_versions = {}, {}
+            return {}
+        versions = {}
+        for i, j in p["writers"]:
+            m = self.writers[i][j]
+            if (
+                type(m) is not torch.nn.Linear
+                or m.weight.is_inference()
+                or hasattr(m, "s3_deploy")
+            ):
+                self._fit_cache, self._fit_versions = {}, {}
+                return {}
+            inputs = getattr(self, "visits", {}).get(
+                (i, j), getattr(self, "x", {}).get((i, j))
+            )
+            if inputs is None or inputs.is_inference():
+                self._fit_cache, self._fit_versions = {}, {}
+                return {}
+            versions[inputs] = inputs._version
+            versions[m.weight] = m.weight._version
+        key = dict(p)
+        key.pop("strength")
+        if p["fit"] != "regression":
+            key.pop("input_protection", None)
+            key.pop("healing", None)
+        if key != getattr(self, "_fit_key", None) or versions != self._fit_versions:
+            self._fit_key = deepcopy(key)
+            self._fit_cache = {}
+            self._fit_versions = versions
+        return self._fit_cache
+
     @torch.no_grad()
     def _edit(self, p, *, value_updates=None):
         digest = hashlib.sha256()
         touched = {}
+        cache = self._local_fit(p)
         if p["fit"] == "regression":
             amounts = window_amounts(p, parallel=bool(self.injection))
-            if self.injection:
-                window = [i for i, j in p["writers"]]
-                mix = window_injection(self.injection, window, self.retention)
-                basis, goal, allocated = stream_plan(
-                    self.g,
-                    self.b,
-                    mix,
-                    p["source"],
-                    window,
-                    p["rank"],
-                    geometry=p.get("geometry", "centroid"),
-                )
+            if "regression" in cache:
+                fits, metrics = cache["regression"]
+                sequential = False
             else:
-                _, basis, targets_ = shared_targets(
-                    self.g,
-                    self.b,
-                    p["rank"],
-                    p["source"],
-                    geometry=p.get("geometry", "centroid"),
-                )
-            sequential = p.get("sequential", False)
-            if sequential:
-                stream_axes = basis
-            fits, metrics = {}, {}
-            for i, j in p["writers"]:
-                w = self.writers[i][j].weight
-                x = self.x[i, j].to(w.device).float()
                 if self.injection:
-                    targets_ = allocated[i]
-                fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
-                fits[i] = fit_basis, coeff
-                metrics[i] = writer_geometry(
-                    fit_basis,
-                    coeff,
-                    w,
-                    x[len(self.good) :],
-                    self.b[i],
-                    mix[i][len(self.good) :] if self.injection else None,
-                )
-                if sequential and not p.get("normalize"):
-                    break
+                    window = [i for i, j in p["writers"]]
+                    mix = window_injection(self.injection, window, self.retention)
+                    basis, goal, allocated = stream_plan(
+                        self.g,
+                        self.b,
+                        mix,
+                        p["source"],
+                        window,
+                        p["rank"],
+                        geometry=p.get("geometry", "centroid"),
+                    )
+                else:
+                    _, basis, targets_ = shared_targets(
+                        self.g,
+                        self.b,
+                        p["rank"],
+                        p["source"],
+                        geometry=p.get("geometry", "centroid"),
+                    )
+                sequential = p.get("sequential", False)
+                if sequential:
+                    stream_axes = basis
+                fits, metrics = {}, {}
+                for i, j in p["writers"]:
+                    w = self.writers[i][j].weight
+                    x = self.x[i, j].to(w.device).float()
+                    if self.injection:
+                        targets_ = allocated[i]
+                    fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
+                    fits[i] = fit_basis, coeff
+                    metrics[i] = writer_geometry(
+                        fit_basis,
+                        coeff,
+                        w,
+                        x[len(self.good) :],
+                        self.b[i],
+                        mix[i][len(self.good) :] if self.injection else None,
+                    )
+                    if sequential and not p.get("normalize"):
+                        break
+                if not sequential:
+                    cache["regression"] = fits, metrics
             if p.get("normalize"):
                 amounts = balanced_amounts(amounts, metrics)
         for pos, (i, j) in enumerate(p["writers"]):
@@ -1014,15 +1067,20 @@ class Session:
                 from .projection import IneligibleFit
 
                 try:
-                    fit_basis, coeff, stats = projection(self, i, j, w, p)
+                    local = cache.setdefault((i, j), {})
+                    fit_basis, coeff, stats = projection(self, i, j, w, p, cache=local)
                     if p["fit"] == "oblique":
                         from .oblique import factors, references
 
-                        fit_basis, coeff = factors(self, i, j, w, fit_basis, coeff, p)
+                        fit_basis, coeff = factors(
+                            self, i, j, w, fit_basis, coeff, p, cache=local
+                        )
                     elif p.get("input_protection"):
                         from .oblique import protect, references
 
-                        coeff = protect(references(self, i, j, w, fit_basis), coeff, p)
+                        coeff = protect(
+                            references(self, i, j, w, fit_basis), coeff, p, cache=local
+                        )
                 except IneligibleFit as exc:
                     if p["basis"] != "local":
                         raise

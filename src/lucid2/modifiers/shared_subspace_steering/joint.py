@@ -258,7 +258,7 @@ def depth_vectors(session, p):
     }
 
 
-def projection(session, i, j, w, p):
+def projection(session, i, j, w, p, *, cache=None):
     source = i if p["basis"] == "local" else p["source"]
     depth = p["basis"] in ("depth", "agreement")
     key = (
@@ -302,7 +302,11 @@ def projection(session, i, j, w, p):
     if p["weighted"]:
         peak = max(gains[a, b] for a, b in p["writers"] if a == i)
         strength *= gains[i, j] / peak
-    coeff = (u.T @ w.float()) * (-strength)
+    if cache is None:
+        cache = {}
+    if "projection" not in cache:
+        cache["projection"] = u.T @ w.float()
+    coeff = cache["projection"] * (-strength)
     return (
         u,
         coeff,

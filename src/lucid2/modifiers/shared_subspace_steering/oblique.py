@@ -16,13 +16,23 @@ def dual(rows, targets, ridge):
     return torch.linalg.solve(gram, targets)
 
 
-def protect(x, coeff, p):
+def _repair(x, c, ridge, p, cache):
+    # Preserve the cold solve's rounding order when strength changes.
+    if cache is None:
+        return dual(x, x @ c.T, ridge).T @ x
+    if cache.get("strength") != p["strength"]:
+        cache["repair"] = dual(x, x @ c.T, ridge).T @ x
+        cache["strength"] = p["strength"]
+    return cache["repair"]
+
+
+def protect(x, coeff, p, *, cache=None):
     """Subtract a ridge fit to the update on reference inputs only."""
     strength = p.get("input_protection", 0.0)
     if not strength:
         return coeff
     x, c = x.double(), coeff.double()
-    repair = dual(x, x @ c.T, 0.1).T @ x
+    repair = _repair(x, c, 0.1, p, cache)
     return (c - strength * repair).to(coeff.dtype)
 
 
@@ -38,18 +48,39 @@ def references(session, i, j, weight, axes):
     return rows.flatten(0, -2).to(device=weight.device, dtype=torch.float32)
 
 
-def factors(session, i, j, weight, axes, coeff, p):
-    return fit(references(session, i, j, weight, axes), weight, axes, coeff, p)
+def factors(session, i, j, weight, axes, coeff, p, *, cache=None):
+    return fit(
+        references(session, i, j, weight, axes), weight, axes, coeff, p, cache=cache
+    )
 
 
-def fit(x, weight, axes, coeff, p):
+def fit(x, weight, axes, coeff, p, *, cache=None):
     """Solve in the writer's storage coordinates using only reference rows."""
     if x.ndim != 2 or x.shape[1] != weight.shape[1] or not len(x):
         raise IneligibleFit("Missing aligned oblique reference inputs")
     if axes.size(1) >= axes.size(0):
         raise IneligibleFit("No output dimensions remain for restoration")
-    y = (x @ weight.float().T).double()
+    if cache is None:
+        cache = {}
+    if "outside" not in cache:
+        cache["outside"] = _outside(x, weight, axes, p)
+    d = cache["outside"]
     x = x.double()
+    ridge = p["covariance_ridge"]
+    # Fit the negative off-axis output drift on X. Keeping D as the
+    # left factor constrains the repair to the steering null space.
+    c = coeff.double()
+    repair = _repair(x, c, ridge, p, cache if "strength" in p else None)
+    alpha = p.get("input_protection", 0.0)
+    # Heal only the remaining fraction off-axis. At full input protection
+    # the two corrections coincide and must not be subtracted twice.
+    along = c - alpha * repair
+    repaired = c - (alpha + (1 - alpha) * p["healing"]) * repair
+    return torch.cat((axes, d.float()), 1), torch.cat((along, repaired)).float()
+
+
+def _outside(x, weight, axes, p):
+    y = (x @ weight.float().T).double()
     u = axes.double()
     ridge = p["covariance_ridge"]
     # L = U + D, U.T D = 0. Minimize ||Y L||² + lambda ||D||²
@@ -64,13 +95,4 @@ def fit(x, weight, axes, coeff, p):
     d -= u @ (u.T @ d)
     if not torch.isfinite(d).all() or d.norm() <= 1e-10:
         raise IneligibleFit("No usable oblique correction")
-    # Fit the negative off-axis output drift on X. Keeping D as the
-    # left factor constrains the repair to the steering null space.
-    c = coeff.double()
-    repair = dual(x, x @ c.T, ridge).T @ x
-    alpha = p.get("input_protection", 0.0)
-    # Heal only the remaining fraction off-axis. At full input protection
-    # the two corrections coincide and must not be subtracted twice.
-    along = c - alpha * repair
-    repaired = c - (alpha + (1 - alpha) * p["healing"]) * repair
-    return torch.cat((axes, d.float()), 1), torch.cat((along, repaired)).float()
+    return d

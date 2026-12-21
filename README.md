@@ -298,6 +298,8 @@ Regression, joint and oblique fits can use `input_protection` from 0 to 1 to sub
 
 During refinement, the scheduler can test full input protection on a leading eligible joint or oblique edit. If KL falls and the protected edit has some matches but misses others, the scheduler can raise strength by the square root of the ratio of the KL limit to measured KL. Further increases require higher match counts and KL below the limit. Each proposal uses a regular trial.
 
+For consecutive edits to the same dense linear writers, Lucid2 keeps one set of reusable fit factors in memory. It restores stock weights between attempts. When the scheduler increases only strength from an eligible parent, it can measure KL on the deployed weights before generation. If KL reaches the limit, it tries an intermediate strength. The journal records these measurements in `strength_probes`. Only the accepted candidate generates responses for that trial. Each draw uses a fresh generation cache.
+
 The optimizer expands the initial ranges for positive scales such as strength and ridge regularization when an eligible leader approaches either edge. It can adjust local mixing continuously between zero and one. When a recurrent edit improves the joint objective, the scheduler can refine its read gain, write gain or balance exponent individually.
 
 When a high-scoring edit exceeds the KL limit, the scheduler can try a weaker edit. If that still exceeds the limit, it can add input protection at the weaker strength. If weakening loses matches within the limit or produces duplicate weights, it can protect the original edit instead. These attempts count toward the trial budget. Start a fresh study for this search protocol.
