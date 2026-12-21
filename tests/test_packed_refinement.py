@@ -253,3 +253,92 @@ def test_zero_hit_probes_supply_no_tuning_target():
     blank = trial(0, 0, 0.01)
     assert candidate([blank], ("a", "b"), 0.1) == (None, {})
     assert tune([blank], 0.1) is None
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_tune_narrows_measured_bracket_after_a_failed_midpoint(paired):
+    def point(n, strength, score, kl):
+        return trial(
+            n, score, kl, strength=strength, second=strength / 2 if paired else None
+        )
+
+    history = [point(0, 4.0, 0.95, 0.3), point(1, 2.0, 0.7, 0.06)]
+    assert tune(history, 0.1)[0]["strength"] == 3.0
+    history.append(point(2, 3.0, 0.9, 0.14))
+    step, parents = tune(history, 0.1)
+    assert step["strength"] == 2.5
+    assert parents == [2]
+    if paired:
+        assert step["companion"]["strength"] == 1.25
+    history.append(point(3, 2.5, 0.8, 0.08))
+    assert tune(history, 0.1)[0]["strength"] == 2.75
+
+
+def test_packed_startup_and_explicit_defaults_share_kl_evidence():
+    safe = trial(0, 0.7, 0.05, strength=2.0)
+    miss = trial(1, 0.95, 0.18, strength=4.0)
+    miss.user_attrs["parameters"].update(geometry="centroid", local_fraction=0.0)
+    assert tune([safe, miss], 0.1)[0]["strength"] == 3.0
+
+
+def test_audit_reports_rejected_packed_actions():
+    from lucid2.search.audit import payload
+
+    report = dict(
+        study="fixture",
+        baseline=0.0,
+        max_kld=0.1,
+        convergence={},
+        early_stop=None,
+        trials=[dict(packed_action="optimizer", rejected_packed_action="tune")],
+    )
+    assert payload(report)["trials"][0]["rejected_packed_action"] == "tune"
+
+
+def test_joint_bracket_ignores_off_axis_measurements():
+    safe = trial(0, 0.7, 0.05, strength=2.0, second=1.0)
+    high = trial(1, 0.99, 0.2, strength=4.0, second=2.0)
+    off = trial(2, 0.8, 0.12, strength=3.0, second=2.0)
+    lower = trial(3, 0.6, 0.08, strength=3.0, second=1.5)
+    step, parents = tune([safe, high, off, lower], 0.1)
+    assert parents == [1]
+    assert (step["strength"], step["companion"]["strength"]) == (3.5, 1.75)
+
+
+def test_packed_protocol_resumes_and_allows_legacy_replay(tmp_path):
+    import optuna
+    from check_optimizer import (
+        Landscape,
+        ComplianceScorer,
+        run_study,
+        scheduler,
+        S3Sampler,
+    )
+
+    def run(budget):
+        session = Landscape("tradeoff", 12)
+        session.projections = ("stochastic",)
+        return run_study(
+            tmp_path,
+            identity={"case": "packed"},
+            budget=budget,
+            seed=12,
+            scorer=ComplianceScorer([{"text": "fixture", "keywords": ["hit"]}]),
+            session=session,
+            sampler=S3Sampler(seed=12, n_startup_trials=2),
+            propose=scheduler(session, 2, 12, max_kld=0.1),
+            applied=True,
+            kl_prompts=("control",),
+            max_kld=0.1,
+        )
+
+    run(1)
+    assert run(2) is not None
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    )
+    journal = optuna.load_study(storage=storage, study_name="s3")
+    journal.set_user_attr("protocol", 9)
+    with pytest.raises(ValueError, match="protocol"):
+        run(3)
+    assert run(None) is None

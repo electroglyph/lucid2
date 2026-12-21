@@ -4,7 +4,7 @@
 import json
 from collections import Counter, defaultdict
 from itertools import combinations
-from math import exp, sqrt
+from math import exp, isclose, sqrt
 from statistics import median
 
 from .balance import confidence
@@ -26,9 +26,10 @@ def _value(t, limit):
 
 def _key(p):
     # Startup omits the default used by PackedSession._edit_window.
-    canonical = {"projection": "stochastic", **p}
+    defaults = dict(projection="stochastic", geometry="centroid", local_fraction=0.0)
+    canonical = {**defaults, **p}
     if "companion" in p:
-        canonical["companion"] = {"projection": "stochastic", **p["companion"]}
+        canonical["companion"] = {**defaults, **p["companion"]}
     return json.dumps(canonical, sort_keys=True)
 
 
@@ -87,16 +88,9 @@ def _family(p):
     return _key(base)
 
 
-def _steps(family, leader, limit):
+def _extrapolate(family, leader, limit):
     start = _strengths(_params(leader))
     kl = _kl(leader)
-    if kl >= limit:
-        # Bisect an actual feasible/infeasible bracket before extrapolating.
-        safe = [t for t in family if _kl(t) < limit]
-        for t in sorted(safe, key=lambda r: (-r.score, -_kl(r))):
-            low = _strengths(_params(t))
-            if all(a <= b for a, b in zip(low, start)):
-                yield tuple((a + b) / 2 for a, b in zip(low, start))
     visits = Counter()
     parents = {t.number: t for t in family}
     for t in family:
@@ -148,13 +142,46 @@ def tune(done, limit):
         leader = max(family, key=lambda t: (t.score, -_kl(t)))
         if not leader.score:
             continue
-        for values in _steps(family, leader, limit):
+        for values, parent in _probes(family, leader, limit):
             values = [min(STRENGTH.high, max(STRENGTH.low, v)) for v in values]
-            p = dict(_params(leader), strength=values[0])
+            p = dict(_params(parent), strength=values[0])
             if len(values) == 2:
                 p["companion"] = dict(p["companion"], strength=values[1])
             if _key(p) not in seen:
-                return p, [leader.number]
+                return p, [parent.number]
+
+
+def _steps(family, leader, limit):
+    yield from (values for values, _ in _probes(family, leader, limit))
+
+
+def _probes(family, leader, limit):
+    if _kl(leader) >= limit:
+        measured = {_strengths(_params(t)): t for t in family}
+        safe = [t for t in family if _kl(t) < limit]
+        for t in sorted(safe, key=lambda r: (-r.score, -_kl(r))):
+            low = _strengths(_params(t))
+            high = _strengths(_params(leader))
+            if low == high or not all(a <= b for a, b in zip(low, high)):
+                continue
+            # Keep both window strengths on the same line. A measurement
+            # that changed only one axis cannot bound a joint rescaling.
+            axis = next(i for i, (a, b) in enumerate(zip(low, high)) if a < b)
+            for point in measured:
+                if not low[axis] < point[axis] < high[axis]:
+                    continue
+                fraction = (point[axis] - low[axis]) / (high[axis] - low[axis])
+                if all(
+                    isclose(v, a + fraction * (b - a))
+                    for v, a, b in zip(point, low, high)
+                ):
+                    if _kl(measured[point]) < limit:
+                        low = point
+                    else:
+                        high = point
+            yield tuple((a + b) / 2 for a, b in zip(low, high)), measured[high]
+    for values in _extrapolate(family, leader, limit):
+        yield values, leader
 
 
 def compare_projection(done, methods, limit):
@@ -201,7 +228,7 @@ def candidate(done, methods, limit):
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True
     )
     # The regular optimizer wins ties and handles all lower priorities.
-    for action in ordered[:ordered.index("optimizer")]:
+    for action in ordered[: ordered.index("optimizer")]:
         if action == "projection":
             result = compare_projection(done, methods, limit)
         elif action == "combine":

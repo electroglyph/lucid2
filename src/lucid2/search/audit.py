@@ -330,6 +330,7 @@ def payload(report):
         "writer_stats",
         "encoded_projections",
         "packed_action",
+        "rejected_packed_action",
         "packed_parents",
         "digest",
         "strength_parent",

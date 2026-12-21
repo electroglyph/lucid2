@@ -299,6 +299,8 @@ def run_study(
             # Non-packed KL searches now revisit promising over-limit windows.
             if applied and not getattr(session, "projections", ()):
                 protocol += 128
+            elif applied:
+                protocol += 256  # Packed refinement tracks measured midpoint outcomes.
             if getattr(session, "memory", None):
                 protocol += 2
             # KL-aware stream and memory proposals change the resume sequence.
