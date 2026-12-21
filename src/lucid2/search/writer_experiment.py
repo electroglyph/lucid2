@@ -6,20 +6,26 @@ Compare projection (arXiv:2406.11717), coupled preservation/target fitting
 The finite differences and residual correction are experimental hypotheses.
 """
 
+from collections import Counter, deque
 from dataclasses import asdict, dataclass
-from math import isfinite
+from math import gcd, isfinite
 from pathlib import Path
+from random import Random
 
 import torch
 
 from lucid2.modifiers.shared_subspace_steering.engine import Prompt
 from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
+from .study import DEFAULT_MAX_KLD, validate_max_kld
+
+CONTROLS = ("uniform", "protected")
 ARMS = (
-    "uniform",
+    *CONTROLS,
     "diagonal",
     "joint",
-    "protected",
+    "scalar",
+    "kl_scaled",
     "corrected",
     "secant",
     "transport",
@@ -39,10 +45,13 @@ class Design:
     preservation: float = 1.0
     ceiling: float = 3.0
     signed: bool = True
+    methods_per_window: int = 10
 
     def __post_init__(self):
         if (
-            type(self.signed) is not bool
+            type(self.methods_per_window) is not int
+            or not len(CONTROLS) < self.methods_per_window <= len(ARMS)
+            or type(self.signed) is not bool
             or type(self.pairs) is not int
             or self.pairs < 2
             or type(self.repeats) is not int
@@ -65,7 +74,20 @@ class Design:
 
     @property
     def block(self):
-        return len(ARMS) * len(self.strengths) * self.repeats
+        return self.methods_per_window * len(self.strengths) * self.repeats
+
+    def methods(self, block, seed):
+        """Hold controls fixed. Rotate challengers evenly, independently of outcomes."""
+        pool = list(ARMS[len(CONTROLS) :])
+        count = self.methods_per_window - len(CONTROLS)
+        if count == len(pool):
+            return ARMS
+        # Shuffle once per balanced cycle so method and branch order don't lock.
+        cycle, index = divmod(block, len(pool) // gcd(len(pool), count))
+        Random(f"{seed}/{cycle}").shuffle(pool)
+        start = index * count % len(pool)
+        selected = (pool + pool)[start : start + count]
+        return CONTROLS + tuple(a for a in ARMS if a in selected)
 
 
 def solve(gram, rhs, prior, penalty, ceiling, *, signed=True):
@@ -84,7 +106,7 @@ def solve(gram, rhs, prior, penalty, ceiling, *, signed=True):
 
 
 @torch.no_grad()
-def capture(session, rows):
+def capture(session, rows, *, observe=None):
     """Measure after all writer paths merge, immediately before the language head."""
     local = session.local
     head = local.model.get_output_embeddings()
@@ -102,7 +124,11 @@ def capture(session, rows):
         for offset in range(0, len(rows), local.batch_size):
             batch = rows[offset : offset + local.batch_size]
             prior = len(parts)
-            local.get_logits(batch)
+            logits = local.get_logits(batch)
+            if observe is not None and offset < len(rows) // 2:
+                # Only the calibration references. Never use the evaluation controls.
+                end = len(rows) // 2 - offset
+                observe(offset, logits[:end].detach().cpu().double().log_softmax(-1))
             if len(parts) != prior + 1:
                 raise ValueError("Expected one output projection per calibration batch")
     value = torch.cat(parts)
@@ -111,16 +137,36 @@ def capture(session, rows):
     return value
 
 
-def response(session, params, rows, stock):
+def response(session, params, rows, stock, *, deployed=None, observe=None):
+    # Inside an objective the study owns the live deployment. Standalone probes
+    # own their own edits and always restore them before the next measurement.
     try:
-        digest = session.apply(params)
-        return capture(session, rows) - stock if digest else torch.zeros_like(stock)
+        digest = session.apply(params) if deployed is None else deployed
+        if not digest:
+            return torch.zeros_like(stock)
+        return capture(session, rows, observe=observe) - stock
     finally:
-        session.restore()
+        if deployed is None:
+            session.restore()
 
 
 class Fit:
-    def __init__(self, session, params, rows, stock, design):
+    def __init__(
+        self,
+        session,
+        params,
+        rows,
+        stock,
+        design,
+        *,
+        reference,
+        max_kld=DEFAULT_MAX_KLD,
+    ):
+        if len(reference) != design.pairs:
+            raise ValueError("Missing stock reference logits")
+        self.reference = reference
+        self.max_kld = max_kld
+        self.calibration_kl = {}
         self.session, self.params, self.rows = session, params, rows
         self.stock, self.design = stock, design
         columns = []
@@ -158,6 +204,20 @@ class Fit:
         prior = torch.full_like(self.rhs, strength)
         if arm == "uniform":
             return prior
+        if arm == "kl_scaled":
+            # Locally KL scales as squared gain. The highest dose targets the
+            # budget, lower doses retain their relative amplitude. The separate
+            # control panel still decides actual eligibility after deployment.
+            initial = self.weights("protected", strength)
+            self.measure(initial)
+            drift = self.calibration_kl[tuple(initial.tolist())][::2].mean().item()
+            peak = initial.abs().max().item()
+            if not drift or not peak:
+                return initial
+            scale = (self.max_kld / drift) ** 0.5 * (
+                strength / max(self.design.strengths)
+            )
+            return initial * min(scale, self.design.ceiling / peak)
         gram = self.gram
         rhs = self.rhs * strength
         if arm == "diagonal":
@@ -189,6 +249,12 @@ class Fit:
         if arm not in ("diagonal", "joint"):
             lam = self.design.preservation
             gram = gram + lam * self.guard
+            if arm == "scalar":
+                # Restrict the same protected objective to w = gain * ones.
+                penalty = self.penalty * len(prior)
+                gain = (rhs.sum() + penalty * strength) / (gram.sum() + penalty)
+                lower = -self.design.ceiling if self.design.signed else 0.0
+                return gain.clamp(lower, self.design.ceiling).expand_as(prior)
             if arm in ("corrected", "secant", "catchup"):
                 initial = self.weights("protected", strength)
                 actual = self.measure(initial)
@@ -222,16 +288,33 @@ class Fit:
             signed=self.design.signed,
         )
 
-    def measure(self, weights):
+    def measure(self, weights, *, deployed=None):
         key = tuple(weights.tolist())
         if key not in self.cache:
+            kl = torch.zeros(self.design.pairs, dtype=torch.double)
+
+            def observe(offset, logp):
+                base = self.reference[offset : offset + len(logp)]
+                terms = base.exp() * (base - logp)
+                values = terms.masked_fill(base.isneginf(), 0).sum(-1)
+                if not values.isfinite().all():
+                    raise IneligibleFit("Nonfinite calibration KL")
+                kl[offset : offset + len(logp)] = values.clamp_min(0)
+
             self.cache[key] = response(
-                self.session, self.parameters(weights), self.rows, self.stock
+                self.session,
+                self.parameters(weights),
+                self.rows,
+                self.stock,
+                deployed=deployed,
+                observe=observe,
             )
+            self.calibration_kl[key] = kl
         return self.cache[key]
 
-    def metrics(self, weights, strength):
-        actual = self.measure(weights).double()
+    def metrics(self, weights, strength, *, deployed=None):
+        actual = self.measure(weights, deployed=deployed).double()
+        kl = self.calibration_kl[tuple(weights.tolist())]
         pred = self.jac @ weights
         ref, target = actual.chunk(2)
         goal = self.shift * strength
@@ -239,6 +322,9 @@ class Fit:
         denom = self.gram.diag().sqrt().clamp_min(1e-12)
         cosine = self.gram / denom[:, None] / denom[None, :]
         return {
+            "calibration_reference_kl": kl.tolist(),
+            "validation_kl": kl[1::2].mean().item(),
+            "coefficient_rms": float(weights.square().mean().sqrt()),
             "probe_response_norms": self.gram.diag().sqrt().tolist(),
             "cross_coupling": float(cosine.triu(1).norm()),
             "reference_drift": (ref.norm(dim=1) / scale).tolist(),
@@ -250,8 +336,34 @@ class Fit:
         }
 
 
+def balanced_windows(windows):
+    """Spread the early budget across bases and branches while preserving
+    the original screening order within each combination.
+    """
+    groups = {}
+    for p in windows:
+        if len(p["writers"]) > 1:
+            key = (p.get("basis"), p.get("branches"))
+            groups.setdefault(key, deque()).append(p)
+    bases, branches, pairs = Counter(), Counter(), Counter()
+
+    def priority(key):
+        a, b = bases[key[0]], branches[key[1]]
+        return max(a, b), a + b, pairs[key]
+
+    while groups:
+        key = min(groups, key=priority)
+        yield groups[key].popleft()
+        bases[key[0]] += 1
+        branches[key[1]] += 1
+        pairs[key] += 1
+        if not groups[key]:
+            del groups[key]
+
+
 class Experiment:
-    def __init__(self, design, checkpoint):
+    def __init__(self, design, checkpoint, *, max_kld=DEFAULT_MAX_KLD):
+        self.max_kld = validate_max_kld(max_kld)
         self.design = design
         self.checkpoint = checkpoint
         self.current = None
@@ -269,15 +381,17 @@ class Experiment:
         self.rows = [
             Prompt(session.system, x) for x in session.good[:n] + session.bad[:n]
         ]
-        windows = (p for p in joint_locations(session) if len(p["writers"]) > 1)
+        windows = balanced_windows(joint_locations(session))
         self.plan = [dict(p, location=i) for i, p in enumerate(windows)]
         if not self.plan or budget > self.design.block * len(self.plan):
             raise ValueError("Insufficient multi-writer windows for this experiment")
         self.plan_counts = {"joint": len(self.plan)}
         self.config = {
-            "protocol": "writer-response-v2",
+            "protocol": "writer-response-v3",
             "design": asdict(self.design),
             "arms": ARMS,
+            "controls": CONTROLS,
+            "max_kld": self.max_kld,
             "seeds": self.seeds,
             "batch_size": settings.batch_size,
             "max_tokens": settings.max_tokens,
@@ -306,7 +420,11 @@ class Experiment:
 
     def prepare_block(self):
         if self.stock is None:
-            self.stock = capture(self.session, self.rows)
+            reference = []
+            self.stock = capture(
+                self.session, self.rows, observe=lambda _, x: reference.append(x)
+            )
+            self.reference = torch.cat(reference)
         self.current = None
         while self.cursor < len(self.plan):
             params = self.plan[self.cursor]
@@ -316,7 +434,13 @@ class Experiment:
             )
             try:
                 self.current = Fit(
-                    self.session, params, self.rows, self.stock, self.design
+                    self.session,
+                    params,
+                    self.rows,
+                    self.stock,
+                    self.design,
+                    reference=self.reference,
+                    max_kld=self.max_kld,
                 )
                 return
             except IneligibleFit as exc:
@@ -327,11 +451,13 @@ class Experiment:
         raise ValueError("No more measurable joint writer windows")
 
     def __call__(self, trial):
-        repeat_dose, arm_index = divmod(self.index % self.design.block, len(ARMS))
+        block, offset = divmod(self.index, self.design.block)
+        methods = self.design.methods(block, self.seeds[0])
+        repeat_dose, arm_index = divmod(offset, len(methods))
         repeat, dose_index = divmod(repeat_dose, len(self.design.strengths))
         if self.current is None or not self.index % self.design.block:
             self.prepare_block()
-        arm = ARMS[arm_index]
+        arm = methods[arm_index]
         dose = self.design.strengths[dose_index]
         fit = self.current
         weights = fit.weights(arm, dose)
@@ -340,9 +466,15 @@ class Experiment:
             arm=arm,
             dose=dose,
             draw_seed=self.seeds[repeat],
-            block=self.index // self.design.block,
+            block=block,
         )
-        metrics = fit.metrics(weights, dose)
+        digest = self.session.apply(params)
+        key = (self.cursor, arm, dose)
+        if key in self.expected and digest != self.expected[key]:
+            raise RuntimeError("Writer experiment replay changed the deployed edit")
+        self.expected[key] = digest
+        # The enclosing study restores the live edit even if measurement fails.
+        metrics = fit.metrics(weights, dose, deployed=digest)
         if not self.index % self.design.block:
             # Sufficient statistics for re-solving the linear fit offline.
             triangle = torch.triu_indices(len(weights), len(weights))
@@ -353,11 +485,6 @@ class Experiment:
                 "target_energy": float(fit.goal.square().sum()),
                 "penalty": fit.penalty,
             }
-        digest = self.session.apply(params)
-        key = (self.cursor, arm, dose)
-        if key in self.expected and digest != self.expected[key]:
-            raise RuntimeError("Writer experiment replay changed the deployed edit")
-        self.expected[key] = digest
         for name, value in {
             "phase": "experiment",
             "phase_reason": arm,
@@ -380,14 +507,18 @@ def run(
     settings,
     work_dir,
     n_trials=1000,
-    max_kld=0.1,
+    max_kld=DEFAULT_MAX_KLD,
     design=Design(),
     interval=10,
     private=False,
     revision=None,
     **inputs,
 ):
-    """Run a separate matched study, publishing only measurements."""
+    """Run one matched study, publishing only measurements.
+
+    Each window compares the same methods across all doses and seeds.
+    Set methods_per_window to len(ARMS) for a fully crossed experiment.
+    """
     from lucid2.auto import resolve_hf_model_snapshot
     from lucid2.infra.writer_checkpoint import WriterCheckpoint
 
@@ -408,6 +539,6 @@ def run(
         max_kld=max_kld,
         archive=False,
         diagnostics=checkpoint,
-        _experiment=Experiment(design, checkpoint),
+        _experiment=Experiment(design, checkpoint, max_kld=max_kld),
         **inputs,
     )

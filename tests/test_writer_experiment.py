@@ -143,7 +143,9 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch):
     session = run(tmp_path / "fresh")
     assert session.seeds == [888] * 10 + [889] * 20
     payload = json.loads(target.read_bytes())
-    assert payload["completed"] == 40 and set(payload["comparison"]) == set(ARMS)
+    assert payload["completed"] == 40 and set(payload["comparison"]) == set(
+        Design().methods(0, 888)
+    )
     assert b"hidden fixture" not in target.read_bytes()
     assert all(row["pairs"] == 4 for row in payload["comparison"].values())
     assert not run(tmp_path / "fresh").seeds
@@ -215,16 +217,26 @@ def test_nonlinear_writer_methods_ignore_validation_rows(monkeypatch):
     interaction = torch.randn(12, 5, generator=gen)
     params = {"writers": [[i, 0] for i in range(3)]}
 
-    def measure(session, p, rows, baseline):
+    def measure(session, p, rows, baseline, *, observe=None, deployed=None):
         if "writer_scales" not in p:
             return jac[:, :, p["writers"][0][0]] * p["strength"]
         w = torch.tensor(list(p["writer_scales"].values()))
-        return jac @ w + interaction * w[0] * w[1]
+        delta = jac @ w + interaction * w[0] * w[1]
+        if observe:
+            observe(0, (stock[:6] + delta[:6]).double().log_softmax(-1))
+        return delta
 
     monkeypatch.setattr(wx, "response", measure)
 
     def fit_all():
-        fit = wx.Fit(None, params, None, stock.clone(), Design(pairs=6))
+        fit = wx.Fit(
+            None,
+            params,
+            None,
+            stock.clone(),
+            Design(pairs=6),
+            reference=stock[:6].double().log_softmax(-1),
+        )
         with pytest.raises(ValueError, match="Unknown"):
             fit.weights("missing", 1.0)
         return torch.stack([fit.weights(arm, 1.0) for arm in ARMS])
@@ -235,3 +247,118 @@ def test_nonlinear_writer_methods_ignore_validation_rows(monkeypatch):
     for x in (stock, jac, interaction):
         x[1::2] *= -100
     torch.testing.assert_close(weights, fit_all())
+
+
+def test_measured_edit_is_scored_without_a_second_deployment(monkeypatch):
+    session = Fake()
+    calls = []
+    original = session.apply
+
+    def count(p):
+        calls.append(p)
+        return original(p)
+
+    monkeypatch.setattr(session, "apply", count)
+    exp = Experiment(Design(pairs=4), NS(resume=lambda study: None))
+    exp.prepare(session, session.local.settings, 40)
+    exp.start(NS(get_trials=lambda **kw: []))
+    first = exp(NS(set_user_attr=lambda *args: None))
+    assert session.edit is first
+    assert len(calls) == len(first["writers"]) + 1
+    session.restore()
+
+
+def test_rotation_matches_within_windows_and_balances_across_them():
+    from collections import Counter
+
+    design = Design()
+    assert design.block * 25 == 1000
+    blocks = [design.methods(i, 888) for i in range(25)]
+    assert all(len(set(b)) == 10 and b[:2] == ("uniform", "protected") for b in blocks)
+    counts = Counter(a for b in blocks for a in b)
+    assert counts == {a: (25 if a in ("uniform", "protected") else 20) for a in ARMS}
+    assert blocks[13] == design.methods(13, 888)
+    assert blocks != [design.methods(i, 889) for i in range(25)]
+    assert Design(methods_per_window=len(ARMS)).methods(0, 888) == ARMS
+    for n in (2, len(ARMS) + 1):
+        with pytest.raises(ValueError):
+            Design(methods_per_window=n)
+
+
+def test_scalar_minimizes_protected_loss_and_kl_scale_tracks_budget():
+    m = Fake()
+    m.local.batch_size = 3
+    exp = Experiment(Design(pairs=4, ceiling=10), NS())
+    exp.prepare(m, m.local.settings, 40)
+    exp.prepare_block()
+    fit = exp.current
+    gain = fit.weights("scalar", 1.0)
+    assert gain[0] == gain[1]
+
+    def loss(w):
+        return (
+            (fit.bad @ w - fit.goal).square().sum()
+            + (fit.good @ w).square().sum()
+            + fit.penalty * (w - 1.0).square().sum()
+        )
+
+    assert loss(fit.weights("protected", 1.0)) <= loss(gain)
+    assert loss(gain) < min(loss(gain - 0.01), loss(gain + 0.01))
+    dose = max(exp.design.strengths)
+    w = fit.weights("protected", dose)
+    stats = fit.metrics(w, dose)
+    actual = fit.measure(w)[:4].double()
+    drift = -actual.log_softmax(-1).mean(1) - torch.log(
+        torch.tensor(2.0, dtype=torch.double)
+    )
+    torch.testing.assert_close(
+        torch.tensor(stats["calibration_reference_kl"], dtype=torch.double), drift
+    )
+    fit.max_kld = drift.mean().item() / 4
+    torch.testing.assert_close(fit.weights("kl_scaled", dose), w / 2)
+    fit.max_kld *= 16
+    torch.testing.assert_close(fit.weights("kl_scaled", dose), w * 2)
+    fit.max_kld = 1e8
+    assert fit.weights("kl_scaled", dose).abs().max().item() == pytest.approx(10.0)
+    assert m.edit is None
+
+
+def test_comparisons_use_shared_windows_and_count_lost_eligibility():
+    from lucid2.infra.writer_checkpoint import compare
+
+    def row(arm, block, score, eligible=True, seed=888):
+        return {
+            "parameters": {"block": block, "arm": arm, "dose": 1.0, "draw_seed": seed},
+            "score": score,
+            "mean_kl": 0.05 if eligible else 0.2,
+            "digest": f"{arm}/{block}",
+            "eligible": eligible,
+        }
+
+    rows = [
+        row("scalar", 0, 0.5),
+        row("protected", 0, 0.75, False),
+        row("scalar", 0, 0.5, seed=889),
+        row("protected", 0, 0.75, False, 889),
+        row("protected", 1, 1.0),  # no scalar control in this window
+        row("scalar", 2, 0.5),
+        row("protected", 2, 0.25),
+    ]
+    stats = compare(rows, "scalar")["protected"]
+    assert stats["windows"] == 2 and stats["pairs"] == 3
+    assert stats["lost_eligibility"] == 2 and stats["paired_eligible"] == 1
+    assert stats["eligible_delta_score"] == -0.25
+    assert stats["window_delta_score_sd"] == pytest.approx(0.5 / 2**0.5)
+    assert stats["windows_improved"] == stats["windows_worse"] == 1
+
+
+def test_first_balanced_cycle_covers_available_bases_and_branches():
+    m = Fake()
+    m.trace = [None] * 8
+    m.joint = {(i, j): 1.0 for i in range(8) for j in range(3)}
+    m.windows = [(i, list(range(i - 2, i + 1))) for i in range(2, 8)]
+    exp = Experiment(Design(pairs=4), NS())
+    exp.prepare(m, m.local.settings, 200)
+    first = exp.plan[:5]
+    assert {p["basis"] for p in first} == {p["basis"] for p in exp.plan}
+    assert {p["branches"] for p in first} == {p["branches"] for p in exp.plan}

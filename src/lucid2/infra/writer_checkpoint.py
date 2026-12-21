@@ -4,21 +4,21 @@
 import json
 import time
 from pathlib import Path
-from statistics import fmean
+from statistics import fmean, stdev
 
 from .credentials import check_credentials
 
 FILE = "diagnostics/progress.json"
 
 
-def compare(rows):
+def compare(rows, control="uniform"):
     """Pair by window, strength and sampling seed. Never discard failed KL tests."""
     controls = {}
     groups = {}
     for row in rows:
         p = row["parameters"]
         key = (p["block"], p["dose"], p["draw_seed"])
-        if p["arm"] == "uniform":
+        if p["arm"] == control:
             controls[key] = row
         groups.setdefault(p["arm"], []).append((key, row))
     summary = {}
@@ -27,7 +27,27 @@ def compare(rows):
         if not pairs:
             continue
         valid = [(r, c) for r, c in pairs if r["eligible"] and c["eligible"]]
+        # Seeds and doses on the same writer window are repeated measurements.
+        # Report spread across windows, without assuming the windows are independent.
+        by_window = {}
+        for r, c in pairs:
+            by_window.setdefault(r["parameters"]["block"], []).append(
+                r["score"] - c["score"]
+            )
+        effects = [fmean(deltas) for deltas in by_window.values()]
         summary[arm] = {
+            "windows": len(effects),
+            "window_delta_score_sd": stdev(effects) if len(effects) > 1 else None,
+            "windows_improved": sum(x > 0 for x in effects),
+            "windows_worse": sum(x < 0 for x in effects),
+            "same_edit": sum(r["digest"] == c["digest"] for r, c in pairs),
+            "stock_edits": sum(not r["digest"] for r, _ in pairs),
+            "became_eligible": sum(
+                r["eligible"] and not c["eligible"] for r, c in pairs
+            ),
+            "lost_eligibility": sum(
+                c["eligible"] and not r["eligible"] for r, c in pairs
+            ),
             "pairs": len(pairs),
             "eligible": sum(r["eligible"] for r, _ in pairs),
             "distinct": len({r["digest"] for r, _ in pairs if r["digest"]}),
@@ -141,6 +161,8 @@ class WriterCheckpoint:
                 if key in source:
                     row[key] = source[key]
         data["comparison"] = compare(data["trials"])
+        data["vs_protected"] = compare(data["trials"], "protected")
+        data["vs_scalar"] = compare(data["trials"], "scalar")
         content = json.dumps(data, allow_nan=False, separators=(",", ":")).encode()
         check_credentials(content, self.token)
         if self.head is None:
