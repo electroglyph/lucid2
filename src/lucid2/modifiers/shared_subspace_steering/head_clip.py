@@ -93,17 +93,3 @@ def probe(layer, device):
     if w is None:
         return (states,)
     return states, torch.tensor([[1, 65536]], device=device)
-
-
-def matches_precision(layer, states, *args):
-    """Check whether learned scaling promotes low-precision activations."""
-    for dtype in (torch.bfloat16, torch.float16):
-        try:
-            output = layer.forward(states.to(dtype), *args)
-        except torch.OutOfMemoryError:
-            raise
-        except RuntimeError:
-            return False
-        if not isinstance(output, torch.Tensor) or output.dtype != dtype:
-            return False
-    return True

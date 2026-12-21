@@ -570,3 +570,31 @@ def test_scaled_clipping_preserves_promoted_output(monkeypatch):
     expected = layer(x)
     with fast_decode.accelerated(fast_decode.backends(layer)):
         torch.testing.assert_close(layer(x), expected)
+
+
+@torch.no_grad()
+def test_capped_gate_preserves_promoted_dtype(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    class Cap(torch.nn.Module):
+        softcap = 4.0
+
+        def forward(self, x):
+            return (x.float()/self.softcap).tanh()*self.softcap
+
+    class Gate(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_softcap = Cap()
+            self.up_softcap = Cap()
+
+        def forward(self, gate, up):
+            return self.gate_softcap(gate)*gate.float().sigmoid()*self.up_softcap(up)
+
+    layer = Gate()
+    model = torch.nn.ModuleList([torch.nn.Linear(1,1,device="cuda"),layer]).eval()
+    monkeypatch.setenv("LUCID2_TRITON_DECODE","1")
+    x=torch.ones(4,128,dtype=torch.bfloat16,device="cuda")
+    expected=layer(x,x)
+    with fast_decode.accelerated(fast_decode.backends(model)):
+        torch.testing.assert_close(layer(x,x),expected)

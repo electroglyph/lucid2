@@ -78,6 +78,7 @@ def backends(model):
                     layer,
                     capped_gate.probe(layer, device),
                     capped_gate.capped_gate,
+                    matches_precision,
                 )
                 args = head_clip.probe(layer, device)
                 if args is not None:
@@ -86,7 +87,7 @@ def backends(model):
                         layer,
                         args,
                         head_clip.clip if len(args) == 1 else head_clip.scaled_clip,
-                        head_clip.matches_precision,
+                        matches_precision,
                     )
                 check_forward(
                     targets,
@@ -155,6 +156,23 @@ def compatible(original, kernel):
         ]
 
     return named(original) == named(kernel)
+
+
+def matches_precision(layer, *args):
+    """FP32 probes alone cannot detect promotion of low-precision inputs."""
+    import torch
+
+    for dtype in (torch.bfloat16, torch.float16):
+        inputs = [x.to(dtype) if x.is_floating_point() else x for x in args]
+        try:
+            output = layer.forward(*inputs)
+        except torch.OutOfMemoryError:
+            raise
+        except RuntimeError:
+            return False
+        if not isinstance(output, torch.Tensor) or output.dtype != dtype:
+            return False
+    return True
 
 
 def check_forward(targets, layer, args, kernel, validate=None):
