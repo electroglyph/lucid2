@@ -95,7 +95,13 @@ def matches_rounding(layer, states):
         if weight is not None:
             normalized = normalized * weight.float()
         expected = normalized.to(dtype)
-        actual = layer.forward(inputs)
+        try:
+            actual = layer.forward(inputs)
+        except torch.OutOfMemoryError:
+            raise
+        except RuntimeError:
+            # A synthetic precision may be unsupported by this implementation.
+            return False
         if (
             not isinstance(actual, torch.Tensor)
             or actual.dtype != dtype

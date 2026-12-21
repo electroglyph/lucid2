@@ -529,3 +529,23 @@ def test_rms_dispatch_preserves_round_before_scale(dtype, monkeypatch):
         actual = layer(x)
     assert actual.dtype == expected.dtype
     assert actual.equal(expected)
+
+
+@torch.no_grad()
+def test_rms_probe_declines_unsupported_precision(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    class Restricted(torch.nn.Module):
+        variance_epsilon = 1e-6
+
+        def forward(self, hidden_states):
+            if hidden_states.dtype == torch.float16:
+                raise RuntimeError("FP16 unsupported")
+            x = hidden_states.float()
+            return (x * torch.rsqrt(x.square().mean(-1, True) + self.variance_epsilon)).to(hidden_states)
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layer = Restricted().eval()
+    layer.weight = torch.nn.Parameter(torch.ones(128, device="cuda"))
+    assert not fast_decode.backends(layer)
+    assert "forward" not in vars(layer)
