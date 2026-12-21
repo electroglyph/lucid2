@@ -170,12 +170,18 @@ def _locations(session):
             }
 
 
-def memory_candidate(done):
+def memory_candidate(done, *, protect_read=False):
     """Share uncertainty across parents that edit the same span."""
     parents = {}
     tried = {}
     scores = {}
     gains = {}
+    # The initial gains are reduced on the deployed weights when needed.
+    protected_start = (2.15, 0.35, True)
+
+    def direction(p):
+        return p["read"], p["write"], p.get("protect_read", False)
+
     for trial in done:
         p = trial.user_attrs["parameters"]
         if p["fit"] != "regression":
@@ -185,7 +191,12 @@ def memory_candidate(done):
             scores[trial.number] = [trial.value]
             continue
         number = p["parent"]
-        gain = (p["read"], p["write"])
+        # A scaled edit consumes its original proposal. Replaying the final
+        # gains must not start the same line search again after resume.
+        probes = (
+            trial.user_attrs.get("readout_probes") if p.get("protect_read") else None
+        )
+        gain = (probes[0]["read"], probes[0]["write"], True) if probes else direction(p)
         tried.setdefault(number, set()).add((*gain, p["balance"]))
         scores[number].append(trial.value)
         gains[number, gain] = max(gains.get((number, gain), trial.value), trial.value)
@@ -202,7 +213,7 @@ def memory_candidate(done):
             if "parent" in p:
                 n = p["parent"]
                 visits[span(n)] += 1
-                tried.setdefault(n, set()).add((p["read"], p["write"], p["balance"]))
+                tried.setdefault(n, set()).add((*direction(p), p["balance"]))
 
     def priority(n):
         score = sum(scores[n]) / len(scores[n])
@@ -210,15 +221,52 @@ def memory_candidate(done):
         return -(score + bonus), n
 
     for n in sorted(parents, key=priority):
-        choices = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)]
+        choices = [
+            (1.0, 0.0, False),
+            (0.0, 1.0, False),
+            (1.0, 1.0, False),
+            (0.5, 0.5, False),
+        ]
+        if protect_read:
+            choices.insert(0, protected_start)
+            choices.append((protected_start[0], 0.0, True))
         choices.sort(key=lambda pair: -gains.get((n, pair), -1.0))
         for balance in (0.0, 1.0):
-            for read, write in choices:
-                if (read, write, balance) not in tried.get(n, ()):
-                    return dict(
+            for read, write, projected in choices:
+                if (read, write, projected, balance) not in tried.get(n, ()):
+                    candidate = dict(
                         parents[n], parent=n, read=read, write=write, balance=balance
                     )
+                    if projected:
+                        candidate["protect_read"] = True
+                    return candidate
     return None
+
+
+def fit_readout_gains(session, p, digest, base, limit, probe, seen):
+    """Backtrack on actual deployed KL along one parent's read/write direction."""
+    probes = []
+    while digest and digest not in seen:
+        kl = probe(digest)
+        probes.append(
+            {"read": p["read"], "write": p["write"], "mean_kl": kl, "digest": digest}
+        )
+        if kl < limit:
+            return p, digest, probes
+        # At zero gain we recover this parent. Blend interpolation in
+        # sqrt(KL) with bisection to make progress even at exact equality.
+        span = sqrt(kl) - sqrt(base)
+        fraction = (sqrt(limit) - sqrt(base)) / span if span else 0.5
+        scale = (fraction + 0.5) / 2
+        if len(probes) > 1 and kl >= probes[-2]["mean_kl"]:
+            # Routing and rounding can make KL nonmonotonic. Skip one
+            # intermediate scale instead of abandoning a feasible parent.
+            scale *= scale
+        p = dict(p, read=p["read"] * scale, write=p["write"] * scale)
+        seen.add(digest)
+        session.restore()
+        digest = session.apply(p)
+    return p, None, probes
 
 
 def saturated_single(p, completed):
@@ -634,7 +682,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         # Interleave fits without disturbing the screened order within each.
         plan.sort(key=lambda p: p["location"])
 
-    def propose(trial):
+    def propose(trial, *, probe_kl=None):
         done = [
             t
             for t in trial.study.get_trials(deepcopy=False)
@@ -701,7 +749,10 @@ def scheduler(session, startup, seed, *, max_kld=None):
         elif step is not None:
             options.append(step)
         elif session.memory and not planned and prefer_memory(done, max_kld):
-            candidate = memory_candidate(done)
+            candidate = memory_candidate(
+                done,
+                protect_read=bool(getattr(session, "readout_sites", None)),
+            )
             if candidate is not None:
                 options.append(candidate)
         from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
@@ -769,6 +820,21 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 continue
             try:
                 digest = session.apply(p)
+                if (
+                    probe_kl is not None
+                    and max_kld is not None
+                    and p.get("protect_read")
+                    and digest
+                    and digest not in seen
+                ):
+                    parent = next(t for t in done if t.number == p["parent"])
+                    base = parent.user_attrs.get("mean_kl")
+                    if base is not None and base < max_kld:
+                        p, digest, probes = fit_readout_gains(
+                            session, p, digest, base, max_kld, probe_kl, seen
+                        )
+                        attempts += len(probes) - 1 + int(not digest)
+                        trial.set_user_attr("readout_probes", probes)
             except IneligibleFit as exc:
                 session.restore()
                 trial.set_user_attr("skipped_fit", str(exc))
@@ -820,4 +886,5 @@ def scheduler(session, startup, seed, *, max_kld=None):
         return None
 
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
+    propose.probe_readout = bool(getattr(session, "readout_sites", None))
     return propose

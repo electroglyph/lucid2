@@ -595,3 +595,85 @@ def test_stronger_multiwriter_miss_can_recover_before_refining_weak_leader():
     assert 1 < p["strength"] < 6.58
     assert dict(p, strength=6.58) == miss.user_attrs["parameters"]
     assert schedule.strength_step([safe, row(1, 6.58, 0.125, 0.232)], 0.1)[1] == 0
+
+
+def test_protected_memory_is_reachable_and_recovers_from_excess_kl():
+    session = fixture(memory={0: object()}, readout_sites={0: 0})
+    base = next(schedule.locations(session))
+    parent = record(0, base)
+    first, _ = ask(session, [parent])
+    assert first["protect_read"] and first["read"] > 1 and 0 < first["write"] < 1
+    assert first["parent"] == 0
+
+    def propose(kls):
+        measured = iter(kls)
+        attrs = {}
+        trial = NS(
+            number=1,
+            set_user_attr=attrs.__setitem__,
+            study=NS(get_trials=lambda *, deepcopy: [parent]),
+        )
+        proposal = schedule.scheduler(session, 0, 123, max_kld=0.1)
+        p = proposal(trial, probe_kl=lambda digest: next(measured))
+        return p, attrs
+
+    assert propose([0.05])[0] == first
+    reduced, attrs = propose([0.45, 0.22, 0.08])
+    assert attrs["digest"] == repr(reduced)
+    assert attrs["proposal_attempts"] == 3
+    assert reduced["protect_read"] and 0 < reduced["read"] < first["read"]
+    assert reduced["write"] / first["write"] == pytest.approx(
+        reduced["read"] / first["read"]
+    )
+    assert [m["mean_kl"] for m in attrs["readout_probes"]] == [0.45, 0.22, 0.08]
+    assert propose([0.45, 0.22, 0.08])[0] == reduced
+    assert propose([0.10, 0.09])[0]["read"] > reduced["read"]
+    # Measured on a routed model. A smaller readout can briefly increase KL.
+    crossed, bounced = propose([0.456, 0.239, 0.253, 0.08])
+    assert 0 < crossed["read"] < reduced["read"]
+    assert len(bounced["readout_probes"]) == 4
+    done = record(1, reduced, readout_probes=attrs["readout_probes"])
+    assert schedule.memory_candidate([parent, done], protect_read=True) != first
+    parent.user_attrs["mean_kl"] = 0.12
+    assert not propose([])[0].get("protect_read")
+    session.readout_sites = {}
+    assert "protect_read" not in ask(session, [record(0, base)])[0]
+
+
+def test_protected_memory_stops_duplicating_rounded_edits():
+    session = fixture(memory={0: object()}, readout_sites={0: 0})
+    parent = record(0, next(schedule.locations(session)))
+    first, _ = ask(session, [parent])
+    session.apply = lambda p: "same" if p.get("protect_read") else repr(p)
+    attrs = {}
+    trial = NS(
+        number=1,
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda *, deepcopy: [parent]),
+    )
+    propose = schedule.scheduler(session, 0, 123, max_kld=0.1)
+    readings = iter([0.4])
+    next_edit = propose(trial, probe_kl=lambda digest: next(readings))
+    assert "parent" not in next_edit
+    assert first in attrs["rejected"] and attrs["duplicates"] == 1
+    assert attrs["digest"] == repr(next_edit)
+
+
+def test_protected_memory_preserves_all_existing_directions_and_exhausts():
+    base = next(schedule.locations(fixture()))
+    rows = [record(0, base)]
+    for i in range(1, 13):
+        p = schedule.memory_candidate(rows, protect_read=True)
+        assert p and p not in [t.user_attrs["parameters"] for t in rows]
+        rows.append(record(i, p))
+    assert schedule.memory_candidate(rows, protect_read=True) is None
+    for balance in (0.0, 1.0):
+        ps = [r.user_attrs["parameters"] for r in rows[1:]]
+        selected = [p for p in ps if p["balance"] == balance]
+        assert {
+            (p["read"], p["write"]) for p in selected if not p.get("protect_read")
+        } == {(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)}
+        assert {p["write"] > 0 for p in selected if p.get("protect_read")} == {
+            True,
+            False,
+        }

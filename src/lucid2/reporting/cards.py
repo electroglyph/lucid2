@@ -272,6 +272,11 @@ def _method_lines(row, title, modes):
             f"- **Memory refinement** Based on trial {params['parent']} "
             f"with read gain {params['read']:g} and write gain {params['write']:g}."
         )
+        if params.get("protect_read"):
+            lines.append(
+                "- **Readout protection** Removed the reference input span from "
+                "recurrent readout updates before weight rounding."
+            )
     if params.get("normalize"):
         lines.append("- **Strength allocation** Balanced by measured writer effects.")
     if params.get("independent"):

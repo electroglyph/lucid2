@@ -99,8 +99,8 @@ Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 
 - **Fractional INT4** uses indexed Safetensors with `quant_method=fractional_q4`, groups of 256 weights and FP16 scales and offsets. Lucid2 keeps standard linear projections packed, decodes blocks for computation and writes edits back to the packed buffers before scoring. Custom embeddings can still use BF16. Export preserves the original shards, quantization metadata and untouched vision weights. Start a new study when switching from the older dense loader.
 - **Muse Glimmer** passed a local text inference, edit, restore, replay and reload smoke test with matching generation. A separate synthetic text-only model checks the same loader without a vision encoder.
-- **NemoChonk** tests use a five-layer hybrid decoder for cache and export checks. CUDA tests compare MXFP4 routing and projection with unpacked weights.
-- **Qwen4** tests cover fused recurrent projections, caches and weight restoration in two-layer text and multimodal models.
+- **NemoChonk** tests use a five-layer hybrid decoder for cache and export checks. CUDA tests compare MXFP4 routing and projection with unpacked weights. A separate run on the full 95B-A7B Preview checkpoint verified a protected recurrent readout edit after native export and reload. All bytes outside the edited projections and their scale tensors matched the source.
+- **Qwen4** tests cover protected memory readouts, fused recurrent projections, caches and weight restoration in two-layer text and multimodal fixtures. A separate run on the full 35B-A3B checkpoint verified that value edits kept the query and key rows byte-identical in all 30 fused recurrent layers.
 - **FP8, NVFP4 and MXFP8** tests cover applying edits and converting weights back to their storage formats.
 
 See the [port coverage report](docs/port-coverage.md) for test mappings, verification commands and remaining limits.
@@ -293,6 +293,10 @@ Lucid2 compares staged weights with the original checkpoint format before publis
 ### Parallel-stream search
 
 Optional planned startup visits distinct sources before expanding their writer windows. It starts at strength 1 and protects an earlier prompt position when calibration supports it. Refinement considers returns, uncertainty and rejected edits when choosing a source and window. It omits inactive parameters and limits rank to the measured contrast basis. A regression leader can make one strength adjustment toward its larger shortfall. If that adjustment fails to take the lead, the same leader cannot request it again.
+
+For eligible recurrent layers, the search can refine a regression edit by changing how the model reads and writes memory. A trial with `protect_read=true` projects each readout update away from the input directions observed on reference prompts. It includes repeated visits to the same writer. Value updates have a separate gain. Protection happens before weight rounding, so the deployed edit still needs a KL measurement.
+
+The journal records the parent trial, both gains and the number of protected directions per readout. An unavailable readout is skipped. If none qualify, the search moves to another proposal. Start a fresh study to use the new proposals. Earlier trials remain available for explicit replay.
 
 ### Resume, export and replay
 

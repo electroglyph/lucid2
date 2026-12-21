@@ -861,3 +861,59 @@ def test_hybrid_experiment_restores_and_repeats():
             for w, x in zip(session.local.model.parameters(), stock, strict=True)
         )
         assert all(not hasattr(m, "observe_routes") for m in exp.hybrid.routers)
+
+
+@torch.no_grad()
+def test_protected_recurrent_readouts_replay_and_export(tmp_path):
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+    from lucid2.search.schedule import locations
+
+    tiny(tmp_path)
+    (tmp_path / "tekken.json").touch()
+    s = native_session(extended=True)
+    model = s.local.model
+    model.source = tmp_path
+    source = load_file(tmp_path / "fixture.safetensors")
+    value = s.memory[0].wv
+    value.s3_grid = (
+        source[value.native_key.removesuffix("weight") + "qscale_weight"],
+        4,
+    )
+    assert s.readout_sites == {0: 0, 2: 0}
+    base = next(locations(s))
+    p = dict(base, parent=0, balance=0.0, read=2.15, write=0.35, protect_read=True)
+    stock = [w.clone() for w in model.parameters()]
+    digest = s.apply(p)
+    assert digest and s.writer_stats["0.o_proj"]["protected_rank"] > 0
+    ids = torch.tensor([[1, 2, 3, 4]])
+    expected = model(ids, ids.ne(0))
+    out = tmp_path / "export"
+    s.save(out)
+    edited = {k: v.clone() for k, v in model.named_parameters()}
+    s.restore()
+    assert all(
+        torch.equal(w, x) for w, x in zip(model.parameters(), stock, strict=True)
+    )
+    saved = load_file(out / "fixture.safetensors")
+    reloaded = backend.Decoder(
+        json.loads((out / "params.json").read_text()), saved.__getitem__
+    )
+    for k, w in reloaded.named_parameters():
+        assert torch.equal(edited[k], w), k
+    torch.testing.assert_close(reloaded(ids, ids.ne(0)), expected)
+    for name in source:
+        if ".experts." in name:
+            assert torch.equal(source[name], saved[name])
+    s.release_caches()
+    assert not s.readout_cache
+    assert s.apply(p) == digest
+    s.restore()
+    s.readout_cache.clear()
+    for i, j in s.readout_sites.items():
+        s.x[i, j].zero_()
+    with pytest.raises(IneligibleFit, match="readout"):
+        s.apply(p)
+    assert not s.original
+    assert all(
+        torch.equal(w, x) for w, x in zip(model.parameters(), stock, strict=True)
+    )

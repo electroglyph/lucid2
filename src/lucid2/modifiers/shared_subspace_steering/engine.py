@@ -329,6 +329,9 @@ class Session:
             else None,
             trace_split=len(good),
         )
+        from .memory import readout_sites
+
+        self.readout_sites = readout_sites(self)
         self.measured_regression = True
         self.sequential = bool(self.injection) and self.codec is None
         self.retention = stream_retention(layers, self.injection)
@@ -556,6 +559,7 @@ class Session:
         self.ridge_cache.clear()
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
+        self.readout_cache.clear()
         for name in ("cache", "tokens"):
             if hasattr(self.local, name):
                 getattr(self.local, name).clear()
@@ -566,6 +570,8 @@ class Session:
         self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]
+        if p.get("protect_read") and ("parent" not in p or not p.get("read")):
+            raise ValueError("Readout protection requires a memory read update")
         if fit not in {
             "regression",
             "suppression",
@@ -688,8 +694,16 @@ class Session:
             for w, x in current.items():
                 w.copy_(x)
 
+    @cached_property
+    def readout_cache(self):
+        return {}
+
     def _apply_memory(self, p, touched):
         from .memory import MemoryFit, allocation
+        from .projection import IneligibleFit
+
+        if p.get("protect_read") and not self.readout_sites:
+            raise IneligibleFit("No measured recurrent readout inputs")
 
         parent = p["parent"]
         if self.memory_cache is None or self.memory_cache[0] != parent:
@@ -709,14 +723,25 @@ class Session:
         self._deploy_memory(p, touched, updates, scales)
 
     def _deploy_memory(self, p, touched, updates, scales):
-        from .memory import apply_delta
+        from .memory import apply_delta, projection_names, protect_readout
+        from .projection import IneligibleFit
 
+        protected = False
         for (i, name), delta in updates.items():
-            gain = p["read"] if name in ("o_proj", "out_proj") else p["write"]
+            readout = name == projection_names(self.memory[i])[0]
+            gain = p["read"] if readout else p["write"]
             if not gain:
                 continue
             writer = getattr(self.memory[i], name)
             w = writer.weight
+            if readout and p.get("protect_read"):
+                try:
+                    delta, rank = protect_readout(self, i, delta)
+                except IneligibleFit as exc:
+                    self.writer_stats[f"{i}.{name}"] = {"skipped": str(exc)}
+                    continue
+                self.writer_stats[f"{i}.{name}"] = {"protected_rank": rank}
+                protected = True
             if getattr(self, "codec", None) is not None:
                 target = w.clone()
                 apply_delta(target, delta, gain * scales.get((i, name), 1.0))
@@ -756,10 +781,12 @@ class Session:
                     rows, rows.float(), old[-len(delta) :], width, None
                 )
                 rows.copy_(rounded)
-                self.writer_stats[f"{i}.{name}"] = stats
+                self.writer_stats.setdefault(f"{i}.{name}", {}).update(stats)
             elif project:
                 w.copy_(project(w))
             touched.setdefault(w, f"{i}.{name}")
+        if p.get("protect_read") and not protected:
+            raise IneligibleFit("No eligible projected recurrent readout")
 
     def regression(self, i, x, targets_, basis, p, *, guards=None):
         from .geometry import local_displacement, mix_local

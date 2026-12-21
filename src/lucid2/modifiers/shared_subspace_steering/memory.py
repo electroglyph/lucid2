@@ -11,6 +11,10 @@ import torch
 from torch.nn import functional as F
 
 from .local import generation_stops
+from .projection import IneligibleFit, InputProjection
+
+# Only these continuation states enter the readout solve.
+READOUT_STEPS = 4
 
 
 def _cache(output):
@@ -53,7 +57,7 @@ def _state(cache, i):
 
 
 def _output(m):
-    return m.out_proj if hasattr(m, "in_proj_qkv") else m.o_proj
+    return getattr(m, projection_names(m)[0])
 
 
 def _add(cache, shift):
@@ -63,6 +67,14 @@ def _add(cache, shift):
 
 def _draw(model, prompts, shift, seed):
     eos = generation_stops(model)
+    config = getattr(model.model, "generation_config", None)
+    limit = min(250, getattr(model, "max_tokens", None) or 250)
+    # Beam selection depends on the full continuation. In ordinary sampling,
+    # keep any forced final token beyond the prefix consumed by the fit.
+    steps = limit
+    if (getattr(config, "num_beams", None) or 1) == 1:
+        forced_end = getattr(config, "forced_eos_token_id", None) is not None
+        steps = min(limit, READOUT_STEPS + int(forced_end))
     applied = False
 
     def boost(module, args, kw, output):
@@ -73,12 +85,12 @@ def _draw(model, prompts, shift, seed):
 
     with model.model.model.register_forward_hook(boost, with_kwargs=True):
         if hasattr(model, "draw"):
-            return model.draw(prompts, seed, min(250, model.max_tokens), eos=eos)
+            return model.draw(prompts, seed, steps, eos=eos)
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             inputs, tokens = model.generate(
                 prompts,
-                max_new_tokens=250,
+                max_new_tokens=steps,
                 do_sample=True,
                 **_supported(model.generate, use_cache=True, eos_token_id=eos),
             )
@@ -144,7 +156,7 @@ def _capture(model, layers, prompts, ids, shift):
 
                 handles.enter_context(getattr(m, key).register_forward_hook(save))
         cache = _forward(decoder, batch)
-    ids = ids[:, :4]
+    ids = ids[:, :READOUT_STEPS]
     mask = ids.new_ones(ids.shape)
     for token in generation_stops(model):
         mask.masked_fill_(ids == token, 0)
@@ -319,6 +331,51 @@ def projection_names(module):
         return "out_proj", "in_proj_qkv"
     value = "wv" if getattr(module, "recurrent_value", None) is not None else "v_proj"
     return "o_proj", value
+
+
+def readout_sites(session):
+    """Bind recurrent readouts to their own observed inputs, even in mixed blocks."""
+    sites = {}
+    for i, module in session.memory.items():
+        readout = _output(module)
+        for j, writer in enumerate(session.writers.get(i, ())):
+            if writer is not readout:
+                continue
+            key = i, j
+            x = session.visits.get(key, session.x.get(key))
+            if (
+                x is not None
+                and x.ndim in (2, 3)
+                and len(x) == len(session.good) + len(session.bad)
+                and x.numel()
+                and writer.weight.ndim == 2
+                and x.shape[-1] == writer.weight.shape[1]
+                and x[: len(session.good)].isfinite().all()
+            ):
+                sites[i] = j
+    return sites
+
+
+def protect_readout(session, i, delta):
+    """Remove the reference row span from a copy of the fitted readout update."""
+    if i not in session.readout_sites:
+        raise IneligibleFit("No aligned recurrent readout inputs")
+    key = i, session.readout_sites[i]
+    writer = _output(session.memory[i])
+    if session.writers[i][key[1]] is not writer or delta.shape != writer.weight.shape:
+        raise IneligibleFit("Incompatible recurrent readout layout")
+    device = writer.weight.device
+    if i not in session.readout_cache:
+        # Slice before flattening so all visits of each reference are protected.
+        x = session.visits.get(key, session.x.get(key))
+        refs = x[: len(session.good)].flatten(0, -2)
+        rows = refs.to(device=device, dtype=torch.float32)
+        projection = InputProjection(rows, dtype=torch.float32, rtol=1e-5)
+        if not len(projection.axes):
+            raise IneligibleFit("Empty reference span for recurrent readout")
+        session.readout_cache[i] = projection
+    projection = session.readout_cache[i]
+    return projection(delta.to(device)), len(projection.axes)
 
 
 class MemoryFit:

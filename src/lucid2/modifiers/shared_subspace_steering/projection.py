@@ -12,13 +12,17 @@ class IneligibleFit(ValueError):
 class InputProjection:
     """Remove the numerical row span of an independent calibration panel."""
 
-    def __init__(self, references, columns=None):
+    def __init__(self, references, columns=None, *, dtype=torch.float64, rtol=None):
         self.columns = columns
         x = references if columns is None else references[:, columns]
         if x.ndim != 2 or not x.numel() or not x.isfinite().all():
             raise ValueError("Expected a nonempty finite calibration matrix")
-        _, values, axes = torch.linalg.svd(x.double(), full_matrices=False)
-        cutoff = values[0] * max(x.shape) * torch.finfo(x.dtype).eps
+        _, values, axes = torch.linalg.svd(x.to(dtype), full_matrices=False)
+        cutoff = (
+            values[0] * max(x.shape) * torch.finfo(x.dtype).eps
+            if rtol is None
+            else values[0] * rtol
+        )
         self.axes = axes[values > cutoff]
         if len(self.axes) == x.shape[1]:
             raise IneligibleFit("No unprotected input dimension remains")
@@ -26,7 +30,7 @@ class InputProjection:
     def __call__(self, rows):
         """Apply the same factored projector to design rows and coefficient rows."""
         x = rows if self.columns is None else rows[:, self.columns]
-        y = x.double()
+        y = x.to(self.axes.dtype)
         result = (y - (y @ self.axes.T) @ self.axes).to(rows.dtype)
         if self.columns is None:
             return result

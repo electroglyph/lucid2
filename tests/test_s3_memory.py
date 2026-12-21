@@ -130,7 +130,7 @@ def fused_wrapper(multimodal):
         return {"input_ids": ids, "attention_mask": ids.ne(0).long()}
 
     def generate(prompts, **kw):
-        assert kw["max_new_tokens"] == 250
+        assert kw["max_new_tokens"] == 4
         inputs = batch(prompts)
         return inputs, model.generate(**inputs, pad_token_id=0, **kw)
 
@@ -192,6 +192,7 @@ def test_memory_draw_respects_generation_stops():
     from lucid2.modifiers.shared_subspace_steering.memory import _draw
 
     def draw(prompts, seed, length, *, eos):
+        assert length == 3
         assert eos == [7, 8, 2, 0]
         return torch.tensor([[3, 8, 4]])
 
@@ -305,6 +306,40 @@ def test_codec_memory_roundtrip(tmp_path, format):
             session._apply_memory(dict(parent=0, balance=0, write=-1, read=0), touched)
             assert not session.original and not touched and not codec.edited
             assert torch.equal(model.in_proj_qkv.weight, stock)
+        # Read protection must run before either codec rounds its input.
+        session.readout_sites = {0: 0}
+        session.writers = {0: [model.out_proj]}
+        session.visits = {}
+        session.good = range(3)
+        session.x = {(0, 0): torch.eye(256)[:6]}
+        session.writer_stats = {}
+        before = model.out_proj.weight.clone()
+        session.memory_cache = (
+            1,
+            {(0, "out_proj"): torch.ones_like(before).float()},
+            {},
+        )
+        params = {
+            "parent": 1,
+            "read": 2.0,
+            "write": 0.0,
+            "balance": 0.0,
+            "protect_read": True,
+        }
+        encode = model.out_proj.s3_project
+
+        def check_projected(target, **kwargs):
+            assert torch.equal(target[:, :3], before[:, :3])
+            assert torch.equal(target[:, 3:], before[:, 3:] + 2)
+            return encode(target, **kwargs)
+
+        model.out_proj.s3_project = check_projected
+        session._apply_memory(params, {})
+        assert session.writer_stats["0.out_proj"]["protected_rank"] == 3
+        assert not torch.equal(before, model.out_proj.weight)
+        assert torch.equal(model.in_proj_qkv.weight, stock)
+        session.restore()
+        assert torch.equal(before, model.out_proj.weight) and not codec.edited
         del model.out_proj.s3_project
         assert not session._memory_supported(model, set())
 
@@ -331,12 +366,9 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
     assert session.memory_cache[0] == 2
 
 
-@pytest.mark.parametrize("multimodal", [False, True])
-@torch.no_grad()
-def test_dynamic_hybrid_writer_study(multimodal):
+def fused_session(multimodal):
     from lucid2 import S3Settings
     from lucid2.modifiers.shared_subspace_steering.engine import Session
-    from lucid2.search.writer_experiment import Design, Experiment
 
     wrapper = fused_wrapper(multimodal)
     wrapper.batch_size = 2
@@ -350,7 +382,16 @@ def test_dynamic_hybrid_writer_study(multimodal):
     ).logits[:, -1]
     wrapper.draw = lambda rows, *a, **kw: torch.tensor([[4, 5, 6, 7]] * len(rows))
     rows = list(torch.randint(3, 120, (8, 6)))
-    session = Session(wrapper, rows[:4], rows[4:])
+    return Session(wrapper, rows[:4], rows[4:])
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+@torch.no_grad()
+def test_dynamic_hybrid_writer_study(multimodal):
+    from lucid2.search.writer_experiment import Design, Experiment
+
+    session = fused_session(multimodal)
+    wrapper = session.local
     design = Design(
         pairs=4, methods_per_window=14, hybrid_steps=4, branch_exchange=False
     )
@@ -383,3 +424,168 @@ def test_dynamic_hybrid_writer_study(multimodal):
         finally:
             session.restore()
         assert torch.equal(stock, weight)
+
+
+def test_protected_readout_uses_reference_visits_and_preserves_value_fit():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.memory import readout_sites
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    m = layer()
+    session = Session.__new__(Session)
+    session.memory = {0: m}
+    session.good = range(2)
+    session.bad = range(1)
+    session.codec = None
+    session.original = {}
+    session.factors = {}
+    session.writer_stats = {}
+    # The final visit alone misses coordinate 0. The target alone uses coordinate 2.
+    rows = torch.eye(4)[[0, 1, 0, 1, 2, 2]].reshape(3, 2, 4)
+    session.visits = {(0, 1): rows}
+    session.x = {(0, 1): rows[:, -1]}
+    session.writers = {0: [nn.Linear(4, 6), m.o_proj]}
+    session.readout_sites = readout_sites(session)
+    assert session.readout_sites == {0: 1}
+    session.writers[0][1] = nn.Linear(4, 6)
+    assert not readout_sites(session)
+    session.writers[0][1] = m.o_proj
+    read, write = m.o_proj.weight, m.v_proj.weight
+    before = read.detach().clone()
+    value = write.detach().clone()
+    updates = {
+        (0, "o_proj"): torch.ones_like(read),
+        (0, "v_proj"): torch.ones_like(write),
+    }
+    session.memory_cache = (1, updates, {})
+    params = {
+        "parent": 1,
+        "read": 2.0,
+        "write": 0.25,
+        "protect_read": True,
+        "balance": 0.0,
+    }
+    with torch.no_grad():
+        session._apply_memory(params, {})
+        torch.testing.assert_close(read[:, :2], before[:, :2])
+        torch.testing.assert_close(read[:, 2:], before[:, 2:] + 2.0)
+        torch.testing.assert_close(write, value + 0.25)
+        assert session.writer_stats["0.o_proj"]["protected_rank"] == 2
+        session.restore()
+        assert torch.equal(read, before) and torch.equal(write, value)
+        session._apply_memory(dict(params, protect_read=False), {})
+        torch.testing.assert_close(read, before + 2.0)
+        session.restore()
+        session.readout_sites = {}
+        with pytest.raises(IneligibleFit, match="readout"):
+            session._apply_memory(params, {})
+    assert not session.original
+
+
+def test_memory_draw_only_generates_consumed_steps():
+    from lucid2.modifiers.shared_subspace_steering.memory import _draw
+
+    def draw(prompts, seed, length, **kw):
+        assert length == 4
+        return torch.ones(len(prompts), length, dtype=torch.long)
+
+    wrapper = NS(
+        model=NS(model=nn.Identity()),
+        max_tokens=250,
+        draw=draw,
+        tokenizer=NS(eos_token_id=2, pad_token_id=0),
+    )
+    assert _draw(wrapper, ["test"], {}, 1).shape == (1, 4)
+    assert wrapper.max_tokens == 250
+
+
+def test_short_memory_draw_keeps_forced_end_out_of_the_consumed_prefix():
+    from lucid2.modifiers.shared_subspace_steering.memory import _draw
+
+    def draw(prompts, seed, length, **kw):
+        tokens = torch.ones(len(prompts), length, dtype=torch.long)
+        tokens[:, -1] = 2  # A forced final token depends on the requested length.
+        return tokens
+
+    config = NS(forced_eos_token_id=2)
+    wrapper = NS(
+        model=NS(model=nn.Identity(), generation_config=config),
+        max_tokens=250,
+        draw=draw,
+        tokenizer=NS(eos_token_id=2, pad_token_id=0),
+    )
+    expected = draw(["test"], 1, 250)[:, :4]
+    assert torch.equal(_draw(wrapper, ["test"], {}, 1)[:, :4], expected)
+    config.num_beams = 2
+    assert _draw(wrapper, ["test"], {}, 1).shape == (1, 250)
+
+
+@torch.no_grad()
+def test_protection_skips_only_unusable_readouts():
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.memory import readout_sites
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    s = Session.__new__(Session)
+    s.memory = {i: layer() for i in range(4)}
+    s.writers = {i: [m.o_proj] for i, m in s.memory.items()}
+    s.good = s.bad = range(4)
+    s.visits = {}
+    s.x = {
+        (0, 0): torch.ones(8, 4),
+        (1, 0): torch.eye(4).repeat(2, 1),  # full span
+        (2, 0): torch.ones(8, 3),  # wrong width
+        (3, 0): torch.full((8, 4), float("nan")),
+    }
+    s.readout_sites = readout_sites(s)
+    assert 2 not in s.readout_sites
+    s.original = {}
+    s.writer_stats = {}
+    s.factors = {}
+    s.codec = None
+    params = {"read": 1.0, "write": 0.0, "protect_read": True}
+    updates = {(i, "o_proj"): torch.eye(6, 4) for i in s.memory}
+    s._deploy_memory(params, {}, updates, {})
+    w = s.memory[0].o_proj.weight
+    assert list(s.original) == [w]
+    delta = w - s.original[w]
+    assert torch.count_nonzero(delta)
+    torch.testing.assert_close(
+        s.x[0, 0][:4] @ delta.T, torch.zeros(4, 6), rtol=0, atol=1e-6
+    )
+    assert all(s.writer_stats[f"{i}.o_proj"]["skipped"] for i in (1, 2, 3))
+    s.restore()
+    # Replacing one projection invalidates only that binding.
+    s.memory[0].o_proj = nn.Linear(4, 6)
+    with pytest.raises(IneligibleFit, match="readout"):
+        s._deploy_memory(params, {}, updates, {})
+    assert not s.original
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+@torch.no_grad()
+def test_protected_fused_readout_preserves_query_and_key_rows(multimodal):
+    from lucid2.search.schedule import locations
+
+    session = fused_session(multimodal)
+    assert session.readout_sites == {0: 0}
+    m = session.memory[0]
+    fused = m.in_proj_qkv.weight
+    stock = fused.clone()
+    width = m.num_v_heads * m.head_v_dim
+    params = dict(
+        next(locations(session)),
+        parent=1,
+        protect_read=True,
+        read=2.0,
+        write=0.25,
+        balance=0.0,
+    )
+    digest = session.apply(params)
+    assert digest and session.writer_stats["0.out_proj"]["protected_rank"] > 0
+    assert torch.equal(stock[:-width], fused[:-width])
+    assert not torch.equal(stock[-width:], fused[-width:])
+    session.restore()
+    assert torch.equal(fused, stock)
+    assert session.apply(params) == digest
+    session.restore()

@@ -95,7 +95,7 @@ def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path
         run(tmp_path, model, None, windows=current)
 
 
-@pytest.mark.parametrize("capability", ["injection", "adaptive_ptq"])
+@pytest.mark.parametrize("capability", ["injection", "adaptive_ptq", "readout_sites"])
 def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability):
     model = Model()
     run(tmp_path, model, 1)
@@ -103,6 +103,75 @@ def test_new_protocol_rejects_old_search_but_allows_replay(tmp_path, capability)
     with pytest.raises(ValueError, match="protocol"):
         run(tmp_path, model, 2)
     assert run(tmp_path, model, None) is None
+
+
+def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
+    tmp_path, monkeypatch
+):
+    from lucid2.search import schedule, study
+    from lucid2.search.replay import replay
+
+    measured = []
+    generated = []
+
+    class Fixture(Model):
+        def __init__(self):
+            self.windows = [(0, [0])]
+            self.memory = {0: object()}
+            self.readout_sites = {0: 0}
+            self.eligible = set()
+            self.local = object()
+
+        def apply(self, params):
+            assert self.edit is None
+            self.edit = params
+            return repr(params)
+
+        def generate(self, prompts, seed):
+            generated.append(self.edit)
+            if self.edit is None:
+                return ["no", "no"]
+            return ["yes", "yes" if self.edit.get("protect_read") else "no"]
+
+    model = Fixture()
+
+    def measure():
+        if model.edit is None:
+            return [0.0]
+        measured.append(model.edit)
+        return [0.03 + 0.2 * model.edit.get("read", 0.0)]
+
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: measure)
+
+    def extend(total):
+        return run_study(
+            tmp_path,
+            identity={"revision": "fixture"},
+            budget=total,
+            seed=888,
+            session=model,
+            applied=True,
+            propose=schedule.scheduler(model, 1, 888, max_kld=0.1),
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}] * 2),
+            kl_prompts=("control",),
+        )
+
+    extend(1)
+    extend(2)
+    assert model.edit is None
+    rows = study.ranking(tmp_path)["trials"]
+    row = next(r for r in rows if r["trial"] == 1)
+    probes = row["readout_probes"]
+    assert len(probes) > 2 and len(measured) == 1 + len(probes)
+    assert all(step["mean_kl"] >= 0.1 for step in probes[:-1])
+    assert probes[-1]["mean_kl"] == row["mean_kl"] < 0.1
+    assert probes[-1]["digest"] == row["digest"]
+    assert row["matches"] == 2 and generated[-1] == row["parameters"]
+    extend(2)
+    assert len(generated) == 3 and study.ranking(tmp_path)["trials"] == rows
+    assert replay(model, row) == row["digest"]
+    model.restore()
 
 
 @pytest.mark.parametrize("capability", ["injection", "memory"])

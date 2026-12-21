@@ -250,7 +250,20 @@ def run_study(
     def objective(trial: Trial):
         trace = audit.TrialAudit(session, started) if diagnostics is not None else None
         try:
-            parameters = propose(trial)
+            measured = {}
+            if (
+                applied
+                and measure_kl is not None
+                and getattr(propose, "probe_readout", False)
+            ):
+
+                def probe(digest):
+                    measured[digest] = measure_kl()
+                    return measured[digest][1]["raw"]
+
+                parameters = propose(trial, probe_kl=probe)
+            else:
+                parameters = propose(trial)
             if parameters is None:
                 if applied:
                     print(
@@ -284,7 +297,8 @@ def run_study(
                     raise ValueError("Response lengths do not align with scored rows")
                 trial.set_user_attr("response_lengths", lengths)
             if measure_kl is not None:
-                values, info = measure_kl()
+                # Reuse a gain probe only for its exact deployed weights.
+                values, info = measured.get(trial.user_attrs.get("digest")) or measure_kl()
                 trial.set_user_attr("kl_measurement", info)
                 trial.set_user_attr("kl_by_prompt", values)
                 mean = info["raw"]
@@ -339,6 +353,8 @@ def run_study(
                 protocol += 64
         if getattr(session, "oblique", False):
             protocol += 131072  # Covariance-aware projection and restoration.
+        if getattr(session, "readout_sites", None):
+            protocol += 262144  # Reference-protected memory proposals.
         if getattr(session, "measured_regression", False):
             protocol += 16
             if getattr(session, "injection", None):

@@ -479,6 +479,7 @@ def test_card_separates_screened_techniques_from_export():
             "parent": 0,
             "read": 0.5,
             "write": 0.25,
+            "protect_read": True,
         },
     }
     trials = [winner, row]
@@ -491,6 +492,9 @@ def test_card_separates_screened_techniques_from_export():
     assert "Extra calibration modes" not in exported
     assert "centroid" in exported and "adaptive" in exported
     assert "Memory refinement" in exported and "trial 0" in exported
+    assert "Readout protection" in exported and "Readout protection" not in chosen
+    del row["parameters"]["protect_read"]
+    assert "Readout protection" not in s3_card(row, trials)
     assert "thinking" in run and "direct answers" in run
     assert "<think>" not in card
     assert "Joint bases tested** agreement" in run

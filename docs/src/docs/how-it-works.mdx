@@ -17,6 +17,18 @@ A source layer supplies the direction. A window selects which output projections
 
 Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
 
+### Protecting recurrent readouts
+
+A recurrent readout maps memory features back into the residual stream. After fitting a regression, Lucid2 can adjust both this readout and the value projection that writes to memory. It matches each readout to the inputs captured at that exact module during stock calibration.
+
+For a trial with `protect_read=true`, let `D` be the fitted readout change and let the rows of `Q` form an orthonormal basis for the reference inputs. Each repeated visit contributes a row before the basis is computed. The search uses `D - (D @ Q.T) @ Q` so the change vanishes on the retained reference directions in exact arithmetic. The computation never constructs a square projection matrix.
+
+The initial protected proposal uses a read gain of 2.15 and a write gain of 0.35. A separate proposal uses only the protected readout. These gains apply to the new updates and leave the parent regression unchanged.
+
+The parent edit, value write and storage rounding can all affect KL. If the parent is below the limit, Lucid2 measures the deployed combination on the same controls before generating evaluation responses. If necessary, it reduces both gains together and tries again, reusing the fitted updates. KL can rise as the gains shrink. In that case Lucid2 takes a larger step toward the parent. It moves to another proposal when the deployed weights repeat.
+
+The journal stores each gain pair, weight digest and measured KL in `readout_probes`. Only the accepted edit is scored for compliance. It uses one trial and records the final gains for replay.
+
 ### Ternary window comparisons
 
 After startup, the PTQ1_0 scheduler can combine two disjoint regression windows when each matched evaluation rows the other missed. Lucid2 measures the combined edit directly. Each window retains its own source, strength and packing method. The journal records the second window in `parameters.companion` and the source trials in `packed_parents`. Paired scores stay out of the single-window optimizer.
