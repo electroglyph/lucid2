@@ -191,6 +191,7 @@ class Fit:
         self.reference = reference
         self.max_kld = max_kld
         self.calibration_kl = {}
+        self.details = {}
         self.session, self.params, self.rows = session, params, rows
         self.stock, self.design = stock, design
         columns = []
@@ -235,6 +236,7 @@ class Fit:
         )
 
     def weights(self, arm, strength):
+        details = self.details[arm] = {}
         prior = torch.full_like(self.rhs, strength)
         if arm == "branch_exchange":
             return hybrid.exchange(self, strength, solve)
@@ -253,12 +255,18 @@ class Fit:
             self.measure(initial)
             drift = self.calibration_kl[tuple(initial.tolist())][::2].mean().item()
             peak = initial.abs().max().item()
+            details.update(
+                fit_kl=drift,
+                target_kl=self.max_kld * (strength / max(self.design.strengths)) ** 2,
+            )
             if not drift or not peak:
+                details["scale"] = 1.0
                 return initial
             scale = (self.max_kld / drift) ** 0.5 * (
                 strength / max(self.design.strengths)
             )
-            return initial * min(scale, self.design.ceiling / peak)
+            details["scale"] = min(scale, self.design.ceiling / peak)
+            return initial * details["scale"]
         gram = self.gram
         rhs = self.rhs * strength
         if arm == "diagonal":
@@ -274,12 +282,14 @@ class Fit:
                 _, order = linear_sum_assignment(
                     torch.cdist(target, ref).square().numpy()
                 )
+                details["assignment"] = order.tolist()
                 delta = ref[order] - target
             else:
                 # Reflect only points on the target side of the centroid bisector.
                 axis = self.shift / self.shift.norm()
                 twice_distance = (ref.mean(0) + target.mean(0) - 2 * target) @ axis
                 delta = twice_distance.clamp_min(0)[:, None] * axis
+            details["goal_norms"] = delta.norm(dim=1).tolist()
             rhs = self.bad.T @ delta.flatten() * strength
         if arm == "differential":
             # Reject movement shared with the average reference response.
@@ -301,6 +311,9 @@ class Fit:
                 actual = self.measure(initial)
                 residual = actual.double() - self.jac @ initial
                 ref, target = residual.chunk(2)
+                details["fit_residual_norms"] = [
+                    float(x[::2].norm()) for x in (ref, target)
+                ]
                 if arm == "corrected":
                     rhs -= self.bad.T @ target[::2].flatten()
                     rhs -= lam * (self.good.T @ ref[::2].flatten())
@@ -316,6 +329,7 @@ class Fit:
                     error = actual.double().chunk(2)[1][::2] - self.shift * strength
                     loss = error.square().sum(1)
                     if loss.sum() > 0:
+                        details["row_weights"] = (loss / loss.mean()).tolist()
                         w = (loss / loss.mean()).repeat_interleave(self.shift.numel())
                         weighted = self.bad.T * w
                         gram = weighted @ self.bad + lam * self.guard
@@ -374,6 +388,11 @@ class Fit:
         return {
             "calibration_reference_kl": kl.tolist(),
             "validation_kl": kl[1::2].mean().item(),
+            "predicted_progress": (pred.chunk(2)[1] @ goal / scale.square()).tolist(),
+            "at_ceiling": int(
+                (weights.abs() >= self.design.ceiling * (1 - 1e-7)).sum()
+            ),
+            "negative": int((weights < 0).sum()),
             "coefficient_rms": float(weights.square().mean().sqrt()),
             "probe_response_norms": self.gram.diag().sqrt().tolist(),
             "cross_coupling": float(cosine.triu(1).norm()),
@@ -419,6 +438,7 @@ class Experiment:
         self.current = None
         self.stock = None
         self.cursor = 0
+        self.skipped = []
 
     def prepare(self, session, settings, budget):
         from .schedule import joint_locations
@@ -523,6 +543,14 @@ class Experiment:
                 if self.index % self.design.block:
                     raise
                 print(f"[lucid2] Skipping window {self.cursor}: {exc}", flush=True)
+                self.skipped.append(
+                    {
+                        "location": self.cursor,
+                        "basis": params["basis"],
+                        "branches": params["branches"],
+                        "reason": str(exc),
+                    }
+                )
                 self.cursor += 1
         raise ValueError("No more measurable joint writer windows")
 
@@ -555,6 +583,8 @@ class Experiment:
         self.expected[key] = digest
         # The enclosing study restores the live edit even if measurement fails.
         metrics = fit.metrics(weights, dose, deployed=digest, write=params.get("write"))
+        if fit.details[arm]:
+            metrics["fit_details"] = fit.details[arm]
         if self.design.hybrid_steps:
             if not offset:
                 self.hybrid.cache.clear()
@@ -562,6 +592,10 @@ class Experiment:
             if arm == "stream_prior":
                 metrics["readout_gains"] = fit.stream_gains.tolist()
         if not self.index % self.design.block:
+            metrics["skipped_windows"] = self.skipped
+            self.skipped = []
+            if self.design.hybrid_steps and not block:
+                metrics["hybrid"] = self.hybrid.metadata()
             # Sufficient statistics for re-solving the linear fit offline.
             triangle = torch.triu_indices(len(weights), len(weights))
             metrics["normal_equations"] = {
@@ -570,6 +604,10 @@ class Experiment:
                 "target_rhs": fit.rhs.tolist(),
                 "target_energy": float(fit.goal.square().sum()),
                 "penalty": fit.penalty,
+                "validation_progress_by_writer": (
+                    (fit.jac.chunk(2)[1][1::2].mean(0).T @ fit.shift)
+                    / fit.shift.square().sum()
+                ).tolist(),
             }
         for name, value in {
             "phase": "experiment",

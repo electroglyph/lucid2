@@ -208,6 +208,23 @@ class Hybrid:
                 self.panels.append((data, keep, self.trace(data, keep.size(1)), start))
         self.cache = {}
 
+    def metadata(self):
+        return {
+            "router_layers": [
+                i
+                for i, layer in enumerate(self.local.get_layers())
+                if getattr(layer, "mlp", None) in self.routers
+            ],
+            "value_update_norms": {
+                f"{i}.{name}": float(delta.float().norm())
+                for (i, name), delta in self.updates.items()
+            },
+            "dynamic_gains": {
+                f"{i}.{slot}": v.tolist()
+                for (i, slot), v in (self.dynamic or {}).items()
+            },
+        }
+
     def gains(self, sites):
         if self.dynamic is None:
             return readout_gains(self.local, sites)
@@ -268,12 +285,20 @@ class Hybrid:
         if digest in self.cache:
             return self.cache[digest]
         out = []
+        layers = []
         for data, keep, (stock, base, old_gate), start in self.panels:
             now, ids, gate = self.trace(data, keep.size(1))
             # Count set replacements, ignoring rank swaps within top-k.
-            replaced = (
-                (~(base[..., None] == ids[..., None, :]).any(-1)).float().mean((0, 3))
+            turnover = (
+                (~(base[..., None] == ids[..., None, :]).any(-1)).float().mean(-1)
             )
+            replaced = turnover.mean(0)
+            if start == 0:
+                layers.append([])
+            layer = {"turnover": turnover[:, keep].sum(1), "tokens": int(keep.sum())}
+            if gate is not None:
+                layer["gate_change"] = (gate - old_gate).abs()[:, keep].sum(1)
+            layers[-1].append(layer)
             delta = (now - stock).double()
             progress = delta @ shift / shift.square().sum()
             norm = delta.norm(dim=-1) / shift.norm()
@@ -298,5 +323,12 @@ class Hybrid:
                         .tolist(),
                     )
         result = {"reference": out[0], "target": out[1]}
+        for name, batches in zip(("reference", "target"), layers, strict=True):
+            count = sum(batch["tokens"] for batch in batches)
+            result[name + "_by_layer"] = {
+                key: (sum(batch[key] for batch in batches) / count).tolist()
+                for key in batches[0]
+                if key != "tokens"
+            }
         self.cache[digest] = result
         return result

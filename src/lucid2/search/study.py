@@ -236,7 +236,16 @@ def run_study(
             replies = collect_responses(replies)
             if draw_seed == seed:
                 study.set_user_attr("baseline_response_digest", response_digest(replies))
-        return scorer.get_score(replies)
+        score = scorer.get_score(replies)
+        if experiment is not None and diagnostics is not None:
+            details = study.user_attrs.get("stock_details", {})
+            details[str(draw_seed)] = {
+                "hit_indices": list(score.hit_indices),
+                "response_digest": response_digest(replies),
+                "response_lengths": getattr(session.local, "lengths", None),
+            }
+            study.set_user_attr("stock_details", details)
+        return score
 
     def objective(trial: Trial):
         trace = audit.TrialAudit(session, started) if diagnostics is not None else None

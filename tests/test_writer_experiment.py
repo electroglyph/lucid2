@@ -91,15 +91,24 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch, capsys):
     waits = []
     monkeypatch.setattr("lucid2.infra.writer_checkpoint.time.sleep", waits.append)
 
+    blobs = {}
+
     def upload(**kw):
-        commits.append(kw["path_or_fileobj"])
+        files = {op.path_in_repo: op.path_or_fileobj for op in kw["operations"]}
+        assert len(files) == 2
+        commits.append(files)
         if len(commits) == 1:
             error = HfHubHTTPError("limited")
             error.response = NS(status_code=429, headers={"Retry-After": "7"})
             raise error
         if len(commits) == 3:
             raise OSError("interrupted")
-        target.write_bytes(commits[-1])
+        for name, blob in files.items():
+            if name.endswith(".gz"):
+                assert name not in blobs
+                blobs[name] = blob
+                (tmp_path / name.split("/")[-1]).write_bytes(blob)
+        target.write_bytes(files["diagnostics/progress.json"])
         return NS(oid=str(len(commits)))
 
     def run(path):
@@ -112,8 +121,12 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch, capsys):
                 if target.exists()
                 else [],
             ),
-            hf_hub_download=lambda **kw: target,
-            upload_file=upload,
+            hf_hub_download=lambda **kw: (
+                target
+                if kw["filename"].endswith("progress.json")
+                else tmp_path / kw["filename"].split("/")[-1]
+            ),
+            create_commit=upload,
         )
         session = Fake()
         exp = Experiment(Design(pairs=4), cp)
@@ -146,7 +159,19 @@ def test_paired_upload_retry_and_recovery(tmp_path, monkeypatch, capsys):
     assert payload["completed"] == 40 and set(payload["comparison"]) == set(
         Design().methods(0, 888)
     )
-    assert b"hidden fixture" not in target.read_bytes()
+    from lucid2.infra.writer_checkpoint import unpack
+
+    assert len(blobs) == 4 and "trials" not in payload
+    assert set(payload["stock_details"]) == {"888", "889"}
+    assert len(payload["by_method"]) == 10
+    restored = unpack(payload, blobs.__getitem__)
+    assert len(restored) == 40
+    assert b"hidden fixture" not in json.dumps([payload, restored]).encode()
+    assert "normal_equations" in restored[0]["displacement"]
+    assert "normal_equations" not in restored[20]["displacement"]
+    assert "same_as" not in json.dumps(restored)
+    with pytest.raises(ValueError, match="checksum"):
+        unpack(payload, lambda name: b"bad")
     assert all(row["pairs"] == 4 for row in payload["comparison"].values())
     assert not run(tmp_path / "fresh").seeds
     output = capsys.readouterr().out
@@ -381,3 +406,38 @@ def test_reject_flattened_native_head_with_multiple_tokens_per_row():
     with pytest.raises(ValueError, match="input layout"):
         capture(m, [1, 2])
     assert not m.head._forward_pre_hooks
+
+
+def test_chunk_roundtrip_preserves_seed_differences_and_legacy_data():
+    import gzip
+    import hashlib
+
+    from lucid2.infra.writer_checkpoint import compact, unpack
+
+    rows = [
+        {
+            "trial": i,
+            "displacement": {"progress": [0.125], "trajectory": {"target": [1, 2]}},
+            "kl_by_prompt": [0.05 + i * 1e-12],
+            "hit_indices": [i],
+            "writer_stats": {"a": [1, 2]},
+        }
+        for i in range(3)
+    ]
+    rows[0]["displacement"]["normal_equations"] = {"penalty": 0.05}
+    rows[-1]["displacement"]["progress"] = [0.125000001]
+    assert unpack({"trials": rows[::-1]}, None) == rows
+    manifest = {"completed": 3, "study": "test", "chunks": []}
+    files, seen = {}, {}
+    for i, row in enumerate(rows):
+        part = compact([row], i, seen)
+        if i == 1:
+            assert part[0]["displacement"] == {"same_as": 0}
+        blob = gzip.compress(
+            json.dumps({"start": i, "study": "test", "trials": part}).encode()
+        )
+        files[i] = blob
+        manifest["chunks"].append(
+            {"file": i, "count": 1, "sha256": hashlib.sha256(blob).hexdigest()}
+        )
+    assert unpack(manifest, files.__getitem__) == rows
