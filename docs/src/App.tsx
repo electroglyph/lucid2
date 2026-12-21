@@ -143,9 +143,7 @@ function Footer() {
             While Lucid2 is an independent toolkit, it builds on directional
             refusal ablation by Arditi et al. (2024). We also acknowledge{" "}
             <a href={HERETIC_URL}>Heretic</a> for pioneering Optuna +
-            KL-divergence optimization for automated abliteration, and thank{" "}
-            <a href="https://huggingface.co/">Hugging Face</a> for sponsoring
-            compute for the upstream project.
+            KL-divergence optimization for automated abliteration.
           </p>
         </div>
         <ul className="space-y-1.5 md:justify-self-end md:text-right">
