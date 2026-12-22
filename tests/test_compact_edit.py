@@ -274,3 +274,80 @@ def test_relative_index_paths_survive_staging_and_compact_rebuild(tmp_path, publ
         build(src, stage, {"checkpoint": checkpoint_id(src)}, NS())
         apply_compact_edit(src, stage / NAME, dest)
     assert (dest / name).read_bytes() == (stage / name).read_bytes()
+
+
+@pytest.mark.parametrize("where", ["build", "apply"])
+def test_compact_checks_unindexed_shards_against_source(tmp_path, where):
+    src, stage, result = (tmp_path / n for n in ("stock", "export", "result"))
+    src.mkdir()
+    stage.mkdir()
+    for key in ("a", "b"):
+        for root in (src, stage):
+            save_file(
+                {key: torch.tensor([int(root == stage)])}, root / (key + ".safetensors")
+            )
+    row = {"checkpoint": checkpoint_id(src)}
+    if where == "build":
+        (stage / "b.safetensors").unlink()
+        with pytest.raises(ValueError, match="shard"):
+            build(src, stage, row, NS())
+        return
+
+    build(src, stage, row, NS())
+    bad = tmp_path / "incomplete.zip"
+    with ZipFile(stage / NAME) as original, ZipFile(bad, "w") as archive:
+        manifest = json.loads(original.read("manifest.json"))
+        del manifest["files"]["b.safetensors"]
+        archive.writestr("manifest.json", json.dumps(manifest))
+        for name in original.namelist():
+            if name != "manifest.json":
+                archive.writestr(name, original.read(name))
+    with pytest.raises(ValueError, match="shard"):
+        apply_compact_edit(src, bad, result)
+    assert not result.exists()
+
+
+def test_compact_build_checks_pack_manifest_for_missing_nested_shards(tmp_path):
+    src, stage = tmp_path / "stock", tmp_path / "export"
+    (src / "weights").mkdir(parents=True)
+    stage.mkdir()
+    for root in (src, stage):
+        save_file({"a": torch.tensor([0])}, root / "shared.safetensors")
+    save_file({"b": torch.tensor([1])}, src / "weights/expert.safetensors")
+    (src / "pack.json").write_text(
+        json.dumps({"files": ["shared.safetensors", "weights/expert.safetensors"]})
+    )
+    with pytest.raises(ValueError, match="shard"):
+        build(src, stage, {"checkpoint": "fixture"}, NS())
+
+
+@pytest.mark.parametrize("damage", ["shape", "dtype", "missing-header", "extra-bytes"])
+def test_compact_rejects_layout_changes_even_with_matching_hashes(tmp_path, damage):
+    import hashlib
+    from lucid2.edit.safetensors_io import write_safetensors_file
+    from lucid2.infra.compact import digest, reconstruct
+
+    src = tmp_path / "original.safetensors"
+    alt = tmp_path / "other.safetensors"
+    write_safetensors_file(src, {"w": ("I16", (2,), b"abcd")})
+    dtype, shape = ("F16", (2,)) if damage == "dtype" else ("I16", (1, 2))
+    if damage == "extra-bytes":
+        dtype, shape = "I16", (2,)
+    write_safetensors_file(alt, {"w": (dtype, shape, b"abcd")})
+    header = alt.read_bytes()[:-4]
+    if damage == "extra-bytes":
+        header += b"extra"
+    predicted = src.read_bytes() if damage == "missing-header" else header + b"abcd"
+    entry = {
+        "original": digest(src),
+        "edited": hashlib.sha256(predicted).hexdigest(),
+        "header": None if damage == "missing-header" else "header",
+        "changes": [],
+    }
+    with ZipFile(tmp_path / "artifact.zip", "w") as z:
+        z.writestr("header", header)
+    with (
+        ZipFile(tmp_path / "artifact.zip") as z,
+        pytest.raises(ValueError, match="layout|header"),
+    ):
+        reconstruct(z, src, tmp_path / "out.safetensors", entry)

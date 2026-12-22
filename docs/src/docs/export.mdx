@@ -19,7 +19,7 @@ For expanded PTQ1_0 windows, replay uses the recorded source, writer list and pa
 
 ## Compact edits
 
-For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
+For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. The archive must include every original weight shard, including unindexed safetensors files and any nested shards in the packing manifest. Reconstruction checks tensor names, dtypes and shapes against the source, then verifies the rebuilt file hashes. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
 
 ## Optional PEFT export
 

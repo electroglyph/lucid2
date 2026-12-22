@@ -40,29 +40,14 @@ def _layout(path):
         return {k: (str(v.dtype), tuple(v.shape)) for k, v in state.items()}
     from lucid2.edit.safetensors_io import read_safetensors_header
 
-    header, start = read_safetensors_header(path)
-    size = path.stat().st_size - start
+    header, _ = read_safetensors_header(path)
     result = {}
-    extents = []
     for k, v in header.items():
-        if k == "__metadata__":
-            continue
-        a, b = v["data_offsets"]
-        if type(a) is not int or type(b) is not int or not 0 <= a <= b <= size:
-            raise ValueError(f"Invalid tensor extent in {path.name}: {k}")
-        extents.append((a, b))
-        result[k] = (v["dtype"], v["shape"], b - a)
+        if k != "__metadata__":
+            a, b = v["data_offsets"]
+            result[k] = (v["dtype"], v["shape"], b - a)
     if not result:
         raise ValueError(f"Empty safetensors shard: {path.name}")
-    # Offsets may change when tensors are reordered, but the shard must
-    # still partition the payload exactly, including zero-length tensors.
-    cursor = 0
-    for start, end in sorted(extents):
-        if start != cursor:
-            raise ValueError(f"Overlapping or missing tensor extent in {path.name}")
-        cursor = end
-    if cursor != size:
-        raise ValueError(f"Incomplete tensor layout in {path.name}")
     return result
 
 
@@ -78,7 +63,9 @@ def fingerprint(source):
         files = {p.name for p in root.iterdir() if p.name.endswith(WEIGHTS)}
         for p in root.iterdir():
             if p.name.endswith(INDEXES):
-                mapping = json.loads(p.read_text())["weight_map"]
+                from lucid2.edit.safetensors_io import read_weight_index
+
+                mapping = read_weight_index(p)
                 metadata[p.name] = mapping
                 files.update(mapping.values())
             elif p.name in PACKING:
@@ -103,6 +90,13 @@ def fingerprint(source):
         # A standalone GGUF is conventionally renamed model.gguf on export.
         key = "model.gguf" if len(files) == 1 and name.endswith(".gguf") else name
         layouts[key] = _layout(root / name)
+    for index, mapping in metadata.items():
+        if index.endswith(INDEXES):
+            for tensor, shard in mapping.items():
+                if tensor not in layouts.get(shard, {}):
+                    raise ValueError(
+                        f"Weight index {index} assigns {tensor} to the wrong shard: {shard}"
+                    )
     payload = json.dumps([metadata, layouts], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 

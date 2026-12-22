@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from lucid2.edit.safetensors_io import read_safetensors_header
+from lucid2.edit.safetensors_io import read_safetensors_header, read_weight_index
 
 CHUNK = 4 << 20
 NAME = "lucid2-edit.zip"
@@ -22,10 +22,10 @@ def digest(path):
         return h.hexdigest()
 
 
-def segments(path):
+def segments(path, *, check_payload=True):
     if path.suffix != ".safetensors":
         return {}, 0
-    h, offset = read_safetensors_header(path)
+    h, offset = read_safetensors_header(path, check_payload=check_payload)
     return {k: v for k, v in h.items() if k != "__metadata__"}, offset
 
 
@@ -53,15 +53,21 @@ def xor(a, b):
     ).tobytes()
 
 
+def _check_tensors(old, new):
+    if old.keys() != new.keys():
+        raise ValueError("Mismatched compact edit keys in weight layout")
+    for name, info in old.items():
+        if any(info[field] != new[name][field] for field in ("dtype", "shape")):
+            raise ValueError(f"Incompatible tensor layout: {name}")
+
+
 def encode_file(archive, src, dst, factors):
     from safetensors.torch import save
 
     old, start = segments(src)
     new, offset = segments(dst)
-    if (
-        old.keys() != new.keys()
-        or src.stat().st_size - start != dst.stat().st_size - offset
-    ):
+    _check_tensors(old, new)
+    if src.stat().st_size - start != dst.stat().st_size - offset:
         raise ValueError("Weight layout changed")
     records = []
     spans = sorted(new, key=lambda k: new[k]["data_offsets"])
@@ -74,17 +80,9 @@ def encode_file(archive, src, dst, factors):
             if key is None:
                 length = dst.stat().st_size
             else:
-                x, y = old[key]["data_offsets"]
                 begin, end = new[key]["data_offsets"]
-                if (
-                    end - begin != y - x
-                    or b.tell() != offset + begin
-                    or old[key]["dtype"] != new[key]["dtype"]
-                    or old[key]["shape"] != new[key]["shape"]
-                ):
-                    raise ValueError("Incompatible tensor layout")
                 length = end - begin
-                a.seek(start + x)
+                a.seek(start + old[key]["data_offsets"][0])
             pair = factors.get(key)
             if (
                 pair
@@ -127,15 +125,21 @@ def encode_file(archive, src, dst, factors):
 
 
 def _check_shards(source, files):
-    """An index copied from stock must still resolve in the reconstruction."""
-    if source.is_dir():
-        for index in source.glob("*.safetensors.index.json"):
-            required = {
-                Path(name).as_posix()
-                for name in json.loads(index.read_text())["weight_map"].values()
-            }
-            if missing := required.difference(files):
-                raise ValueError(f"Missing compact edit shards: {sorted(missing)}")
+    """A compact edit must include every original weight shard it needs to rebuild."""
+    if not source.is_dir():
+        return
+    required = {p.name for p in source.glob("*.safetensors") if p.is_file()}
+    for index in source.glob("*.safetensors.index.json"):
+        required.update(
+            Path(name).as_posix() for name in read_weight_index(index).values()
+        )
+    pack = source / "pack.json"
+    if pack.is_file():
+        required.update(
+            Path(name).as_posix() for name in json.loads(pack.read_text())["files"]
+        )
+    if missing := required.difference(files):
+        raise ValueError(f"Missing compact edit shards: {sorted(missing)}")
 
 
 def build(source, stage, row, session):
@@ -184,13 +188,16 @@ def reconstruct(archive, src, dst, entry):
     if digest(src) != entry["original"]:
         raise ValueError("Compact edit source hash mismatch")
     old, start = segments(src)
+    if bool(start) != (entry["header"] is not None) or src.suffix != dst.suffix:
+        raise ValueError("Incompatible compact edit header")
     with src.open("rb") as inp, dst.open("wb") as out:
         if entry["header"] is not None:
             out.write(archive.read(entry["header"]))
             out.flush()
-            new, offset = segments(dst)
-            if old.keys() != new.keys():
-                raise ValueError("Mismatched compact edit keys")
+            new, offset = segments(dst, check_payload=False)
+            _check_tensors(old, new)
+            if out.tell() != offset:
+                raise ValueError("Unexpected bytes after compact edit header")
             for key in sorted(new, key=lambda k: new[k]["data_offsets"]):
                 begin, end = old[key]["data_offsets"]
                 inp.seek(start + begin)
