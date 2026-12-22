@@ -37,6 +37,7 @@ from .study import (
 
 
 DEFAULT_EVALUATION_DATASET = "electroglyph/rainbows"
+_PTQ_POLICY = {"ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
 
 
 def auto_batch_size(device, rows):
@@ -88,7 +89,6 @@ class Settings:
             if "custom_code" in values:
                 raise ValueError("Use --custom-code explicitly to execute model code")
         values.update({k: v for k, v in overrides.items() if v is not None})
-        values.pop("capability_checks", None)  # Retired option in older configs.
         return cls(**values)
 
     def __post_init__(self):
@@ -430,8 +430,6 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
         )
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
-        if native:
-            loaded.native_decode = row["generation"].get("native_decode", False)
         configure(loaded, row["generation"].get("answer_prefix", ""))
         if checks is not None:
             checks["reload"] = audit.observe(audit.compare_reload, loaded, checks["replay"])
@@ -517,15 +515,20 @@ def run_search(
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
     previous = ranking(work) if (work / "s3.journal").is_file() else {}
+    metadata = previous.get("metadata", {})
+    if ptq and previous.get("study") and not _PTQ_POLICY.items() <= metadata.items():
+        raise ValueError(
+            "Incompatible PTQ1_0 study. Use the original version for replay "
+            "or choose a fresh study directory."
+        )
     from lucid2.reporting.cards import base_model_id, snapshot_repo
 
     if base_model is None:
-        base_model = snapshot_repo(model) or previous.get("metadata", {}).get("base_model")
+        base_model = snapshot_repo(model) or metadata.get("base_model")
     base_model = base_model_id(base_model)
     if trial is not None and previous.get("kl_policy"):
         settings = replace(settings, **previous["kl_policy"])
     if settings.startup is None and previous:
-        metadata = previous["metadata"]
         settings = replace(
             settings, startup=metadata.get("settings", {}).get("startup")
         )
@@ -566,7 +569,7 @@ def run_search(
         loaded = _load(path, settings, stack, ptq, native)
         trim_heap()
         if settings.batch_size is None:
-            size = previous.get("metadata", {}).get("settings", {}).get("batch_size")
+            size = metadata.get("settings", {}).get("batch_size")
             if size is None:
                 device = loaded.model.final_norm.device if ptq else loaded.model.device
                 size = auto_batch_size(device, len(scorer.prompts))
@@ -577,24 +580,17 @@ def run_search(
         print(f"[lucid2] Batch size {settings.batch_size}", flush=True)
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
-        metadata = previous.get("metadata", {})
         kernels = getattr(loaded.model, "use_kernels", None)
         if "hub_kernels" in metadata and kernels != metadata["hub_kernels"]:
             raise ValueError(
                 "Hub kernel setting changed. Restore the original execution mode "
                 "or choose a fresh study directory."
             )
-        # Preserve the identity of older studies that did not record this option.
         kernel_info = {}
-        if isinstance(kernels, bool) and (
-            "hub_kernels" in metadata or not previous.get("study")
-        ):
+        if isinstance(kernels, bool):
             kernel_info["hub_kernels"] = kernels
         if native:
-            # Older studies recorded discovered kernels but never activated them.
-            loaded.native_decode = metadata.get("native_decode", not previous.get("study"))
-            if loaded.native_decode:
-                kernel_info["native_decode"] = True
+            kernel_info["native_decode"] = True
         recorded = metadata.get("answer_prefix", "")
         prefix = configure(loaded, recorded if trial is not None else None)
         if trial is None and previous.get("study") and recorded != prefix:
@@ -605,19 +601,7 @@ def run_search(
         if ptq:
             from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
 
-            counts = metadata.get("plan_counts", {})
-            if trial is not None and not (counts.get("joint") or counts.get("oblique")):
-                # Legacy packed journals predate joint calibration.
-                loaded.settings = replace(settings, joint_writers=False)
-            if trial is not None and not metadata.get("ptq_stable_prefix"):
-                for writer in loaded.branches.values():
-                    writer.legacy_prefix = True
             session = PackedSession(loaded, g, b)
-            session.legacy_digest_order = trial is not None and not metadata.get(
-                "ptq_site_order"
-            )
-            session.legacy_rounding = trial is not None and not metadata.get("ptq_scale_bounds")
-            loaded.settings = settings
         else:
             from lucid2.modifiers import MODIFIERS
 
@@ -634,10 +618,6 @@ def run_search(
         }
         if settings.custom_code:
             identity["custom_loader"] = 2
-        # Preserve the fingerprint of existing journals without running retired checks.
-        prior_settings = metadata.get("settings", {})
-        if "capability_checks" in prior_settings:
-            identity["settings"]["capability_checks"] = prior_settings["capability_checks"]
         # Default special EOS/padding already disappeared during decoding.
         # Extra generation stops and visible delimiters affect scored text.
         from lucid2.modifiers.shared_subspace_steering.local import generation_stops
@@ -729,11 +709,7 @@ def run_search(
                 **kernel_info,
                 **principal_info,
                 **({"base_model": base_model} if base_model else {}),
-                **(
-                    {"ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
-                    if ptq
-                    else {}
-                ),
+                **(_PTQ_POLICY if ptq else {}),
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
                 "answer_prefix": prefix,

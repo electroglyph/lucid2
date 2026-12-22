@@ -389,37 +389,24 @@ class Session:
 
     def discover(self):
         contrasts, scores = residual_contrasts(self.g, self.b)
-        self.windows = []
+        windows = {}
         for source in sorted(contrasts, key=scores.get, reverse=True):
-            for width in (4, 8, 2, 1):
-                window = [i for i in self.writers if i <= source][-width:]
-                if window and (source, window) not in self.windows:
-                    self.windows.append((source, window))
-        # Fit the strongest source at independent locations as well. Reuse
-        # the per-source prediction cache rather than fitting all layer pairs.
-        original = {(i, tuple(w)) for i, w in self.windows}
+            layers = tuple(i for i in self.writers if i <= source)
+            if layers:
+                for width in (4, 8, 2, 1):
+                    windows[source, layers[-width:]] = None
+
+        # Preserve the calibrated order, then cover every contiguous interval
+        # at the strongest source. Gaps in the decoder can separate writers.
         anchor = max(sorted(contrasts), key=scores.get)
-        extra = {}
-        for _, window in self.windows:
-            if (anchor, tuple(window)) not in original:
-                extra[tuple(window)] = (anchor, window)
-        self.windows.extend(extra.values())
-        previous = {(i, tuple(w)) for i, w in self.windows}
-        # Every contiguous interval of eligible writers can be evaluated
-        # with the same source, even across gaps in the decoder stack.
-        layers = sorted(self.writers)
+        for _, window in list(windows):
+            windows[anchor, window] = None
+        layers = tuple(sorted(self.writers))
         for start in range(len(layers)):
             for stop in range(start + 1, len(layers) + 1):
-                window = layers[start:stop]
-                if (anchor, tuple(window)) not in previous:
-                    self.windows.append((anchor, window))
+                windows[anchor, layers[start:stop]] = None
+        self.windows = [(source, list(window)) for source, window in windows]
         self.screen()
-        self.previous_windows = shortlist(
-            [(i, w) for i, w in self.windows if (i, tuple(w)) in previous], anchor
-        )
-        self.legacy_windows = [
-            (i, w) for i, w in self.windows if (i, tuple(w)) in original
-        ]
         self.windows = shortlist(self.windows, anchor)
         if not self.windows:
             raise ValueError("No calibrated windows")

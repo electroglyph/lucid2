@@ -409,11 +409,9 @@ def test_balanced_scale_rounding_respects_smaller_requested_norm():
     delta = q * 0.0007
     r, d, _, _ = encode_projection(writer, q, scales, delta, "balanced_scales", 7)
     assert (r * d.float()[..., None] - q).norm() <= delta.norm()
-    # A pre-fix journal must still reproduce the exact original bytes.
-    _, legacy, _, _ = encode_projection(
-        writer, q, scales, delta, "balanced_scales", 7, legacy_rounding=True
-    )
-    assert legacy.item() == 1 + 2**-10
+    # Half rounding one step up would exceed the requested displacement.
+    outside = torch.nextafter(d, torch.full_like(d, 2))
+    assert (r * outside.float()[..., None] - q).norm() > delta.norm()
 
 
 @pytest.mark.parametrize(
@@ -499,7 +497,8 @@ def test_packed_cutoff_keeps_exact_boundary_and_rejects_tiny_excess(monkeypatch)
     scales = torch.tensor([[1.0, 2**-13, 1.0]])
     args = codes, scales, scales[..., None], torch.tensor(1.0), 17, True
     assert _round(*args).flatten().tolist() == [1, 0, 0]
-    assert _round(*args, True).flatten().tolist() == [1, 1, 0]
+    larger = torch.nextafter(torch.tensor(1.0), torch.tensor(2.0))
+    assert _round(codes, scales, scales[..., None], larger, 17, True).flatten().tolist() == [1, 1, 0]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

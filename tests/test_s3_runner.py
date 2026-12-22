@@ -527,7 +527,7 @@ def test_auto_batch_uses_free_vram_and_respects_panel_size(monkeypatch):
     gpu = torch.device("cuda:1")
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     for gib, expected in ((0, 1), (16, 16), (64, 40)):
-        def memory(device):
+        def memory(device, gib=gib):
             assert device == gpu
             return gib << 30, 96 << 30
 
@@ -593,3 +593,26 @@ def test_invalid_manual_trial_rejected_before_loading(tmp_path, trial):
     (tmp_path / "config.json").write_text("{}")
     with pytest.raises(ValueError, match="trial number"):
         run_search(tmp_path, work_dir=tmp_path, n_trials=1, trial=trial)
+
+
+def test_removed_settings_do_not_silently_change_a_config(tmp_path):
+    path = tmp_path / "study.toml"
+    path.write_text("[modifier.shared_subspace_steering]\ncapability_checks=true\n")
+    with pytest.raises((TypeError, ValueError), match="capability_checks"):
+        S3Settings.load(path)
+
+
+@pytest.mark.parametrize("trial", [None, 0])
+@pytest.mark.parametrize("missing", ["ptq_scale_bounds", "ptq_stable_prefix", "ptq_site_order"])
+def test_incompatible_packed_studies_stop_before_loading(tmp_path, monkeypatch, trial, missing):
+    from lucid2.search import runner
+
+    source = tmp_path / "weights.gguf"
+    source.touch()
+    (tmp_path / "s3.journal").touch()
+    metadata = dict(ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1)
+    del metadata[missing]
+    monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
+    monkeypatch.setattr(runner, "rows", lambda *a, **kw: pytest.fail("loaded inputs"))
+    with pytest.raises(ValueError, match="Incompatible PTQ1_0"):
+        runner.run_search(source, work_dir=tmp_path, trial=trial)

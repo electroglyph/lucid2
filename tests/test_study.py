@@ -79,20 +79,16 @@ def test_old_search_protocol_is_replay_only(tmp_path):
     assert [t.number for t in study.trials] == [trial.number]
 
 
-def test_legacy_window_replay_requires_the_original_checkpoint_and_plan(tmp_path):
+@pytest.mark.parametrize("budget", [2, None])
+def test_resume_and_replay_require_measured_windows(tmp_path, budget):
     old = [[2, [1, 2]]]
     current = [[2, [1]], *old]
     model = Model()
     run(tmp_path, model, 1, windows=old)
-    model.legacy_windows = old
-    assert run(tmp_path, model, None, windows=current) is None
+    model.previous_windows = old
     with pytest.raises(ValueError, match="Incompatible"):
-        run(tmp_path, model, 2, windows=current)
-    with pytest.raises(ValueError, match="Incompatible"):
-        run(tmp_path, model, None, "changed", windows=current)
-    model.legacy_windows = []
-    with pytest.raises(ValueError, match="Incompatible"):
-        run(tmp_path, model, None, windows=current)
+        run(tmp_path, model, budget, windows=current)
+    assert run(tmp_path, model, None, windows=old) is None
 
 
 @pytest.mark.parametrize(

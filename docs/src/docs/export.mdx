@@ -17,7 +17,7 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 For completed PTQ1_0 projection comparisons, the journal records `packed_action="projection"` and the parent in `packed_parents`. Diagnostics count completed comparisons. If one wins, the card identifies its parent and replay uses the winning projection directly.
 
-For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. New studies use a fixed-order cutoff for ternary changes. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Older studies replay with their original cutoff and digest order and must still match the stored digest.
+For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. Lucid2 uses a fixed-order cutoff for ternary changes and checks the displacement after binary16 scale rounding. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Replay requires these packing rules in the journal.
 
 ## Compact edits
 
@@ -67,4 +67,4 @@ lucid2 reproduce restored/s3.json --work-dir restored --model ./model -o rebuilt
 
 To persist the ZIP on Hugging Face, set `--archive-repo org/studies` or `archive_repo="org/studies"`. New archive datasets are public by default. Use `--private` or `hub_private=True` to require private destinations for the model and archive. Existing repositories keep their visibility. Use `--archive-repo` for HF Jobs if you need the ZIP after the worker exits. Restore with `lucid2 restore-study study-DIGEST.zip --repo org/studies --work-dir restored`.
 
-Replay runs the installed Lucid2 package. Check `restored/run.json` for the original versions. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/studies --archive`.
+Replay runs the installed Lucid2 package and requires the same measured window plan. Use the versions recorded in `restored/run.json` for incompatible runs, including older trial-based principal refits without `refit_version=2`. Keep `--custom-code` off unless you trust and need the model code. To retry an archive upload, use `lucid2 upload ./study-DIGEST.zip org/studies --archive`.

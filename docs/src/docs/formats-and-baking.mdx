@@ -58,7 +58,7 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 | Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
 | Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
-For offline runs, cache the checkpoint and all evaluation and calibration inputs first. With `HF_HUB_OFFLINE=1`, Lucid2 disables optional Hub kernels on Transformers loaders that support this switch. New studies record the model’s reported Hub kernel setting and require it to match on resume and replay. Older studies lack this check.
+For offline runs, cache the checkpoint and all evaluation and calibration inputs first. With `HF_HUB_OFFLINE=1`, Lucid2 disables optional Hub kernels on Transformers loaders that support this switch. Lucid2 records the model’s reported Hub kernel setting and requires it to match on resume and replay.
 
 ## NVFP4 safetensors
 
@@ -121,7 +121,7 @@ With at least three calibration examples per group, the packed search can compar
 | `transport_carry` | Run the edited prefix on calibration inputs and compensate for measured downstream error. This adds forward passes and uses host memory for intermediate activations. |
 | `adaptive_budget` | Measure probe error reduction per writer, including drift on reference examples. Redistribute the window’s squared strength and reduce each writer’s weight change limit in proportion to its gain relative to the best writer. |
 
-These methods compete with the existing packing choices. A short search may sample only some of them. The journal stores per-writer decisions under `encoded_projections`. Start a fresh study for the expanded search space. Older studies remain available for digest-checked replay.
+These methods compete with the existing packing choices. A short search may sample only some of them. The journal stores per-writer decisions under `encoded_projections`. Start a fresh study for the expanded search space. Use the original package version for journals that predate the current scale bounds, fixed rounding order or tensor digest order.
 
 ## Published full-model studies
 

@@ -157,6 +157,15 @@ def test_principal_native_starts_from_measured_source_and_restores_on_failure(
     assert not s.original and not s.factors
     assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock))
 
+    for version in (None, 1, True, 2.0):
+        invalid = dict(candidate, refit_version=version)
+        if version is None:
+            del invalid["refit_version"]
+        with pytest.raises(ValueError, match="principal source trial"):
+            s.apply(invalid)
+        assert not s.original and not s.factors
+        assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock))
+
     project = principal.projection
 
     def fail_second(session, i, *args):

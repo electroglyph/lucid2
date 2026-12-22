@@ -524,12 +524,7 @@ def run_study(
                 "Incompatible KL controls. Resume with the same ordered prompts."
             )
         elif attrs.get("identity") != fingerprint(identity):
-            if budget is not None or not any(
-                attrs.get("identity") == fingerprint(dict(identity, windows=windows))
-                for name in ("previous_windows", "legacy_windows")
-                if (windows := getattr(session, name, None)) is not None
-            ):
-                raise ValueError("Incompatible S³ study. Choose a fresh directory.")
+            raise ValueError("Incompatible S³ study. Choose a fresh directory.")
         elif budget is not None and attrs.get("protocol") != protocol:
             # Keep digest-checked replay available for earlier studies.
             raise ValueError(

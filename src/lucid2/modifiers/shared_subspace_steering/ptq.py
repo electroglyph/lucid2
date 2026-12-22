@@ -310,7 +310,6 @@ def encode_projection(
     carry=None,
     *,
     selected=None,
-    legacy_rounding=False,
 ):
     """Fit the packed representation on calibration rows only."""
     base = codes * scales[..., None]
@@ -331,17 +330,13 @@ def encode_projection(
             RIDGES,
             0.1,
             seed,
-            legacy_rounding=legacy_rounding,
         )
     elif method in block_projection.METHODS:
         q, d, stats = block_projection.project(
             writer, base, scales, delta, method, RIDGES["scales"], limit * 0.999, carry
         )
     elif method == "stochastic":
-        q = packed_projection._round(
-            codes, scales, base + delta, limit, seed, False,
-            getattr(writer, "legacy_prefix", False),
-        )
+        q = packed_projection._round(codes, scales, base + delta, limit, seed, False)
         d, stats = scales.half(), {"selected": method}
     else:
         q, d, stats = packed_projection.project(
@@ -355,7 +350,6 @@ def encode_projection(
             RIDGES,
             0.1,
             seed,
-            legacy_rounding=legacy_rounding,
         )
     # Preserve invisible trits, including any noncanonical stock encoding.
     d = torch.where(scales == 0, scales.half(), d)
@@ -454,17 +448,13 @@ def _combine_blocks(stock, anchor, donor, gain):
 
 class PackedSession(Session):
     supports_composition = True
-    legacy_digest_order = False
 
-    def _changes_digest(self, *, composed=False):
+    def _changes_digest(self):
         # A disjoint composition can deploy exactly the same bytes as one
         # wider window. Both paths must hash the same sequence of tensors.
-        if self.legacy_digest_order:
-            names = sorted(self.changes) if composed else self.changes
-        else:
-            interval = self.local.model.source.meta["qwen35.full_attention_interval"]
-            sites = {writer_names(i, interval)[j]: (i, j) for i, j in self.local.branches}
-            names = sorted(self.changes, key=sites.__getitem__)
+        interval = self.local.model.source.meta["qwen35.full_attention_interval"]
+        sites = {writer_names(i, interval)[j]: (i, j) for i, j in self.local.branches}
+        names = sorted(self.changes, key=sites.__getitem__)
         digest = hashlib.sha256()
         for name in names:
             digest.update(name.encode())
@@ -518,12 +508,11 @@ class PackedSession(Session):
                 "donor_writers": len(donor),
                 "gain": gain,
             }
-            return self._changes_digest(composed=True)
+            return self._changes_digest()
 
         return merge
 
     measured_regression = True
-    legacy_rounding = False
 
     @torch.no_grad()
     def __init__(self, local, good, bad):
@@ -789,7 +778,6 @@ class PackedSession(Session):
                     self.local.settings.seed + i,
                     carry,
                     selected=p.get("_encoded_projections", {}).get(name),
-                    legacy_rounding=self.legacy_rounding,
                 )
                 self.projection_stats[name] = stats["selected"]
                 self.writer_stats[name] = {

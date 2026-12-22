@@ -687,18 +687,14 @@ def test_packed_expanded_and_composed_bytes_have_one_digest(monkeypatch):
     reverse = dict(expanded, writers=list(reversed(expanded["writers"])))
     assert session.apply(reverse) == direct
     session.restore()
-    session.legacy_digest_order = True
-    assert session.apply(expanded) == direct
-    session.restore()
     import hashlib
 
-    legacy = hashlib.sha256()
-    for name in sorted(expected):
-        legacy.update(name.encode())
-        legacy.update(expected[name].numpy())
-    assert legacy.hexdigest() != direct
-    assert session.apply(combined) == legacy.hexdigest()
-    session.restore()
+    deployed = hashlib.sha256()
+    for i in (9, 10):
+        name = writer_names(i, 4)[0]
+        deployed.update(name.encode())
+        deployed.update(expected[name].numpy())
+    assert direct == deployed.hexdigest()
 
 
 @pytest.mark.parametrize("replay", ["first", "different"])

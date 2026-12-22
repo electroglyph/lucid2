@@ -248,7 +248,7 @@ def test_all_window_widths_and_sparse_layer_centers():
         p for p in plan if p["fit"] == "regression" and len(p["writers"]) == len(layers)
     )
     assert wide["center"] == 10
-    assert max(len(w) for _, w in session.previous_windows) == 8
+    assert len(session.windows) == len({(i, tuple(w)) for i, w in session.windows})
 
 
 def stream_session():

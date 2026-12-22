@@ -27,7 +27,7 @@ For projection comparisons, Lucid2 groups single edits by fit, source and writer
 
 Within a window, the scheduler favors methods untried there, then uses results and uncertainty for that fit. The study seed breaks method ties. Each proposal changes only the projection. These priorities affect proposals only. Screening, finalist selection and the total trial budget stay the same.
 
-Start a fresh PTQ1_0 study for the updated protocol. Older journals remain available for digest-checked replay. No CLI option is required.
+Start a fresh PTQ1_0 study for the updated protocol. See [export and replay](/export) for the required packing rules.
 
 ## Additive refinement
 
@@ -72,7 +72,7 @@ The scheduler interleaves [stock principal proposals](/projection#principal-fitt
 3. **Refine a promising edit.** A feasible stock trial with a phrase match can seed single-writer omissions and gain comparisons. The scheduler keeps the other settings fixed for each proposed comparison, subject to KL screening. It also tests output direction blends and changes to individual blocks or coordinates of either rank-one factor.
 4. **Use the evidence.** The optimizer separates histories by direction source, period, phase, modulated branch and available gain controls. When a writer subset has observations of its own, local refinement can use the exact writer list to distinguish omissions that share a window number.
 
-The same compliance and KL objectives apply to every fit. Start a fresh study when the search protocol changes. Recorded edits from earlier protocols remain available for digest-checked replay.
+The same compliance and KL objectives apply to every fit. Start a fresh study when the search protocol changes. A change to proposal order alone allows digest-checked replay when the checkpoint, window plan and editing rules still match.
 
 ## Monitor progress and opt in to early stopping
 

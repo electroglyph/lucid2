@@ -13,7 +13,7 @@ class UnavailableSource(IneligibleFit):
     """Changing strength or protection cannot recover this source."""
 
 
-def _leading(delta, legacy):
+def _leading(delta):
     # Deterministic start and fixed reduction order, including on replay.
     def unit(x):
         return x / x.norm().clamp_min(1e-13)
@@ -27,22 +27,21 @@ def _leading(delta, legacy):
 
     rows = delta.square().sum(1)
     u, c = iterate(delta[rows.argmax()])
-    if not legacy:
-        # An orthogonal component can dominate across many small rows.
-        # Its squared singular value is bounded by the remaining energy.
-        fitted = c.square().sum()
-        if rows.sum() > 2 * fitted:
-            axis = unit(c)
-            projection = delta @ axis
-            i = (rows - projection.square()).argmax()
-            v, b = iterate(delta[i] - projection[i] * axis)
-            if b.norm() > c.norm():
-                return v, b
+    # An orthogonal component can dominate across many small rows.
+    # Its squared singular value is bounded by the remaining energy.
+    fitted = c.square().sum()
+    if rows.sum() > 2 * fitted:
+        axis = unit(c)
+        projection = delta @ axis
+        i = (rows - projection.square()).argmax()
+        v, b = iterate(delta[i] - projection[i] * axis)
+        if b.norm() > c.norm():
+            return v, b
     return u, c
 
 
 @torch.no_grad()
-def extract(weight, delta, *, legacy=False):
+def extract(weight, delta):
     """Fit D = diag(r) W + u c^T by alternating least squares. Keep only u c^T."""
     if weight.ndim != 2 or weight.shape != delta.shape or not weight.numel():
         raise ValueError("Principal update requires matching matrix shapes")
@@ -61,11 +60,11 @@ def extract(weight, delta, *, legacy=False):
         raise IneligibleFit("No independent principal direction after row scaling")
 
     def fit(initial):
-        u, c = _leading(initial, legacy)
+        u, c = _leading(initial)
         for _ in range(5):
             scale = ((d - u[:, None] * c[None]) * w).sum(1) / energy
             residual = d - scale[:, None] * w
-            u, c = _leading(residual, legacy)
+            u, c = _leading(residual)
         return u, c, (residual - u[:, None] * c[None]).norm()
 
     u, c, error = fit(d)
@@ -310,7 +309,8 @@ def prepare(session, params, writers):
             "convolution",
         }
         or not set(writers) <= set(map(tuple, template.get("writers", ())))
-        or params.get("refit_version", 1) not in (1, 2)
+        or type(params.get("refit_version")) is not int
+        or params["refit_version"] != 2
         or "parent" in template
         or "companion" in template
     ):
@@ -329,7 +329,7 @@ def prepare(session, params, writers):
                 continue
             original = session.original[w].to(w.device).float()
             try:
-                u, c = extract(original, w.float() - original, legacy=params.get("refit_version", 1) == 1)
+                u, c = extract(original, w.float() - original)
             except IneligibleFit:
                 continue
             result[i, j] = u.cpu(), c.cpu()

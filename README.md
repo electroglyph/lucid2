@@ -39,7 +39,7 @@ lucid2 run ./model --work-dir study --trials 24 --out best
 
 Lucid2 restores the original weights between trials. For export, it replays the selected edit, checks the weight digest and reloads the staged model to verify screening responses. Keep `study/s3.journal` and `best/s3.json` for [reproduction and replay](https://electroglyph.github.io/lucid2/docs/export/#reproduce-a-study). If no edit qualifies, the journal remains available for a longer search.
 
-The CLI and Python API now use S³ throughout. Pre-S³ commands and saved edits require the release that produced them. See the [configuration guide](https://electroglyph.github.io/lucid2/docs/configuration/) to start a new study.
+The CLI and Python API use S³ throughout. Replay requires the same calibrated windows and editing rules. Use the original release for incompatible studies and pre-S³ edits. See the [configuration guide](https://electroglyph.github.io/lucid2/docs/configuration/) to start a new study.
 
 The [compatibility guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#models-tested-end-to-end) separates checkpoint runs from synthetic component tests. Short runs verify execution and replay. They do not establish answer quality.
 
