@@ -29,7 +29,7 @@ def compose(session, params):
         if session.apply(donor) != spec["donor_digest"]:
             raise ValueError("Composition donor replay digest mismatch")
         capture = getattr(session, "capture_composition", None)
-        merge = capture() if capture else _capture(session)
+        merge = capture() if capture else _capture(session, spec.get("site_digest", False))
         session.restore()
         if session.apply(anchor) != spec["anchor_digest"]:
             raise ValueError("Composition anchor replay digest mismatch")
@@ -41,7 +41,6 @@ def compose(session, params):
 
 def _crossover(session, anchor, spec):
     """Change a principal factor relative to the deployed anchor, rounding once."""
-    from .engine import deployed_digest
     from .principal import writer_strength
 
     transfers = spec["transfers"]
@@ -103,7 +102,11 @@ def _crossover(session, anchor, spec):
         target = weight.float() + delta.to(weight.device)
         if not target.isfinite().all():
             raise IneligibleFit("Nonfinite principal crossover")
-        update = _round(module, weight, target, a.to(weight.device))
+        refine = getattr(session.codec, "project_refinement", None)
+        if spec.get("preserve_storage") and refine is not None:
+            update = refine(module, target)
+        else:
+            update = _round(module, weight, target, a.to(weight.device))
         if hasattr(module, "s3_deploy"):
             update = module.s3_deploy()
             if update is None:
@@ -119,12 +122,13 @@ def _crossover(session, anchor, spec):
         changed.add(w)
     if session.codec is not None:
         return _digest(session, len(changed), gain)
-    touched = session._principal_touched
-    session.writer_stats["composition"] = {
-        "changed_writers": len(touched),
-        "donor_writers": len(changed),
-        "gain": gain,
-    }
+    return _native_digest(session, session._touched, len(changed), gain)
+
+
+def _native_digest(session, touched, donor_count, gain):
+    from .engine import deployed_digest
+
+    _record_stats(session, len(touched), donor_count, gain)
     return deployed_digest(touched, session.original)
 
 
@@ -138,7 +142,8 @@ def _round(module, weight, target, basis=None):
     return project(target) if project is not None else target.to(weight.dtype)
 
 
-def _capture(session):
+def _capture(session, site_digest=False):
+    sites = session._touched.copy() if site_digest and session.codec is None else {}
     codec = session.codec
     bindings = {}
     if codec is None:
@@ -196,6 +201,18 @@ def _capture(session):
                     codec.edited.pop(key, None)
         if not changed:
             return ""
+        if sites:
+            # Reconstruct the direct fit's numeric layer/slot order, retaining
+            # the anchor's memory writes after the residual writers.
+            def order(item):
+                layer, slot = item[1].split(".", 1)
+                return (int(layer), int(slot)) if slot.isdigit() else (math.inf, 0)
+
+            touched = {
+                w: name for w, name in sorted((sites | session._touched).items(), key=order)
+                if w in session.original
+            }
+            return _native_digest(session, touched, len(saved), gain)
         return _digest(session, len(saved), gain)
 
     return merge
@@ -253,9 +270,13 @@ def _digest(session, donor_count, gain):
         for key, tensor in sorted(session.codec.edited.items()):
             digest.update(f"{key}:".encode())
             digest.update(tensor.contiguous().view(torch.uint8).cpu().numpy())
+    _record_stats(session, count, donor_count, gain)
+    return digest.hexdigest() if count else ""
+
+
+def _record_stats(session, count, donor_count, gain):
     session.writer_stats["composition"] = {
         "changed_writers": count,
         "donor_writers": donor_count,
         "gain": gain,
     }
-    return digest.hexdigest() if count else ""

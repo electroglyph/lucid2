@@ -399,6 +399,7 @@ def _combine_blocks(stock, anchor, donor, gain):
         return torch.from_numpy(q).float(), torch.from_numpy(d.copy()).float()
 
     result = anchor.clone()
+    target_changed = False
     norm = displacement = 0.0
     for start in range(0, len(stock), 128):
         rows = slice(start, start + 128)
@@ -409,6 +410,7 @@ def _combine_blocks(stock, anchor, donor, gain):
         b, units = decode(donor[rows])
         left = a * scale[..., None]
         target = left + gain * (b * units[..., None] - base)
+        target_changed = target_changed or not torch.equal(target, left)
         # Keep the anchor's trits when fitting a scale is sufficient.
         # Compare against the nearest trits on that same grid.
         nearest = (target / scale.clamp_min(1e-30)[..., None]).round().clamp(-1, 1)
@@ -441,6 +443,10 @@ def _combine_blocks(stock, anchor, donor, gain):
             (unchanged & (scales == scale))[..., None], anchor[rows], payload
         )
     if displacement > norm * (0.1 * (1 + 1e-5)) ** 2:
+        if not target_changed:
+            from .projection import IneligibleFit
+
+            raise IneligibleFit("PTQ anchor alone exceeds the displacement limit")
         raise GainTooLarge("Combined PTQ projection exceeds the displacement limit")
     return result
 

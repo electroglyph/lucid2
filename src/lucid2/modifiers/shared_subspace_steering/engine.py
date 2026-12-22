@@ -559,7 +559,7 @@ class Session:
                 versions[w] = w._version
         self.original.clear()
         self.factors = {}
-        self._principal_touched = {}
+        self._touched = {}
         if self.codec is not None:
             self.codec.edited.clear()
 
@@ -1241,8 +1241,7 @@ class Session:
             self._apply_memory(p, touched)
         if value_updates is not None:
             self._deploy_memory(p, touched, value_updates, {})
-        if p["fit"] == "principal":
-            self._principal_touched = touched
+        self._touched = touched
         return deployed_digest(touched, self.original)
 
 

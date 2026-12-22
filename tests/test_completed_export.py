@@ -126,12 +126,20 @@ def test_resume_only_never_starts_over(tmp_path):
         "finalists",
         "expanded",
         "legacy_native_adapter",
+        "refinement_budget",
+        "refinement_attempts",
     ],
 )
 def test_stale_export_uses_normal_journal_resume(completed, change):
     export, options, row = completed
     if change == "legacy_native_adapter":
         (export / "consolidated.safetensors.index.json").touch()
+    elif change in ("refinement_budget", "refinement_attempts"):
+        row.update(
+            refinement_trials=10 if change == "refinement_budget" else 100,
+            refinement_attempts=int(change == "refinement_attempts"),
+        )
+        (export / "s3.json").write_text(json.dumps(row))
     elif change == "budget":
         options["n_trials"] += 1
     elif change == "seed":

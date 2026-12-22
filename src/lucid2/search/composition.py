@@ -146,6 +146,14 @@ def _siblings(anchor, stocks):
             yield {"trial": t.number, "digest": t.user_attrs["digest"], "move": move}
 
 
+def _ranked_anchors(principals, results):
+    hits = {r["trial"]: r["matches"] for r in results}
+    return sorted(
+        (t for t in principals if t.number in hits),
+        key=lambda t: (-hits[t.number], t.values[1], t.number),
+    )
+
+
 def _crossovers(base, results, limit):
     principals = [t for t in base if _principal(t, limit)]
     stocks = [
@@ -154,11 +162,7 @@ def _crossovers(base, results, limit):
         if t.user_attrs["parameters"]["basis"] == "stock"
         and "parent" not in t.user_attrs["parameters"]
     ]
-    hits = {r["trial"]: r["matches"] for r in results}
-    anchors = sorted(
-        (t for t in principals if t.number in hits),
-        key=lambda t: (-hits[t.number], t.values[1], t.number),
-    )
+    anchors = _ranked_anchors(principals, results)
 
     def proposals(anchor):
         moves = list(_siblings(anchor, stocks))
@@ -203,7 +207,6 @@ def _block_probes(session, trials, base, results, limit):
     """Explore coarse moves when the base search supplied too few donors."""
     from .schedule import block_moves
 
-    hits = {r["trial"]: r["matches"] for r in results}
     sites = getattr(session, "stock_sites", getattr(session, "principal_sites", ()))
     if not sites:
         return
@@ -256,10 +259,7 @@ def _block_probes(session, trials, base, results, limit):
                         },
                     )
 
-    anchors = sorted(
-        (t for t in base if t.number in hits and _principal(t, limit)),
-        key=lambda t: (-hits[t.number], t.values[1], t.number),
-    )
+    anchors = _ranked_anchors((t for t in base if _principal(t, limit)), results)
     for group in zip_longest(*(probe(t) for t in anchors)):
         yield from (p for p in group if p is not None)
 
@@ -345,6 +345,8 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             key = _identity(params["composition"])
             if key not in seen:
                 seen.add(key)
+                if "transfers" in params["composition"]:
+                    params["composition"]["preserve_storage"] = True
                 yield params
 
 
@@ -366,12 +368,13 @@ def _additive(base, results, limit):
                 "anchor_digest": key[0],
                 "donor_digest": key[1],
                 "donor": recipe(d),
+                "site_digest": True,
                 "gain": 1.0,
             },
         )
 
 
-def deploy(session, trial, params, limit, measure, seen):
+def deploy(session, trial, params, limit, measure, seen, rejected=None):
     from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
@@ -380,32 +383,43 @@ def deploy(session, trial, params, limit, measure, seen):
     probes = []
     # The unmodified anchor is a measured feasible endpoint. Probe the
     # deployed sum, since rounding and KL do not commute with interpolation.
-    while True:
+    if rejected is None:
+        rejected = {}
+    # Writer arithmetic uses float32. Never attempt zero or a smaller
+    # coefficient than the smallest positive subnormal.
+    while spec["gain"] >= 2.0**-149:
         gain = spec["gain"]
         try:
             digest = session.apply(params)
         except GainTooLarge as exc:
-            probes.append({"gain": gain, "rejected": str(exc)})
-            trial.set_user_attr("composition_probes", probes)
-            spec["gain"] = gain / 2
-            continue
+            probe = {"gain": gain, "rejected": str(exc)}
         except IneligibleFit as exc:
             trial.set_user_attr("skip_reason", str(exc))
             return None
-        if not digest or digest in seen:
-            trial.set_user_attr("skip_reason", "Unchanged or duplicate composition")
-            return None
-        seen.add(digest)
-        measurement = measure()
-        kl = measurement[1]["raw"]
-        probes.append({"gain": gain, "digest": digest, "mean_kl": kl})
+        else:
+            if not digest or (digest in seen and digest not in rejected):
+                trial.set_user_attr("skip_reason", "Unchanged or duplicate composition")
+                return None
+            probe = {"gain": gain, "digest": digest}
+            if digest in rejected:
+                probe.update(mean_kl=rejected[digest], reused=True)
+            else:
+                seen.add(digest)
+                measurement = measure()
+                kl = measurement[1]["raw"]
+                probe["mean_kl"] = kl
+                if isfinite(kl) and kl < limit:
+                    trial.set_user_attr("composition_probes", [*probes, probe])
+                    trial.set_user_attr("digest", digest)
+                    trial.set_user_attr("writer_stats", session.writer_stats)
+                    trial.set_user_attr(
+                        "composition", {k: v for k, v in spec.items() if k != "donor"}
+                    )
+                    return measurement
+                rejected[digest] = kl
+            session.restore()
+        probes.append(probe)
         trial.set_user_attr("composition_probes", probes)
-        if isfinite(kl) and kl < limit:
-            trial.set_user_attr("digest", digest)
-            trial.set_user_attr("writer_stats", session.writer_stats)
-            trial.set_user_attr(
-                "composition", {k: v for k, v in spec.items() if k != "donor"}
-            )
-            return measurement
-        session.restore()
         spec["gain"] = gain / 2
+    trial.set_user_attr("skip_reason", "Composition gain exhausted float32 precision")
+    return None

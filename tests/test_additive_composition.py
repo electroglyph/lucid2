@@ -586,6 +586,12 @@ def test_ternary_displacement_backtracks_before_kl():
         )
 
     stock, edit = packed(1), packed(1.0625)
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+    from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
+
+    with pytest.raises(IneligibleFit) as error:
+        _combine_blocks(stock, packed(1.125), edit, 2**-32)
+    assert not isinstance(error.value, GainTooLarge)
     attrs = {}
 
     def apply(p):
@@ -661,6 +667,7 @@ def test_move_crossover_priorities_resume_and_pairing():
 
     choices = stream()
     specs = [c["composition"] for c in choices if "transfers" in c["composition"]]
+    assert all(spec["preserve_storage"] for spec in specs)
     assert [[m["trial"] for m in c["transfers"]] for c in specs] == [[2], [3], [2, 3]]
     assert [c["gain"] for c in specs] == [0.5, 0.5, 0.25]
     history.append(NS(state=NS(name="PRUNED"), user_attrs={"composition": specs[0]}))
@@ -728,3 +735,51 @@ def test_memory_anchor_and_protected_move_selection(basis):
     assert choices()[0]["composition"]["transfers"][0]["move"] == move
     anchor.user_attrs["writer_stats"] = {"1.0": {"skipped": "Unchanged after rounding"}}
     assert not choices()
+
+
+def test_backtracking_reaches_feasible_gain_past_known_over_limit_digest():
+    from lucid2.search.composition import deploy
+
+    params = {"composition": {"gain": 1.0}}
+    attrs = {}
+    attempts = []
+
+    def apply(p):
+        gain = p["composition"]["gain"]
+        attempts.append(gain)
+        return "over" if gain >= 0.5 else "feasible"
+
+    session = NS(apply=apply, restore=lambda: None, writer_stats={})
+    measurements = iter([(None, {"raw": 0.12}), (None, {"raw": 0.04})])
+    result = deploy(
+        session,
+        NS(set_user_attr=attrs.__setitem__),
+        params,
+        0.1,
+        lambda: next(measurements),
+        set(),
+    )
+    assert result and attempts == [1.0, 0.5, 0.25]
+    assert attrs["digest"] == "feasible"
+    assert attrs["composition_probes"][1]["reused"]
+
+
+def test_repeated_displacement_rejection_stops_when_precision_exhausted():
+    from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
+    from lucid2.search.composition import deploy
+
+    attrs = {}
+
+    def apply(p):
+        assert p["composition"]["gain"] > 0
+        raise GainTooLarge("exceeds")
+
+    result = deploy(
+        NS(apply=apply),
+        NS(set_user_attr=attrs.__setitem__),
+        {"composition": {"gain": 1.0}},
+        0.1,
+        None,
+        set(),
+    )
+    assert result is None and attrs["skip_reason"]

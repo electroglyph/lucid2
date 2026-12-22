@@ -274,7 +274,7 @@ def run_study(
                     else "complementary deployed writers",
                 )
                 parameters = refinement
-                measurement = deploy(session, trial, parameters, limit, measure_kl, seen)
+                measurement = deploy(session, trial, parameters, limit, measure_kl, seen, rejected)
                 if measurement is None:
                     raise optuna.TrialPruned("No distinct feasible composition")
                 measured[trial.user_attrs["digest"]] = measurement
@@ -358,6 +358,7 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
+            protocol += 8796093022208  # Native composition identity and gain retries.
             protocol += 549755813888  # Principal block probes within refinement.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
@@ -716,11 +717,15 @@ def run_study(
             completed = [t for t in history if t.state == TrialState.COMPLETE]
             before_refinement = len(completed)
             seen = {t.user_attrs.get("digest") for t in completed}
-            seen.update(
-                probe["digest"] for t in history
-                for probe in t.user_attrs.get("composition_probes", ())
-                if t.state in (TrialState.COMPLETE, TrialState.PRUNED) and "digest" in probe
-            )
+            rejected = {}
+            for t in history:
+                if t.state not in (TrialState.COMPLETE, TrialState.PRUNED):
+                    continue
+                for probe in t.user_attrs.get("composition_probes", ()):
+                    if "digest" in probe:
+                        seen.add(probe["digest"])
+                        if "mean_kl" in probe and not probe["mean_kl"] < limit:
+                            rejected[probe["digest"]] = probe["mean_kl"]
             choices = candidates(study, completed, session, scorer, seed, limit, finalists)
             for params in islice(choices, refinement_trials - refined):
                 check_ram(session, ram_limit_gib)
@@ -765,15 +770,13 @@ def run_study(
             if result is None:
                 return None
             decision = decision_id(attrs, len(completed), finalists.count)
-            counts_key = f"refinement_v1/{decision}"
-            if counts_key not in attrs:
-                study.set_user_attr(
-                    counts_key,
-                    {
-                        "refinement_trials": requested_refinements,
-                        "refinement_attempts": refined,
-                    },
-                )
+            # A larger budget can exhaust proposals without changing the
+            # finalist decision. Keep each exported pair for historical replay.
+            counts_key = f"refinement_v2/{decision}"
+            snapshots = attrs.get(counts_key, [])
+            snapshot = [requested_refinements, refined]
+            if snapshot not in snapshots:
+                study.set_user_attr(counts_key, [*snapshots, snapshot])
             key = f"selection_v1/{decision}"
             if attrs.get(key) != result:
                 study.set_user_attr(key, result)
@@ -810,7 +813,7 @@ def run_study(
         return next(t for t in completed if t.number == leader.number)
 
 
-def ranking(directory, *, screened=None, finalist_count=None):
+def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None):
     import optuna
     from optuna.storages import JournalStorage
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
@@ -822,10 +825,15 @@ def ranking(directory, *, screened=None, finalist_count=None):
         JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
     )
     study = optuna.load_study(study_name="s3", storage=storage)
-    return _ranking(study, screened=screened, finalist_count=finalist_count)
+    return _ranking(
+        study,
+        screened=screened,
+        finalist_count=finalist_count,
+        refinement_snapshot=refinement_snapshot,
+    )
 
 
-def _ranking(study, *, screened=None, finalist_count=None):
+def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None):
     trials = study.get_trials(deepcopy=False)
     completed = [t for t in trials if t.state.name == "COMPLETE"]
     if screened is not None:
@@ -837,6 +845,20 @@ def _ranking(study, *, screened=None, finalist_count=None):
     if finalist_count is None:
         finalist_count = attrs.get("paired_v1", {}).get("count")
     decision = decision_id(attrs, len(completed), finalist_count)
+    counts = {}
+    if screened is not None:
+        snapshots = attrs.get(f"refinement_v2/{decision}")
+        if snapshots:
+            pair = (
+                snapshots[0]
+                if refinement_snapshot is None
+                else list(refinement_snapshot)
+            )
+            if any(type(n) is not int for n in pair) or pair not in snapshots:
+                raise ValueError("Refinement manifest does not match the journal")
+            counts = dict(refinement_trials=pair[0], refinement_attempts=pair[1])
+        else:
+            counts = attrs.get(f"refinement_v1/{decision}", {})
     base_count = sum(t.user_attrs.get("phase") != "composition" for t in completed)
     selection = attrs.get(f"selection_v1/{decision}")
     finals = selection["finalists"] if selection else []
@@ -882,7 +904,7 @@ def _ranking(study, *, screened=None, finalist_count=None):
         "budget": attrs.get("budget"),
         **({"refinement_trials": attrs["refinement_trials"]} if "refinement_trials" in attrs else {}),
         "refinement_attempts": sum(t.user_attrs.get("phase") == "composition" for t in trials),
-        **(attrs.get(f"refinement_v1/{decision}", {}) if screened is not None else {}),
+        **counts,
         "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in trials},
         "trials": sorted(

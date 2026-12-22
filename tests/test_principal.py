@@ -1304,7 +1304,7 @@ def test_reused_gate_matches_explicit_expansion_of_every_invocation():
         torch.testing.assert_close(value, reference)
 
 
-@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("mapped", [False, True, "fp32"])
 def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path):
     import json
     from lucid2.search.schedule import principal_locations
@@ -1332,12 +1332,17 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
                 codec.formats[name] = "dense"
                 codec.storage[name] = name + ".weight"
                 source[name + ".weight"] = module.weight.clone()
+                if mapped == "fp32":
+                    source[name + ".weight"] = module.weight.float().clone()
                 module.s3_project = partial(codec.project, name)
         assert principal.sites(s) == s.principal_sites
     weights = [s.writers[i][0].weight for i in range(2)]
     stock = [w.clone() for w in weights]
     digest = s.apply(p)
     anchor = [w.clone() for w in weights]
+    key = "layers.0.self_attn.o_proj.weight"
+    if mapped:
+        encoded = codec.edited[key].clone()
     left, right = s.factors[weights[0]]
     updated = left.clone()
     updated[1:4] += 0.25 * 0.071 * 0.87 * 1.5
@@ -1347,6 +1352,7 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
     s.restore()
     spec = dict(
         anchor_trial=3,
+        preserve_storage=True,
         anchor_digest=digest,
         gain=0.25,
         transfers=[dict(trial=4, digest="donor", move=[0, 0, "output", 1, 4, 0.071])],
@@ -1365,7 +1371,9 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
     assert torch.equal(weights[1], anchor[1])
     assert torch.equal(s.factors[weights[0]][0], updated)
     if mapped:
-        assert torch.equal(s.codec.edited["layers.0.self_attn.o_proj.weight"], expected)
+        assert torch.equal(codec.edited[key][4:], encoded[4:])
+        assert torch.equal(codec.edited[key][:1], encoded[:1])
+        assert torch.equal(codec.edited[key].bfloat16(), expected)
     else:
         assert export_lora(s, tmp_path / "lora") == dict(rank=1, modules=2)
     row = dict(parameters=params, trial=5, writer_stats=s.writer_stats)
@@ -1576,3 +1584,46 @@ def test_short_budget_principal_probes_and_recombines_on_resume():
     assert next(choose())["composition"]["gain"] == 0.0625
     history[1].values = (0.4, 0.01)
     assert next(choose())["composition"]["probe"]
+
+
+def test_disjoint_addition_shares_native_principal_digest():
+    from lucid2.search.schedule import principal_locations
+    from lucid2.search.composition import candidates
+    from lucid2.search.finalists import Finalists
+
+    s = sample()
+    p = next(principal_locations(s))
+    stock = list(s.local.model.parameters())
+    direct = s.apply(p)
+    expected = [w.clone() for w in stock]
+    s.restore()
+    trials = []
+    for i, site in enumerate(reversed(p["writers"])):
+        part = dict(p, writers=[site])
+        digest = s.apply(part)
+        s.restore()
+        trials.append(
+            NS(
+                number=i,
+                values=(1 - i * 0.1, 0.05),
+                user_attrs=dict(parameters=part, digest=digest, matches=10 - i),
+            )
+        )
+    params = next(
+        c
+        for c in candidates(
+            NS(get_trials=lambda **kw: []), trials, s, None, 1, 0.1, Finalists()
+        )
+        if "donor" in c["composition"]
+    )
+    merged = s.apply(params)
+    assert all(torch.equal(w, e) for w, e in zip(stock, expected))
+    assert merged == direct
+    s.restore()
+    # Unversioned recipes use the previously recorded module-name digest.
+    del params["composition"]["site_digest"]
+    legacy = s.apply(params)
+    assert legacy and legacy != direct
+    s.restore()
+    assert s.apply(params) == legacy
+    s.restore()

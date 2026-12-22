@@ -107,6 +107,9 @@ def completed_export(
             row.get(k) != v for k, v in expected.items()
         ):
             continue
+        if (row.get("refinement_trials", 100) != refinement_trials
+                or row.get("refinement_attempts", 0) != report.get("refinement_attempts", 0)):
+            continue
         if "publication_key" in row:
             if not key or row["publication_key"] != key:
                 continue

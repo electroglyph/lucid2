@@ -425,7 +425,11 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     if not isinstance(config, dict):
         raise ValueError("Invalid finalist configuration in manifest")
     count = config.get("count")
-    report = ranking(work_dir, screened=screened, finalist_count=count)
+    snapshot = None
+    if "refinement_trials" in manifest or "refinement_attempts" in manifest:
+        snapshot = manifest.get("refinement_trials"), manifest.get("refinement_attempts")
+    report = ranking(work_dir, screened=screened, finalist_count=count,
+                     refinement_snapshot=snapshot)
     recorded=next((row for row in report["trials"] if row["trial"]==manifest["trial"]),None)
     if (manifest["study"]!=report["study"] or recorded is None or
         any(recorded[k]!=manifest.get(k) for k in ("parameters","digest","score"))):
@@ -478,4 +482,5 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
         )
     return realign(model,work_dir=work_dir,settings=Settings(**settings,custom_code=custom_code),
                    trial=recorded["trial"], _replay_screened=screened,
+                   _replay_refinements=snapshot,
                    _replay_finalist_count=count, **kwargs)

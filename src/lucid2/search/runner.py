@@ -466,6 +466,7 @@ def run_search(
     trial=None,
     interactive=False,
     _replay_screened=None,
+    _replay_refinements=None,
     _replay_finalist_count=None,
     base_model=None,
     _archive_source=None,
@@ -760,6 +761,7 @@ def run_search(
         report = ranking(
             work,
             screened=_replay_screened if trial is not None else None,
+            refinement_snapshot=_replay_refinements,
             finalist_count=_replay_finalist_count if trial is not None else None,
         )
         if _experiment is not None:
