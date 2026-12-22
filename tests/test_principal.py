@@ -744,3 +744,113 @@ def test_stock_optimizer_keeps_gate_parameters_local():
     for p in draws:
         for name in ("column_fraction", "gate_ridge", "reference_weight"):
             assert (name in p) == (p["basis"] == "stock")
+
+
+def discovery_fixture():
+    """Twenty-four independent writers with analytically known unit edits."""
+    s = sample()
+    s.memory = {}
+    s.windows = [(11, list(range(12))), (5, [4, 5])]
+    s.writers, s.x, s.g, s.b = {}, {}, {}, {}
+    for i in range(12):
+        s.writers[i] = []
+        s.g[i] = torch.zeros(4, 4)
+        s.b[i] = torch.eye(4)
+        for j in range(2):
+            m = torch.nn.Linear(4, 4, bias=False).requires_grad_(False)
+            m.weight.copy_(torch.eye(4))
+            s.writers[i].append(m)
+            x = torch.zeros(8, 4)
+            x[4:, (i + j) % 4] = 1
+            s.x[i, j] = x
+    s.joint = {}
+    s.oblique_sites = dict.fromkeys(s.x, 1.0)
+    s.principal_sites = principal.sites(s)
+    return s
+
+
+@pytest.mark.parametrize("seed,missing", [(888, (1, 0)), (17, (11, 1))])
+def test_discover_hidden_stock_edit(tmp_path, seed, missing):
+    """Only the synthetic objective sees the omitted site and target tensors."""
+    import optuna
+    from lucid2.search.schedule import scheduler
+
+    s = discovery_fixture()
+    target = {}
+    for i, j in s.x:
+        w = torch.eye(4)
+        if (i, j) != missing:
+            index = (i + j) % 4
+            w[index, index] = 0.7
+        target[i, j] = w
+
+    def exact():
+        return sum(torch.equal(s.writers[i][j].weight, w) for (i, j), w in target.items())
+
+    def resume():
+        storage = optuna.storages.JournalStorage(
+            optuna.storages.journal.JournalFileBackend(str(tmp_path / "synthetic.journal"))
+        )
+        return optuna.create_study(storage=storage, study_name="discovery", load_if_exists=True,
+                                   directions=["maximize", "minimize"])
+
+    study = resume()
+    propose = scheduler(s, None, seed, max_kld=0.1)
+    seen = set()
+    omissions = set()
+    for step in range(55):
+        if step == 5:
+            study = resume()
+            s = discovery_fixture()
+            propose = scheduler(s, None, seed, max_kld=0.1)
+        trial = study.ask()
+        p = propose(trial, probe_kl=lambda digest: 0.05)
+        assert p is not None
+        trial.set_user_attr("parameters", p)
+        trial.set_user_attr("mean_kl", 0.05)
+        digest = trial.user_attrs["digest"]
+        assert digest not in seen
+        seen.add(digest)
+        matches = exact()
+        if p.get("subset") and len(p["writers"]) == 23 and p["strength"] == 1:
+            omissions.update(set(s.x) - set(map(tuple, p["writers"])))
+        study.tell(trial, [matches / len(target), 0.05])
+        s.restore()
+        assert exact() == 1 and not s.original
+        if matches == len(target):
+            break
+    winner = max(resume().trials, key=lambda t: t.values[0])
+    assert winner.values == [1.0, 0.05]
+    if missing == (11, 1):
+        assert omissions == set(s.x)
+    s = discovery_fixture()
+    assert s.apply(winner.user_attrs["parameters"]) == winner.user_attrs["digest"]
+    assert exact() == len(target)
+    s.restore()
+
+
+def test_stock_gate_cannot_reverse_only_part_of_a_column():
+    """A rank-one target can still be unreachable with a fixed output axis."""
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    w = s.writers[0][0].weight
+    x = s.x[0, 0]
+    y = x @ w.T
+    axis = y[:4].mean(0) - y[4:].mean(0)
+    # Manufacture a rank-one target outside the stock family. Relative to
+    # the fixed axis, one row needs a positive gate and another a negative one.
+    target = w.clone()
+    target[0, 0] += axis[0]
+    target[1, 0] -= axis[1]
+
+    def incompatible_columns(edited):
+        signs = (edited - w).sign() * axis[:, None].sign()
+        return (signs.amin(0) < 0) & (signs.amax(0) > 0)
+
+    assert incompatible_columns(target).sum() == 1
+    base = next(principal_locations(s))
+    for fraction in (0.075, 0.5, 1.0):
+        params = dict(base, column_fraction=fraction)
+        u, c = principal.sparse_stock(s, 0, 0, params)
+        assert not incompatible_columns(torch.addmm(w, u, c)).any()

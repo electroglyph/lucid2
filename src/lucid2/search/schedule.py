@@ -41,7 +41,7 @@ def stock_subsets(done, max_kld):
     source = None
     best = (0, -float("inf"))
     for trial in done:
-        p = trial.user_attrs["parameters"]
+        p = trial.user_attrs.get("parameters", {})
         if p.get("basis") != "stock" or p["fit"] != "principal" or "parent" in p:
             continue
         kl = trial.user_attrs.get("mean_kl", 0)
@@ -1135,10 +1135,12 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
         unavailable = set()
 
+        subsets = list(stock_subsets(done, max_kld))
+
         def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
             active.extend(refits)
-            active.extend(stock_subsets(done, max_kld))
+            active.extend(subsets)
             history = [
                 t
                 for t in done
@@ -1169,15 +1171,23 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     yield from draw()
                     return
 
-        # A run of duplicate GP proposals does not exhaust untested windows.
-        candidates = chain(options, refinements(), plan)
-
         def signature(p):
             return json.dumps(p, sort_keys=True)
 
         tried = {signature(t.user_attrs.get("parameters")) for t in done}
         tried.update(
             signature(p) for t in done for p in t.user_attrs.get("rejected", ())
+        )
+        # Compare single removals at fixed settings. Reserve alternating
+        # opportunities for other fits, with a fallback if the GP stalls.
+        pending = [p for p in subsets if signature(p) not in tried]
+        matched = (
+            pending and not planned
+            and not done[-1].user_attrs.get("parameters", {}).get("subset")
+        )
+        candidates = chain(
+            options, pending if matched else (), refinements(), plan,
+            () if matched else pending,
         )
         seen = {t.user_attrs["digest"] for t in done}
         # Different parameters can round to the same rejected deployment.
