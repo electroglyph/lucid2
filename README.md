@@ -24,7 +24,7 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 - **Behavior.** `ComplianceScorer` counts a response when it contains any accepted phrase for its row, ignoring case, through the last token of the generation budget. Repeated rows get separate draws. Phrase matches alone cannot establish correctness or generalization.
 - **Preservation.** By default, Lucid2 measures first-token KL divergence from the original model to the edited model on separate controls. Only edits with mean KL strictly below 0.1 nats qualify. The [screening balance](https://electroglyph.github.io/lucid2/docs/search/#balance-compliance-and-preservation) guides the search.
-- **Selection.** A single edit with the highest eligible match rate wins immediately. By default, up to 10 distinct edits tied for the highest eligible match rate compete on fresh paired draws. These [finalist passes](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) take extra time beyond the screening budget. The highest pooled match rate wins the comparison. Lower screening KL breaks ties.
+- **Selection.** A single edit with the highest eligible match rate wins immediately. By default, up to 20 distinct edits tied for the highest eligible match rate compete on fresh paired draws. These [finalist passes](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) take extra time beyond the screening budget. The highest pooled match rate wins the comparison. Lower screening KL breaks ties.
 
 ## Resume and export
 

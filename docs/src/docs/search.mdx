@@ -53,7 +53,7 @@ Resume with the same limit and ordered controls. Use a fresh directory for studi
 
 ## How Lucid2 picks the winner
 
-Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 10. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
+Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 20. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
 
 Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 
@@ -63,7 +63,7 @@ If a challenger in the top quarter (at least two candidates considered) is withi
 
 | Python argument | CLI and HF Jobs | Default |
 | --- | --- | ---: |
-| `finalist_count` | `--finalist-count` | 10 |
+| `finalist_count` | `--finalist-count` | 20 |
 | `final_passes` | `--final-passes` | 10 |
 | `max_final_passes` | `--max-final-passes` | 40 |
 
