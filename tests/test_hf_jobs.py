@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from lucid2 import (
     HF_JOB_FLAVORS,
@@ -241,3 +242,79 @@ def test_local_bundle_contains_finalist_code_and_kl_controls():
         for name in ("finalists.py", "controls.txt"):
             path = "src/lucid2/search/" + name
             assert bundle.extractfile(path).read() == (root / path).read_bytes()
+
+
+def test_local_job_ships_only_tracked_sources_without_owner_metadata(tmp_path):
+    import base64
+    import io
+    import subprocess
+    import tarfile
+    from lucid2.infra.hf_jobs import _pack_local_lucid2_b64
+
+    package = tmp_path / "src/lucid2"
+    package.mkdir(parents=True)
+    (package / "cli.py").write_text("version = 1")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "cli.py"], cwd=package, check=True)
+    (package / "cli.py").write_text("version = 2")
+    (package / "draft.py").write_text("local = True")
+    raw = base64.b64decode(_pack_local_lucid2_b64(tmp_path))
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as bundle:
+        assert bundle.getnames() == ["src/lucid2/cli.py"]
+        member = bundle.getmembers()[0]
+        assert bundle.extractfile(member).read() == b"version = 2"
+        assert not (
+            member.uid or member.gid or member.uname or member.gname or member.mtime
+        )
+
+
+def test_local_job_ignores_symlinked_source_directories(tmp_path):
+    import base64
+    import io
+    import tarfile
+    from lucid2.infra.hf_jobs import _pack_local_lucid2_b64
+
+    package = tmp_path / "src/lucid2"
+    package.mkdir(parents=True)
+    (package / "cli.py").touch()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "controls.txt").write_text("private fixture")
+    (package / "search").symlink_to(outside, target_is_directory=True)
+    raw = base64.b64decode(_pack_local_lucid2_b64(tmp_path))
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as bundle:
+        assert bundle.getnames() == ["src/lucid2/cli.py"]
+
+
+def test_local_job_rejects_credentials_before_submission(tmp_path):
+    from unittest.mock import Mock
+    from lucid2.infra.hf_jobs import submit_hf_job
+
+    package = tmp_path / "src/lucid2"
+    package.mkdir(parents=True)
+    spec = HFJobSpec("org/source", "org/result", lucid2_source=str(tmp_path))
+    api = Mock()
+    for secret in ("hf_" + "x" * 32, "synthetic-token"):
+        (package / "cli.py").write_text(f"secret = {secret!r}")
+        with pytest.raises(ValueError, match="credential"):
+            submit_hf_job(spec, api=api, token="synthetic-token")
+        api.run_job.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["lucid2_source", "system_prompt"])
+def test_job_does_not_expose_hub_credentials_in_public_command(field):
+    from unittest.mock import Mock
+    from lucid2.infra.hf_jobs import submit_hf_job
+
+    secret = "hf_" + "z" * 32
+    spec = HFJobSpec(
+        "org/source", "org/result", **{field: f"git+https://{secret}@example.org/code"}
+    )
+    api = Mock()
+    for render in (format_hf_cli_command, render_hf_uv_script, build_hf_job_command):
+        with pytest.raises(ValueError, match="credential") as error:
+            render(spec)
+        assert secret not in str(error.value)
+    with pytest.raises(ValueError, match="credential"):
+        submit_hf_job(spec, api=api, token=secret)
+    api.run_job.assert_not_called()

@@ -213,7 +213,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
     if args.emit_script:
         out_p = Path(args.emit_script)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(render_hf_uv_script(spec), encoding="utf-8")
+        out_p.write_text(render_hf_uv_script(spec, token=args.token), encoding="utf-8")
         print(f"Wrote standalone UV job script to {out_p}")
         print(
             f"Run on HF Jobs with:\n"
@@ -221,13 +221,14 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         )
         return 0
     if args.dry_run:
+        preview = format_hf_cli_command(spec, token=args.token)
         print(f"Source:   {spec.source_model}")
         print(f"Dest:     {spec.dest_repo} ({'private' if spec.private else 'public'})")
         print(f"Flavor:   {spec.flavor} (timeout {spec.timeout})")
         print(f"Study:    S³ (budget {spec.budget})")
         print(f"Image:    {spec.image}")
         print("\nEquivalent `hf jobs run` command:")
-        print(format_hf_cli_command(spec))
+        print(preview)
         return 0
     handle = submit_hf_job(spec, token=args.token, follow=args.follow)
     print(f"Submitted HF Job: {handle.job_id}")
@@ -615,7 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_hfr.add_argument(
         "--lucid2-source",
-        help="Pip package or git+https URL to install Lucid2 from inside the job",
+        help="Pip package, git+https URL or local Lucid2 source tree (Git checkouts bundle tracked sources)",
     )
     sp_hfr.add_argument(
         "--namespace",

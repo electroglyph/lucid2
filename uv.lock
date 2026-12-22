@@ -988,7 +988,7 @@ wheels = [
 
 [[package]]
 name = "lucid2-toolkit"
-version = "0.12.32"
+version = "0.12.33"
 source = { editable = "." }
 dependencies = [
     { name = "jinja2" },

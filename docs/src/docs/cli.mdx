@@ -34,4 +34,6 @@ lucid2 hf-job run org/base org/steered --trials 12 --private --dry-run
 lucid2 hf-job flavors
 ```
 
+Use `--lucid2-source .` to run from a local checkout. Jobs and study archives bundle the working copies of tracked Python modules and the default KL controls. Stage new modules in Git to include them. Outside Git, Lucid2 includes Python files under `src/lucid2` and the controls. Source bundles omit symlinks and local owner metadata. Keep tokens in `HF_TOKEN`. Job commands and generated scripts can expose their arguments.
+
 Before submitting a job, Lucid2 checks the trial budgets, finalist settings, diagnostics interval and source and destination IDs. The flavors table reports memory per GPU. Each study runs on one GPU. Use Hub IDs accessible to the worker. Review the preview, then remove `--dry-run` to submit a paid job. Include `--archive-repo org/studies` to retain the study after the worker exits. Keep `--private` to require private destinations. Check `lucid2 hf-job run --help` for remote options. Use the job ID with `lucid2 hf-job status ID`, `lucid2 hf-job logs ID --follow` or `lucid2 hf-job cancel ID`.

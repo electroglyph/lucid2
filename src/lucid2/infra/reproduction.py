@@ -11,8 +11,6 @@ from importlib import metadata
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-from filelock import FileLock
-
 from .credentials import check_credentials
 
 
@@ -55,8 +53,31 @@ def dependencies():
     return versions
 
 
+def package_sources(root):
+    """Use the same working-tree sources for study archives and local Jobs."""
+    if root.resolve() != root:
+        raise ValueError("Cannot bundle a symlinked package directory")
+    if root.parent.name == "src" and (root.parents[1] / ".git").exists():
+        # Keep local changes to tracked sources, excluding private scratch files.
+        names = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "*.py", "search/controls.txt"], cwd=root
+        )
+        sources = [root / os.fsdecode(name) for name in names.split(b"\0") if name]
+    else:
+        sources = [*root.rglob("*.py"), root / "search" / "controls.txt"]
+    for path in sorted(sources):
+        if (
+            "__pycache__" not in path.relative_to(root).parts
+            and path.is_file()
+            and path.resolve() == path
+        ):
+            yield path.relative_to(root).as_posix(), path.read_bytes()
+
+
 def build(work, manifest, config, inputs, *, token=None):
     """Take a locked snapshot and produce a deterministic, content-addressed ZIP."""
+    from filelock import FileLock
+
     work = Path(work)
     journal = work / "s3.journal"
     with FileLock(str(journal) + ".runner", timeout=0):
@@ -78,23 +99,8 @@ def build(work, manifest, config, inputs, *, token=None):
         files[f"{name}.jsonl"] = b"".join(encode(row) + b"\n" for row in rows)
     # Keep exact algorithm sources for unpublished versions. No notebook or environment files.
     root = Path(__file__).resolve().parents[1]
-    if root.parent.name == "src" and (root.parents[1] / ".git").exists():
-        # Keep local changes to tracked sources, excluding private scratch files.
-        names = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", "*.py", "search/controls.txt"], cwd=root
-        )
-        sources = [root / os.fsdecode(name) for name in names.split(b"\0") if name]
-    else:
-        sources = [*root.rglob("*.py"), root / "search" / "controls.txt"]
-    for path in sorted(sources):
-        if (
-            path.is_file()
-            and not path.is_symlink()
-            and path.resolve().is_relative_to(root)
-        ):
-            files["source/lucid2/" + path.relative_to(root).as_posix()] = (
-                path.read_bytes()
-            )
+    for name, data in package_sources(root):
+        files["source/lucid2/" + name] = data
     for data in files.values():
         check_credentials(data, token)
     files["checksums.json"] = encode({k: digest(v) for k, v in files.items()})

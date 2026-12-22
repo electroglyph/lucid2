@@ -15,7 +15,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from lucid2.search import kld
 from lucid2.search.finalists import Finalists
 from lucid2.search.study import DEFAULT_MAX_KLD, resolve_budget, validate_max_kld, validate_ram_limit
+from .credentials import check_credentials
 from .hub import validate_diagnostics_interval
+from .reproduction import package_sources
 
 DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
 DEFAULT_HF_JOB_FLAVOR = "a100-large"
@@ -233,7 +235,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
     return args
 
 
-def build_hf_job_env(spec: HFJobSpec) -> Dict[str, str]:
+def build_hf_job_env(spec: HFJobSpec, *, token=None) -> Dict[str, str]:
     """Non-sensitive environment variables injected into the HF Jobs container."""
     env = {
         "LUCID2_SOURCE_MODEL": spec.source_model,
@@ -243,7 +245,7 @@ def build_hf_job_env(spec: HFJobSpec) -> Dict[str, str]:
         "VLLM_USE_FLASHINFER_SAMPLER": "0",
     }
     if _is_local_lucid2_dir(spec.lucid2_source):
-        b64_payload = _pack_local_lucid2_b64(Path(spec.lucid2_source))
+        b64_payload = _pack_local_lucid2_b64(Path(spec.lucid2_source), token=token)
         chunk_size = 60_000
         chunks = [b64_payload[i : i + chunk_size] for i in range(0, len(b64_payload), chunk_size)]
         env["LUCID2_BUNDLE_N"] = str(len(chunks))
@@ -257,16 +259,15 @@ def _is_local_lucid2_dir(source: str) -> bool:
     return p.is_dir() and (p / "src" / "lucid2").is_dir()
 
 
-def _pack_local_lucid2_b64(root: Path) -> str:
+def _pack_local_lucid2_b64(root: Path, *, token=None) -> str:
     """Bundle Python sources and the default KL controls for local-source jobs."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:xz") as tf:
-        package = root / "src" / "lucid2"
-        for py_file in sorted([*package.rglob("*.py"), package / "search" / "controls.txt"]):
-            if "__pycache__" in py_file.parts or py_file.is_symlink() or not py_file.is_file():
-                continue
-            rel = py_file.relative_to(root).as_posix()
-            tf.add(py_file, arcname=rel)
+        for name, data in package_sources(root.resolve() / "src" / "lucid2"):
+            check_credentials(data, token)
+            member = tarfile.TarInfo("src/lucid2/" + name)
+            member.size = len(data)
+            tf.addfile(member, io.BytesIO(data))
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -292,8 +293,16 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
     return pkgs
 
 
-def build_hf_job_command(spec: HFJobSpec) -> List[str]:
+def _check_job_options(spec, token):
+    # Job arguments and scripts are public. Only the secrets field carries credentials.
+    for value in (*vars(spec).values(), *spec.extra_args):
+        if isinstance(value, str):
+            check_credentials(value.encode(), token)
+
+
+def build_hf_job_command(spec: HFJobSpec, *, token=None) -> List[str]:
     """Build the container command `['bash', '-lc', ...]` executed inside the HF Jobs worker."""
+    _check_job_options(spec, token)
     is_local = _is_local_lucid2_dir(spec.lucid2_source)
     install_cmd = "pip install --no-cache-dir -q " + " ".join(
         shlex.quote(p) for p in _pip_install_packages(spec, include_lucid2=not is_local)
@@ -325,7 +334,7 @@ def build_hf_job_command(spec: HFJobSpec) -> List[str]:
     return ["bash", "-lc", shell_body]
 
 
-def format_hf_cli_command(spec: HFJobSpec) -> str:
+def format_hf_cli_command(spec: HFJobSpec, *, token=None) -> str:
     """Render an equivalent copy-pasteable `hf jobs run ...` command for dry-run inspection."""
     parts = [
         "hf",
@@ -340,23 +349,24 @@ def format_hf_cli_command(spec: HFJobSpec) -> str:
     ]
     if spec.namespace:
         parts.extend(["--namespace", spec.namespace])
-    for k, v in build_hf_job_env(spec).items():
+    for k, v in build_hf_job_env(spec, token=token).items():
         parts.extend(["-e", f"{k}={v}"])
     parts.append(spec.image)
-    parts.extend(build_hf_job_command(spec))
+    parts.extend(build_hf_job_command(spec, token=token))
     return " ".join(shlex.quote(p) for p in parts)
 
 
-def render_hf_uv_script(spec: HFJobSpec) -> str:
+def render_hf_uv_script(spec: HFJobSpec, *, token=None) -> str:
     """Render the same run arguments as the container job in a PEP 723 script."""
     import json
 
+    _check_job_options(spec, token)
     local = _is_local_lucid2_dir(spec.lucid2_source)
     deps = ["torch>=2.2", *_pip_install_packages(spec, include_lucid2=not local)]
     deps_block = "\n".join(f"#   {json.dumps(dep)}," for dep in deps)
     setup = ""
     if local:
-        bundle = _pack_local_lucid2_b64(Path(spec.lucid2_source))
+        bundle = _pack_local_lucid2_b64(Path(spec.lucid2_source), token=token)
         setup = (
             "    import base64, io, sys, tarfile, tempfile\n"
             "    source = tempfile.TemporaryDirectory()\n"
@@ -431,8 +441,8 @@ def submit_hf_job(
     resolved_token = _resolve_hf_token(token)
     hf_api = _get_hf_api(token=resolved_token, api=api)
 
-    cmd = build_hf_job_command(spec)
-    env = build_hf_job_env(spec)
+    cmd = build_hf_job_command(spec, token=resolved_token)
+    env = build_hf_job_env(spec, token=resolved_token)
 
     # huggingface_hub changed the run_job env kwarg between versions (`env` vs `environment`)
     sig_params = inspect.signature(hf_api.run_job).parameters
