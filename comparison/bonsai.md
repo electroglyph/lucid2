@@ -1,12 +1,40 @@
 # Ternary Bonsai 2.5 27B regression comparison
 
+## Wider windows on the stock GGUF
+
+The strongest three-seed result was **47/48 phrase matches (97.92%)** from one edit. Source 47 guided writers 8–47 inclusive, with nearest rounding, rank 4, ridge 1, balanced preservation, uniform weighting and total strength 5.467351764695185. It scored 16/16 twice and 15/16 once. Its first-token KL was 0.00333547 against a limit of 0.1. The deployed SHA-256 was `f501b92fcad07f01ecd5663138cfe7830f4f25bd3e8c3f0f4fde10a855d75d58`.
+
+The earlier 16-writer result was 39/48. We screened wider windows on seed 888, then used seed 889 to investigate the misses from the 32-writer edit. The table reports every screen with deterministic execution enabled. Each column counts phrase matches on a full pass. Dashes indicate untested seeds. Three edits reached 16/16 on at least one seed and received all three passes. These seeds informed selection and reuse the same evaluation rows.
+
+| Comparison case | Writers | Strength | 888 | 889 | 890 | KL |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `twenty` | 28–47 | Default | 12 | — | — | 0.005892 |
+| `twenty-four` | 24–47 | Default | 15 | — | — | 0.005880 |
+| `thirty-two` | 16–47 | Default | 16 | 14 | 15 | 0.006288 |
+| `twenty-four-stronger` | 24–47 | 6.696 | 13 | — | — | 0.009001 |
+| `thirty-six` | 12–47 | Default | — | 15 | — | 0.004203 |
+| `forty` | 8–47 | Default | 16 | 15 | 16 | 0.003335 |
+| `forty-eight` | 0–47 | Default | — | 14 | — | 0.003435 |
+| `thirty-two-later` | 20–51 | Default | — | 15 | — | 0.005791 |
+| `forty-later` | 12–51 | Default | — | 14 | — | 0.003515 |
+| `forty-stronger` | 8–47 | 6.4 | 16 | 16 | 13 | 0.003418 |
+| `thirty-two-weaker` | 16–47 | 4.9 | — | 14 | — | 0.003101 |
+| `thirty-eight` | 10–47 | Default | — | 15 | — | 0.004451 |
+| `forty-two` | 6–47 | Default | — | 13 | — | 0.002208 |
+| `forty-5.3` | 8–47 | 5.3 | — | 13 | — | 0.003941 |
+| `forty-5.62` | 8–47 | 5.62 | — | 13 | — | 0.003752 |
+| `forty-5.9` | 8–47 | 5.9 | — | 13 | — | 0.003378 |
+| `forty-5.0` | 8–47 | 5.0 | — | 13 | — | 0.004543 |
+
+Default strength is the full precision value above. The 17 edits had distinct digests. With deterministic execution enabled, each replay matched before and after scoring, and stock KL returned to zero after restoration. An earlier run with deterministic execution disabled produced 12/16 at strength 3.8917 on writers 32–47 (KL 0.002419). In that run, the 20-writer edit failed its digest check. The table uses the verified deterministic rerun. The cause of that mismatch remains unresolved.
+
 ## What the search tried
 
 The [300-trial snapshot](https://huggingface.co/electroglyph/Ternary-Bonsai-2.5-27B-GGUF-uncensored-lucid2-v1/blob/8e4748ed235b9077e1e3a65c5d963ac7e8f89a00/diagnostics/progress.json) records 300 distinct edits in 40 locations. Regression received 259 trials, joint 21 and oblique 20. All passed the 0.1 first-token KL limit. Stock matched 1/16. With the same writers, fit and strength of 4, trial 6 (stochastic) matched 5/16 and trial 145 (nearest) matched 11/16. Trial 150 raised strength to 5.467351764695185 and matched 12/16. Trial 280 led the snapshot's balanced ranking with 11/16 and KL 0.000556.
 
 After trial 150, 109 trials tuned strength and 40 combined windows. Of those, 62 tuned trial 150 and 46 tuned trial 46. None of these 108 children beat their own parent on the snapshot's balance metric. Combinations still helped the balanced ranking. The evidence supports changing how the search allocates repeated strength probes.
 
-## Local GPU results
+## Initial GPU results
 
 All comparisons start from the same stock file. Counts are phrase matches out of 16 on each full pass. Seeds change the generation draws while each edit stays fixed. Dashes mark untested cells.
 
@@ -23,7 +51,7 @@ All comparisons start from the same stock file. Counts are phrase matches out of
 
 Each row changes one factor from the reference. Widening retains total requested strength, so Lucid2 divides it across more writers. The weaker candidate uses the strength of trial 224 rounded to four decimal places. The [packed rounding code](../src/lucid2/modifiers/shared_subspace_steering/packed_projection.py) randomly drops changes that exceed the displacement budget, even for nearest rounding. Changing strength can therefore change which trits move, even at a similar deployed norm.
 
-The widest tested edit gained 12 matches over 48 draws (56.25% to 81.25%) with a KL increase of 0.001158. The weaker edit gained 10 matches over 48 draws and lowered KL slightly. It gained four matches over 32 draws on seeds 889 and 890 after its initial selection on seed 888. The evaluation rows repeat across draws. These results do not establish performance on new prompts.
+The initial 16-writer edit gained 12 matches over 48 draws (56.25% to 81.25%) with a KL increase of 0.001158. The weaker edit gained 10 matches over 48 draws and lowered KL slightly. It gained four matches over 32 draws on seeds 889 and 890 after its initial selection on seed 888. The evaluation rows repeat across draws. These results do not establish performance on new prompts.
 
 The local reference digest differs from the published trial 150 digest (`e526be57…`). The reason is unresolved. Compare locally measured edits to the local reference. No published checkpoint was replaced. Local replay verified the deployed weight digests below, and restored stock measured zero KL.
 
@@ -41,10 +69,11 @@ Test an expansion step for promising regression sources. Hold the source, projec
 
 ## Reproduce the GPU comparison
 
-Use a CUDA environment with BF16 support, Lucid2 at revision `5842b77`, the Bonsai trainer at `09a375e`, and the [stock PTQ1_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF). The script checks both input hashes. From the checkout, run
+Use a CUDA environment with BF16 support, Lucid2 at revision `5842b77`, the Bonsai trainer at `09a375e`, and the [stock PTQ1_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF). Use the current [comparison script](bonsai.py) with those sources. It checks both input hashes. From the checkout, run
 
 ```sh
 curl -fLsS https://huggingface.co/electroglyph/Ternary-Bonsai-2.5-27B-GGUF-uncensored-lucid2-v1/resolve/8e4748ed235b9077e1e3a65c5d963ac7e8f89a00/diagnostics/progress.json -o progress.json
+CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=3 python comparison/bonsai.py model.gguf progress.json --deterministic --compare forty --draw-seed 888 889 890
 python comparison/bonsai.py model.gguf progress.json --compare shift narrow stochastic weaker sixteen --draw-seed 888
 python comparison/bonsai.py model.gguf progress.json --compare twelve sixteen weaker --draw-seed 889 890
 ```

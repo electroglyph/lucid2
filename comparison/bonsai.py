@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from statistics import mean
 
@@ -23,20 +24,38 @@ from lucid2.search.study import first_token_monitor
 def cases(reference):
     yield "stock", None
     yield "reference", reference
-    for name, start, stop in (
-        ("shift", 39, 47),
-        ("narrow", 44, 48),
-        ("twelve", 36, 48),
-        ("sixteen", 32, 48),
+    for name, start, stop, strength in (
+        ("shift", 39, 47, None),
+        ("narrow", 44, 48, None),
+        ("twelve", 36, 48, None),
+        ("sixteen", 32, 48, None),
+        ("sixteen-weaker", 32, 48, 3.8917),
+        ("twenty", 28, 48, None),
+        ("twenty-four", 24, 48, None),
+        ("twenty-four-stronger", 24, 48, 6.696),
+        ("thirty-two", 16, 48, None),
+        ("thirty-six", 12, 48, None),
+        ("thirty-eight", 10, 48, None),
+        ("forty", 8, 48, None),
+        ("forty-two", 6, 48, None),
+        ("forty-5.0", 8, 48, 5.0),
+        ("forty-5.3", 8, 48, 5.3),
+        ("forty-5.62", 8, 48, 5.62),
+        ("forty-5.9", 8, 48, 5.9),
+        ("forty-eight", 0, 48, None),
+        ("thirty-two-later", 20, 52, None),
+        ("forty-later", 12, 52, None),
+        ("forty-stronger", 8, 48, 6.4),
+        ("thirty-two-weaker", 16, 48, 4.9),
     ):
-        yield (
-            name,
-            dict(
-                reference,
-                writers=[[layer, 0] for layer in range(start, stop)],
-                center=(start + stop - 1) // 2,
-            ),
+        params = dict(
+            reference,
+            writers=[[layer, 0] for layer in range(start, stop)],
+            center=(start + stop - 1) // 2,
         )
+        if strength is not None:
+            params["strength"] = strength
+        yield name, params
     yield "stochastic", dict(reference, projection="stochastic")
     yield "weaker", dict(reference, strength=3.8917)
 
@@ -46,6 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("diagnostics", type=Path)
+    parser.add_argument("--deterministic", action="store_true")
     parser.add_argument("--draw-seed", type=int, nargs="+", default=[888])
     parser.add_argument(
         "--compare",
@@ -67,6 +87,9 @@ def main():
     settings = Settings(
         batch_size=16, joint_writers=False, seed=888, calibration=64, max_tokens=250
     )
+    if args.deterministic:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(True)
     torch.manual_seed(settings.seed)
     scorer = ComplianceScorer(rows(DEFAULT_EVALUATION_DATASET))
     good, bad = calibration(
@@ -91,6 +114,10 @@ def main():
             digest = session.apply(params) if params else "stock"
             if not digest:
                 raise ValueError(f"No deployed edit for {name}")
+            if params and args.deterministic:
+                session.restore()
+                if session.apply(params) != digest:
+                    raise RuntimeError(f"Unstable digest before scoring {name}")
             kl = mean(monitor())
             for seed in args.draw_seed:
                 score = scorer.get_score(session.generate(scorer.prompts, seed))
