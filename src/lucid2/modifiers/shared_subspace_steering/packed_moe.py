@@ -389,9 +389,15 @@ def can_fuse(experts):
         or getattr(experts, "num_experts", None) != count
         or gate.shape != (count, 2 * inner, width)
         or not gate.sign.is_cuda
-        or torch.version.hip
-        or torch.cuda.get_device_capability(gate.sign.device)[0] < 8
     ):
+        return False
+    # ROCm uses PyTorch's CUDA device interface. NVIDIA compute capability
+    # numbers only describe the CUDA backend.
+    if torch.version.hip:
+        with torch.cuda.device(gate.sign.device):
+            if not torch.cuda.is_bf16_supported():
+                return False
+    elif torch.cuda.get_device_capability(gate.sign.device)[0] < 8:
         return False
     for w in (gate, down):
         _, rows, k = w.shape

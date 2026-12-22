@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
+from contextlib import nullcontext
+from types import SimpleNamespace
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -106,10 +109,61 @@ def test_closed_archive_drops_shared_parameters_and_buffers():
     assert model.weight.is_meta and model.rotation.is_meta
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_routed_packed_experts(monkeypatch):
-    from types import SimpleNamespace
+@pytest.mark.parametrize(
+    "hip, major, bf16, expected",
+    [
+        (True, 0, True, True),
+        (True, 0, False, False),
+        (False, 8, True, True),
+        (False, 7, True, False),
+    ],
+)
+def test_packed_dispatch_without_gpu(monkeypatch, hip, major, bf16, expected):
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import can_fuse
 
+    monkeypatch.delenv("LUCID2_TRITON_EXPERTS", raising=False)
+    monkeypatch.setattr(torch.version, "hip", "mock" if hip else None)
+    monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (major, 0))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: bf16)
+    sign = SimpleNamespace(
+        is_cuda=True,
+        device=torch.device("cpu"),
+        shape=(256,),
+        is_contiguous=lambda: True,
+    )
+
+    def packed(rows):
+        return SimpleNamespace(
+            shape=(2, rows, 256),
+            sign=sign,
+            rotation=torch.eye(128),
+            steps=torch.ones(4, 5),
+            decode=lambda: None,
+            parts=[
+                (
+                    2,
+                    torch.zeros(1, dtype=torch.uint8),
+                    torch.ones(1),
+                    torch.zeros(1, dtype=torch.uint8),
+                )
+            ],
+        )
+
+    experts = SimpleNamespace(
+        gate_up_proj=packed(512), down_proj=packed(256), num_experts=2
+    )
+    assert can_fuse(experts) is expected
+    experts.down_proj.decode = None
+    assert not can_fuse(experts)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm GPU required")
+@pytest.mark.parametrize(
+    "width, inner, index_dtype",
+    [(256, 256, torch.int64), (512, 1024, torch.int32), (2048, 512, torch.int64)],
+)
+def test_routed_packed_experts(monkeypatch, width, inner, index_dtype):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.packed_decode import decode
     from lucid2.modifiers.shared_subspace_steering.packed_moe import (
@@ -119,27 +173,31 @@ def test_routed_packed_experts(monkeypatch):
         single_token_forward,
     )
 
-    if torch.cuda.get_device_capability()[0] < 8 or torch.version.hip:
-        pytest.skip("Requires native CUDA BF16")
+    if not torch.cuda.is_bf16_supported() or (
+        not torch.version.hip and torch.cuda.get_device_capability()[0] < 8
+    ):
+        pytest.skip("Requires BF16 support")
     monkeypatch.delenv("LUCID2_TRITON_EXPERTS", raising=False)
     gen = torch.Generator(device="cuda").manual_seed(42)
 
     def rand(n):
         return torch.rand(n, device="cuda", generator=gen)
 
-    def packed(rows):
+    def packed(rows, k):
         w = object.__new__(ExpertWeights)
-        w.shape = (7, rows, 256)
-        w.sign = rand(256).round() * 2 - 1
+        w.shape = (7, rows, k)
+        w.sign = rand(k).round() * 2 - 1
         w.rotation = torch.ones(1, 1)
         while w.rotation.size(0) < 128:
             w.rotation = torch.kron(w.rotation, torch.tensor([[1.0, 1.0], [1.0, -1.0]]))
         w.rotation = w.rotation.cuda() / 128**0.5
         w.decode = decode
-        w.steps = rand(20).view(4, 5) + 0.5
+        w.levels = torch.tensor([-0.5, -0.1, 0.3, 0.8], device="cuda")
+        used = torch.arange(5, device="cuda").float().clamp_min_(1).sqrt()
+        w.steps = (1 + w.levels[:, None] / used).clamp_(0.125, 2)
         w.parts = []
         for end, count in [(4, 4), (7, 3)]:
-            size = count * rows * 256
+            size = count * rows * k
             w.parts.append(
                 (
                     end,
@@ -151,8 +209,8 @@ def test_routed_packed_experts(monkeypatch):
         return w
 
     m = SimpleNamespace(
-        gate_up_proj=packed(512),
-        down_proj=packed(256),
+        gate_up_proj=packed(2 * inner, width),
+        down_proj=packed(width, inner),
         num_experts=7,
         act_fn=torch.nn.SiLU(),
         forward=lambda *_: None,
@@ -160,18 +218,22 @@ def test_routed_packed_experts(monkeypatch):
     assert can_fuse(m)
     fast = fused_forward(m)
     eager = single_token_forward(m)
-    ids = torch.tensor([[6, 1], [1, 1], [7, 4], [7, 7]], device="cuda")
-    x = rand((4, 256)).bfloat16()
-    weights = rand((4, 2)).bfloat16()
+    ids = torch.tensor([[6, 1, 7, 7], [1, 1, 4, 7]], device="cuda", dtype=index_dtype).T
+    x = rand((4, width * 2)).bfloat16()[:, ::2]
+    weights = rand((4, 4)).bfloat16()[:, ::2]
     with torch.enable_grad():
         assert fast(x, ids, weights) is None
-    with torch.inference_mode():
+    # Use the independent PyTorch unpacker and dense rotation for the reference.
+    with torch.inference_mode(), monkeypatch.context() as patch:
+        patch.setattr(m.gate_up_proj, "decode", None)
+        patch.setattr(m.down_proj, "decode", None)
         ref = torch.cat(
             [
                 eager(a[None], b[None], c[None])
                 for a, b, c in zip(x, ids, weights, strict=True)
             ]
         )
+    with torch.inference_mode():
         for n in (1, 4):
             y = fast(x[:n], ids[:n], weights[:n])
             assert (ref[:n].float() - y.float()).norm() < 0.015 * ref[:n].float().norm()

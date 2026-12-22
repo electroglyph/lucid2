@@ -250,6 +250,9 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     with patch.object(fast_decode, "backends", lambda m: [((m, "forward"), m.forward)]):
         with pytest.raises(ValueError, match="Incompatible"):
             realign(path, n_trials=3, **kwargs)
+    with patch.object(Model, "_fused_expert_layers", ["layers.0"], create=True):
+        with pytest.raises(ValueError, match="Incompatible"):
+            realign(path, n_trials=3, **kwargs)
     corrupt = True
     with pytest.raises(ValueError, match="generation mismatch"):
         realign(path, trial=1, output=tmp_path / "bad-reload", **kwargs)

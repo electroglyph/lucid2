@@ -643,8 +643,11 @@ def run_search(
                 revision = "triton-v6" if "experts" in operations else "triton-v4"
             identity["decode"] = [revision, operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
+            import torch
+
+            # The reduction order can differ across Triton targets.
             identity["packed_experts"] = (
-                "routed-fwht-v2",
+                "routed-fwht-v2-rocm" if torch.version.hip else "routed-fwht-v2",
                 loaded.model._fused_expert_layers,
             )
         storage = getattr(getattr(session, "codec", None), "storage_version", None)
