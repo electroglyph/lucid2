@@ -16,7 +16,6 @@ Use these defaults in a TOML file with `lucid2 run ./stock --config settings.tom
 joint_writers = true
 reasoning_calibration = true
 drift_tokens = 32
-capability_checks = true
 compact_edit = true
 ```
 
@@ -25,12 +24,11 @@ compact_edit = true
 | `--no-joint-writers` | Skip the branch probes and joint projection family. |
 | `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
 | `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
-| `--no-capability-checks` | Skip synthetic arithmetic and missing-information checks. |
 | `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |
 
 Use a fresh work directory when changing these settings. Inspect `ranking(work_dir)["convergence"]` for counts by fit and writer group. The journal records the requested settings and the deployed rank, protected dimensions and relative projection error per joint writer. Consolidated MXFP8 projections retain representable scales and expand overflowing blocks. A second rounding pass corrects columns only when the projected error decreases.
 
-After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. The two small exact-answer checks use strict formatting and serve as regression probes. These post-selection checks leave the ranking and KLD cutoff unchanged.
+After selection, `ranking(work_dir)["validation"]` records teacher-forced KL from stock to each finalist and a repeat of the stock forward pass. Each model receives the same continuation prefixes. Temporary disk usage grows with vocabulary size, control count and continuation length. Mean, 95th percentile and maximum refer to token positions. This diagnostic leaves the ranking and KLD cutoff unchanged.
 
 Local text-only checks used synthetic prompts on LFM2.5-350M for search, resume, export, reload and exact reconstruction. Pack-of-Pups exercised multiple reasoning modes and parallel writers. Synthetic consolidated fixtures cover joint routing and MXFP8 rounding. These checks establish compatibility only.
 

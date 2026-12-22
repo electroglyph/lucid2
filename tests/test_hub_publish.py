@@ -866,3 +866,28 @@ def test_card_drops_gains_for_a_branch_removed_by_omission():
     card = s3_card(row, [row])
     assert "writer omission" in card
     assert "feed-forward gain" not in card.lower()
+
+
+def test_legacy_synthetic_checks_never_appear_on_card():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("regression")
+    row["validation"] = {"capabilities": {
+        "stock": {"arithmetic": {"correct": 4, "total": 4}},
+        "edited": {"arithmetic": {"correct": 3, "total": 4}},
+    }}
+    card = s3_card(row, [])
+    assert "Exact-answer checks" not in card
+    assert "Arithmetic" not in card
+
+
+def test_retry_removes_retired_table_only_from_generated_card():
+    from lucid2.reporting.cards import CREDIT, upload_card
+
+    section = (
+        "## Exact-answer checks\n\nSmall synthetic probes with strict answer formatting.\n\n"
+        "| Task | Original | Edited |\n| --- | ---: | ---: |\n| Arithmetic | 4/4 | 3/4 |\n\n"
+    )
+    tail = "## Screening trials\n\nResults\n"
+    assert upload_card(CREDIT + "\n\n" + section + tail) == CREDIT + "\n\n" + tail
+    assert section in upload_card("# Custom card\n\n" + section + tail)

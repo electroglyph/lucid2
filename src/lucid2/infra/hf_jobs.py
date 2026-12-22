@@ -64,7 +64,7 @@ def _validate_hub_repo_id(repo_id: str, label: str) -> str:
     return s
 
 
-JOB_SWITCHES = ("joint_writers", "reasoning_calibration", "capability_checks", "compact_edit", "lora")
+JOB_SWITCHES = ("joint_writers", "reasoning_calibration", "compact_edit", "lora")
 JOB_NUMBERS = ("seed", "calibration", "max_tokens", "drift_tokens")
 JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, "system_prompt")
 
@@ -117,7 +117,6 @@ class HFJobSpec:
 
     joint_writers: Optional[bool] = None
     reasoning_calibration: Optional[bool] = None
-    capability_checks: Optional[bool] = None
     compact_edit: Optional[bool] = None
     lora: Optional[bool] = None
     seed: Optional[int] = None
@@ -567,7 +566,6 @@ def run_hf_job(
     drift_strategy: str = "greedy",
     joint_writers: Optional[bool] = None,
     reasoning_calibration: Optional[bool] = None,
-    capability_checks: Optional[bool] = None,
     compact_edit: Optional[bool] = None,
     lora: Optional[bool] = None,
     seed: Optional[int] = None,
@@ -625,7 +623,6 @@ def run_hf_job(
         drift_strategy=drift_strategy,
         joint_writers=joint_writers,
         reasoning_calibration=reasoning_calibration,
-        capability_checks=capability_checks,
         compact_edit=compact_edit,
         lora=lora,
         seed=seed,

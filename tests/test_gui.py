@@ -263,14 +263,13 @@ def test_local_gui_preserves_explicit_zero_and_disabled_options():
             "joint_writers": False,
             "reasoning_calibration": "false",
             "compact_edit": False,
-            "capability_checks": False,
             "lora": True,
         }
     )
     args = build_parser().parse_args(local[3:])
     assert (args.revision, args.drift_tokens, args.lora) == ("branch", 0, True)
     assert args.joint_writers is args.reasoning_calibration is False
-    assert args.compact_edit is args.capability_checks is False
+    assert args.compact_edit is False
 
 
 def test_gui_does_not_coerce_invalid_trial_budgets():
@@ -299,7 +298,6 @@ def test_every_search_setting_reaches_local_and_remote_workers(monkeypatch):
         joint_writers=False,
         reasoning_calibration=False,
         drift_tokens=0,
-        capability_checks=False,
         compact_edit=False,
         lora=True,
         custom_code=True,

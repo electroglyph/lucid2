@@ -688,13 +688,6 @@ def run_study(
             if getattr(settings, "drift_tokens", None) is not None and key not in attrs:
                 from .verification import verify
 
-                excluded = (
-                    set(scorer.prompts)
-                    | set(kl_prompts)
-                    | set(getattr(held_out, "prompts", ()))
-                    | set(getattr(session, "good", ()))
-                    | set(getattr(session, "bad", ()))
-                )
                 study.set_user_attr(
                     key,
                     verify(
@@ -703,7 +696,6 @@ def run_study(
                         result,
                         kl_prompts,
                         seed + (finalists.maximum + 2) * len(scorer.prompts),
-                        excluded,
                     ),
                 )
             return winner

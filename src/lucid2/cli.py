@@ -102,7 +102,7 @@ def _cmd_run(args):
         startup=args.startup if args.startup is not None or args.config else BUDGET_PRESETS[args.budget]["n_startup_trials"],
         calibration=args.calibration,custom_code=args.custom_code,system_prompt=args.system_prompt,
         joint_writers=args.joint_writers,reasoning_calibration=args.reasoning_calibration,
-        drift_tokens=args.drift_tokens,capability_checks=args.capability_checks,
+        drift_tokens=args.drift_tokens,
         compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
     result=realign(args.model,base_model=args.base_model,output=args.out,work_dir=args.work_dir,settings=settings,
         principal_adapter=args.principal_adapter,
@@ -804,7 +804,6 @@ def build_parser() -> argparse.ArgumentParser:
         for name, help_text in (
             ("joint-writers", "Search measured combinations of residual writers"),
             ("reasoning-calibration", "Probe additional reasoning modes for the joint fit"),
-            ("capability-checks", "Compare exact answers from stock and the winner"),
             ("compact-edit", "Save a reconstructable edit with compatible exports"),
             ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
         ):

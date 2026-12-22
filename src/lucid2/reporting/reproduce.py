@@ -462,6 +462,7 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     ):
         raise ValueError("Export verification manifest does not match the journal")
     settings=dict(manifest["settings"])
+    settings.pop("capability_checks", None)
     if settings.pop("custom_code",False) and not custom_code:
         raise ValueError("Replay requires explicit opt-in to model Python")
     if system_prompt is not None: settings["system_prompt"]=system_prompt

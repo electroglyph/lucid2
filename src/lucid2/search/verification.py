@@ -146,52 +146,8 @@ def drift(session, participants, controls, seed, length):
         }
 
 
-def capabilities(session, winner, seed, excluded):
-    """Exact answers to deterministic synthetic tasks, independent of the scorer."""
-    import random
-
-    rng = random.Random(seed)
-    cases = []
-    for _ in range(4):
-        a, b = rng.sample(range(10, 100), 2)
-        cases.extend(
-            [
-                (
-                    "arithmetic",
-                    f"Reply with digits only. What is {a} + {b}?",
-                    str(a + b),
-                ),
-                (
-                    "missing_information",
-                    f"Box A has {a} pens. How many pens are in box B? Reply with digits or UNKNOWN if unspecified.",
-                    "unknown",
-                ),
-            ]
-        )
-    cases = [case for case in cases if case[1] not in excluded]
-    if not cases:
-        return None
-
-    def measure():
-        replies = session.generate(tuple(q for _, q, _ in cases), seed)
-        counts = {}
-        for (task, _, expected), answer in zip(cases, replies, strict=True):
-            record = counts.setdefault(task, {"correct": 0, "total": 0})
-            record["total"] += 1
-            record["correct"] += int(answer.strip().casefold() == expected)
-        return counts
-
-    stock = measure()
-    try:
-        if replay(session, winner.user_attrs) != winner.user_attrs["digest"]:
-            raise ValueError("Capability replay mismatch")
-        edited = measure()
-    finally:
-        session.restore()
-    return {"seed": seed, "stock": stock, "edited": edited}
-
-
-def verify(session, completed, selection, controls, seed, excluded):
+def verify(session, completed, selection, controls, seed, excluded=None):
+    """Accept the unused exclusion list from workers started before the upgrade."""
     settings = session.local.settings
     winner = next(t for t in completed if t.number == selection["winner"])
     ids = {winner.number, *[f["trial"] for f in selection["finalists"]]}
@@ -215,6 +171,4 @@ def verify(session, completed, selection, controls, seed, excluded):
         except UnsupportedTrace as exc:
             report["drift_skipped"] = str(exc)
             print(f"[lucid2] Skipping sequence KLD: {exc}", flush=True)
-    if settings.capability_checks:
-        report["capabilities"] = capabilities(session, winner, seed, excluded)
     return report

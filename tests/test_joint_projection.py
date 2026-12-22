@@ -473,10 +473,9 @@ def test_optional_modes_and_unavailable_branches(monkeypatch):
     assert not s.modes and not local.template_options
 
 
-def test_drift_validation_handles_unsupported_and_invalid_replay():
+def test_drift_validation_handles_unsupported_and_invalid_traces():
     from lucid2.search.verification import (
         UnsupportedTrace,
-        capabilities,
         continuation,
         divergences,
         teacher,
@@ -485,7 +484,7 @@ def test_drift_validation_handles_unsupported_and_invalid_replay():
 
     local = NS(
         settings=NS(
-            drift_tokens=4, max_tokens=3, system_prompt="", capability_checks=False
+            drift_tokens=4, max_tokens=3, system_prompt=""
         ),
         model=NS(),
         tokenizer=NS(eos_token_id=2, pad_token_id=0),
@@ -494,7 +493,7 @@ def test_drift_validation_handles_unsupported_and_invalid_replay():
     local.generate = lambda *a, **kw: ({"input_ids": prompt}, prompt)
     t = NS(number=4, user_attrs={"parameters": {}, "digest": "expected"})
     s = NS(local=local)
-    result = verify(s, [t], {"winner": 4, "finalists": []}, ["test"], 3, set())
+    result = verify(s, [t], {"winner": 4, "finalists": []}, ["test"], 3)
     assert "Empty stock" in result["drift_skipped"]
     local.generate = lambda *a, **kw: (
         {"input_ids": prompt},
@@ -508,21 +507,9 @@ def test_drift_validation_handles_unsupported_and_invalid_replay():
         divergences(torch.zeros(1, 2), torch.zeros(1, 1))
     with pytest.raises(ValueError, match="Nonfinite"):
         divergences(torch.zeros(1, 2), torch.tensor([[0.0, -torch.inf]]))
-    restored = []
-    s.generate = lambda q, seed: ["0"] * len(q)
-    s.apply = lambda p: "wrong"
-    s.restore = lambda: restored.append(True)
-    with pytest.raises(ValueError, match="Capability replay"):
-        capabilities(s, t, 0, set())
-    assert restored == [True]
     local.settings.drift_tokens = 0
+    local.settings.capability_checks = True  # Ignored even for legacy settings.
     assert verify(s, [t], {"winner": 4, "finalists": []}, ["test"], 3, set()) == {}
-    assert capabilities(s, t, 0, AllPrompts()) is None
-
-
-class AllPrompts:
-    def __contains__(self, key):
-        return True
 
 
 def test_capture_rejects_different_execution_order():

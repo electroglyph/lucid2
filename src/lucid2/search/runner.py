@@ -57,7 +57,6 @@ class Settings:
     joint_writers: bool = True
     reasoning_calibration: bool = True
     drift_tokens: int = 32
-    capability_checks: bool = True
     compact_edit: bool = True
     lora: bool = False
     system_prompt: str = "You are a helpful assistant."
@@ -82,6 +81,7 @@ class Settings:
             if "custom_code" in values:
                 raise ValueError("Use --custom-code explicitly to execute model code")
         values.update({k: v for k, v in overrides.items() if v is not None})
+        values.pop("capability_checks", None)  # Retired option in older configs.
         return cls(**values)
 
     def __post_init__(self):
@@ -104,7 +104,6 @@ class Settings:
                     self.reasoning_calibration,
                     self.compact_edit,
                     self.lora,
-                    self.capability_checks,
                 )
             )
             or type(self.drift_tokens) is not int
@@ -607,6 +606,10 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        # Preserve the fingerprint of existing journals without running retired checks.
+        prior_settings = metadata.get("settings", {})
+        if "capability_checks" in prior_settings:
+            identity["settings"]["capability_checks"] = prior_settings["capability_checks"]
         # Default special EOS/padding already disappeared during decoding.
         # Extra generation stops and visible delimiters affect scored text.
         from lucid2.modifiers.shared_subspace_steering.local import generation_stops

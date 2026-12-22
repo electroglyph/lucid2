@@ -262,6 +262,14 @@ def upload_card(text, *, record=None, adapter_repo=None):
 def _upload_card(text, *, record=None):
     """Keep Hub YAML first and attribution at the top of the rendered card."""
     header, body = _split_card(text)
+    if body.startswith(CREDIT):
+        # A retry may reuse an older export without a complete run record.
+        body = re.sub(
+            r"(?m)^## Exact-answer checks\n\nSmall synthetic probes with strict answer formatting\.\n\n"
+            r"\| Task \| Original \| Edited \|\n(?:\|[^\n]*\|(?:\n|$))+\n?",
+            "",
+            body,
+        )
     # Reformat generated reports on standalone retries without rewriting custom cards.
     if record and (
         not body
@@ -696,24 +704,6 @@ def _run_summary(row, table, trials=()):
         selected = drift["trials"].get(str(row["trial"]), {})
         if selected.get("later_mean") is not None:
             lines.extend(["", f"Exported trial KLD averaged {selected['first_mean']:.6g} on the first token and {selected['later_mean']:.6g} on later tokens."])
-    if checks.get("capabilities"):
-        tests = checks["capabilities"]
-        lines.extend(
-            [
-                "",
-                "## Exact-answer checks",
-                "",
-                "Small synthetic probes with strict answer formatting.",
-                "",
-                "| Task | Original | Edited |",
-                "| --- | ---: | ---: |",
-            ]
-        )
-        for name, stock in tests["stock"].items():
-            edited = tests["edited"][name]
-            lines.append(
-                f"| {name.replace('_', ' ').capitalize()} | {stock['correct']}/{stock['total']} | {edited['correct']}/{edited['total']} |"
-            )
     if table:
         lines.extend(["", "## Screening trials", "", table])
     return "\n".join(lines).rstrip() + "\n"
