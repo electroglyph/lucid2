@@ -152,7 +152,8 @@ def build(source, stage, row, session):
     named = {}
     if factors:
         for name, module in session.local.model.named_modules():
-            weight = getattr(module, "weight", None)
+            # Decoding a frozen packed weight cannot produce a fitted parameter.
+            weight = module._parameters.get("weight")
             if id(weight) in factors:
                 key = getattr(module, "native_key", name + ".weight")
                 key = getattr(session.codec, "storage", {}).get(name, key)

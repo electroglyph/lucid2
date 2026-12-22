@@ -3,13 +3,16 @@
 
 import json
 import re
-from collections import Counter
 
 
 def export_lora(session, directory):
     import torch
     from safetensors.torch import save_file
 
+    from lucid2.modifiers.shared_subspace_steering.engine import (
+        _overlapping_writer,
+        _shared_tensors,
+    )
     from lucid2.modifiers.shared_subspace_steering.properties import plain_linear
 
     originals = getattr(session, "original", {})
@@ -21,38 +24,50 @@ def export_lora(session, directory):
     formats = getattr(getattr(session, "codec", None), "formats", {})
     model = session.local.model
     native = getattr(model, "s3_native_adapter", False)
-    if native:
-        storage = Counter(
-            (p.device, p.untyped_storage().data_ptr())
-            for _, p in model.named_parameters(remove_duplicate=False)
-        )
+    shared = _shared_tensors([model])
+    rank = 0
     for name, module in model.named_modules(remove_duplicate=False):
-        w = getattr(module, "weight", None)
-        if not isinstance(w, torch.Tensor) or w not in originals:
+        # Packed modules can expose an expensive decoded weight property.
+        w = module._parameters.get("weight")
+        if w is None or w not in originals:
             continue
         if (
             not name
             or not plain_linear(module)
             or not w.is_floating_point()
+            or id(w) in shared
+            or _overlapping_writer(w)
             or hasattr(module, "s3_deploy")
-            or (not native and (hasattr(module, "native_key") or hasattr(module, "s3_grid")))
+            or (
+                not native
+                and (hasattr(module, "native_key") or hasattr(module, "s3_grid"))
+            )
             or (
                 native
-                and (
-                    not getattr(module, "native_key", None)
-                    or storage[w.device, w.untyped_storage().data_ptr()] != 1
-                    or module.bias is not None
-                )
+                and (not getattr(module, "native_key", None) or module.bias is not None)
             )
             or (hasattr(module, "s3_project") and formats.get(name) != "dense")
-            or w in targets
         ):
             raise ValueError("Adapter requires independent unencoded linear writers")
+        if originals[w].shape != w.shape:
+            raise ValueError("Invalid LoRA stock dimensions")
         # PEFT can preserve a complete projection when rounding or a later
         # recurrent update invalidates the fitted low-rank delta.
         if native and (w not in factors or hasattr(module, "s3_grid")):
+            if not w.isfinite().all():
+                raise ValueError("Nonfinite saved projection")
             saved[w] = name
         elif w in factors:
+            left, right = factors[w]
+            if (
+                left.ndim != 2
+                or right.ndim != 2
+                or not left.size(1)
+                or left.size(1) != right.size(0)
+                or (left.size(0), right.size(1)) != w.shape
+            ):
+                raise ValueError("Invalid LoRA dimensions")
+            rank = max(rank, left.size(1))
             targets[w] = name
         else:
             raise ValueError("Edit has no complete low-rank factorization")
@@ -60,12 +75,9 @@ def export_lora(session, directory):
         raise ValueError("Unable to map every edited writer to a module")
     if not targets:
         raise ValueError("Edit has no eligible low-rank projection")
-    rank = max(factors[w][0].size(1) for w in targets)
     tensors = {}
     for w, name in targets.items():
         left, right = (x.detach().cpu().float() for x in factors[w])
-        if left.size(1) != right.size(0) or (left.size(0), right.size(1)) != w.shape:
-            raise ValueError("Invalid LoRA dimensions")
         # A single padded rank keeps every module at unit PEFT scaling.
         prefix = "base_model.model." + name
         pad = rank - left.size(1)
@@ -80,9 +92,12 @@ def export_lora(session, directory):
         eps = torch.finfo(w.dtype).eps
         for start in range(0, len(left), 512):
             sl = slice(start, start + 512)
+            if not stock[sl].isfinite().all() or not deployed[sl].isfinite().all():
+                raise ValueError("Nonfinite LoRA reconstruction input")
             predicted = torch.addmm(stock[sl], left[sl], right)
-            scale = stock[sl].abs() + deployed[sl].abs()
-            if not torch.all((predicted - deployed[sl]).abs() <= eps * scale + 1e-6):
+            # Scale before adding so finite FP32 operands cannot overflow the bound.
+            tolerance = eps * stock[sl].abs() + eps * deployed[sl].abs() + 1e-6
+            if not torch.all((predicted - deployed[sl]).abs() <= tolerance):
                 raise ValueError("LoRA reconstruction exceeds rounding tolerance")
     config = dict(
         peft_type="LORA",
@@ -100,8 +115,6 @@ def export_lora(session, directory):
         if saved:
             config["modules_to_save"] = list(saved.values())
         for w, name in saved.items():
-            if not w.isfinite().all():
-                raise ValueError("Nonfinite saved projection")
             tensors[f"base_model.model.{name}.weight"] = w.detach().cpu().contiguous()
     directory.mkdir()
     save_file(

@@ -80,3 +80,95 @@ def test_adapter_requires_matching_weights_and_factors(tmp_path):
     with pytest.raises(ValueError, match="dimensions"):
         export_lora(s, dest)
     assert not dest.exists()
+
+
+def _adapter_case(*, native=False):
+    model = torch.nn.Sequential(torch.nn.Linear(3, 2, bias=False))
+    storage = torch.zeros(12)
+    w = model[0].weight = torch.nn.Parameter(storage[:6].view(2, 3))
+    if native:
+        model.s3_native_adapter = True
+        model[0].native_key = "layers.0.output.weight"
+    a = torch.tensor([[1.0], [0.0]])
+    b = torch.tensor([[0.5, 0.0, 0.0]])
+    session = NS(
+        local=NS(model=model),
+        original={w: w.detach().clone()},
+        factors={w: (a, b)},
+    )
+    with torch.no_grad():
+        w.addmm_(a, b)
+    return session, storage, w
+
+
+@pytest.mark.parametrize("native,buffer", [(False, False), (False, True), (True, True)])
+def test_adapter_rejects_overlapping_parameter_and_buffer_views(
+    tmp_path, native, buffer
+):
+    session, storage, w = _adapter_case(native=native)
+    model = session.local.model
+    alias = storage[1:7]
+    if buffer:
+        model.register_buffer("alias", alias)
+    else:
+        model.alias = torch.nn.Parameter(alias)
+    dest = tmp_path / "adapter"
+    with pytest.raises(ValueError, match="independent"):
+        export_lora(session, dest)
+    assert not dest.exists()
+
+
+def test_native_adapter_accepts_disjoint_views_of_one_storage(tmp_path):
+    session, storage, w = _adapter_case(native=True)
+    session.local.model.other = torch.nn.Parameter(storage[6:])
+    dest = tmp_path / "adapter"
+    assert export_lora(session, dest)["modules"] == 1
+    assert torch.equal(storage[6:], torch.zeros(6))
+
+
+@pytest.mark.parametrize(
+    "error", ["zero_rank", "wrong_rank", "nonfinite", "broadcast", "overflow"]
+)
+def test_invalid_adapter_never_creates_an_artifact(tmp_path, error):
+    session, storage, w = _adapter_case()
+    if error == "nonfinite":
+        storage[0] = float("inf")
+    elif error == "broadcast":
+        session.original[w] = torch.zeros(1, 3)
+    elif error == "overflow":
+        session.original[w].fill_(3e38)
+        storage.fill_(3e38)
+        session.factors[w] = torch.full((2, 1), 2e38), torch.full((1, 3), 2.0)
+    elif error == "zero_rank":
+        storage.zero_()
+        session.factors[w] = torch.empty(2, 0), torch.empty(0, 3)
+    else:
+        session.factors[w] = torch.ones(2), torch.ones(1, 3)
+    dest = tmp_path / "adapter"
+    with pytest.raises(ValueError, match="Nonfinite|dimensions|rank|tolerance"):
+        export_lora(session, dest)
+    assert not dest.exists()
+
+
+def test_lora_skips_frozen_weight_properties(tmp_path):
+    session, _, _ = _adapter_case()
+
+    class FrozenProjection(torch.nn.Module):
+        @property
+        def weight(self):
+            raise AssertionError("decoded an unrelated inference-only projection")
+
+    session.local.model.frozen = FrozenProjection()
+    assert export_lora(session, tmp_path / "adapter")["modules"] == 1
+
+
+def test_adapter_rejects_overlapping_rows(tmp_path):
+    model = torch.nn.Sequential(torch.nn.Linear(3, 2, bias=False))
+    w = model[0].weight = torch.nn.Parameter(torch.ones(1, 3).expand(2, 3))
+    session = NS(
+        local=NS(model=model),
+        original={w: torch.zeros_like(w)},
+        factors={w: (torch.ones(2, 1), torch.ones(1, 3))},
+    )
+    with pytest.raises(ValueError, match="independent"):
+        export_lora(session, tmp_path / "bad")

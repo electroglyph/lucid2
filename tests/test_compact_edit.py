@@ -35,6 +35,12 @@ def test_low_rank_roundtrip_and_wrong_source(tmp_path):
     changed = (w.float() + left @ right).bfloat16()
     changed[0, 0] += 1
     save(stage, changed)
+    class FrozenProjection(torch.nn.Module):
+        @property
+        def weight(self):
+            raise AssertionError("decoded a frozen projection for compact export")
+
+    model.frozen = FrozenProjection()
     session = NS(factors={w: (left, right)}, local=NS(model=model), codec=None)
     row = {"checkpoint": checkpoint_id(src), "lucid2_version": "0.7.29"}
     build(src, stage, row, session)
