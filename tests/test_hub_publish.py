@@ -764,3 +764,105 @@ def test_card_omits_skipped_and_unchanged_packed_writers():
     card = s3_card(row, [])
     assert "**Edited layers** 3\n" in card
     assert "**Fitted writer ranks** 1\n" in card
+
+
+def test_card_reports_stock_fit_and_only_active_writers():
+    from lucid2.reporting.cards import s3_card, upload_card
+
+    row = _technique_row(
+        "principal", basis="stock", writers=[[2, 0], [2, 1], [3, 1]],
+        column_fraction=.075, gate_ridge=.035, reference_weight=64., output_mix=.25,
+        period=2, phase=0, modulation=1.5, periodic_branch="feed_forward",
+        branch_gain=.8, all_visits=True, subset=True,
+        moves=[[2, 0, "output", 0, 3, -.5], [3, 1, "input", 1, 2, .25]],
+    )
+    row["writer_stats"] = {
+        "2.0": {"skipped": "Unchanged after rounding"},
+        "2.1": {"rank": 1, "applied": 1.2},
+        "3.1": {"rank": 1, "applied": .8 / 1.5},
+    }
+    row["strength_probes"] = [{"mean_kl": .14}, {"mean_kl": .07}]
+    method, run = upload_card(s3_card(row, [row]), record=row).split("## Run methodology")
+    assert "7.5%" in method and "0.035" in method and "64" in method
+    assert "25%" in method and "residual contrast" in method
+    assert "Feed-forward gains" in method and "Attention gains" not in method
+    assert "Active writers** 2.1, 3.1" in method
+    assert "all visits" in method and "writer omission" in method
+    assert "input coordinate" in method and "output block" not in method
+    assert "periodic feed-forward gains" in run and "writer omission" in run
+    assert "strength screening" in run and "input coordinate" in run
+    assert "output block" in run
+
+
+def test_card_distinguishes_all_screened_fits_from_lora_export():
+    from lucid2.reporting.cards import s3_card
+
+    rows = [
+        _technique_row("principal", basis="adapter"),
+        _technique_row("regression", geometry="quantile", preservation="projected",
+                       input_fit="scaled_gate", guard=True, normalize=True,
+                       independent=True, rank=2, sequential=True, local_fraction=.2),
+        _technique_row("suppression", preserve=2),
+        _technique_row("redirection", orientation="projection", ranking="efficiency"),
+        _technique_row("convolution"),
+        _technique_row("joint", basis="agreement", branches="attention", weighted=True,
+                       protection=.5, attenuation=.5, rank=2),
+        _technique_row("oblique", healing=.5),
+        _technique_row("principal", basis="stock", modulation=1., period=2, phase=1,
+                       branch_gain=1., output_mix=0., moves=[]),
+    ]
+    for index, trial in enumerate(rows):
+        trial["trial"] = index
+    method, run = s3_card(rows[0], rows).split("## Run methodology")
+    assert "supplied LoRA" in method and "stock writer calibration" not in method
+    assert "Methods tested** convolution, joint, oblique, principal, redirection, regression, suppression" in run
+    for term in ("quantile", "projected", "scaled gate", "stream guard", "sequential regression",
+                 "efficiency", "agreement", "oblique healing", "reference PCA",
+                 "independent direction gains", "local energy", "measured branch weighting",
+                 "visit attenuation", "column norm restoration"):
+        assert term in run
+    assert "periodic attention gains" not in run and "writer omission" not in run
+
+
+def test_card_discloses_regression_profile_and_ignores_inactive_redirect_options():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("regression", writers=[[0, 0], [1, 0]], center=0, decay=.6, edge=.8)
+    row["writer_stats"] = {"0.0": {"clipped": True}, "1.0": {"clipped": False}}
+    method, _ = s3_card(row, [row]).split("## Run methodology")
+    assert "Window center** 0" in method and "Decay** 0.6" in method
+    assert "Last-layer multiplier** 0.8" in method and "clipped" in method
+    row = _technique_row("regression", projection="attention_redirect",
+                         input_protection=1., geometry="quantile", normalize=True)
+    card = s3_card(row, [row])
+    assert "attention redirect" in card and "quantile" not in card
+    assert "input protection" not in card.lower()
+
+
+def test_card_separates_requested_packing_from_active_writer_choices():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("regression", projection="adaptive_budget")
+    row["writer_stats"] = {
+        "blk.1.attn.weight": {"deployed_relative_norm": .01},
+        "blk.2.attn.weight": {"deployed_relative_norm": 0.},
+    }
+    row["encoded_projections"] = {
+        "blk.1.attn.weight": {"method": "adaptive_budget", "variant": "base"},
+        "blk.2.attn.weight": {"method": "adaptive_budget", "variant": "unused"},
+    }
+    method, run = s3_card(row, [row]).split("## Run methodology")
+    assert "adaptive budget (base)" in method and "unused" not in method
+    assert "Regression targets tested** centroid" in run
+    assert "Regression preservation tested** balanced" in run
+    assert "Recorded writer projections** adaptive budget (base)" in run
+
+
+def test_card_drops_gains_for_a_branch_removed_by_omission():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("principal", basis="stock", subset=True, branch_gain=.8,
+                         modulation=1.25, periodic_branch="feed_forward", period=2, phase=1)
+    card = s3_card(row, [row])
+    assert "writer omission" in card
+    assert "feed-forward gain" not in card.lower()

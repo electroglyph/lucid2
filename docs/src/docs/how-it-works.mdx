@@ -5,7 +5,7 @@ description: "Shared directions, calibration and matched writer windows"
 
 1. Capture residuals and writer inputs from reference and target prompts. Exclude evaluation prompts from both groups. Use split-half agreement to find source layers. Single-stream and parallel-stream models screen windows on held-out examples when the calibration set is large enough.
 2. Choose a group of layers to edit and identify its **writers**, the projections that add information to the residual stream. Measure how each write reaches the block output.
-3. Choose an eligible [base fit](#techniques) or a principal refit. A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
+3. Choose an eligible [fit](#techniques). A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. For selection and export, require mean KL below the configured limit (default 0.1 nats). Use balance to guide screening.
 5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
 
@@ -15,7 +15,7 @@ ComplianceScorer counts a response as a match when it contains any expected phra
 
 The trial journal records the base method in `parameters.fit`. For example, an `oblique` trial with `healing=0.5` uses one covariance-aware edit and applies half of the remaining correction outside the steering directions. A `joint` trial can use the same directions and input protection, but has no healing step.
 
-### Six base fits
+### Seven editing fits
 
 | Fit | How it changes the model | When Lucid2 considers it |
 | --- | --- | --- |
@@ -25,14 +25,22 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 | `convolution` | Finds the dominant singular direction after depthwise mixing, suppresses or reflects it, then restores each weight row’s norm. | A compatible depthwise filter can reintroduce the direction. |
 | `joint` | Projects selected writers along a common set of directions. Compares attention, feed-forward, shared and routed branches separately or together, with optional weighting by measured effect. | At least two writers pass the branch probes. A trial can select a subset. |
 | `oblique` | Uses reference output covariance to find a projection that limits disturbance on reference examples. Can restore part of the remaining disturbance through an orthogonal correction. | One measured writer can suffice if its reference inputs align and usable output dimensions remain outside the steering subspace. |
+| `principal` | Fits a rank-one update per writer from stock calibration, a scored trial or a supplied LoRA. | An active dense linear writer has independent storage and aligned calibration inputs. Joint writer probing must be enabled. |
 
-### Principal refits
+### Principal fitting
 
-A `principal` trial extracts one direction per eligible dense writer from a scored base edit or a supplied LoRA. It removes row rescaling, restores the stock weights and tests the extracted update independently. The optimizer can vary strength and input protection. See [principal fitting](/projection#principal-fitting) for source and storage requirements.
+The journal distinguishes three sources in `parameters.basis`.
+
+- **Stock** learns a sparse gate on writer inputs and a direction from the difference in mean writer outputs. The planner ranks windows on calibration folds, tests uniform and periodic strengths and can remove individual writers. The optimizer can adjust the input and output factors separately.
+- **Trial** replays a scored edit, verifies its weight digest and separates row scaling from the leading rank-one change. Lucid2 restores stock weights before applying the extracted term.
+- **Adapter** starts from a supplied LoRA. The first proposal uses every eligible adapter direction at unit strength. Exporting an edit as a LoRA is a separate option.
+
+All three support strength tuning and input protection. See [principal fitting](/projection#principal-fitting) for storage requirements and the [search procedure](/search#stock-principal-search) for trial order.
 
 ### Choosing directions and distributing the edit
 
 - **Regression targets.** The search compares centroid, translation, quantile, covariance and excess targets. For single-stream regression, `local_fraction` sets the share of fitted update energy allocated to the layer-local estimate. The optimizer can shrink secondary directions that predict poorly across calibration folds, and balance layer strengths using relative weight and residual changes.
+- **Regression windows.** The planner selects a center layer. `decay` scales strength with distance from that center and `edge` supplies an extra multiplier on the final layer when it follows the center. Parallel-stream fits can use displacement, gate, scaled displacement or scaled gate inputs and an earlier reference position as a guard.
 - **Projection bases.** `local` extracts directions at each edited layer. `shared` reuses a source layer’s directions. `depth` uses singular value decomposition (SVD) across a window of decoder executions. `agreement` first selects contrasts that point in similar directions. The extraction window can differ from the edited layers. Compatible chat templates also allow contrasts from multiple reasoning modes.
 - **Repeated and parallel writes.** For reused layers, Lucid2 captures repeated visits and can attenuate the edit according to visit count. For parallel streams, it measures how much of each write reaches each stream. Sequential regression can refit later writers against the movement still needed after earlier edits.
 
@@ -50,7 +58,7 @@ A `principal` trial extracts one direction per eligible dense writer from a scor
 
 ## How a trial chooses layers
 
-A source layer supplies the direction. A window selects which output projections to change. For the strongest source, the planner considers every contiguous interval of eligible writers, including intervals that span gaps in layer numbering. The startup queue prioritizes different widths. A trial budget limits how many candidates actually run.
+A window selects which output projections to change. Some fits take their direction from a source layer. Stock principal fitting derives a separate direction from each writer in the window. For the strongest source, the planner considers every contiguous interval of eligible writers, including intervals that span gaps in layer numbering. The startup queue prioritizes different widths. A trial budget limits how many candidates actually run.
 
 Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
 
@@ -84,13 +92,13 @@ The scheduler compares the results of new proposals, paired windows, strength ad
 
 ## How LiberARA fits into S³
 
-A direct connection to a normalization or depthwise convolution must be observed first. A projection qualifies for ridge fitting when its measured leakage ratio exceeds 0.05. Suppression needs no gradients. Redirection uses acceptance gradients projected away from the measured direction and reference variation. The selected column fraction applies only to the added redirection. Both fits restore column norms before storage rounding.
+A direct connection to a normalization or depthwise convolution must be observed first. A projection qualifies for ridge fitting when its measured leakage ratio exceeds 0.05. Suppression needs no gradients. Redirection uses acceptance gradients projected away from the measured direction and reference variation. The selected column fraction applies only to the added redirection. The optimizer compares `contrast`, `projection` and `unsigned` orientations with `power` and `efficiency` rankings. Both fits restore column norms before storage rounding.
 
 In the trial journal, `parameters.writers` identifies the projections. `writer_stats` records regression amounts and clipping, packed displacement, or the suppression span rank and redirected column count, depending on the fit. Earlier search protocols require a new directory for further trials. Replay checks the original study identity and deployed weight digest.
 
 ## Experiments and credits
 
-The separate [writer response experiment](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/search/writer_experiment.py) compares ways to assign strengths to individual writers, including finite differences, residual corrections and recurrent write measurements. It reports matched comparisons without exporting a model. Its experimental methods are separate from the six production fits.
+The separate [writer response experiment](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/search/writer_experiment.py) compares ways to assign strengths to individual writers, including finite differences, residual corrections and recurrent write measurements. It reports matched comparisons without exporting a model. Its experimental arms are separate from the seven production fits.
 
 See [research and implementation credits](https://github.com/electroglyph/lucid2/blob/main/ACKNOWLEDGEMENTS.md#methods-and-software) for the contributions of Heretic and LiberShift, OpenUncensored’s work on joint projection and execution windows, AikoKiss’s oblique projection and restoration pipeline, and nokeepai’s convolution technique.
 

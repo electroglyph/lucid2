@@ -17,6 +17,17 @@ During refinement, a window that exceeds the KL limit receives no reward for tha
 
 For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the total. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
 
+## Stock principal search
+
+Without a supplied adapter, the scheduler interleaves [stock principal proposals](/projection#principal-fitting) with the other eligible fits. Stock windows retain their own calibration ranking. The first stock proposal can therefore appear after several other fits. A trial budget may end before the scheduler reaches every window.
+
+1. **Compare windows.** The planner scores the separation of writer outputs relative to gate leakage on held-out calibration rows. It compares windows of similar width and looks for repeated decoder layouts or a pattern in measured selectivity. This step uses no evaluation scores.
+2. **Screen strength.** When a KL limit is active, the scheduler can reduce an over-limit stock edit toward the original weights before generating evaluation responses. The journal keeps these measurements and weight digests in `strength_probes`. Several probes can belong to a single completed trial. The scheduler skips known over-limit deployments on resume.
+3. **Refine a promising edit.** A feasible stock trial with a phrase match can seed single-writer omissions and gain comparisons. The scheduler keeps the other settings fixed for each proposed comparison, subject to KL screening. It also tests output direction blends and changes to individual blocks or coordinates of either rank-one factor.
+4. **Use the evidence.** The optimizer separates histories by direction source, period, phase, modulated branch and available gain controls. When a writer subset has observations of its own, local refinement can use the exact writer list to distinguish omissions that share a window number.
+
+The same compliance and KL objectives apply to every fit. Start a fresh study when the search protocol changes. Recorded edits from earlier protocols remain available for digest-checked replay.
+
 ## Monitor progress and opt in to early stopping
 
 Long generation batches report row progress every 15 seconds. Trial summaries show elapsed time, search ETA, process RAM and, when available, GPU allocations, reservations and peak allocated memory. `lucid2 trials study` reports completed trials by fit, distinct fit and window locations visited, duplicate proposal rate and trials since the best eligible screening match rate improved. A lower KL at the same match rate also counts as improvement.
