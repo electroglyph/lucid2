@@ -268,11 +268,12 @@ class Codec:
             self.decode(name, self.get).bfloat16(), writer.weight.detach().cpu()
         )
 
-    def project_refinement(self, module, target):
+    def project_refinement(self, module, target, *, policy=True):
         """Keep the anchor's full storage precision outside the update."""
         (name,) = module.s3_project.args
         if self.formats[name] == "dense":
-            anchor = self.edited[self.storage[name]]
+            key = self.storage[name]
+            anchor = self.edited[key] if key in self.edited else self.get(key)
             target = torch.where(target == module.weight, anchor.to(target.device), target)
         return self.project(name, target)
 

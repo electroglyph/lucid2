@@ -346,6 +346,8 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
+            if not hasattr(session, "capture_composition"):
+                protocol += 17592186044416  # Preserve existing storage on refinement.
             protocol += 8796093022208  # Native composition identity and gain retries.
             protocol += 549755813888  # Principal block probes within refinement.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.

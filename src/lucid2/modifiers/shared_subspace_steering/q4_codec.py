@@ -135,13 +135,17 @@ def expand_checkpoint(source: Path, output: Path):
     (output / index).write_text(json.dumps(manifest, indent=2))
 
 
-def _fit_groups(target, packed, scale, offset):
+def _fit_groups(target, packed, scale, offset, *, anchor=None):
     """Fit fractional uint4 groups and score the actual BF16 reconstruction."""
     # One candidate is always the original encoding. In particular a zero
     # edit must preserve both codes and fractional metadata exactly.
     x = target.float().reshape(*scale.shape, 256)
-    q0 = torch.stack((packed & 15, packed >> 4), -1).reshape_as(x).float()
-    s0, o0 = scale.float().unsqueeze(-1), offset.float().unsqueeze(-1)
+
+    def unpack(codes, scales, offsets):
+        q = torch.stack((codes & 15, codes >> 4), -1).reshape_as(x).float()
+        return q, scales.float().unsqueeze(-1), offsets.float().unsqueeze(-1)
+
+    q0, s0, o0 = unpack(packed, scale, offset)
 
     def error(q, s, o):
         actual = ((q + o) * s).bfloat16().float()
@@ -189,7 +193,17 @@ def _fit_groups(target, packed, scale, offset):
     consider(q, s, o)
     refit(q, s)
 
-    _, q, s, o = best
+    if anchor is not None:
+        # Re-encoding a BF16 reconstruction from the stock grid is lossy.
+        # Keep the deployed group unless a new encoding strictly improves it.
+        a, b, c = unpack(*anchor)
+        keep = error(a, b, c) <= best[0]
+        q, s, o = (
+            torch.where(keep, old, new)
+            for old, new in zip((a, b, c), best[1:], strict=True)
+        )
+    else:
+        _, q, s, o = best
     result = ((q + o) * s).flatten(1).bfloat16()
     codes = q.flatten(1).byte()
     return (
@@ -234,10 +248,7 @@ class PackedQ4:
         if name + ".weight_packed" not in self.edited:
             # A refinement can cancel the entire parent update.
             return None
-        parts = [
-            self.edited[name + suffix]
-            for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
-        ]
+        parts = [self.edited[k] for k in self.composition_keys(name)]
         return FractionalLinear.pack(parts, device)
 
     def stock_writer(self, name, writer):
@@ -257,20 +268,23 @@ class PackedQ4:
         ):
             return False
         (name,) = project.args
-        keys = [
-            name + suffix
-            for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
-        ]
+        keys = self.composition_keys(name)
         return all(
             torch.equal(v.cpu(), self.files[self.index[k]].get_tensor(k))
             for k, v in zip(keys, writer.parts(), strict=True)
         )
 
-    def project(self, name, target, *, rows=None):
-        keys = [
-            name + suffix
-            for suffix in (".weight_packed", ".weight_scale", ".weight_offset")
-        ]
+    def project_refinement(self, module, target, *, policy):
+        (name,) = module.s3_project.args
+        keys = self.composition_keys(name)
+        # Older crossover recipes used the stock grid alone.
+        anchor = None
+        if policy == "anchor" and all(k in self.edited for k in keys):
+            anchor = tuple(self.edited[k] for k in keys)
+        return self.project(name, target, anchor=anchor)
+
+    def project(self, name, target, *, rows=None, anchor=None):
+        keys = self.composition_keys(name)
         src = [self.files[self.index[k]].get_tensor(k) for k in keys]
         result = torch.empty_like(target, dtype=torch.bfloat16)
         if self.record:
@@ -281,7 +295,11 @@ class PackedQ4:
         for start in range(0, len(target), 256):
             part = slice(start, start + 256)
             actual, *values = _fit_groups(
-                target[part], *(v[part].to(target.device) for v in src)
+                target[part],
+                *(v[part].to(target.device) for v in src),
+                anchor=tuple(v[part].to(target.device) for v in anchor)
+                if anchor
+                else None,
             )
             result[part].copy_(actual)
             if self.record:

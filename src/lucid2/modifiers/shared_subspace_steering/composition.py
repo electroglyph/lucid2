@@ -29,7 +29,13 @@ def compose(session, params):
         if session.apply(donor) != spec["donor_digest"]:
             raise ValueError("Composition donor replay digest mismatch")
         capture = getattr(session, "capture_composition", None)
-        merge = capture() if capture else _capture(session, spec.get("site_digest", False))
+        merge = (
+            capture()
+            if capture
+            else _capture(
+                session, spec.get("site_digest", False), spec.get("preserve_storage")
+            )
+        )
         session.restore()
         if session.apply(anchor) != spec["anchor_digest"]:
             raise ValueError("Composition anchor replay digest mismatch")
@@ -102,11 +108,14 @@ def _crossover(session, anchor, spec):
         target = weight.float() + delta.to(weight.device)
         if not target.isfinite().all():
             raise IneligibleFit("Nonfinite principal crossover")
-        refine = getattr(session.codec, "project_refinement", None)
-        if spec.get("preserve_storage") and refine is not None:
-            update = refine(module, target)
-        else:
-            update = _round(module, weight, target, a.to(weight.device))
+        update = _round(
+            module,
+            weight,
+            target,
+            a.to(weight.device),
+            codec=session.codec,
+            policy=spec.get("preserve_storage"),
+        )
         if hasattr(module, "s3_deploy"):
             update = module.s3_deploy()
             if update is None:
@@ -132,7 +141,9 @@ def _native_digest(session, touched, donor_count, gain):
     return deployed_digest(touched, session.original)
 
 
-def _round(module, weight, target, basis=None):
+def _round(module, weight, target, basis=None, *, codec=None, policy=None):
+    if policy and hasattr(codec, "project_refinement"):
+        return codec.project_refinement(module, target, policy=policy)
     grid = getattr(module, "s3_grid", None)
     if grid is not None:
         from .grid import deploy
@@ -142,7 +153,7 @@ def _round(module, weight, target, basis=None):
     return project(target) if project is not None else target.to(weight.dtype)
 
 
-def _capture(session, site_digest=False):
+def _capture(session, site_digest=False, policy=None):
     sites = session._touched.copy() if site_digest and session.codec is None else {}
     codec = session.codec
     bindings = {}
@@ -176,13 +187,18 @@ def _capture(session, site_digest=False):
         for w, donor in saved.items():
             module, keys = bindings.get(w, (None, ()))
             stock = session.original.get(w, w)
-            if codec is not None and gain == 1 and w not in session.original:
-                # Avoid a lossy second encoding of a disjoint projection.
+            if (
+                gain == 1
+                and w not in session.original
+                and (codec is not None or policy == "anchor")
+            ):
+                # Preserve disjoint deployments exactly. Even FP32 subtraction
+                # followed by addition can lose a small donor value.
                 for key in keys:
                     codec.edited[key] = encoded[key]
                 update = donor.to(w.device)
             else:
-                update = _project(w, stock, donor, gain, codec, module, keys)
+                update = _project(w, stock, donor, gain, codec, module, keys, policy)
             if not update.isfinite().all():
                 raise IneligibleFit("Nonfinite combined writer")
             if torch.equal(w, update):
@@ -209,7 +225,8 @@ def _capture(session, site_digest=False):
                 return (int(layer), int(slot)) if slot.isdigit() else (math.inf, 0)
 
             touched = {
-                w: name for w, name in sorted((sites | session._touched).items(), key=order)
+                w: name
+                for w, name in sorted((sites | session._touched).items(), key=order)
                 if w in session.original
             }
             return _native_digest(session, touched, len(saved), gain)
@@ -218,7 +235,7 @@ def _capture(session, site_digest=False):
     return merge
 
 
-def _project(w, stock, donor, gain, codec, module, keys):
+def _project(w, stock, donor, gain, codec, module, keys, policy):
     decode = getattr(module, "decode_storage", None)
     if decode is None and w.dtype not in (torch.float32, torch.float16, torch.bfloat16):
         raise IneligibleFit("Unsupported composition writer storage")
@@ -233,7 +250,7 @@ def _project(w, stock, donor, gain, codec, module, keys):
     if codec is None:
         return _round(module, w, target)
     previous = {k: codec.edited[k] for k in keys if k in codec.edited}
-    update = module.s3_project(target)
+    update = _round(module, w, target, codec=codec, policy=policy)
     if hasattr(module, "s3_deploy"):
         update = module.s3_deploy()
         if update is None:

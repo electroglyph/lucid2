@@ -345,8 +345,8 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             key = _identity(params["composition"])
             if key not in seen:
                 seen.add(key)
-                if "transfers" in params["composition"]:
-                    params["composition"]["preserve_storage"] = True
+                if not hasattr(session, "capture_composition"):
+                    params["composition"]["preserve_storage"] = "anchor"
                 yield params
 
 

@@ -667,7 +667,7 @@ def test_move_crossover_priorities_resume_and_pairing():
 
     choices = stream()
     specs = [c["composition"] for c in choices if "transfers" in c["composition"]]
-    assert all(spec["preserve_storage"] for spec in specs)
+    assert all(spec["preserve_storage"] == "anchor" for spec in specs)
     assert [[m["trial"] for m in c["transfers"]] for c in specs] == [[2], [3], [2, 3]]
     assert [c["gain"] for c in specs] == [0.5, 0.5, 0.25]
     history.append(NS(state=NS(name="PRUNED"), user_attrs={"composition": specs[0]}))
@@ -783,3 +783,139 @@ def test_repeated_displacement_rejection_stops_when_precision_exhausted():
         set(),
     )
     assert result is None and attrs["skip_reason"]
+
+
+@pytest.mark.parametrize("side", ["output", "input", "zero", "sum"])
+def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
+    import json
+    from contextlib import ExitStack
+    from functools import partial
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import PackedQ4
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import FractionalLinear
+
+    rng = torch.Generator().manual_seed(7)
+    parts = [
+        torch.randint(0, 256, (8, 256), dtype=torch.uint8, generator=rng),
+        torch.full((8, 2), 0.012, dtype=torch.float16),
+        torch.full((8, 2), -7.5, dtype=torch.float16),
+    ]
+    keys = PackedQ4.composition_keys("out")
+    st.save_file(dict(zip(keys, parts, strict=True)), tmp_path / "model.safetensors")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(keys, "model.safetensors")})
+    )
+    model = torch.nn.Module()
+    module = model.out = FractionalLinear(
+        torch.nn.Linear(512, 8, bias=False), parts, "cpu"
+    )
+    with ExitStack() as stack, torch.no_grad():
+        codec = PackedQ4(tmp_path, model, stack)
+        codec.record = True
+        module.s3_deploy = partial(codec.deploy, "out", "cpu")
+        session = Session.__new__(Session)
+        session.local, session.codec = NS(model=model), codec
+        session.writers, session.original = {0: [module]}, {}
+        params = crossover_fixture(session)
+        spec = params["composition"]
+        spec["preserve_storage"] = "anchor"
+        if side == "input":
+            spec["transfers"][0]["move"] = [0, 0, "input", 0, 128, 0.3]
+        elif side == "zero":
+            spec["transfers"][0]["move"][-1] = 0.0
+            with pytest.raises(IneligibleFit):
+                session.apply(params)
+            assert not session.original and not codec.edited
+            # Both earlier recipe versions projected the full matrix from stock.
+            spec["preserve_storage"] = True
+            prior = session.apply(params)
+            session.restore()
+            del spec["preserve_storage"]
+            assert session.apply(params) == prior
+            session.restore()
+            return
+        base = {k: v for k, v in params.items() if k != "composition"}
+        assert session.apply(base) == spec["anchor_digest"]
+        anchor = [x.clone() for x in module.parts()]
+        session.restore()
+        if side == "sum":
+            # A donor with a zero input coefficient on the second group.
+            donor = dict(base, column_fraction=0.25, strength=1.2)
+            from lucid2.modifiers.shared_subspace_steering import principal
+
+            stock_fit = principal.sparse_stock
+
+            def fixed(s, i, j, p):
+                a, b = stock_fit(s, i, j, p)
+                if p == donor:
+                    b[:, 256:] = 0
+                return a, b
+
+            from unittest.mock import patch
+
+            stack.enter_context(patch.object(principal, "sparse_stock", fixed))
+            spec.pop("transfers")
+            spec.update(donor=donor, donor_digest=session.apply(donor))
+            assert spec["donor_digest"]
+            session.restore()
+        digest = session.apply(params)
+        assert digest
+        codec.export(tmp_path / "export", model, session.original)
+        saved = st.load_file(tmp_path / "export" / "model.safetensors")
+
+        def untouched(x):
+            groups = x.view(8, 2, -1)
+            return groups[1:] if side == "output" else groups[:, 1:]
+
+        for key, original in zip(keys, anchor, strict=True):
+            assert torch.equal(untouched(saved[key]), untouched(original))
+        session.restore()
+        assert all(
+            torch.equal(x, y) for x, y in zip(module.parts(), parts, strict=True)
+        )
+        assert session.apply(params) == digest
+        session.restore()
+
+
+def test_disjoint_full_gain_keeps_exact_donor_bytes():
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+
+    class Fixture(Session):
+        def apply(self, p):
+            if "composition" in p:
+                return super().apply(p)
+            self.factors, self.writer_stats = {}, {}
+            w = self.local.model[p["index"]]
+            self.original[w] = w.clone()
+            self._touched = {w: f"{p['index']}.0"}
+            w.fill_(p["value"])
+            return str(p["index"])
+
+    session = Fixture.__new__(Fixture)
+    weights = torch.nn.ParameterList([torch.ones(1), torch.ones(1)])
+    session.local, session.original, session.codec = NS(model=weights), {}, None
+    params = dict(
+        index=0,
+        value=2.0,
+        composition=dict(
+            anchor_digest="0",
+            donor_digest="1",
+            donor=dict(index=1, value=1e-8),
+            gain=1.0,
+            site_digest=True,
+            preserve_storage="anchor",
+        ),
+    )
+    assert session.apply(params)
+    assert torch.equal(weights[1], torch.tensor([1e-8]))
+    session.restore()
+    assert all(torch.equal(w, torch.ones(1)) for w in weights)
+    del params["composition"]["preserve_storage"]
+    assert session.apply(params)
+    assert weights[1].item() == 0.0  # Original FP32 subtraction on legacy replay
+    session.restore()
