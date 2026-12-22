@@ -328,6 +328,7 @@ def test_calibration_only_adds_packed_projections():
 )
 @torch.no_grad()
 def test_grouped_recurrent_cache_matches_trainer_scan(device):
+    from inspect import signature
     from types import SimpleNamespace as NS
 
     pytest.importorskip("triton")
@@ -383,9 +384,12 @@ def test_grouped_recurrent_cache_matches_trainer_scan(device):
         )
         results.append(y)
     actual = torch.cat(results, dim=1)
+    # The original trainer scans a single sequence without a batch argument.
+    scan = graph.Block.linear_attention
+    batch = () if len(signature(scan).parameters) == 2 else (1,)
     for row, length in enumerate(lengths.tolist()):
         unpadded = torch.cat([h[row, :length], h[row, 9:]])
-        reference = graph.Block.linear_attention(block, unpadded, 1)
+        reference = scan(block, unpadded, *batch)
         torch.testing.assert_close(
             actual[row], reference[length:], rtol=1e-4, atol=1e-6
         )
