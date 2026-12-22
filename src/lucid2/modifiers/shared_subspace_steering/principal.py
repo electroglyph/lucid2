@@ -194,8 +194,9 @@ def prepare(session, params, writers):
     ):
         raise ValueError("Invalid principal writer selection")
     if params["basis"] == "stock":
-        if any(k in params for k in ("period", "phase", "modulation")) and not (
-            type(params.get("period")) is int and params["period"] >= 2
+        if any(k in params for k in ("period", "phase", "modulation", "periodic_branch")) and not (
+            params.get("periodic_branch", "attention") in ("attention", "feed_forward")
+            and type(params.get("period")) is int and params["period"] >= 2
             and type(params.get("phase")) is int and 0 <= params["phase"] < params["period"]
             and 0 < params.get("modulation", 0) < math.inf
         ):
@@ -274,13 +275,17 @@ def prepare(session, params, writers):
     return result
 
 
+def periodic_writer(params, j):
+    return bool(j) == (params.get("periodic_branch") == "feed_forward")
+
+
 def writer_strength(params, i, j):
     strength = params["strength"]
     if params["basis"] != "stock":
         return strength
     if j:
-        return strength * params.get("branch_gain", 1.0)
-    if "period" in params:
+        strength *= params.get("branch_gain", 1.0)
+    if "period" in params and periodic_writer(params, j):
         gain = params["modulation"]
         return strength * gain if i % params["period"] == params["phase"] else strength / gain
     return strength

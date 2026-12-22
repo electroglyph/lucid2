@@ -37,7 +37,12 @@ def cycle_length(session):
                     break
         storage = getattr(writer, "s3_storage", None)
         weight = storage if storage is not None else writer.weight
-        layout.append((i in memory, parent, tuple(weight.shape)))
+        eligible = tuple(
+            (j, tuple(module.weight.shape))
+            for j, module in enumerate(session.writers[i])
+            if (i, j) in session.principal_sites
+        )
+        layout.append((i in memory, parent, tuple(weight.shape), eligible))
     for length in range(1, len(layout) // 2 + 1):
         if layout[length:] == layout[:-length]:
             return length
@@ -134,13 +139,13 @@ def ranked(windows, measurements, cycle):
     ]
 
 
-def measured_period(attention, measurements):
+def measured_period(branch, measurements):
     """Prefer a repeated phase when it predicts unseen layers better than a constant."""
-    values = {
-        i: quality([(i, j)], measurements)
-        for i, j in attention
-        if (i, j) in measurements
-    }
+    layers = {}
+    for site in branch:
+        if site in measurements:
+            layers.setdefault(site[0], []).append(site)
+    values = {i: quality(group, measurements) for i, group in layers.items()}
     if len(values) < 4:
         return 1
     total = sum(values.values())
@@ -163,20 +168,34 @@ def measured_period(attention, measurements):
 
 
 def patterns(sites, measurements, cycle):
-    attention = [(i, j) for i, j in sites if j == 0]
-    if len(attention) < 4:
+    for feed_forward in (False, True):
+        branch = [site for site in sites if bool(site[1]) == feed_forward]
+        found = False
+        for pattern in branch_patterns(branch, measurements, cycle):
+            if feed_forward:
+                pattern["periodic_branch"] = "feed_forward"
+            yield pattern
+            found = True
+        if found:
+            return
+
+
+def branch_patterns(branch, measurements, cycle):
+    if len({i for i, _ in branch}) < 4:
         return
-    periods = {2, cycle} if cycle > 1 else {measured_period(attention, measurements)}
+    periods = {2, cycle} if cycle > 1 else {measured_period(branch, measurements)}
     for period in sorted(periods):
-        if period < 2 or len(attention) < 2 * period:
+        if period < 2:
             continue
-        phases = [
-            [k for k in attention if k[0] % period == phase] for phase in range(period)
-        ]
-        if min(map(len, phases)) < 2:
+        phases = {}
+        for site in branch:
+            phases.setdefault(site[0] % period, []).append(site)
+        if len(phases) < 2 or any(
+            len({i for i, _ in group}) < 2 for group in phases.values()
+        ):
             continue
-        scores = [quality(group, measurements) for group in phases]
-        if cycle == 1 and max(scores) == min(scores):
+        scores = {k: quality(group, measurements) for k, group in phases.items()}
+        if cycle == 1 and max(scores.values()) == min(scores.values()):
             continue
-        for phase in sorted(range(period), key=lambda k: -scores[k]):
+        for phase in sorted(scores, key=lambda k: (-scores[k], k)):
             yield {"period": period, "phase": phase, "modulation": 4 / 3}

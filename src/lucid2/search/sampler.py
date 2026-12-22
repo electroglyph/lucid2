@@ -123,7 +123,7 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
         if p["fit"] == "principal":
             source = "subset" if p.get("subset") else p["basis"]
             return (source, tuple(map(tuple, p["writers"])), p.get("template_digest"),
-                    p.get("period"), p.get("phase"))
+                    p.get("period"), p.get("phase"), p.get("periodic_branch"))
         if p["fit"] in ("redirection", "suppression"):
             # These use each writer's own direction, independent of the anchor.
             return p["fit"], tuple(map(tuple, p["writers"]))
@@ -191,8 +191,24 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
         yield ordered[(attempt // len(order)) % len(ordered)]
 
 
+def gain_coordinates(p):
+    """Only vary relative gains when both sides of a comparison remain."""
+    from lucid2.modifiers.shared_subspace_steering.principal import periodic_writer
+
+    if "modulation" in p:
+        sides = {
+            i % p["period"] == p["phase"]
+            for i, j in p["writers"] if periodic_writer(p, j)
+        }
+        if len(sides) == 2:
+            yield "modulation"
+    if "branch_gain" in p and len({bool(j) for _, j in p["writers"]}) == 2:
+        yield "branch_gain"
+
+
 def principal_family(p):
-    return p["basis"], p.get("period"), p.get("phase"), "branch_gain" in p
+    return (p["basis"], p.get("period"), p.get("phase"), p.get("periodic_branch"),
+            tuple(gain_coordinates(p)))
 
 
 def stream_space(space, base, *, attention_sites=None):
@@ -203,11 +219,9 @@ def stream_space(space, base, *, attention_sites=None):
         if name not in base:
             active.pop(name, None)
     if base["fit"] == "principal" and base["basis"] == "stock":
-        slots = {j for _, j in base["writers"]}
-        if "branch_gain" in base and 0 in slots and len(slots) > 1:
-            active["branch_gain"] = FloatDistribution(0.25, 4.0, log=True)
-        if "modulation" in base and 0 in slots:
-            active["modulation"] = FloatDistribution(1.0, 4.0, log=True)
+        for name in gain_coordinates(base):
+            low = 1.0 if name == "modulation" else 0.25
+            active[name] = FloatDistribution(low, 4.0, log=True)
         active.update(
             output_mix=FloatDistribution(0.0, 1.0),
             column_fraction=FloatDistribution(0.01, 1.0, log=True),
@@ -438,20 +452,35 @@ def proposals(
                 space["sequential"] = CategoricalDistribution([False, True])
             space["normalize"] = CategoricalDistribution([False, True])
             space["independent"] = CategoricalDistribution([False, True])
-        for name, dist in space.items():
-            if isinstance(dist, FloatDistribution) and dist.log:
-                space[name] = adaptive_range(name, dist, history[fit], max_kld)
+
+        def window_space(base):
+            active = stream_space(full_space, base, attention_sites=attention_sites)
+            rows = history[fit]
+            if fit == "principal":
+                family = principal_family(base)
+                rows = [
+                    t for t in rows
+                    if principal_family(t.user_attrs["parameters"]) == family
+                ]
+                active["strength"] = adaptive_range("strength", active["strength"], rows, max_kld)
+            return active, rows
+
+        rows = history[fit]
+        if fit != "principal":
+            for name, dist in space.items():
+                if isinstance(dist, FloatDistribution) and dist.log:
+                    space[name] = adaptive_range(name, dist, rows, max_kld)
         if windows:
-            base = next(windows)
             full_space = space
-            space = stream_space(full_space, base, attention_sites=attention_sites)
+            base = next(windows)
+            space, rows = window_space(base)
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
         joint = bool(history[fit]) and isinstance(history[fit][0], Observation)
         shadow = optuna.create_study(
             directions=["maximize", "minimize"] if joint else ["maximize"],
             sampler=sampler,
         )
-        for t in history[fit]:
+        for t in rows:
             p = {
                 "input_protection": 0.0,
                 "output_mix": 0.0,
@@ -469,8 +498,6 @@ def proposals(
                 "projection": "stochastic",
                 **t.user_attrs["parameters"],
             }
-            if fit == "principal" and principal_family(p) != principal_family(base):
-                continue
             if windows and fit == "regression":
                 if p["rank"] not in space["rank"].choices:
                     continue
@@ -506,14 +533,14 @@ def proposals(
                 )
             if windows and attempt:
                 base = next(windows)
-                space = stream_space(full_space, base, attention_sites=attention_sites)
+                space, _ = window_space(base)
             params = shadow.ask(fixed_distributions=space).params
             if not attempt and joint:
                 if fit in ("joint", "oblique") and "basis" in params:
                     params["basis"] = preferred_basis(
                         params["basis"], history[fit], max_kld
                     )
-                anchors = history[fit]
+                anchors = rows
                 if max_kld is not None:
                     # Keep misses in the GP while centering sparse proposals on
                     # a feasible deployment whenever one has been measured.
@@ -522,10 +549,6 @@ def proposals(
                     ] or anchors
                 evidence = len(history[fit])
                 if fit == "principal":
-                    anchors = [
-                        t for t in anchors
-                        if principal_family(t.user_attrs["parameters"]) == principal_family(base)
-                    ]
                     if not anchors:
                         yield {**base, **params}
                         attempt += 1

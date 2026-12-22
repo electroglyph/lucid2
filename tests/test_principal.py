@@ -1055,3 +1055,116 @@ def test_ranked_principal_plan_binds_measured_cycle():
     changed = scheduler(s, None, 888).principal_plan
     assert changed != before
     assert scheduler(s, None, 888).principal_plan == changed
+
+
+def test_cycle_uses_feed_forward_layout_and_eligible_slots():
+    from lucid2.search.stock_windows import cycle_length
+
+    s = discovery_fixture()
+    for i in range(0, 12, 3):
+        s.writers[i][1] = torch.nn.Linear(7, 4, bias=False)
+    assert cycle_length(s) == 3
+    s.principal_sites = {k for k in s.x if k[1] == 0}
+    assert cycle_length(s) == 1
+
+
+def test_feed_forward_only_periodic_search_and_replay():
+    from lucid2.search.schedule import principal_locations
+
+    s = discovery_fixture()
+    s.principal_sites = {(i, 1) for i in range(12)}
+    s.memory = {i: object() for i in range(0, 12, 2)}
+    s.g = {i: g[:, None].expand(-1, 4, -1) for i, g in s.g.items()}
+    s.b = {i: b[:, None].expand(-1, 4, -1) for i, b in s.b.items()}
+    p = next(principal_locations(s))
+    assert p.get("period") == 2 and "branch_gain" not in p
+    digest = s.apply(p)
+    for i in range(12):
+        assert torch.equal(s.writers[i][0].weight, torch.eye(4))
+        assert s.writer_stats[f"{i}.1"]["applied"] == pytest.approx(1.6 if i % 2 == 0 else .9)
+    s.restore()
+    assert s.apply(p) == digest
+    s.restore()
+
+
+def test_stock_gp_strength_is_independent_of_other_phases():
+    from lucid2.search import sampler, schedule
+    from lucid2.search.balance import Observation
+
+    s = discovery_fixture()
+    s.memory = {i: object() for i in range(0, 12, 2)}
+    p, _, other = list(schedule.principal_locations(s))[:3]
+    p["location"] = 0
+
+    def draw(strength):
+        q = dict(other, strength=strength, location=2)
+        history = [Observation(0, {"parameters": q, "mean_kl": .05}, 1., .1)]
+        return next(sampler.proposals([p], history, 7, max_kld=.1))
+
+    assert draw(1.) == draw(16.)
+
+
+def test_scheduler_probes_both_stock_gains_before_coordinates():
+    import optuna
+
+    from lucid2.search.schedule import scheduler
+
+    s = discovery_fixture()
+    layers = [torch.nn.Sequential() if i % 2 else torch.nn.Module() for i in range(12)]
+    for i, layer in enumerate(layers):
+        layer.add_module("output", s.writers[i][0])
+    s.local.get_layers = lambda: layers
+    pick = scheduler(s, None, 888, max_kld=.1)
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    varied = set()
+    for _ in range(24):
+        trial = study.ask()
+        p = pick(trial, probe_kl=lambda digest: .05)
+        if p.get("moves"):
+            s.restore()
+            break
+        if p.get("period") == 2 and not p.get("subset"):
+            for key, start in (("modulation", 4 / 3), ("branch_gain", 1.)):
+                if p[key] != start:
+                    varied.add(key)
+        trial.set_user_attr("parameters", p)
+        trial.set_user_attr("mean_kl", .05)
+        study.tell(trial, [float(p.get("phase") == 0), .05])
+        s.restore()
+    assert varied == {"modulation", "branch_gain"}
+
+
+def test_stock_gp_keeps_same_phase_backtracked_strength():
+    from lucid2.search import sampler, schedule
+    from lucid2.search.balance import Observation
+
+    s = discovery_fixture()
+    s.memory = {i: object() for i in range(0, 12, 2)}
+    p = dict(next(schedule.principal_locations(s)), location=0)
+    q = dict(p, strength=.01)
+    history = [Observation(0, {"parameters": q, "mean_kl": .05}, 1., .1)]
+    proposal = next(sampler.proposals([p], history, 7, max_kld=.1))
+    assert proposal["strength"] < .25
+
+
+def test_sparse_attention_can_use_repeated_feed_forward_branch():
+    from lucid2.search.stock_windows import patterns
+
+    sites = [(0, 0)] + [(i, 1) for i in range(8)]
+    assert any(p.get("periodic_branch") == "feed_forward" for p in patterns(sites, {}, 2))
+
+
+def test_periodic_search_handles_missing_phases_and_one_sided_subsets():
+    from lucid2.search.sampler import gain_coordinates
+    from lucid2.search.stock_windows import patterns
+
+    # Only two phases have independently editable outputs.
+    sites = [(i, 0) for i in (1, 3, 5, 7)]
+    variants = list(patterns(sites, {}, 4))
+    assert [(p["period"], p["phase"]) for p in variants] == [(4, 1), (4, 3)]
+    p = dict(variants[0], writers=sites, branch_gain=1.)
+    assert list(gain_coordinates(p)) == ["modulation"]
+    p["writers"] = [(1, 0), (5, 0), (5, 1)]
+    assert list(gain_coordinates(p)) == ["branch_gain"]
+    p["writers"] = [(5, 1)]
+    assert not list(gain_coordinates(p))

@@ -90,6 +90,14 @@ def stock_directions(session, source):
     """Probe residual alignment, then refine both factors from coarse blocks to coordinates."""
     if source is None:
         return
+    from .sampler import gain_coordinates
+
+    # Compare relative gains at fixed settings before changing factor directions.
+    for scale in (0.75, 4 / 3):
+        for name in gain_coordinates(source):
+            value = source[name] * scale
+            if (1.0 if name == "modulation" else 0.25) <= value <= 4.0:
+                yield dict(source, **{name: value})
     for mix in (0.25, 1.0):
         yield dict(source, output_mix=mix)
     sites = [

@@ -361,6 +361,7 @@ def run_study(
         if getattr(session, "oblique", False):
             protocol += 131072  # Covariance-aware projection and restoration.
         if getattr(session, "principal_sites", None):
+            protocol += 4294967296  # Branch-aware periodic search and matched gain probes.
             protocol += 2147483648  # Held-out stock windows and periodic gains.
             protocol += 1073741824  # Search both stock rank-one factors.
             protocol += 536870912  # Matched stock writer omissions.
