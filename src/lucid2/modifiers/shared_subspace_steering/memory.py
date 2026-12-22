@@ -286,6 +286,27 @@ def _write(i, m, good, bad, target):
     )
 
 
+def _write_cholesky(xx):
+    def factor(inputs):
+        gram = inputs.T @ inputs
+        gram.diagonal().add_(gram.diag().mean().clamp_min(1e-12) * 0.1)
+        return torch.linalg.cholesky(gram)
+
+    try:
+        return factor(xx)
+    except torch.linalg.LinAlgError as exc:
+        if not xx.isfinite().all():
+            raise IneligibleFit("Nonfinite memory write inputs") from exc
+    # Rebuild from the original inputs, preserving the regularizer.
+    try:
+        chol = factor(xx.to(device="cpu", dtype=torch.float64)).to(xx)
+    except torch.linalg.LinAlgError as exc:
+        raise IneligibleFit("Memory write factorization failed") from exc
+    if not chol.isfinite().all():
+        raise IneligibleFit("Nonfinite memory write factor")
+    return chol
+
+
 @torch.inference_mode(False)
 @torch.enable_grad()
 def _solve(keys, x, conv, raw, target):
@@ -307,9 +328,7 @@ def _solve(keys, x, conv, raw, target):
 
     pre = convolve(raw)
     xx = x.flatten(0, 1)
-    gram = xx.T @ xx
-    gram.diagonal().add_(gram.diag().mean().clamp_min(1e-12) * 0.1)
-    chol = torch.linalg.cholesky(gram)
+    chol = _write_cholesky(xx)
     sub = torch.linalg.solve_triangular(chol, xx.T, upper=False).T.reshape_as(x)
     w = x.new_zeros((x.size(-1), raw.size(-1)), requires_grad=True)
     opt = torch.optim.Adam([w], lr=0.06)

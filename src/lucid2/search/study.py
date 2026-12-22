@@ -351,7 +351,7 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
-            protocol += 17179869184  # Separately budgeted additive refinement.
+            protocol += 34359738368  # Codec-aware composition and same-site fallback.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
@@ -702,7 +702,7 @@ def run_study(
             seen.update(
                 probe["digest"] for t in history
                 for probe in t.user_attrs.get("composition_probes", ())
-                if t.state in (TrialState.COMPLETE, TrialState.PRUNED)
+                if t.state in (TrialState.COMPLETE, TrialState.PRUNED) and "digest" in probe
             )
             choices = candidates(study, completed, session, scorer, seed, limit, finalists)
             for params in islice(choices, refinement_trials - refined):
@@ -742,6 +742,15 @@ def run_study(
             if result is None:
                 return None
             decision = decision_id(attrs, len(completed), finalists.count)
+            counts_key = f"refinement_v1/{decision}"
+            if counts_key not in attrs:
+                study.set_user_attr(
+                    counts_key,
+                    {
+                        "refinement_trials": requested_refinements,
+                        "refinement_attempts": refined,
+                    },
+                )
             key = f"selection_v1/{decision}"
             if attrs.get(key) != result:
                 study.set_user_attr(key, result)
@@ -850,6 +859,7 @@ def _ranking(study, *, screened=None, finalist_count=None):
         "budget": attrs.get("budget"),
         **({"refinement_trials": attrs["refinement_trials"]} if "refinement_trials" in attrs else {}),
         "refinement_attempts": sum(t.user_attrs.get("phase") == "composition" for t in trials),
+        **(attrs.get(f"refinement_v1/{decision}", {}) if screened is not None else {}),
         "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in trials},
         "trials": sorted(

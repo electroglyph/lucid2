@@ -576,7 +576,7 @@ class Session:
 
     @property
     def supports_composition(self):
-        return self.codec is None
+        return self.codec is None or callable(getattr(self.codec, "composition_keys", None))
 
     def apply(self, p, *, value_updates=None):
         if self.original:

@@ -655,3 +655,23 @@ def test_large_balance_preserves_finite_unit_rms():
 
     gains = allocation({(0, "read"): 1.0, (1, "read"): 2.0}, 4096.0)
     assert sum(v * v for v in gains.values()) == pytest.approx(2.0)
+
+
+def test_memory_factorization_retries_same_ridge_in_double(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.memory import _write_cholesky
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    cholesky = torch.linalg.cholesky
+
+    def fail_single(gram):
+        if gram.dtype == torch.float32:
+            raise torch.linalg.LinAlgError("factorization failed")
+        return cholesky(gram)
+
+    monkeypatch.setattr(torch.linalg, "cholesky", fail_single)
+    x = torch.tensor([[1.0, 2.0], [2.0, 4.0]])
+    factor = _write_cholesky(x)
+    assert factor.dtype == x.dtype
+    torch.testing.assert_close(factor @ factor.T, x.T @ x + 1.25 * torch.eye(2))
+    with pytest.raises(IneligibleFit, match="Nonfinite"):
+        _write_cholesky(x * float("nan"))

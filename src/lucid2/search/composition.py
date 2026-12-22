@@ -49,18 +49,29 @@ def pairs(trials, results, limit):
             j,
         ),
     )
-    sites = {i: set(map(tuple, p["writers"])) for i, p in params.items()}
+    sites = {
+        i: set(map(tuple, p["writers"]))
+        | set(map(tuple, p.get("companion", {}).get("writers", ())))
+        for i, p in params.items()
+    }
     # Spend the first attempts on donors backed by paired results. Group by
     # anchor so its fitted memory correction stays hot across proposals.
-    for measured in (True, False):
-        for i in anchors:
-            for j in donors:
-                if (
-                    (j in evidence) == measured
-                    and j != parents[i]
-                    and sites[j] - sites[i]
-                ):
-                    yield valid[i], valid[j]
+    methods = {
+        i: tuple(p.get(k) for k in ("fit", "basis", "geometry", "projection"))
+        for i, p in params.items()
+    }
+    for new_sites in (True, False):
+        for measured in (True, False):
+            for i in anchors:
+                for j in donors:
+                    if (j in evidence) != measured or j == parents[i]:
+                        continue
+                    if new_sites:
+                        if sites[j] - sites[i]:
+                            yield valid[i], valid[j]
+                    elif sites[j] == sites[i] and methods[j] != methods[i]:
+                        # A single writable site can still have distinct fits.
+                        yield valid[i], valid[j]
 
 
 def pilot_pool(base, limit, count):
@@ -109,6 +120,13 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         if t.state.name in ("COMPLETE", "PRUNED")
         and (c := t.user_attrs.get("composition"))
     }
+
+    def recipe(attrs):
+        p = attrs["parameters"]
+        if attrs.get("encoded_projections"):
+            return dict(p, _encoded_projections=attrs["encoded_projections"])
+        return p
+
     for anchor, donor in pairs(base, results, limit):
         a, d = anchor.user_attrs, donor.user_attrs
         key = a["digest"], d["digest"]
@@ -116,19 +134,20 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             continue
         seen.add(key)
         yield dict(
-            a["parameters"],
+            recipe(a),
             composition={
                 "anchor_trial": anchor.number,
                 "donor_trial": donor.number,
                 "anchor_digest": key[0],
                 "donor_digest": key[1],
-                "donor": d["parameters"],
+                "donor": recipe(d),
                 "gain": 1.0,
             },
         )
 
 
 def deploy(session, trial, params, limit, measure, seen):
+    from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
     spec = params["composition"]
@@ -140,6 +159,11 @@ def deploy(session, trial, params, limit, measure, seen):
         gain = spec["gain"]
         try:
             digest = session.apply(params)
+        except GainTooLarge as exc:
+            probes.append({"gain": gain, "rejected": str(exc)})
+            trial.set_user_attr("composition_probes", probes)
+            spec["gain"] = gain / 2
+            continue
         except IneligibleFit as exc:
             trial.set_user_attr("skip_reason", str(exc))
             return None

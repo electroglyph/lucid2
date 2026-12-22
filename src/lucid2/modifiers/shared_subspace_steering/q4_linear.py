@@ -62,8 +62,8 @@ class FractionalLinear(nn.Linear):
             [t.contiguous().view(torch.uint8).flatten() for t in parts]
         ).to(device)
 
-    def parts(self):
-        codes, s, o = self.s3_storage.split(self.sizes)
+    def parts(self, storage=None):
+        codes, s, o = (self.s3_storage if storage is None else storage).split(self.sizes)
         n = self.out_features
         return (
             codes.view(n, -1),
@@ -71,9 +71,12 @@ class FractionalLinear(nn.Linear):
             o.view(torch.float16).view(n, -1),
         )
 
+    def decode_storage(self, storage):
+        return decode(*self.parts(storage))
+
     @property
     def weight(self):
-        return decode(*self.parts())
+        return self.decode_storage(self.s3_storage)
 
     def multiply(self, x, transpose=False):
         # Bound the temporary for large vocabulary projections.

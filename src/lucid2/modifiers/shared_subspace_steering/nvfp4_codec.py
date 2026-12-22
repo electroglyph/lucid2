@@ -242,6 +242,9 @@ class Codec:
         with safe_open(self.source / self.index[key], framework="pt") as f:
             return f.get_tensor(key)
 
+    def composition_keys(self, name):
+        return (self.storage[name],)
+
     def memory_writer(self, writer):
         project = getattr(writer, "s3_project", None)
         if getattr(project, "func", None) != self.project or not hasattr(

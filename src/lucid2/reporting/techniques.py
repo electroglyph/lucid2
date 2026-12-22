@@ -17,7 +17,8 @@ def _changed(stat):
 
 def _recorded_projections(row):
     stats = row.get("writer_stats", {})
-    for name, item in (row.get("encoded_projections") or {}).items():
+    encoded = row.get("encoded_projections") or row.get("parameters", {}).get("_encoded_projections", {})
+    for name, item in encoded.items():
         if not _changed(stats.get(name, {})):
             continue
         if isinstance(item, dict):
@@ -152,7 +153,7 @@ def trial_techniques(trial):
     if fit == "principal" and p.get("basis"):
         yield "Principal sources", _principal_source(p)
     companion = p.get("companion")
-    packed = bool(companion or trial.get("encoded_projections"))
+    packed = bool(companion or trial.get("encoded_projections") or p.get("_encoded_projections"))
     for window in (p, companion):
         if not window:
             continue

@@ -258,7 +258,12 @@ def lengths(local):
 
 
 def _live(key):
-    return getattr(key, "packed", key)
+    value = getattr(key, "packed", key)
+    if value is None and hasattr(key, "source") and hasattr(key, "tensor"):
+        import torch
+
+        return torch.from_numpy(key.source.blocks(key.tensor).copy())
+    return value
 
 
 def _compare(items):
@@ -266,6 +271,9 @@ def _compare(items):
 
     mismatches = 0
     for key, stock in items:
+        if stock is None:
+            mismatches += int(getattr(key, "packed", key) is not None)
+            continue
         live = _live(key).detach()
         if (
             live.shape != stock.shape
@@ -400,9 +408,10 @@ def _coverage(rows, limit):
         writer_sets = set()
         for trial in group:
             p = trial["parameters"]
+            donor = p.get("composition", {}).get("donor", {})
             sites = frozenset(
                 tuple(site)
-                for window in (p, p.get("companion") or {}, p.get("composition", {}).get("donor", {}))
+                for window in (p, p.get("companion") or {}, donor, donor.get("companion") or {})
                 for site in window.get("writers", ())
             )
             if sites:

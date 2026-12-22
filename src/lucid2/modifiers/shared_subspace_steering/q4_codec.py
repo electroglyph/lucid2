@@ -226,6 +226,10 @@ class PackedQ4:
 
     storage_version = "fractional-q4-v1"
 
+    @staticmethod
+    def composition_keys(name):
+        return tuple(name + suffix for suffix in (".weight_packed", ".weight_scale", ".weight_offset"))
+
     def deploy(self, name, device):
         if name + ".weight_packed" not in self.edited:
             # A refinement can cancel the entire parent update.

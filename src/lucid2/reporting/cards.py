@@ -464,7 +464,12 @@ def _method_lines(row, title, modes):
             f"{spec['gain']:g} × the deployed weight change from "
             f"trial {spec['donor_trial']} ({donor['fit']})."
         )
-        lines.extend("  " + line for line in _window_lines(donor, False))
+        if donor.get("branches"):
+            lines.append(f"  - **Donor writers** {donor['branches']} ({donor['basis']} basis)")
+        lines.extend("  " + line for line in _window_lines(donor, bool(donor.get("_encoded_projections"))))
+        if extra := donor.get("companion"):
+            lines.append("  - **Second donor window**")
+            lines.extend("    " + line for line in _window_lines(extra, True))
     companion = params.get("companion") or {}
     active = None
     if params.get("writers"):
@@ -478,13 +483,18 @@ def _method_lines(row, title, modes):
             name: stat for name, stat in stats.items()
             if _changed(stat)
         }
-        if packed:
+        if spec and "layers" in stats.get("composition", {}):
+            layers = set(stats["composition"]["layers"])
+        elif packed:
             layers = {int(name.split(".")[1]) for name in packed if name in active}
         else:
             layers = {
-                i for i, j in [*params["writers"], *companion.get("writers", []), *(donor["writers"] if spec else [])]
+                i for i, j in [*params["writers"], *companion.get("writers", [])]
                 if f"{i}.{j}" not in stats or f"{i}.{j}" in active
             }
+            if spec:
+                layers.update(i for i, _ in donor["writers"])
+                layers.update(i for i, _ in donor.get("companion", {}).get("writers", ()))
         if layers:
             lines.append("- **Edited layers** " + ", ".join(map(str, sorted(layers))))
         if stats and fit == "principal":
@@ -509,12 +519,14 @@ def _method_lines(row, title, modes):
             lines.append("- **Fitted writer ranks** " + ", ".join(map(str, ranks)))
     if fit == "principal" and params["basis"] == "stock":
         lines.extend(_stock_lines(params, active if row.get("writer_stats") else None))
-    encoded = row.get("encoded_projections") or {}
+    encoded = row.get("encoded_projections") or params.get("_encoded_projections") or {}
     lines.extend(_window_lines(params, bool(encoded or companion)))
     if companion:
         lines.append("- **Second regression window**")
         lines.extend("  " + line for line in _window_lines(companion, True))
     selected = set(_recorded_projections(row))
+    if spec:
+        selected.update(_recorded_projections({"parameters": donor}))
     if selected:
         lines.append("- **Recorded writer projections** " + ", ".join(sorted(selected)))
     if "parent" in params:

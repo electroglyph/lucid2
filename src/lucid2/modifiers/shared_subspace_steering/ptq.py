@@ -386,7 +386,119 @@ def _mode_capture(local, writers, rows, *, trace, trace_split):
     return (result,)
 
 
+def _combine_blocks(stock, anchor, donor, gain):
+    """Add in rotated weight coordinates and refit the changed PTQ1_0 blocks."""
+    from bonsai_trainer.codec import pack, unpack
+    from .composition import GainTooLarge
+
+    def decode(blocks):
+        q, d = unpack(blocks.numpy())
+        return torch.from_numpy(q).float(), torch.from_numpy(d.copy()).float()
+
+    result = anchor.clone()
+    norm = displacement = 0.0
+    for start in range(0, len(stock), 128):
+        rows = slice(start, start + 128)
+        q, d = decode(stock[rows])
+        base = q * d[..., None]
+        norm += float(base.square().sum())
+        a, scale = decode(anchor[rows])
+        b, units = decode(donor[rows])
+        left = a * scale[..., None]
+        target = left + gain * (b * units[..., None] - base)
+        # Keep the anchor's trits when fitting a scale is sufficient.
+        # Compare against the nearest trits on that same grid.
+        nearest = (target / scale.clamp_min(1e-30)[..., None]).round().clamp(-1, 1)
+        best = left
+        codes, scales = a, scale
+        error = (left - target).square().sum(-1)
+        for candidate in (a, nearest):
+            fitted = (
+                ((candidate * target).sum(-1) / candidate.square().sum(-1).clamp_min(1))
+                .clamp_min(0)
+                .half()
+                .float()
+            )
+            actual = candidate * fitted[..., None]
+            loss = (actual - target).square().sum(-1)
+            take = (loss < error) & (d > 0) & (fitted > 0)
+            error = torch.where(take, loss, error)
+            best = torch.where(take[..., None], actual, best)
+            codes = torch.where(take[..., None], candidate, codes)
+            scales = torch.where(take, fitted, scales)
+        displacement += float((best - base).square().sum())
+        payload = torch.from_numpy(
+            pack(codes.to(torch.int8).numpy(), scales.half().numpy())
+        )
+        unchanged = (codes == a).all(-1)
+        payload[..., :26] = torch.where(
+            unchanged[..., None], anchor[rows][..., :26], payload[..., :26]
+        )
+        result[rows] = torch.where(
+            (unchanged & (scales == scale))[..., None], anchor[rows], payload
+        )
+    if displacement > norm * (0.1 * (1 + 1e-5)) ** 2:
+        raise GainTooLarge("Combined PTQ projection exceeds the displacement limit")
+    return result
+
+
 class PackedSession(Session):
+    supports_composition = True
+
+    def capture_composition(self):
+        interval = self.local.model.source.meta["qwen35.full_attention_interval"]
+        matrices = {
+            writer_names(i, interval)[j]: writer.matrix
+            for (i, j), writer in self.local.branches.items()
+        }
+        donor = self.changes.copy()
+
+        def merge(gain):
+            changed = False
+            for name, payload in donor.items():
+                matrix = matrices[name]
+                stock = self.original.get(matrix, matrix.packed)
+                # Nonresident matrices read immutable blocks from the GGUF
+                # when their packed override is None. Preserve that sentinel.
+                if stock is None:
+                    source = self.local.model.source
+                    raw = torch.from_numpy(source.blocks(source.tensors[name]).copy())
+                else:
+                    raw = stock.cpu()
+                current = self.changes.get(name)
+                if current is None and gain == 1:
+                    updated = payload
+                else:
+                    updated = _combine_blocks(
+                        raw, raw if current is None else current, payload, gain
+                    )
+                if torch.equal(updated, raw if current is None else current):
+                    continue
+                changed = True
+                if torch.equal(updated, raw):
+                    matrix.packed = stock
+                    self.original.pop(matrix, None)
+                    self.changes.pop(name, None)
+                else:
+                    self.original[matrix] = stock
+                    matrix.packed = updated.to(matrix.signs.device)
+                    self.changes[name] = updated
+            if not changed or not self.changes:
+                return ""
+            digest = hashlib.sha256()
+            for name, packed in sorted(self.changes.items()):
+                digest.update(name.encode())
+                digest.update(packed.numpy())
+            self.writer_stats["composition"] = {
+                "changed_writers": len(self.changes),
+                "layers": sorted({int(name.split(".")[1]) for name in self.changes}),
+                "donor_writers": len(donor),
+                "gain": gain,
+            }
+            return digest.hexdigest()
+
+        return merge
+
     measured_regression = True
     legacy_rounding = False
 

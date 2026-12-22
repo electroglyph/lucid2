@@ -226,3 +226,369 @@ def test_pilot_preserves_diverse_parents_and_supported_pairs():
         t.user_attrs["phase"] = "composition"
         trials.append(t)
     assert [t.number for t in shortlist(trials, 0.1, 2, evidence=evidence)] == [31, 52]
+
+
+@pytest.mark.parametrize("backend", ["fractional", "mapped", "ternary"])
+def test_registered_composition_backends(backend):
+    pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import PackedQ4
+
+    if backend == "ternary":
+        s = PackedSession.__new__(PackedSession)
+    else:
+        s = Session.__new__(Session)
+        cls = PackedQ4 if backend == "fractional" else Codec
+        s.codec = cls.__new__(cls)
+    assert s.supports_composition
+
+
+@pytest.mark.parametrize("kind", ["nvfp4", "modelopt", "fp8", "int8", "q4", "dense"])
+@pytest.mark.parametrize("gain", [1.0, 0.5])
+def test_codec_sum_export_and_replay(tmp_path, kind, gain):
+    import json
+    from contextlib import ExitStack
+    from functools import partial
+
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from lucid2.infra.weight_format import fingerprint
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import PackedQ4
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import FractionalLinear
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "config.json").write_text("{}")
+    config = {}
+    if kind == "int8":
+        config = {
+            "quantization_config": {
+                "config_groups": {
+                    "integer": {
+                        "format": "pack-quantized",
+                        "weights": {"num_bits": 8, "symmetric": True},
+                    }
+                }
+            }
+        }
+    weights = {}
+    model = torch.nn.Module()
+    for name in ("first", "second"):
+        setattr(model, name, torch.nn.Linear(256, 4, bias=False, dtype=torch.bfloat16))
+        if kind in ("q4", "nvfp4", "modelopt"):
+            weights[name + ".weight_packed"] = torch.full(
+                (4, 128), 0x22, dtype=torch.uint8
+            )
+            if kind == "q4":
+                weights[name + ".weight_scale"] = torch.ones(4, 1).half()
+                weights[name + ".weight_offset"] = torch.zeros(4, 1).half()
+            else:
+                weights[name + ".weight_scale"] = torch.ones(4, 16).to(
+                    torch.float8_e4m3fn
+                )
+                weights[name + ".weight_global_scale"] = torch.ones(1)
+                if kind == "modelopt":
+                    weights[name + ".weight"] = weights.pop(name + ".weight_packed")
+                    weights[name + ".weight_scale_2"] = weights.pop(
+                        name + ".weight_global_scale"
+                    )
+        elif kind == "int8":
+            weights[name + ".weight_packed"] = torch.full(
+                (4, 256), 129, dtype=torch.uint8
+            ).view(torch.int32)
+            weights[name + ".weight_scale"] = torch.ones(4, 1)
+            weights[name + ".weight_shape"] = torch.tensor([4, 256])
+        elif kind == "fp8":
+            weights[name + ".weight"] = torch.ones(4, 256).to(torch.float8_e4m3fn)
+            weights[name + ".weight_scale"] = torch.ones(4, 1)
+        else:
+            weights[name + ".weight"] = torch.ones(4, 256).bfloat16()
+    if kind in ("fp8", "int8"):
+        weights["aux.weight_packed"] = torch.full((2, 8), 0x22, dtype=torch.uint8)
+        weights["aux.weight_scale"] = torch.ones(2, 1).to(torch.float8_e4m3fn)
+        weights["aux.weight_global_scale"] = torch.ones(1)
+    mapping = dict.fromkeys(weights, "model.safetensors")
+    save_file(weights, src / "model.safetensors")
+    mapping["experts"] = "frozen.safetensors"
+    save_file({"experts": torch.arange(128).byte()}, src / "frozen.safetensors")
+    (src / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": mapping})
+    )
+
+    class Fixture(Session):
+        def apply(self, p):
+            if "composition" in p:
+                return super().apply(p)
+            self.factors, self.writer_stats = {}, {}
+            for name in p["sites"]:
+                m = getattr(model, name)
+                storage = m.s3_storage if kind == "q4" else m.weight
+                self.original[storage] = storage.clone()
+                value = m.s3_project(m.weight.float() + p["change"])
+                storage.copy_(m.s3_deploy() if kind == "q4" else value)
+            return str(p["change"])
+
+    with ExitStack() as stack, torch.no_grad():
+        codec = PackedQ4(src, model, stack) if kind == "q4" else Codec(src)
+        if kind == "dense":
+            for name in ("first", "second"):
+                codec.formats[name] = "dense"
+                codec.storage[name] = name + ".weight"
+                getattr(model, name).weight.copy_(weights[name + ".weight"])
+        elif kind != "q4":
+            model.load_state_dict(codec.state(config), strict=False)
+        for name in ("first", "second"):
+            m = getattr(model, name)
+            if kind == "q4":
+                parts = [
+                    weights[name + ".weight_" + k]
+                    for k in ("packed", "scale", "offset")
+                ]
+                m = FractionalLinear(m, parts, "cpu")
+                m.s3_deploy = partial(codec.deploy, name, "cpu")
+                setattr(model, name, m)
+            m.s3_project = partial(codec.project, name)
+        # Packed inference-only layers have an encoder hook but no editable master.
+        model.frozen = torch.nn.Module()
+        model.frozen.s3_project = partial(codec.project, "frozen")
+        session = Fixture.__new__(Fixture)
+        session.local = NS(model=model)
+        session.codec = codec
+        session.original = {}
+        codec.record = True
+        stock = model.first.weight.clone()
+        params = {
+            "sites": ["first"],
+            "change": 1,
+            "composition": {
+                "donor": {"sites": ["first", "second"], "change": 2},
+                "donor_digest": "2",
+                "anchor_digest": "1",
+                "gain": gain,
+            },
+        }
+        digest = session.apply(params)
+        assert digest
+        assert torch.equal(model.first.weight, stock + 1 + 2 * gain)
+        assert torch.equal(model.second.weight, stock + 2 * gain)
+        out = tmp_path / "export"
+        codec.export(out, model, session.original)
+        assert fingerprint(out) == fingerprint(src)
+        assert (out / "frozen.safetensors").read_bytes() == (
+            src / "frozen.safetensors"
+        ).read_bytes()
+        if kind == "q4":
+            saved = load_file(out / "model.safetensors")
+            for name in ("first", "second"):
+                parts = [
+                    saved[name + ".weight_" + k] for k in ("packed", "scale", "offset")
+                ]
+                assert torch.equal(
+                    FractionalLinear.pack(parts, "cpu"), getattr(model, name).s3_storage
+                )
+        else:
+            saved = (
+                load_file(out / "model.safetensors")
+                if kind == "dense"
+                else Codec(out).state(config)
+            )
+            for name in ("first", "second"):
+                assert torch.equal(saved[name + ".weight"], getattr(model, name).weight)
+        session.restore()
+        assert not codec.edited and torch.equal(model.first.weight, stock)
+        assert torch.equal(model.second.weight, stock)
+        assert session.apply(params) == digest
+        session.restore()
+
+
+@pytest.mark.parametrize("gain", [1.0, 0.5])
+@pytest.mark.parametrize("resident", [True, False])
+def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident):
+    torch = pytest.importorskip("torch")
+    codec = pytest.importorskip("bonsai_trainer.codec")
+    from bonsai_trainer.gguf import GGUF, PTQ1_0
+
+    from lucid2.edit.gguf_io import write_gguf
+    from lucid2.modifiers.shared_subspace_steering.ptq import (
+        PackedSession,
+        writer_names,
+    )
+    from lucid2.search.replay import replay
+
+    names = writer_names(0, 1)
+    codes = torch.arange(512).reshape(2, 2, 128) % 3 - 1
+    units = torch.tensor([[0.0, 0.5], [1.0, 2.0]], dtype=torch.float16)
+    stock = torch.from_numpy(codec.pack(codes, units))
+    source = tmp_path / "stock.gguf"
+    write_gguf(
+        source,
+        {
+            "qwen35.block_count": (4, 1),
+            "qwen35.nextn_predict_layers": (4, 0),
+            "qwen35.full_attention_interval": (4, 1),
+        },
+        {k: (PTQ1_0, [256, 2], stock.numpy().tobytes()) for k in names},
+    )
+    matrices = [torch.nn.Module() for _ in names]
+    for m in matrices:
+        m.packed = stock.clone() if resident else None
+        m.signs = torch.ones(1)
+
+    class Fixture(PackedSession):
+        def _edit(self, p):
+            assert p["_encoded_projections"] == {"id": p["id"]}
+            for i in p["sites"]:
+                m = matrices[i]
+                self.original[m] = m.packed
+                scales = units.clone()
+                scales[1] += p["id"] * units[1] / 64
+                m.packed = torch.from_numpy(codec.pack(codes, scales))
+                self.changes[names[i]] = m.packed
+            return str(p["id"])
+
+    session = Fixture.__new__(Fixture)
+    session.local = NS(
+        model=NS(source=GGUF(source)),
+        branches={(0, i): NS(matrix=m) for i, m in enumerate(matrices)},
+    )
+    session.original, session.changes = {}, {}
+
+    def recipe(i, sites):
+        return {
+            "id": i,
+            "fit": "regression",
+            "writers": [[0, 0]],
+            "sites": sites,
+            "_encoded_projections": {"id": i},
+        }
+
+    session.writers = {0: object()}
+    params = dict(
+        recipe(1, [0]),
+        composition={
+            "anchor_digest": "1",
+            "donor_digest": "2",
+            "donor": recipe(2, [0, 1]),
+            "gain": gain,
+        },
+    )
+    digest = session.apply(params)
+    assert digest
+    assert session.writer_stats["composition"]["layers"] == [0]
+    out = tmp_path / "merged"
+    session.save(out)
+    saved = GGUF(out / "model.gguf")
+    for i, m in enumerate(matrices):
+        assert torch.equal(m.packed[0], stock[0])
+        assert torch.equal(m.packed[..., :26], stock[..., :26])
+        _, actual = codec.unpack(m.packed.numpy())
+        assert torch.equal(
+            torch.from_numpy(actual.copy())[1],
+            units[1] * (1 + ((i == 0) + gain * 2) / 64),
+        )
+        assert (
+            saved.blocks(saved.tensors[names[i]]).tobytes()
+            == m.packed.numpy().tobytes()
+        )
+    session.restore()
+    assert not session.changes
+    from lucid2.search import audit
+
+    for m in matrices:
+        assert torch.equal(m.packed, stock) if resident else m.packed is None
+        assert audit._compare([(m, stock if resident else None)])["mismatches"] == 0
+    if not resident:
+        for i, m in enumerate(matrices):
+            m.source = saved
+            m.tensor = saved.tensors[names[i]]
+            assert audit._live(m).numpy().tobytes() == saved.blocks(m.tensor).tobytes()
+    assert replay(session, {"parameters": params}) == digest
+    session.restore()
+
+
+def test_single_site_can_mix_independent_fits_after_new_sites():
+    trials = [
+        row(0, [[0, 0]], 1, 0.02, basis="shared"),
+        row(1, [[0, 0]], 0.8, 0.01, basis="shared"),
+        row(2, [[0, 0]], 0.7, 0.03, basis="local"),
+        row(3, [[1, 0]], 0.6, 0.04, basis="local"),
+    ]
+    results = [{"trial": 0, "matches": 8}]
+    assert [d.number for a, d in pairs(trials[:3], results, 0.1)] == [2]
+    assert [d.number for a, d in pairs(trials, results, 0.1)] == [3, 2]
+
+
+def test_companion_writers_and_recorded_packing_survive_selection():
+    from lucid2.reporting.techniques import trial_techniques
+    from lucid2.search.composition import candidates
+
+    anchor = row(1, [[0, 0]], 1, 0.01)
+    donor = row(
+        2, [[0, 0]], 0.5, 0.02, companion={"fit": "regression", "writers": [[2, 0]]}
+    )
+    anchor.user_attrs.update(matches=8, encoded_projections={"left": "stochastic"})
+    donor.user_attrs.update(matches=4, encoded_projections={"right": "hybrid"})
+    study = NS(get_trials=lambda **kwargs: [])
+    p = next(candidates(study, [anchor, donor], None, None, 1, 0.1, Finalists()))
+    assert p["_encoded_projections"] == anchor.user_attrs["encoded_projections"]
+    assert (
+        p["composition"]["donor"]["_encoded_projections"]
+        == donor.user_attrs["encoded_projections"]
+    )
+    features = set(trial_techniques({"parameters": p}))
+    assert ("Recorded writer projections", "stochastic") in features
+    assert ("Recorded writer projections", "hybrid") in features
+
+
+def test_ternary_displacement_backtracks_before_kl():
+    torch = pytest.importorskip("torch")
+    codec = pytest.importorskip("bonsai_trainer.codec")
+    from lucid2.modifiers.shared_subspace_steering.ptq import _combine_blocks
+    from lucid2.search.composition import deploy
+
+    def packed(scale):
+        return torch.from_numpy(
+            codec.pack(
+                torch.ones(1, 1, 128, dtype=torch.long),
+                torch.tensor([[scale]], dtype=torch.float16),
+            )
+        )
+
+    stock, edit = packed(1), packed(1.0625)
+    attrs = {}
+
+    def apply(p):
+        actual = _combine_blocks(stock, edit, edit, p["composition"]["gain"])
+        assert torch.equal(actual, packed(1.09375))
+        return "combined"
+
+    params = {"composition": {"gain": 1.0}}
+    session = NS(apply=apply, writer_stats={})
+    result = deploy(
+        session,
+        NS(set_user_attr=attrs.__setitem__),
+        params,
+        0.1,
+        lambda: (0, {"raw": 0.05}),
+        set(),
+    )
+    assert result and attrs["composition"]["gain"] == 0.5
+    assert "rejected" in attrs["composition_probes"][0]
+
+
+def test_packed_card_includes_deployed_donor_layers():
+    from lucid2.reporting.cards import _method_lines
+
+    anchor = dict(fit="regression", writers=[[0, 0]])
+    donor = dict(fit="regression", writers=[[3, 0]])
+    anchor["composition"] = dict(anchor_trial=0, donor_trial=1, gain=1, donor=donor)
+    stats = {"blk.0.attn_output.weight": {}, "composition": {"layers": [0, 3]}}
+    lines = _method_lines(
+        dict(parameters=anchor, trial=2, writer_stats=stats), "Export", []
+    )
+    assert "- **Edited layers** 0, 3" in lines

@@ -258,7 +258,16 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert (
         json.loads((out / "s3.json").read_text())["digest"] == result.artifact["digest"]
     )
-    assert ranking(work)["states"] == {0: "COMPLETE", 1: "COMPLETE"}
+    # Both fits use one writer. Their sum is a separate refinement and
+    # the reverse ordering deploys the same bytes on this fixture.
+    assert report["states"] == {0: "COMPLETE", 1: "COMPLETE", 2: "COMPLETE", 3: "PRUNED"}
+    assert ranking(work)["states"] == report["states"]
+    assert report["refinement_attempts"] == 2
+    combined = next(t for t in report["trials"] if t["trial"] == 2)
+    assert combined["phase"] == "composition"
+    summed = realign(path, trial=2, output=tmp_path / "summed", **kwargs)
+    assert summed.artifact["digest"] == combined["digest"]
+    assert "Additive composition" in (tmp_path / "summed" / "README.md").read_text()
     assert len(result.artifact["kl_by_prompt"]) == 8
     assert result.artifact["max_kld"] == 0.1
     assert result.artifact["final"]["draws"] == 40
@@ -292,7 +301,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
         == 0
     )
     assert (out / "s3.json").read_bytes() == (replay / "s3.json").read_bytes()
-    assert len(ranking(work)["trials"]) == 2
+    assert len(ranking(work)["trials"]) == 3
     from lucid2.reporting.reproduce import replay_s3
 
     (work / "run.json").write_text('{"format": 1}')
@@ -302,7 +311,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert realign(path, n_trials=2, archive=False, **kwargs).archive_path is None
     expanded = realign(path, n_trials=2, finalist_count=50, archive=False, **kwargs)
     assert expanded.artifact["selection"]["config"]["count"] == 50
-    assert len(ranking(work)["trials"]) == 2
+    assert len(ranking(work)["trials"]) == 3
     assert (
         replay_s3(archived.artifact, model=path, **kwargs).artifact["selection"]
         == archived.artifact["selection"]
@@ -313,6 +322,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     original = replay_s3(first.artifact, model=path, **kwargs)
     assert original.artifact["selection"] == first.artifact["selection"]
+    assert original.artifact["refinement_attempts"] == first.artifact["refinement_attempts"]
     with pytest.raises(ValueError, match="manifest"):
         replay_s3(dict(first.artifact, final={}), model=path, **kwargs)
     for key in (
