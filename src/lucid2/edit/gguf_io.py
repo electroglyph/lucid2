@@ -1,7 +1,7 @@
 """Lightweight, zero-dependency GGUF v3 binary header reader, LoRA writer, and dequantizer.
 
 Seamlessly interoperates with `gguf-py` when installed for exotic ggml quant types, while
-supporting F32, F16, BF16, Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, Q2_0, MXFP4, and NVFP4 natively
+supporting F32, F16, BF16, Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, Q1_0, Q2_0, MXFP4, and NVFP4 natively
 in pure NumPy so adapters, LoRAs, inspection, and codebook patching work everywhere.
 """
 
@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
-from enum import IntEnum
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Dict, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
-from lucid2.edit.dtypes import E4M3_LUT, bf16_bytes_to_f32, e8m0_u8_to_f32
+from .dtypes import bf16_bytes_to_f32
+from .gguf_blocks import CODEBOOKS, QUANT_SIZES, GGMLType
 
 try:
     import gguf as _gguf
@@ -23,72 +23,23 @@ except ImportError:  # pragma: no cover
     _gguf = None
 
 
-# Canonical ggml_type IDs (matching llama.cpp / ggml.h)
-class GGMLType(IntEnum):
-    F32 = 0
-    F16 = 1
-    Q4_0 = 2
-    Q4_1 = 3
-    Q5_0 = 6
-    Q5_1 = 7
-    Q8_0 = 8
-    Q8_1 = 9
-    Q2_K = 10
-    Q3_K = 11
-    Q4_K = 12
-    Q5_K = 13
-    Q6_K = 14
-    Q8_K = 15
-    IQ2_XXS = 16
-    IQ2_XS = 17
-    IQ3_XXS = 18
-    IQ1_S = 19
-    IQ4_NL = 20
-    IQ3_S = 21
-    IQ2_S = 22
-    IQ4_XS = 23
-    I8 = 24
-    I16 = 25
-    I32 = 26
-    I64 = 27
-    F64 = 28
-    IQ1_M = 29
-    BF16 = 30
-    MXFP4 = 39
-    NVFP4 = 40
-    Q2_0 = 41
-
-
-# (block_elements, block_bytes) for standard types; dynamically enriched from gguf-py when installed
-QUANT_SIZES: Dict[int, Tuple[int, int]] = {
-    int(GGMLType.F32): (1, 4),
-    int(GGMLType.F16): (1, 2),
-    int(GGMLType.BF16): (1, 2),
-    int(GGMLType.Q4_0): (32, 18),
-    int(GGMLType.Q8_0): (32, 34),
-    int(GGMLType.Q4_K): (256, 144),
-    int(GGMLType.IQ4_NL): (32, 18),
-    int(GGMLType.IQ4_XS): (256, 136),
-    int(GGMLType.MXFP4): (32, 17),
-    int(GGMLType.NVFP4): (64, 36),
-    int(GGMLType.Q2_0): (64, 18),
-}
-
-
 def quant_type_name(qtype: int) -> str:
+    try:
+        return GGMLType(qtype).name
+    except ValueError:
+        pass
     if _gguf is not None:
         try:
             return _gguf.GGMLQuantizationType(qtype).name
         except ValueError:
             pass
-    try:
-        return GGMLType(qtype).name
-    except ValueError:
-        return f"TYPE_{qtype}"
+    return f"TYPE_{qtype}"
 
 
 def quant_block_size(qtype: int) -> Tuple[int, int]:
     """Return `(block_elements, block_bytes)` for a ggml quantization type ID."""
+    if qtype in QUANT_SIZES:
+        return QUANT_SIZES[qtype]
     if _gguf is not None:
         try:
             qt = _gguf.GGMLQuantizationType(qtype)
@@ -96,14 +47,12 @@ def quant_block_size(qtype: int) -> Tuple[int, int]:
                 return tuple(_gguf.GGML_QUANT_SIZES[qt])  # type: ignore[return-value]
         except ValueError:
             pass
-    if qtype in QUANT_SIZES:
-        return QUANT_SIZES[qtype]
     raise KeyError(f"Unknown block size for ggml type {qtype} ({quant_type_name(qtype)})")
 
 
 def tensor_nbytes(ne: Sequence[int], qtype: int) -> int:
     blk, bsz = quant_block_size(qtype)
-    n_per_row = int(ne[0])
+    n_per_row = int(ne[0]) if len(ne) else 1
     if n_per_row % blk != 0:
         raise ValueError(f"Inner dim {n_per_row} not divisible by block size {blk} for {quant_type_name(qtype)}")
     n_rows = 1
@@ -149,17 +98,24 @@ _SCALAR_FMT: Dict[int, str] = {
 }
 
 
+def _read_exact(f: BinaryIO, size: int) -> bytes:
+    data = f.read(size)
+    if len(data) != size:
+        raise ValueError("Truncated GGUF data")
+    return data
+
+
 def _read_u32(f: BinaryIO) -> int:
-    return struct.unpack("<I", f.read(4))[0]
+    return struct.unpack("<I", _read_exact(f, 4))[0]
 
 
 def _read_u64(f: BinaryIO) -> int:
-    return struct.unpack("<Q", f.read(8))[0]
+    return struct.unpack("<Q", _read_exact(f, 8))[0]
 
 
 def _read_str(f: BinaryIO) -> str:
     n = _read_u64(f)
-    return f.read(n).decode("utf-8", errors="replace")
+    return _read_exact(f, n).decode("utf-8", errors="replace")
 
 
 def _read_kv_value(f: BinaryIO, vtype: int, *, max_array_items: int = 256) -> Any:
@@ -181,35 +137,71 @@ def _read_kv_value(f: BinaryIO, vtype: int, *, max_array_items: int = 256) -> An
             for _ in range(count):
                 _read_kv_value(f, etype, max_array_items=0)
         return f"<array[{count}]>"
+    if vtype not in _SCALAR_FMT:
+        raise ValueError(f"Unsupported GGUF metadata type {vtype}")
     fmt = _SCALAR_FMT[vtype]
-    return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+    return struct.unpack(fmt, _read_exact(f, struct.calcsize(fmt)))[0]
 
 
-def read_gguf_header(path: str | Path) -> GGUFHeader:
+def _check_alignment(alignment: int) -> None:
+    if type(alignment) is not int or not 0 < alignment < 2**32 or alignment % 8:
+        raise ValueError("Invalid GGUF alignment")
+
+
+def read_gguf_header(path: str | Path, *, require_sizes: bool = False) -> GGUFHeader:
     """Parse a GGUF v2/v3 header without reading tensor weight payloads."""
     with open(path, "rb") as f:
         magic = f.read(4)
         if magic != b"GGUF":
             raise ValueError(f"{path}: invalid GGUF magic {magic!r}")
         version = _read_u32(f)
+        if version not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {version}")
         n_tensors = _read_u64(f)
         n_kv = _read_u64(f)
         kv: Dict[str, Any] = {}
         for _ in range(n_kv):
             key = _read_str(f)
             vtype = _read_u32(f)
+            if key in kv:
+                raise ValueError(f"Duplicate GGUF metadata key {key}")
+            if key == "general.alignment" and vtype != 4:
+                raise ValueError("GGUF alignment must be uint32")
             kv[key] = _read_kv_value(f, vtype)
-        alignment = int(kv.get("general.alignment", 32))
+        alignment = kv.get("general.alignment", 32)
+        _check_alignment(alignment)
         tensors: Dict[str, GGUFTensorInfo] = {}
         for _ in range(n_tensors):
             name = _read_str(f)
+            if name in tensors:
+                raise ValueError(f"Duplicate GGUF tensor {name}")
             n_dims = _read_u32(f)
+            if n_dims > 4:
+                raise ValueError(f"Invalid GGUF tensor dimensions for {name}")
             ne = [int(_read_u64(f)) for _ in range(n_dims)]
             qtype = int(_read_u32(f))
             offset = int(_read_u64(f))
             tensors[name] = GGUFTensorInfo(name=name, qtype=qtype, ne=ne, offset=offset)
         pos = f.tell()
         data_start = pos + (-pos % alignment)
+        file_end = f.seek(0, 2)
+        if pos > file_end:
+            raise ValueError("Truncated GGUF metadata")
+        size = file_end - data_start
+        end = 0
+        for tensor in sorted(tensors.values(), key=lambda t: t.offset):
+            if tensor.offset % alignment or tensor.offset < end:
+                raise ValueError(f"Invalid GGUF tensor offset for {tensor.name}")
+            try:
+                length = tensor.n_bytes
+            except KeyError as exc:
+                # Header inspection can still identify unsupported encodings.
+                if require_sizes:
+                    raise ValueError(f"Cannot verify GGUF type {tensor.qtype}") from exc
+                length = 0
+            end = tensor.offset + length
+            if end > size:
+                raise ValueError(f"Truncated GGUF tensor {tensor.name}")
     return GGUFHeader(version=version, alignment=alignment, kv=kv, tensors=tensors, data_start=data_start)
 
 
@@ -227,20 +219,10 @@ def read_gguf_tensor_raw(path: str | Path, hdr: GGUFHeader, name: str) -> bytes:
     info = hdr.tensors[name]
     with open(path, "rb") as f:
         f.seek(hdr.data_start + info.offset)
-        return f.read(info.n_bytes)
+        return _read_exact(f, info.n_bytes)
 
 
 # ---- Native Pure-NumPy Dequantizers ----
-
-_IQ4_NL_VALUES = np.array(
-    [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113],
-    dtype=np.float32,
-)
-_FP4_GGML_VALUES = np.array(
-    [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12],
-    dtype=np.float32,
-)
-
 
 def dequantize_gguf_tensor(raw: bytes, qtype: int, ne: Sequence[int]) -> np.ndarray:
     """Dequantize a GGUF tensor into float32 with NumPy row-major shape `tuple(reversed(ne))`."""
@@ -251,45 +233,19 @@ def dequantize_gguf_tensor(raw: bytes, qtype: int, ne: Sequence[int]) -> np.ndar
         return np.frombuffer(raw, dtype=np.float16).reshape(np_shape).astype(np.float32)
     if qtype == int(GGMLType.BF16):
         return bf16_bytes_to_f32(raw, np_shape)
-    if qtype == int(GGMLType.Q8_0):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 34)
-        d = B[:, :2].copy().view(np.float16).astype(np.float32)
-        qs = B[:, 2:].view(np.int8).astype(np.float32)
-        return (d * qs).reshape(np_shape)
-    if qtype == int(GGMLType.Q4_0):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 18)
-        d = B[:, :2].copy().view(np.float16).astype(np.float32)
-        qs = B[:, 2:]
-        vals = np.concatenate([(qs & 0x0F).astype(np.int8) - 8, (qs >> 4).astype(np.int8) - 8], axis=1).astype(np.float32)
-        return (d * vals).reshape(np_shape)
-    if qtype == int(GGMLType.IQ4_NL):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 18)
-        d = B[:, :2].copy().view(np.float16).astype(np.float32)
-        qs = B[:, 2:]
-        codes = np.concatenate([qs & 0x0F, qs >> 4], axis=1)
-        return (d * _IQ4_NL_VALUES[codes]).reshape(np_shape)
-    if qtype == int(GGMLType.Q4_K):
-        return _dequant_q4_k(raw, np_shape)
-    if qtype == int(GGMLType.MXFP4):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 17)
-        d = (e8m0_u8_to_f32(B[:, 0]) * 0.5).reshape(-1, 1)
-        qs = B[:, 1:]
-        codes = np.concatenate([qs & 0x0F, qs >> 4], axis=1)
-        return (d * _FP4_GGML_VALUES[codes]).reshape(np_shape)
-    if qtype == int(GGMLType.NVFP4):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 36)
-        # 4 UE4M3 block scales (codes 0..126 -> E4M3_LUT[code & 0x7F]) * 0.5 (ggml convention)
-        sc = (E4M3_LUT[B[:, :4] & 0x7F] * 0.5).reshape(-1, 4, 1)
-        q = B[:, 4:].reshape(-1, 4, 8)
-        codes = np.concatenate([q & 0x0F, q >> 4], axis=2)
-        return (sc * _FP4_GGML_VALUES[codes]).reshape(np_shape)
-    if qtype == int(GGMLType.Q2_0):
-        B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 18)
-        d = B[:, :2].copy().view(np.float16).astype(np.float32)
-        qs = B[:, 2:]
-        codes = ((qs[:, :, None] >> np.array([0, 2, 4, 6], dtype=np.uint8)) & 3).reshape(len(B), 64)
-        table = np.array([-1.0, 0.0, 1.0, 2.0], dtype=np.float32)
-        return (d * table[codes]).reshape(np_shape)
+    if qtype in CODEBOOKS:
+        elements, size = quant_block_size(qtype)
+        if len(raw) != tensor_nbytes(ne, qtype):
+            raise ValueError("GGUF tensor length does not match its shape")
+        blocks = np.frombuffer(raw, dtype=np.uint8).reshape(-1, size)
+        out = np.empty((len(blocks), elements), dtype=np.float32)
+        # Bound temporary code and scale arrays even for a large expert bank.
+        step = max(1, (1 << 20) // elements)
+        spec = CODEBOOKS[qtype]
+        for start in range(0, len(blocks), step):
+            part = slice(start, start + step)
+            out[part] = spec.decode(blocks[part])[0]
+        return out.reshape(np_shape)
 
     if _gguf is not None:
         qt = _gguf.GGMLQuantizationType(qtype)
@@ -299,32 +255,6 @@ def dequantize_gguf_tensor(raw: bytes, qtype: int, ne: Sequence[int]) -> np.ndar
     raise NotImplementedError(
         f"Dequantization of {quant_type_name(qtype)} requires optional package 'gguf' (pip install 'lucid2-toolkit[gguf]')"
     )
-
-
-def _dequant_q4_k(raw: bytes, np_shape: Tuple[int, ...]) -> np.ndarray:
-    """Pure-NumPy Q4_K dequantizer matching ggml's exact `dequantize_row_q4_K` layout."""
-    B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 144)
-    d = B[:, 0:2].copy().view(np.float16).astype(np.float32)      # (N, 1)
-    dmin = B[:, 2:4].copy().view(np.float16).astype(np.float32)   # (N, 1)
-    sc_bytes = B[:, 4:16]                                          # (N, 12)
-    qs = B[:, 16:144]                                              # (N, 128)
-
-    # Unpack 8 6-bit scales and 8 6-bit mins per super-block
-    scales = np.empty((len(B), 8), dtype=np.uint8)
-    mins = np.empty((len(B), 8), dtype=np.uint8)
-    scales[:, 0:4] = sc_bytes[:, 0:4] & 0x3F
-    mins[:, 0:4] = sc_bytes[:, 4:8] & 0x3F
-    scales[:, 4:8] = (sc_bytes[:, 8:12] & 0x0F) | ((sc_bytes[:, 0:4] >> 6) << 4)
-    mins[:, 4:8] = (sc_bytes[:, 8:12] >> 4) | ((sc_bytes[:, 4:8] >> 6) << 4)
-
-    sc_f = d * scales.astype(np.float32)       # (N, 8)
-    mn_f = dmin * mins.astype(np.float32)      # (N, 8)
-
-    # 4 chunks of 32 bytes -> 8 sub-blocks of 32 values (low nibbles = even sub-block, high = odd)
-    q = qs.reshape(-1, 4, 32)
-    codes = np.concatenate([q & 0x0F, q >> 4], axis=2).reshape(-1, 8, 32).astype(np.float32)
-    vals = sc_f[:, :, None] * codes - mn_f[:, :, None]
-    return vals.reshape(np_shape)
 
 
 # ---- Native Pure-Python GGUF v3 Writer ----
@@ -339,7 +269,7 @@ def write_gguf(
     kv: Mapping[str, Tuple[int, Any]],
     tensors: Mapping[str, Tuple[int, Sequence[int], bytes]],
     *,
-    alignment: int = 32,
+    alignment: int | None = None,
 ) -> Path:
     """Write a valid GGUF v3 file from typed KV metadata and raw tensor buffers.
 
@@ -347,6 +277,14 @@ def write_gguf(
         kv: `{key: (gguf_value_type_id, value)}` (e.g. `8` for string, `6` for f32, `4` for u32).
         tensors: `{name: (ggml_type_id, ggml_ne_list, raw_bytes)}`.
     """
+    declared = kv.get("general.alignment")
+    if alignment is None:
+        alignment = declared[1] if declared else 32
+    _check_alignment(alignment)
+    if declared is not None and declared != (4, alignment):
+        raise ValueError("Conflicting GGUF alignment metadata")
+    if declared is None and alignment != 32:
+        kv = {**kv, "general.alignment": (4, alignment)}
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     buf = bytearray()
@@ -365,6 +303,15 @@ def write_gguf(
     rel_offset = 0
     offsets: List[int] = []
     for name, (qtype, ne, raw) in ordered:
+        if len(ne) > 4:
+            raise ValueError(f"Invalid GGUF tensor dimensions for {name}")
+        try:
+            expected = tensor_nbytes(ne, qtype)
+        except KeyError:
+            # Preserve support for writing opaque blocks of custom types.
+            expected = len(raw)
+        if len(raw) != expected:
+            raise ValueError(f"GGUF tensor length does not match shape for {name}")
         pad = (-rel_offset) % alignment
         rel_offset += pad
         offsets.append(rel_offset)

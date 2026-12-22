@@ -22,7 +22,7 @@ def _layout(path):
     if path.suffix == ".gguf":
         from lucid2.edit.gguf_io import read_gguf_header
 
-        header = read_gguf_header(path)
+        header = read_gguf_header(path, require_sizes=True)
         return {
             "version": header.version,
             "alignment": header.alignment,

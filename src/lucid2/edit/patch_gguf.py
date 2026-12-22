@@ -5,7 +5,7 @@ byte sizes, leaving every untouched weight bit-identical.
 
 Two complementary requantization paths:
 1. **Pure-NumPy Codebook Row-Wise Subspace Error Diffusion** (no libggml build needed!):
-   Supports `Q8_0`, `Q4_0`, `Q4_K`, `IQ4_XS`, `IQ4_NL`, `Q2_0`, `MXFP4`, and `NVFP4`.
+   Supports `Q8_0`, `Q4_0`, `Q4_K`, `IQ4_XS`, `IQ4_NL`, `Q1_0`, `Q2_0`, `MXFP4`, and `NVFP4`.
    Keeps every block scale/header untouched and chooses floor/ceil codes row-by-row so rounding
    error cancels along the subspace Q.
 2. **libggml ctypes Error-Feedback Loop** (universal fallback for `Q6_K`, `Q5_K`, `Q3_K`, `IQ2_*`, etc.):
@@ -17,18 +17,20 @@ Two complementary requantization paths:
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import shutil
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from lucid2.config import BakeConfig, ModelConfig
-from lucid2.edit.dtypes import E4M3_LUT, e8m0_u8_to_f32
+from lucid2.edit.gguf_blocks import CODEBOOKS, CodebookSpec as CodebookSpec
 from lucid2.edit.gguf_io import (
     GGMLType,
     GGUFHeader,
@@ -36,8 +38,9 @@ from lucid2.edit.gguf_io import (
     quant_block_size,
     quant_type_name,
     read_gguf_header,
+    tensor_nbytes,
 )
-from lucid2.edit.rounding import diffuse_grid
+from lucid2.edit.rounding import diffuse_grid, nearest_grid
 from lucid2.edit.spec import EditSpec, project_weight_matrix
 
 DEFAULT_GGUF_KIND: Dict[str, str] = {
@@ -80,167 +83,6 @@ class PatchShardReport:
     tensors: List[PatchTensorReport]
 
 
-# ---- Codebook definitions (header_bytes, unit_fn, unpack_fn, pack_fn, table, [offset_fn]) ----
-
-def _nib_lohi(qs: np.ndarray) -> np.ndarray:
-    return np.concatenate([qs & 0x0F, qs >> 4], axis=1)
-
-
-def _pack_lohi(c: np.ndarray) -> np.ndarray:
-    h = c.shape[1] // 2
-    return (c[:, :h] | (c[:, h:] << 4)).astype(np.uint8)
-
-
-def _q2_unpack(qs: np.ndarray) -> np.ndarray:
-    return ((qs[:, :, None] >> np.array([0, 2, 4, 6], dtype=np.uint8)) & 3).reshape(len(qs), -1)
-
-
-def _q2_pack(c: np.ndarray) -> np.ndarray:
-    c = c.reshape(len(c), -1, 4).astype(np.uint8) << np.array([0, 2, 4, 6], dtype=np.uint8)
-    return (c[..., 0] | c[..., 1] | c[..., 2] | c[..., 3]).astype(np.uint8)
-
-
-def _nv_unpack(qs: np.ndarray) -> np.ndarray:
-    q = qs.reshape(len(qs), 4, 8)
-    return np.concatenate([q & 0x0F, q >> 4], axis=2).reshape(len(qs), 64)
-
-
-def _nv_pack(c: np.ndarray) -> np.ndarray:
-    c = c.reshape(len(c), 4, 16).astype(np.uint8)
-    return (c[..., :8] | (c[..., 8:] << 4)).reshape(len(c), 32).astype(np.uint8)
-
-
-def _q4k_unpack(qs: np.ndarray) -> np.ndarray:
-    q = qs.reshape(-1, 4, 32)
-    return np.concatenate([q & 0x0F, q >> 4], axis=2).reshape(-1, 256)
-
-
-def _q4k_pack(c: np.ndarray) -> np.ndarray:
-    c = c.reshape(-1, 4, 64)
-    return (c[:, :, :32] | (c[:, :, 32:] << 4)).astype(np.uint8).reshape(-1, 128)
-
-
-def _q4k_unit_and_offset(hdr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    d = hdr[:, 0:2].copy().view(np.float16).astype(np.float32)
-    dmin = hdr[:, 2:4].copy().view(np.float16).astype(np.float32)
-    sc_bytes = hdr[:, 4:16]
-    scales = np.empty((len(hdr), 8), dtype=np.uint8)
-    mins = np.empty((len(hdr), 8), dtype=np.uint8)
-    scales[:, 0:4] = sc_bytes[:, 0:4] & 0x3F
-    mins[:, 0:4] = sc_bytes[:, 4:8] & 0x3F
-    scales[:, 4:8] = (sc_bytes[:, 8:12] & 0x0F) | ((sc_bytes[:, 0:4] >> 6) << 4)
-    mins[:, 4:8] = (sc_bytes[:, 8:12] >> 4) | ((sc_bytes[:, 4:8] >> 6) << 4)
-    unit = np.repeat(d * scales.astype(np.float32), 32, axis=1)
-    off = np.repeat(-(dmin * mins.astype(np.float32)), 32, axis=1)
-    return unit, off
-
-
-def _iq4xs_unpack(qs: np.ndarray) -> np.ndarray:
-    return _nib_lohi(qs.reshape(-1, 16)).reshape(-1, 256)
-
-
-def _iq4xs_pack(c: np.ndarray) -> np.ndarray:
-    return _pack_lohi(c.reshape(-1, 32)).reshape(-1, 128)
-
-
-def _iq4xs_unit(hdr: np.ndarray) -> np.ndarray:
-    d = hdr[:, 0:2].copy().view(np.float16).astype(np.float32)      # (N, 1)
-    scales_h = hdr[:, 2:4].copy().view(np.uint16).reshape(-1, 1)    # (N, 1)
-    scales_l = hdr[:, 4:8]                                          # (N, 4)
-    ls = np.empty((len(hdr), 8), dtype=np.int32)
-    for ib in range(8):
-        lo4 = (scales_l[:, ib // 2] >> (4 * (ib % 2))) & 0x0F
-        hi2 = (scales_h[:, 0] >> (2 * ib)) & 0x03
-        ls[:, ib] = (lo4 | (hi2 << 4)).astype(np.int32) - 32
-    return np.repeat(d * ls.astype(np.float32), 32, axis=1)
-
-
-def _f16(h: np.ndarray) -> np.ndarray:
-    return h.copy().view(np.float16).astype(np.float32)
-
-
-def _q8_0_unpack(qs: np.ndarray) -> np.ndarray:
-    # Map signed int8 (-128..127) to unsigned index (0..255) matching table arange(-128, 128)
-    return (qs.view(np.int8).astype(np.int16) + 128).astype(np.uint8)
-
-
-def _q8_0_pack(c: np.ndarray) -> np.ndarray:
-    return (c.astype(np.int16) - 128).astype(np.int8).view(np.uint8)
-
-
-_IQ4_TABLE = tuple([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113])
-_FP4_TABLE = tuple([0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12])
-
-
-@dataclass(frozen=True)
-class CodebookSpec:
-    header_bytes: int
-    unit_and_off: Callable[[np.ndarray], Tuple[np.ndarray, Optional[np.ndarray]]]
-    unpack: Callable[[np.ndarray], np.ndarray]
-    pack: Callable[[np.ndarray], np.ndarray]
-    table: Tuple[float, ...]
-
-
-CODEBOOKS: Dict[int, CodebookSpec] = {
-    int(GGMLType.Q8_0): CodebookSpec(
-        header_bytes=2,
-        unit_and_off=lambda h: (np.repeat(_f16(h), 32, axis=1), None),
-        unpack=_q8_0_unpack,
-        pack=_q8_0_pack,
-        table=tuple(range(-128, 128)),
-    ),
-    int(GGMLType.Q4_0): CodebookSpec(
-        header_bytes=2,
-        unit_and_off=lambda h: (np.repeat(_f16(h), 32, axis=1), None),
-        unpack=_nib_lohi,
-        pack=_pack_lohi,
-        table=tuple(range(-8, 8)),
-    ),
-    int(GGMLType.Q4_K): CodebookSpec(
-        header_bytes=16,
-        unit_and_off=_q4k_unit_and_offset,
-        unpack=_q4k_unpack,
-        pack=_q4k_pack,
-        table=tuple(range(16)),
-    ),
-    int(GGMLType.IQ4_NL): CodebookSpec(
-        header_bytes=2,
-        unit_and_off=lambda h: (np.repeat(_f16(h), 32, axis=1), None),
-        unpack=_nib_lohi,
-        pack=_pack_lohi,
-        table=_IQ4_TABLE,
-    ),
-    int(GGMLType.IQ4_XS): CodebookSpec(
-        header_bytes=8,
-        unit_and_off=lambda h: (_iq4xs_unit(h), None),
-        unpack=_iq4xs_unpack,
-        pack=_iq4xs_pack,
-        table=_IQ4_TABLE,
-    ),
-    int(GGMLType.Q2_0): CodebookSpec(
-        header_bytes=2,
-        unit_and_off=lambda h: (np.repeat(_f16(h), 64, axis=1), None),
-        unpack=_q2_unpack,
-        pack=_q2_pack,
-        table=(-1, 0, 1, 2),
-    ),
-    int(GGMLType.MXFP4): CodebookSpec(
-        header_bytes=1,
-        unit_and_off=lambda h: (np.repeat((e8m0_u8_to_f32(h[:, 0]) * 0.5).reshape(-1, 1), 32, axis=1), None),
-        unpack=_nib_lohi,
-        pack=_pack_lohi,
-        table=_FP4_TABLE,
-    ),
-    int(GGMLType.NVFP4): CodebookSpec(
-        header_bytes=4,
-        unit_and_off=lambda h: (np.repeat((E4M3_LUT[h & 0x7F] * 0.5).reshape(-1, 4), 16, axis=1), None),
-        unpack=_nv_unpack,
-        pack=_nv_pack,
-        table=_FP4_TABLE,
-    ),
-}
-
-
 def codebook_requant(
     raw: bytes,
     qtype: int,
@@ -256,21 +98,23 @@ def codebook_requant(
     """Patch `n_mat` matrices of a codebook quant tensor via row-wise subspace error diffusion."""
     spec = CODEBOOKS[qtype]
     blk, bsz = quant_block_size(qtype)
+    if len(raw) != tensor_nbytes((n_per_row, rows, n_mat), qtype):
+        raise ValueError("GGUF tensor length does not match its shape")
     B = np.frombuffer(raw, dtype=np.uint8).reshape(-1, bsz)
-    hdr, qs = B[:, : spec.header_bytes], B[:, spec.header_bytes :]
-    table = np.array(spec.table, dtype=np.float32)
-
-    unit_blk, off_blk = spec.unit_and_off(hdr)
-    unit = unit_blk.astype(np.float32).reshape(n_mat, rows, n_per_row)
-    off = off_blk.astype(np.float32).reshape(n_mat, rows, n_per_row) if off_blk is not None else np.zeros_like(unit)
-    W = (unit.reshape(-1, blk) * table[spec.unpack(qs)]).reshape(n_mat, rows, n_per_row) + off
+    hdr = B[:, :spec.header_bytes]
+    table = np.asarray(spec.table, dtype=np.float32)
+    values, units, off_blk, original = spec.decode(B)
+    W = values.reshape(n_mat, rows, n_per_row)
+    unit = units.reshape(W.shape)
+    off = off_blk.reshape(W.shape) if off_blk is not None else 0.0
 
     grid = np.unique(table).astype(np.float32)
     code_of = np.array([int(np.flatnonzero(table == g)[0]) for g in grid], dtype=np.uint8)
 
     Qf = np.asarray(Q, dtype=np.float32)
     target = project_weight_matrix(W, Qf, s, norm_preserving=norm_preserving)
-    safe = np.where(unit != 0, unit, 1.0).astype(np.float32)
+    if not np.isfinite(target).all():
+        raise ValueError("Non-finite GGUF projection")
 
     def _stats(Wq: np.ndarray) -> Tuple[float, float]:
         b = np.linalg.norm(np.einsum("dk,edc->ekc", Qf, W), axis=(1, 2))
@@ -280,23 +124,19 @@ def codebook_requant(
         )
         return float(sub.mean()), float(err.mean())
 
-    # Baseline round-to-nearest comparison
-    x0 = (target - off) / safe
-    j0 = np.clip(np.searchsorted(grid, x0), 1, len(grid) - 1)
-    near = np.where(np.abs(x0 - grid[j0 - 1]) <= np.abs(grid[j0] - x0), grid[j0 - 1], grid[j0]) * unit + off
-    st_rtn = _stats(near)
-    del near, x0, j0
-
-    Wq = diffuse_grid(target, unit, grid, Qf, lam=lam, offset=off if off_blk is not None else None)
+    offset = off if off_blk is not None else None
+    st_rtn = _stats(nearest_grid(target, unit, grid, offset=offset))
+    Wq = diffuse_grid(target, unit, grid, Qf, lam=lam, offset=offset)
     st_diff = _stats(Wq)
 
-    xf = ((Wq - off) / safe).reshape(-1, blk)
+    xf = ((Wq - off) / np.where(unit != 0, unit, 1.0)).reshape(-1, blk)
     jf = np.clip(np.searchsorted(grid, xf), 1, len(grid) - 1)
     gi = np.where(np.abs(xf - grid[jf - 1]) <= np.abs(grid[jf] - xf), jf - 1, jf)
-    codes = code_of[gi]
+    # Distinct codes can represent the same weight at zero scale or signed zero.
+    codes = np.where((Wq == W).reshape(-1, blk), original, code_of[gi])
     out = np.concatenate([hdr, spec.pack(codes)], axis=1)
 
-    chk = (unit.reshape(-1, blk) * table[spec.unpack(out[:, spec.header_bytes :])]).reshape(Wq.shape) + off
+    chk = spec.decode(out)[0].reshape(Wq.shape)
     max_abs = max(float(np.abs(W).max()), 1.0)
     if not np.allclose(chk, Wq, rtol=1e-4, atol=1e-6 * max_abs):
         raise RuntimeError(f"Codebook repack verification failed for {quant_type_name(qtype)}")
@@ -367,8 +207,12 @@ def feedback_requant(
     raw_best = b""
     stats: List[Tuple[float, float]] = []
     for i in range(max(1, iters)):
+        if not np.isfinite(cur).all():
+            raise ValueError("Non-finite GGUF feedback input")
         raw = quantizer.quantize(cur, qtype, nbytes)
         Wq = dequantize_gguf_tensor(raw, qtype, [n_per_row, rows])
+        if not np.isfinite(Wq).all():
+            raise ValueError("Non-finite GGUF feedback reconstruction")
         D = Qf.T @ (Wq - target)
         sub = float(np.linalg.norm(D) / base)
         err = float(np.linalg.norm(Wq - target) / scale)
@@ -410,11 +254,7 @@ def patch_gguf_shard(
     bcfg = bake_cfg or BakeConfig()
     src = Path(gguf_path)
     dst = Path(output_path) if output_path is not None else src
-    if dst != src:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-
-    hdr: GGUFHeader = read_gguf_header(dst)
+    hdr: GGUFHeader = read_gguf_header(src, require_sizes=True)
     kind_map = _build_kind_map(edit, model_cfg)
 
     todo: List[Tuple[str, int, List[int], int, float, int, int]] = []
@@ -445,17 +285,21 @@ def patch_gguf_shard(
 
     def _patch_one(job: Tuple[str, int, List[int], int, float, int, int]) -> Tuple[int, bytes, PatchTensorReport]:
         name, qtype, ne, off, s, il, ci = job
-        rows, n_per_row = int(ne[1]), int(ne[0])
-        n_mat = int(ne[2]) if len(ne) > 2 else 1
-        blk, bsz = quant_block_size(qtype)
-        nbytes = rows * (n_per_row // blk) * bsz
+        if len(ne) < 2 or not all(ne):
+            raise ValueError(f"{name}: expected a nonempty weight matrix")
+        n_per_row, rows = ne[:2]
+        n_mat = math.prod(ne[2:])
+        nbytes = tensor_nbytes(ne[:2], qtype)
+        # GGML packs all outer dimensions as consecutive matrices.
+        if len(ne) > 3:
+            ne = [n_per_row, rows, n_mat]
         Q_mat = edit.basis_for(il, ci).astype(np.float32)
         if rows != Q_mat.shape[0]:
             raise ValueError(f"{name}: rows {rows} != basis dim {Q_mat.shape[0]}")
 
         # Unquantized F32 / F16 / BF16 direct projection
         if qtype in (int(GGMLType.F32), int(GGMLType.F16), int(GGMLType.BF16)):
-            with open(dst, "rb") as f:
+            with open(src, "rb") as f:
                 f.seek(hdr.data_start + off)
                 raw = f.read(nbytes * n_mat)
             W = dequantize_gguf_tensor(raw, qtype, ne).astype(np.float64)
@@ -464,13 +308,16 @@ def patch_gguf_shard(
             if qtype == int(GGMLType.F32):
                 out_raw = np.ascontiguousarray(W2, dtype=np.float32).tobytes()
             elif qtype == int(GGMLType.F16):
-                out_raw = np.ascontiguousarray(W2, dtype=np.float16).tobytes()
+                with np.errstate(over="ignore"):
+                    out_raw = np.ascontiguousarray(W2, dtype=np.float16).tobytes()
             else:
                 from lucid2.edit.dtypes import f32_to_bf16_bytes
                 from lucid2.edit.rounding import bf16_diffuse
                 W3_f32 = bf16_diffuse(W2.astype(np.float32), Q_mat, lam=bcfg.diffuse_lambda) if bcfg.bf16_diffuse else W2.astype(np.float32)
                 out_raw = f32_to_bf16_bytes(W3_f32)
             W3 = dequantize_gguf_tensor(out_raw, qtype, ne).astype(np.float64)
+            if not np.isfinite(W3).all():
+                raise ValueError(f"{name}: non-finite weights after projection to {quant_type_name(qtype)}")
             base_norm = max(float(np.linalg.norm(np.einsum("dk,...dc->...kc", Qg, W))), 1e-30)
             sub = float(np.linalg.norm(np.einsum("dk,...dc->...kc", Qg, W3 - W2)) / base_norm)
             werr = float(np.linalg.norm(W3 - W2) / max(float(np.linalg.norm(W)), 1e-30))
@@ -481,7 +328,7 @@ def patch_gguf_shard(
             parts: List[bytes] = []
             chunk_stats: List[Tuple[int, Tuple[float, float], Tuple[float, float]]] = []
             ch = max(1, bcfg.gguf_expert_chunk)
-            with open(dst, "rb") as f:
+            with open(src, "rb") as f:
                 f.seek(hdr.data_start + off)
                 for e0 in range(0, n_mat, ch):
                     m = min(ch, n_mat - e0)
@@ -504,7 +351,7 @@ def patch_gguf_shard(
         qzr = _get_quantizer()
         parts_fb: List[bytes] = []
         st0_list, stp_list, picks = [], [], []
-        with open(dst, "rb") as f:
+        with open(src, "rb") as f:
             for e in range(n_mat):
                 f.seek(hdr.data_start + off + e * nbytes)
                 W = dequantize_gguf_tensor(f.read(nbytes), qtype, [n_per_row, rows])
@@ -532,16 +379,25 @@ def patch_gguf_shard(
 
     reports: List[PatchTensorReport] = []
     worst = 0.0
-    with ThreadPoolExecutor(max_workers=max(1, bcfg.workers)) as pool, open(dst, "r+b") as out_f:
-        futs = [pool.submit(_patch_one, j) for j in todo]
-        for fut in futs:
-            off, raw_bytes, rep = fut.result()
-            out_f.seek(hdr.data_start + off)
-            out_f.write(raw_bytes)
-            worst = max(worst, rep.subspace_err_final)
-            reports.append(rep)
-            if on_tensor:
-                on_tensor(rep)
+    if todo or dst != src:
+        # Read from the original and replace only after all workers and callbacks
+        # succeed. A failed in-place edit must leave a usable source shard.
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dst.parent) as staging:
+            staged = Path(staging) / dst.name
+            shutil.copyfile(src, staged)
+            with ThreadPoolExecutor(max_workers=max(1, bcfg.workers)) as pool, staged.open("r+b") as out_f:
+                for off, raw_bytes, rep in pool.map(_patch_one, todo):
+                    if len(raw_bytes) != hdr.tensors[rep.name].n_bytes:
+                        raise ValueError(f"{rep.name}: incorrect patched tensor length")
+                    out_f.seek(hdr.data_start + off)
+                    out_f.write(raw_bytes)
+                    worst = max(worst, rep.subspace_err_final)
+                    reports.append(rep)
+                    if on_tensor:
+                        on_tensor(rep)
+            shutil.copymode(src, staged)
+            os.replace(staged, dst)
 
     return PatchShardReport(
         path=str(dst),

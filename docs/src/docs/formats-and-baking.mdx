@@ -105,6 +105,12 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the changes with the edit seed and keeps the longest prefix that fits. New studies sum only the shuffled change costs in a fixed order on the CPU in double precision. This avoids a variable GPU reduction order at the cutoff. It adds a host transfer for clipped writes.
 
+### Patching a GGUF shard with a saved edit
+
+`patch_gguf_shard` applies an existing `EditSpec` directly to F32, F16 and BF16 matrices or to supported packed blocks. The NumPy path shares its decoder with the patcher for Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4, Q1_0 and Q2_0. It preserves block headers and keeps the original codes where the represented weight stays the same. Synthetic byte fixtures cover these layouts. Running a search on a packed model also requires an inference backend for that model.
+
+The reader follows the [GGML type IDs](https://github.com/ggml-org/llama.cpp/blob/master/ggml/include/ggml.h#L239-L242). Type 41 means Q1_0 and type 42 means Q2_0. Regenerate any older Q2_0 file incorrectly labeled 41 from a verified source before patching it. Lucid2 checks tensor extents and the declared alignment before patching or publishing. Patches use a temporary copy beside the destination and replace the file only after the entire shard succeeds. Allow free space for one additional shard, including for in-place edits.
+
 ## Adaptive PTQ1_0 edits
 
 With at least three calibration examples per group, the packed search can compare five additional methods. They fit the stored FP16 scales while keeping the ternary codes fixed. Each writer must improve reconstruction on separate calibration probes. The search still ranks the deployed model by compliance and checks the configured KL limit.
