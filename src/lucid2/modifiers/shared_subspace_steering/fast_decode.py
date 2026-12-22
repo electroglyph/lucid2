@@ -311,12 +311,13 @@ def dispatch(original, decode):
             result = decode(query, key, value, g, beta, initial_state)
             if result is not None:
                 return result
+        # Transformers can delegate to a kernel with gk and gv before beta.
         return original(
             query,
             key,
             value,
-            g,
-            beta,
+            g=g,
+            beta=beta,
             initial_state=initial_state,
             output_final_state=output_final_state,
             use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,

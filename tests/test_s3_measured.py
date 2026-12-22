@@ -589,3 +589,18 @@ def test_sequential_proposals_require_capability_and_multiple_writers():
 
     assert {p["sequential"] for p in draws(2, True)} == {False, True}
     assert all("sequential" not in p for p in draws(1, True) + draws(2, False))
+
+
+@pytest.mark.parametrize("options", [{"use_cache": True}, {}])
+def test_recurrent_fallback_preserves_beta_keyword(options):
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import dispatch
+
+    # A Transformers wrapper can forward to a kernel with extra decay slots.
+    def backend(q, k, v, g=None, gk=None, gv=None, beta=None, **kwargs):
+        return g, gk, gv, beta
+
+    run = dispatch(backend, lambda *args: None)
+    assert run(
+        1, 2, 3, g=4, beta=5, initial_state=6,
+        output_final_state=True, use_qk_l2norm_in_kernel=True, **options,
+    ) == (4, None, None, 5)
