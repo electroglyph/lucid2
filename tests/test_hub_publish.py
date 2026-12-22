@@ -69,7 +69,9 @@ def test_export_contents(tmp_path, hub, diagnostics, adapter):
     (tmp_path / "pack.json").write_text(
         '{"files":["model.safetensors"],"lookup":{"k":"lookup/table.dat"}}'
     )
-    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "config.json").write_text(
+        json.dumps({"auto_map": {"AutoModelForCausalLM": "modeling_custom.Decoder"}})
+    )
     write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
     record_format(tmp_path, tmp_path)
     card = tmp_path / "README.md"

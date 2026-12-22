@@ -53,7 +53,7 @@ def save_dense(local, originals, stage):
     files.update(
         path
         for path in root.iterdir()
-        if path.is_file() and path.suffix != ".py" and _model_file(Path(path.name))
+        if path.is_file() and _model_file(Path(path.name))
     )
     for path in files:
         dest = stage / path.relative_to(root)

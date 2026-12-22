@@ -9,9 +9,11 @@ import shutil
 import tempfile
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.infra.model_code import checkpoint_sources
 from .manifest import TEMPERATURE, TOP_P, generation_settings
 from .replay import replay
 from . import audit, kld
@@ -263,7 +265,8 @@ def checkpoint_id(path):
     from lucid2.infra.hub import tokenizer_assets
     from lucid2.infra.weight_format import INDEXES
 
-    files = set(path.iterdir())
+    files = {f for f in path.iterdir() if f.suffix != ".py"}
+    files.update(checkpoint_sources(path))
     for index in [f for f in files if f.name.endswith(INDEXES)]:
         files.update(shard_paths(path, json.loads(index.read_text())["weight_map"]))
     files.update(tokenizer_assets(path))
@@ -339,7 +342,7 @@ def _load(path, settings, stack, ptq, native):
         elif settings.custom_code:
             from lucid2.modifiers.shared_subspace_steering.custom_code import load
 
-            loader = load
+            loader = partial(load, resources=stack)
         with torch.random.fork_rng():
             torch.manual_seed(settings.seed)
             loaded = wrapper(
@@ -408,8 +411,10 @@ def stage_export(session, source, stage, row, scorer, checks=None):
                 )
                 print(f"[lucid2] LoRA unavailable: {exc}", flush=True)
         if settings.custom_code:
-            for f in source.glob("*.py"):
-                shutil.copy2(f, stage / f.name)
+            for f in checkpoint_sources(source):
+                target = stage / f.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, target)
     finally:
         session.restore()
 
@@ -627,6 +632,8 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if settings.custom_code:
+            identity["custom_loader"] = 2
         # Preserve the fingerprint of existing journals without running retired checks.
         prior_settings = metadata.get("settings", {})
         if "capability_checks" in prior_settings:

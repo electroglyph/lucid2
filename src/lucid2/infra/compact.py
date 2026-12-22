@@ -238,6 +238,7 @@ def apply_compact_edit(source, artifact, output):
     from lucid2.search.runner import checkpoint_id
 
     from .hub import _model_file
+    from .model_code import checkpoint_sources
 
     source, artifact, output = map(Path, (source, artifact, output))
     if output.exists() or output.resolve().is_relative_to(source.resolve()):
@@ -259,11 +260,12 @@ def apply_compact_edit(source, artifact, output):
                     line.split("  ", 1)[1]
                     for line in (source / "SHA256SUMS").read_text().splitlines()
                 }
+            code = checkpoint_sources(source)
             for f in source.rglob("*"):
                 rel = f.relative_to(source)
                 if (
                     f.is_file()
-                    and (_model_file(rel) or rel.as_posix() in packed)
+                    and (f in code or _model_file(rel) or rel.as_posix() in packed)
                     and f.suffix not in (".safetensors", ".gguf")
                 ):
                     dest = stage / rel

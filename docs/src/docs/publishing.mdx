@@ -50,6 +50,8 @@ print(url)
 
 New repositories are public unless you request privacy. A private upload stops if the destination is already public. The model card includes the method and trial scores. Add `upload_diagnostics=True` to either call or use `--upload-diagnostics` with `--push-to-hub` to include `s3.json` with the final model.
 
+Lucid2 stages Python modules declared in the model, tokenizer or processor `auto_map` and the local files they import through static relative imports. This includes nested packages and their initializers. Unreferenced scripts stay local. Review these dependencies before publishing a model that uses custom code.
+
 ### Reading the model card
 
 - **Winning method** describes the selected trial. If you export a different trial, **Exported method** describes the weights you shipped. The headline metrics follow the export.

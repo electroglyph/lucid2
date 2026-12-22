@@ -171,4 +171,6 @@ lucid2 run ./Pack-of-Pups --work-dir studies/pups --trials 1 --out exports/pups
 lucid2 run ./Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf --work-dir studies/bonsai --trials 1 --out exports/bonsai
 ```
 
-Review the Python code bundled with the model before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. See the optional backends above for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.
+Review the Python code bundled with the model before enabling `--custom-code`. It runs locally and requires explicit opt-in again on replay. Lucid2 resolves `AutoModelForCausalLM` from the checkpoint's `auto_map`. Use static relative imports for local dependencies, including imports inside functions. The checkpoint fingerprint includes these modules and their package initializers. Bytecode alone or a module discovered only by a dynamic import cannot supply a decoder dependency.
+
+Start a new study directory for custom decoders run before 0.12.21. The loader now keeps Python strings and cache parameter names intact and reads source directly for each session. Synthetic fixtures cover nested packages, lazy imports, cache handling and export reconstruction. See the optional backends above for dependencies. The Bonsai export is `exports/bonsai/model.gguf`.

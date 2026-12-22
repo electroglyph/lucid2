@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .credentials import check_credentials
+from .model_code import checkpoint_sources
 from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
 
 _INFERENCE_FILES = {
@@ -90,7 +91,6 @@ def _model_file(relative):
         or name.endswith(
             (
                 *WEIGHTS,
-                ".py",
                 ".model",
                 ".jinja",
                 "_config.json",
@@ -111,6 +111,8 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
     if single and diagnostics and manifest.is_file() and not manifest.is_symlink():
         files.update(root / name for name in _DIAGNOSTICS if (root / name).is_file())
     declared = set()
+    code = set() if single else checkpoint_sources(source)
+    files.update(code)
     if not single:
         files.update(tokenizer_assets(source))
         for index in source.glob("*.index.json"):
@@ -141,7 +143,8 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
     for path in files:
         relative = Path(path.name) if single else path.relative_to(source)
         if not (
-            relative.as_posix() in declared
+            path in code
+            or relative.as_posix() in declared
             or _model_file(relative)
             or (diagnostics and str(relative) in _DIAGNOSTICS)
         ):

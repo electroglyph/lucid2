@@ -2,7 +2,7 @@
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 import json
-from functools import cached_property
+from functools import cached_property, partial
 from inspect import signature
 from pathlib import Path
 
@@ -16,16 +16,26 @@ from .targets import (
 )
 
 
-def _legacy_cache_input(module, args, kwargs):
-    # Legacy decoder code silently swallows the new keyword in **kwargs,
+def _forward_cache(module, args, kwargs, *, reject_alias):
+    # Some decoders silently swallow the new keyword in **kwargs,
     # allocating a fresh cache for each one-token decode.
     cache = kwargs.pop("cache", None)
     if cache is not None:
         previous = kwargs.get("past_key_values")
-        if previous is not None and previous is not cache:
-            raise ValueError("Conflicting generation caches")
+        if previous is not None and (reject_alias or previous is not cache):
+            raise ValueError("Conflicting generation caches, received both cache and past_key_values")
         kwargs["past_key_values"] = cache
     return args, kwargs
+
+
+def _adapt_cache_input(model, *, reject_alias=False):
+    if not hasattr(model, "forward"):
+        return
+    params = signature(model.forward).parameters
+    if "past_key_values" in params and "cache" not in params:
+        model.register_forward_pre_hook(
+            partial(_forward_cache, reject_alias=reject_alias), with_kwargs=True
+        )
 
 
 def _adapt_hybrid_cache(model):
@@ -35,9 +45,7 @@ def _adapt_hybrid_cache(model):
         map(delta_writer, model.modules())
     ):
         return
-    params = signature(model.forward).parameters
-    if "past_key_values" in params and "cache" not in params:
-        model.register_forward_pre_hook(_legacy_cache_input, with_kwargs=True)
+    _adapt_cache_input(model)
 
 
 def local_device_options():
