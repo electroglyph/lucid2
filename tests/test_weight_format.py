@@ -280,3 +280,78 @@ def test_dense_export_declines_transformed_writer(tmp_path):
         st.save_file({name: torch.ones(2, 2)}, tmp_path / "model.safetensors")
         assert not save_dense(local, snapshots, stage)
         assert not stage.exists()
+
+
+@pytest.mark.parametrize("damage", ["overlap", "trailing", "gap"])
+def test_upload_rejects_unaccounted_safetensors_bytes(tmp_path, damage):
+    import struct
+
+    from lucid2.edit.safetensors_io import read_safetensors_header, write_safetensors_file
+
+    root = tmp_path / "export"
+    shard = write_safetensors_file(
+        root / "model.safetensors", {"a": ("U8", (1,), b"a"), "b": ("U8", (1,), b"b")}
+    )
+    (root / "s3.json").write_text(
+        json.dumps({"source_weight_format": fingerprint(root)})
+    )
+    header, offset = read_safetensors_header(shard)
+    payload = shard.read_bytes()[offset:]
+    if damage == "overlap":
+        header["b"]["data_offsets"] = [0, 1]
+    else:
+        payload += b"x"
+        if damage == "gap":
+            header["b"]["data_offsets"] = [2, 3]
+    raw = json.dumps(header).encode()
+    raw += b" " * (-len(raw) % 8)
+    shard.write_bytes(struct.pack("<Q", len(raw)) + raw + payload)
+
+    api = Mock()
+    api.list_repo_files.return_value = []
+    with pytest.raises(ValueError, match="extent|layout"):
+        push_model_to_hub(root, "org/repo", api=api)
+    api.create_repo.assert_not_called()
+    api.upload_folder.assert_not_called()
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float16"])
+def test_dense_export_keeps_untouched_rows_in_source_precision(tmp_path, dtype):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    from lucid2.modifiers.shared_subspace_steering.dense_export import save_dense
+
+    # Only the value rows in a fused writer were edited in the BF16 working copy.
+    source = torch.full((6, 4), 1.001, dtype=getattr(torch, dtype))
+    source[0, 0] = -0.0
+    st.save_file({"weight": source}, tmp_path / "model.safetensors")
+    model = torch.nn.Linear(4, 6, bias=False, dtype=torch.bfloat16)
+    stock = source.bfloat16()
+    with torch.no_grad():
+        model.weight.copy_(stock)
+        model.weight[-2:].add_(0.25)
+    stage = tmp_path / "export"
+    local = SimpleNamespace(model_path=tmp_path, model=model)
+    assert save_dense(local, {model.weight: stock}, stage)
+    saved = st.load_file(stage / "model.safetensors")["weight"]
+    assert torch.equal(saved[:-2].view(torch.uint8), source[:-2].view(torch.uint8))
+    assert torch.equal(saved.bfloat16(), model.weight)
+    assert torch.equal(st.load_file(tmp_path / "model.safetensors")["weight"], source)
+
+
+def test_layout_allows_reordered_safetensors_and_zero_length_tensors(tmp_path):
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    path = write_safetensors_file(
+        tmp_path / "model.safetensors",
+        {"a": ("U8", (1,), b"a"), "b": ("U8", (0,), b""), "c": ("U8", (1,), b"c")},
+    )
+    expected = fingerprint(path)
+    data = path.read_bytes()
+    # Swap the names at fixed offsets without changing the payload length.
+    path.write_bytes(
+        data.replace(b'"a"', b'"x"').replace(b'"c"', b'"a"').replace(b'"x"', b'"c"')
+    )
+    assert fingerprint(path) == expected

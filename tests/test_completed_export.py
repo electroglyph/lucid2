@@ -19,10 +19,17 @@ def completed(tmp_path):
     study = optuna.create_study(
         study_name="s3", storage=storage, directions=["maximize", "minimize"]
     )
+    measured = {
+        "mean_kl": 0.02715,
+        "parameters": {"fit": "regression", "strength": 0.5},
+        "response_digest": "resp",
+        "matches": 8,
+        "hit_indices": list(range(8)),
+    }
     for i in range(500):
         study.add_trial(
             optuna.trial.create_trial(
-                values=[1.0, 0.02715], user_attrs={"mean_kl": 0.02715, "digest": str(i)}
+                values=[1.0, 0.02715], user_attrs={**measured, "digest": str(i)}
             )
         )
     selection = {
@@ -30,7 +37,7 @@ def completed(tmp_path):
         "screened": 500,
         "finalists": [{"trial": 419, "digest": "419"}],
     }
-    metadata = {"base_model": "org/source", "checkpoint": "stock"}
+    metadata = {"base_model": "org/source", "checkpoint": "stock", "draws": 8}
     for key, value in {
         "selection_v1/500": selection,
         "identity": "study",
@@ -55,8 +62,11 @@ def completed(tmp_path):
         max_kld=0.1,
         settings=recorded,
         source_weight_format="layout",
-        draws=8,
-        response_digest="resp",
+        **measured,
+        score=1.0,
+        eligible=True,
+        final=selection["finalists"][0],
+        balance=1 - 0.5 / 2**0.5,
         verification={"rows": 8, "seed": 777, "response_digest": "resp"},
         validation={"done": True},
         holdout={"trial": 419},
@@ -126,6 +136,14 @@ def test_resume_only_never_starts_over(tmp_path):
         "finalists",
         "expanded",
         "legacy_native_adapter",
+        "score",
+        "mean_kl",
+        "parameters",
+        "final",
+        "hit_indices",
+        "inconsistent_digest",
+        "inconsistent_draws",
+        "malformed_settings",
         "refinement_budget",
         "refinement_attempts",
     ],
@@ -139,6 +157,15 @@ def test_stale_export_uses_normal_journal_resume(completed, change):
             refinement_trials=10 if change == "refinement_budget" else 100,
             refinement_attempts=int(change == "refinement_attempts"),
         )
+        (export / "s3.json").write_text(json.dumps(row))
+    elif change == "inconsistent_digest":
+        row["response_digest"] = row["verification"]["response_digest"] = "wrong"
+        (export / "s3.json").write_text(json.dumps(row))
+    elif change == "inconsistent_draws":
+        row["draws"] = row["verification"]["rows"] = 16
+        (export / "s3.json").write_text(json.dumps(row))
+    elif change == "malformed_settings":
+        row["settings"] = None
         (export / "s3.json").write_text(json.dumps(row))
     elif change == "budget":
         options["n_trials"] += 1

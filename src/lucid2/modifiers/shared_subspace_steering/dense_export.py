@@ -46,7 +46,7 @@ def save_dense(local, originals, stage):
                 stock.to(originals[weight].dtype), originals[weight].cpu()
             ):
                 return False
-            patches.setdefault(path, []).append((key, weight, stock.dtype))
+            patches.setdefault(path, []).append((key, weight))
 
     stage.mkdir()
     files = shards | set(tokenizer_assets(root))
@@ -62,12 +62,21 @@ def save_dense(local, originals, stage):
         if path not in patches:
             continue
         header, offset = read_safetensors_header(dest)
-        with dest.open("r+b") as stream:
-            for key, weight, dtype in patches[path]:
-                data = weight.detach().to(device="cpu", dtype=dtype).contiguous()
+        with (
+            safe_open(path, framework="pt", device="cpu") as source,
+            dest.open("r+b") as stream,
+        ):
+            for key, weight in patches[path]:
+                stock = source.get_tensor(key)
+                deployed = weight.detach().cpu()
+                data = deployed.to(stock.dtype).contiguous()
+                if deployed.dtype != stock.dtype:
+                    # A fused writer may only edit value rows. Preserve all
+                    # unchanged source entries at their original precision.
+                    data = torch.where(deployed == originals[weight].cpu(), stock, data)
                 start, end = header[key]["data_offsets"]
                 if data.nbytes != end - start or not torch.equal(
-                    data.to(weight.dtype), weight.detach().cpu()
+                    data.to(weight.dtype), deployed
                 ):
                     raise ValueError(
                         f"Cannot represent scored writer in source dtype: {key}"

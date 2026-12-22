@@ -43,15 +43,26 @@ def _layout(path):
     header, start = read_safetensors_header(path)
     size = path.stat().st_size - start
     result = {}
+    extents = []
     for k, v in header.items():
         if k == "__metadata__":
             continue
         a, b = v["data_offsets"]
-        if not 0 <= a <= b <= size:
+        if type(a) is not int or type(b) is not int or not 0 <= a <= b <= size:
             raise ValueError(f"Invalid tensor extent in {path.name}: {k}")
+        extents.append((a, b))
         result[k] = (v["dtype"], v["shape"], b - a)
     if not result:
         raise ValueError(f"Empty safetensors shard: {path.name}")
+    # Offsets may change when tensors are reordered, but the shard must
+    # still partition the payload exactly, including zero-length tensors.
+    cursor = 0
+    for start, end in sorted(extents):
+        if start != cursor:
+            raise ValueError(f"Overlapping or missing tensor extent in {path.name}")
+        cursor = end
+    if cursor != size:
+        raise ValueError(f"Incomplete tensor layout in {path.name}")
     return result
 
 

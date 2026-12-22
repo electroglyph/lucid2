@@ -80,13 +80,17 @@ def completed_export(
     winner = report["trials"][0]
     if not winner.get("eligible") or winner["trial"] != decision["winner"]:
         return None
+    # The exporter copies the winning trial verbatim, apart from its private audit.
+    # Check these values against the journal, including the response digest.
     expected = {
+        **{k: v for k, v in winner.items() if k != "audit"},
+        **{k: metadata[k] for k in ("draws", "schema") if k in metadata},
+        "baseline": report["baseline"],
         "study": report["study"],
         "checkpoint": metadata["checkpoint"],
         "base_model": repo,
         "selection": decision,
-        "trial": winner["trial"],
-        "digest": winner["digest"],
+        "final": winner.get("final"),
         "max_kld": limit,
         "validation": report["validation"],
         "holdout": report["holdout"],
@@ -107,8 +111,9 @@ def completed_export(
             row.get(k) != v for k, v in expected.items()
         ):
             continue
-        if (row.get("refinement_trials", 100) != refinement_trials
-                or row.get("refinement_attempts", 0) != report.get("refinement_attempts", 0)):
+        if row.get("refinement_trials", 100) != refinement_trials or row.get(
+            "refinement_attempts", 0
+        ) != report.get("refinement_attempts", 0):
             continue
         if "publication_key" in row:
             if not key or row["publication_key"] != key:
@@ -117,7 +122,7 @@ def completed_export(
             continue
         # Older manifests omit the system prompt and resolve automatic batch sizes.
         recorded = row.get("settings", {})
-        if any(
+        if not isinstance(recorded, dict) or any(
             recorded.get(k) != v
             for k, v in asdict(settings).items()
             if k not in ("system_prompt", "lora") and v is not None
