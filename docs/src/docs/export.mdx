@@ -43,7 +43,7 @@ Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated ex
 
 ## Reproduce a study
 
-`lucid2 reproduce` reads the exported `s3.json` and checks the selected trial against `s3.journal` before loading weights. In Python, pass the parsed JSON object to `replay_s3`. Keep the original work directory or restore it from the study archive.
+`lucid2 reproduce` reads the exported `s3.json` and checks the selected trial, effective search settings and generation configuration against `s3.journal` before loading weights. You can still request an optional LoRA during replay. In Python, pass the parsed JSON object to `replay_s3`. Keep the original work directory or restore it from the study archive.
 
 ```python
 import json

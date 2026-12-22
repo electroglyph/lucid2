@@ -6,7 +6,9 @@ import json
 from dataclasses import asdict
 from zipfile import BadZipFile, ZipFile
 
-from .runner import RealignResult, Settings
+from .finalists import Finalists
+from .manifest import matches_study
+from .runner import RealignResult
 from .study import ranking
 
 
@@ -53,11 +55,10 @@ def completed_export(
     key,
     *,
     refinement_trials=100,
-    legacy,
     diagnostics,
     archive,
 ):
-    if not (work / "s3.journal").is_file():
+    if not key or not (work / "s3.journal").is_file():
         return None
     report = ranking(work)
     decision = report["selection"]
@@ -71,10 +72,8 @@ def completed_export(
         or report["max_kld"] != limit
         or metadata.get("base_model") != repo
         or not report["study"]
-        or any(
-            v is not None and decision.get("config", {}).get(k) != v
-            for k, v in finalists.items()
-        )
+        or asdict(Finalists.resolve(previous=decision.get("config"), **finalists))
+        != decision.get("config")
     ):
         return None
     winner = report["trials"][0]
@@ -107,26 +106,16 @@ def completed_export(
             row = json.loads(manifest.read_text())
         except (ValueError, OSError):
             continue
-        if not isinstance(row, dict) or any(
-            row.get(k) != v for k, v in expected.items()
+        if (
+            not isinstance(row, dict)
+            or row.get("publication_key") != key
+            or not matches_study(row, metadata)
+            or any(row.get(k) != v for k, v in expected.items())
         ):
             continue
         if row.get("refinement_trials", 100) != refinement_trials or row.get(
             "refinement_attempts", 0
         ) != report.get("refinement_attempts", 0):
-            continue
-        if "publication_key" in row:
-            if not key or row["publication_key"] != key:
-                continue
-        elif not legacy or settings.system_prompt != Settings().system_prompt:
-            continue
-        # Older manifests omit the system prompt and resolve automatic batch sizes.
-        recorded = row.get("settings", {})
-        if not isinstance(recorded, dict) or any(
-            recorded.get(k) != v
-            for k, v in asdict(settings).items()
-            if k not in ("system_prompt", "lora") and v is not None
-        ):
             continue
         if settings.lora and not (row.get("lora") or "lora_unavailable" in row):
             continue

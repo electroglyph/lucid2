@@ -10,6 +10,7 @@ def replay_s3(
 ):
     """Verify the selected journal row before loading any model or exporting."""
     from lucid2.auto import is_hf_repo_id, realign
+    from lucid2.search.manifest import matches_study
     from lucid2.search.runner import Settings
     from lucid2.search.study import ranking
 
@@ -64,7 +65,8 @@ def replay_s3(
         (row for row in report["trials"] if row["trial"] == manifest["trial"]), None
     )
     if (
-        manifest["study"] != report["study"]
+        not matches_study(manifest, report["metadata"])
+        or manifest["study"] != report["study"]
         or recorded is None
         or any(
             recorded[k] != manifest.get(k) for k in ("parameters", "digest", "score")

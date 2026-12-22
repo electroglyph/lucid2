@@ -29,6 +29,41 @@ if TYPE_CHECKING:
 
 
 DEFAULT_MAX_KLD = 0.1
+BUDGET_PRESETS = {
+    "fast": {"n_trials": 20},
+    "balanced": {"n_trials": 45},
+    "thorough": {"n_trials": 80},
+}
+
+
+def validate_trial_count(value):
+    if type(value) is not int or value < 1:
+        raise ValueError("Positive total trial budget required")
+
+
+def validate_refinement(refinement_trials, early_stop_patience, min_improvement):
+    if type(refinement_trials) is not int or refinement_trials < 0:
+        raise ValueError("refinement_trials must be a nonnegative integer")
+    if early_stop_patience is not None and (
+        type(early_stop_patience) is not int or early_stop_patience <= 0
+    ):
+        raise ValueError("early_stop_patience must be a positive integer")
+    delta = 0.0 if min_improvement is None else min_improvement
+    if type(delta) not in (int, float) or not 0 <= delta <= 1 or (
+        min_improvement is not None and early_stop_patience is None
+    ):
+        raise ValueError("min_improvement requires patience and a value in [0,1]")
+    return delta
+
+
+def resolve_budget(preset, trials, refinement_trials, early_stop_patience, min_improvement):
+    if preset not in BUDGET_PRESETS:
+        raise ValueError(f"Unknown budget {preset!r}")
+    if trials is None:
+        trials = BUDGET_PRESETS[preset]["n_trials"]
+    validate_trial_count(trials)
+    validate_refinement(refinement_trials, early_stop_patience, min_improvement)
+    return trials
 
 
 def validate_max_kld(value):
@@ -189,11 +224,12 @@ def run_study(
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
     from optuna.trial import TrialState
 
-    if (budget is not None and (type(budget) is not int or budget < 1)) or not identity:
-        raise ValueError("A positive trial budget and study identity are required")
-
-    if type(refinement_trials) is not int or refinement_trials < 0:
-        raise ValueError("refinement_trials must be a nonnegative integer")
+    if not identity:
+        raise ValueError("A study identity is required")
+    if budget is not None:
+        validate_trial_count(budget)
+    delta = validate_refinement(refinement_trials, early_stop_patience, min_improvement)
+    validate_ram_limit(ram_limit_gib)
     composition_enabled = (
         applied and finalists is not None
         and getattr(session, "supports_composition", False)
@@ -201,16 +237,6 @@ def run_study(
     requested_refinements = refinement_trials
     if not composition_enabled:
         refinement_trials = 0
-    if early_stop_patience is not None and (
-        type(early_stop_patience) is not int or early_stop_patience <= 0
-    ):
-        raise ValueError("early_stop_patience must be a positive integer")
-    validate_ram_limit(ram_limit_gib)
-    delta = 0.0 if min_improvement is None else min_improvement
-    if type(delta) not in (int, float) or not 0 <= delta <= 1 or (
-        min_improvement is not None and early_stop_patience is None
-    ):
-        raise ValueError("min_improvement requires patience and a value in [0,1]")
     if budget is not None and finalists is not None and not kl_prompts:
         raise ValueError("Finalist selection requires KL measurements")
     limit = validate_max_kld(max_kld) if kl_prompts else None

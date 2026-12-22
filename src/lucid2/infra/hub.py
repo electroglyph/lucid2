@@ -248,12 +248,16 @@ def push_model_to_hub(
     return str(repo or f"https://huggingface.co/{repo_id}")
 
 
+def validate_diagnostics_interval(interval):
+    if type(interval) is not int or interval < 0:
+        raise ValueError("diagnostics_interval must be a nonnegative integer")
+
+
 class PeriodicDiagnostics:
     """Upload cumulative screening results, keeping prompts and the journal local."""
 
     def __init__(self, repo_id, *, interval=10, private=False, token=None):
-        if type(interval) is not int or interval < 0:
-            raise ValueError("diagnostics_interval must be a nonnegative integer")
+        validate_diagnostics_interval(interval)
         self.interval = interval
         self.repo_id = repo_id
         self.private = private

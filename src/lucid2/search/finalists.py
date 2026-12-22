@@ -27,6 +27,14 @@ class Finalists:
                 "Require finalist_count >= 0 and 1 <= final_passes <= max_final_passes"
             )
 
+    @classmethod
+    def resolve(cls, *, count=None, passes=None, maximum=None, previous=None):
+        """Apply explicit overrides to the journal configuration or defaults."""
+        options = dict(previous or {})
+        overrides = dict(count=count, passes=passes, maximum=maximum)
+        options.update({k: v for k, v in overrides.items() if v is not None})
+        return cls(**options)
+
     def check_resume(self, previous):
         if previous is None:
             return

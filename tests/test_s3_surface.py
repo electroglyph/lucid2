@@ -77,3 +77,31 @@ def test_unsupported_input_and_sampler_fail_before_model_loading(tmp_path):
         lucid2.realign(tmp_path / "missing.gguf")
     with pytest.raises(TypeError, match="sampler"):
         lucid2.realign(tmp_path, sampler="tpe")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"batch_size": -2},
+        {"batch_size": True},
+        {"n_trials": 1.5},
+        {"n_trials": 0},
+        {"n_startup_trials": -1},
+        {"budget": "unknown"},
+        {"ram_limit_gib": float("nan")},
+        {"early_stop_patience": 0},
+        {"min_improvement": 0.1},
+        {"final_passes": 9, "max_final_passes": 2},
+        {"finalist_count": -1},
+        {"upload_diagnostics": True, "diagnostics_interval": -1},
+        {"archive": False, "archive_repo": "org/archive"},
+    ],
+)
+def test_jobs_reject_unrunnable_options_before_dispatch(options):
+    with pytest.raises(ValueError):
+        lucid2.HFJobSpec("org/stock", "org/result", **options)
+
+
+def test_jobs_reject_source_as_destination():
+    with pytest.raises(ValueError, match="destination"):
+        lucid2.HFJobSpec("org/model", "ORG/Model")

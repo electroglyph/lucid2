@@ -10,6 +10,7 @@ from itertools import zip_longest
 
 import torch
 
+from lucid2.search.manifest import TEMPERATURE, TOP_P
 from . import adaptive_ptq, block_projection, packed_projection
 from .engine import Prompt, Session
 from .geometry import balanced_amounts, shared_targets, window_amounts, writer_geometry
@@ -594,8 +595,8 @@ class PackedSession(Session):
                     rows[start : start + size],
                     max_new_tokens=local.settings.max_tokens,
                     do_sample=True,
-                    temperature=0.7,
-                    top_p=0.95,
+                    temperature=TEMPERATURE,
+                    top_p=TOP_P,
                 )
                 generated = tokens[:, batch["input_ids"].shape[1] :]
                 stops = (local.tokenizer.pad_token_id, local.tokenizer.eos_token_id)

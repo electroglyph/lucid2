@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from .manifest import TEMPERATURE, TOP_P, generation_settings
 from .replay import replay
 from . import audit, kld
 
@@ -25,6 +26,8 @@ from .study import (
     run_study,
     validate_max_kld,
     validate_ram_limit,
+    validate_refinement,
+    validate_trial_count,
     trim_heap,
     collect_responses,
     response_digest,
@@ -342,8 +345,8 @@ def _load(path, settings, stack, ptq, native):
             loaded = wrapper(
                 settings,
                 model_path=path,
-                temperature=0.7,
-                top_p=0.95,
+                temperature=TEMPERATURE,
+                top_p=TOP_P,
                 max_tokens=settings.max_tokens,
                 loader=loader,
                 template_options={"enable_thinking": False},
@@ -498,10 +501,8 @@ def run_search(
 
     if trial is not None and (type(trial) is not int or trial < 0):
         raise ValueError("Expected a nonnegative integer trial number")
-    if type(refinement_trials) is not int or refinement_trials < 0:
-        raise ValueError("refinement_trials must be a nonnegative integer")
-    if type(n_trials) is not int or n_trials < 1:
-        raise ValueError("Positive total trial budget required")
+    validate_trial_count(n_trials)
+    validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     if output and Path(output).expanduser().resolve().is_relative_to(path):
         raise ValueError("Keep exports outside the source model directory")
     if output and Path(output).expanduser().resolve().exists():
@@ -523,12 +524,10 @@ def run_search(
         settings = replace(
             settings, startup=metadata.get("settings", {}).get("startup")
         )
-    options = dict(previous.get("finalist_config") or {})
-    overrides = dict(
-        count=finalist_count, passes=final_passes, maximum=max_final_passes
+    finalists = Finalists.resolve(
+        count=finalist_count, passes=final_passes, maximum=max_final_passes,
+        previous=previous.get("finalist_config"),
     )
-    options.update({k: v for k, v in overrides.items() if v is not None})
-    finalists = Finalists(**options)
     if trial is None:
         finalists.check_resume(previous.get("finalist_config"))
     if ptq:
@@ -800,13 +799,7 @@ def run_search(
             settings={
                 k: v for k, v in asdict(settings).items() if k != "system_prompt"
             },
-            generation={
-                **kernel_info,
-                "temperature": 0.7,
-                "top_p": 0.95,
-                "enable_thinking": False,
-                "answer_prefix": prefix,
-            },
+            generation=generation_settings(dict(kernel_info, answer_prefix=prefix)),
         )
         if _publication_key:
             row["publication_key"] = _publication_key

@@ -9,15 +9,14 @@ from pathlib import Path
 from typing import Optional
 
 from lucid2.infra.hub import PeriodicDiagnostics, push_model_to_hub
-from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld, validate_ram_limit
+from lucid2.search.study import (
+    BUDGET_PRESETS as BUDGET_PRESETS,
+    DEFAULT_MAX_KLD,
+    resolve_budget,
+    validate_max_kld,
+    validate_ram_limit,
+)
 from lucid2.search.runner import RealignResult, Settings, run_search
-
-
-BUDGET_PRESETS = {
-    "fast": {"n_trials": 20},
-    "balanced": {"n_trials": 45},
-    "thorough": {"n_trials": 80},
-}
 
 
 def is_hf_repo_id(model: str | Path) -> bool:
@@ -95,7 +94,7 @@ def realign(
 ) -> RealignResult:
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
-    resume_only requires an existing journal and allows publication of its verified winner.
+    resume_only requires an existing journal. Upload retries must match the original request.
     n_startup_trials overrides settings.startup within the total n_trials budget.
     require_lora=True requests adapter upload and prevents merged-only publication.
     If required LoRA export fails, the result includes the saved export and no Hub URL.
@@ -113,9 +112,11 @@ def realign(
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
         )
-    if type(refinement_trials) is not int or refinement_trials < 0:
-        raise ValueError("refinement_trials must be a nonnegative integer")
-    preset = BUDGET_PRESETS[budget]
+    n_trials = resolve_budget(
+        budget, n_trials, refinement_trials, early_stop_patience, min_improvement
+    )
+    if archive_repo and not archive:
+        raise ValueError("archive_repo requires archive=True")
     settings = settings or Settings()
     if require_lora:
         upload_lora = True
@@ -125,7 +126,14 @@ def realign(
         settings = replace(settings, lora=True)
     if n_startup_trials is not None:
         settings = replace(settings, startup=n_startup_trials)
-    n_trials = preset["n_trials"] if n_trials is None else n_trials
+    diagnostics = None
+    if upload_diagnostics:
+        diagnostics = PeriodicDiagnostics(
+            push_to_hub,
+            interval=diagnostics_interval if push_to_hub else 0,
+            token=hub_token,
+            private=hub_private,
+        )
     archive_source = None
     publication_key = None
     if is_hf_repo_id(model):
@@ -162,7 +170,6 @@ def realign(
                 ),
                 publication_key,
                 refinement_trials=refinement_trials,
-                legacy=resume_only and hub_revision is None,
                 diagnostics=upload_diagnostics,
                 archive=archive,
             )
@@ -191,14 +198,6 @@ def realign(
             )
     if push_to_hub and not output:
         output = work / "exports" / uuid4().hex
-    diagnostics = None
-    if upload_diagnostics:
-        diagnostics = PeriodicDiagnostics(
-            push_to_hub,
-            interval=diagnostics_interval if push_to_hub else 0,
-            token=hub_token,
-            private=hub_private,
-        )
     result = run_search(
         model,
         work_dir=work_dir,

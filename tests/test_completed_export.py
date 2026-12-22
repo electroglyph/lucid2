@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from unittest.mock import patch
 
 import pytest
 
 import lucid2
+from lucid2.search.completed import publication_key
 
 
 @pytest.fixture
@@ -34,10 +35,20 @@ def completed(tmp_path):
         )
     selection = {
         "winner": 419,
+        "config": {"count": 20, "passes": 10, "maximum": 40},
         "screened": 500,
         "finalists": [{"trial": 419, "digest": "419"}],
     }
-    metadata = {"base_model": "org/source", "checkpoint": "stock", "draws": 8}
+    settings = lucid2.S3Settings(seed=777, batch_size=80, lora=True)
+    recorded = asdict(settings)
+    recorded.pop("system_prompt")
+    metadata = {
+        "base_model": "org/source",
+        "checkpoint": "stock",
+        "draws": 8,
+        "settings": recorded,
+        "answer_prefix": "",
+    }
     for key, value in {
         "selection_v1/500": selection,
         "identity": "study",
@@ -50,17 +61,17 @@ def completed(tmp_path):
         study.set_user_attr(key, value)
     export = tmp_path / "exports" / "saved"
     export.mkdir(parents=True)
-    settings = lucid2.S3Settings(seed=777, batch_size=80, lora=True)
-    recorded = asdict(settings)
-    recorded.pop("system_prompt")
     row = dict(
         **metadata,
         study="study",
+        publication_key=publication_key("org/source", None, settings, {}),
         selection=selection,
         trial=419,
         digest="419",
         max_kld=0.1,
-        settings=recorded,
+        generation=dict(
+            temperature=0.7, top_p=0.95, enable_thinking=False, answer_prefix=""
+        ),
         source_weight_format="layout",
         **measured,
         score=1.0,
@@ -143,6 +154,7 @@ def test_resume_only_never_starts_over(tmp_path):
         "hit_indices",
         "inconsistent_digest",
         "inconsistent_draws",
+        "generation",
         "malformed_settings",
         "refinement_budget",
         "refinement_attempts",
@@ -202,7 +214,7 @@ def test_identical_publication_retries_automatically(completed):
         patch("lucid2.auto.run_search") as search,
         patch("lucid2.auto.push_model_to_hub", return_value="url") as upload,
     ):
-        # The old manifest has no request key and needs explicit legacy resume.
+        # Different inputs require validation against the journal before reuse.
         search.return_value = lucid2.RealignResult(export.parent, 419, row, export)
         lucid2.realign("org/source", **options)
         key = search.call_args.kwargs["_publication_key"]
@@ -237,3 +249,78 @@ def test_recovered_upload_still_checks_weight_format(completed):
     ):
         lucid2.realign("org/source", **options)
     api.return_value.create_repo.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "override", [{}, {"good": "org/changed"}, {"kl_prompts": object()}]
+)
+def test_resume_only_never_publishes_an_unbound_export(completed, override):
+    export, options, row = completed
+    row.pop("publication_key", None)
+    (export / "s3.json").write_text(json.dumps(row))
+    with (
+        patch("lucid2.auto.resolve_hf_model_snapshot", return_value=export.parent),
+        patch(
+            "lucid2.auto.run_search",
+            return_value=lucid2.RealignResult(export.parent, None, None),
+        ) as search,
+        patch("lucid2.auto.push_model_to_hub") as upload,
+    ):
+        lucid2.realign("org/source", **options, **override)
+        upload.assert_not_called()
+        search.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"n_trials": 500.0},
+        {"final_passes": 10.0},
+        {"early_stop_patience": True},
+        {"min_improvement": 0.1},
+        {"diagnostics_interval": -1},
+    ],
+)
+def test_cached_upload_checks_budget_before_publishing(completed, override):
+    _, options, _ = completed
+    options.update(override)
+    with (
+        patch(
+            "lucid2.auto.resolve_hf_model_snapshot",
+            side_effect=AssertionError("download"),
+        ),
+        patch("lucid2.auto.push_model_to_hub") as upload,
+    ):
+        with pytest.raises(ValueError):
+            lucid2.realign("org/source", **options)
+        upload.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["batch", "startup", "generation", "trial"])
+def test_retry_requires_resolved_settings_and_journal_trial_type(completed, change):
+    export, options, row = completed
+
+    if change == "batch":
+        options["settings"] = replace(options["settings"], batch_size=None)
+        row["settings"]["batch_size"] = 5
+    elif change == "startup":
+        row["settings"]["startup"] = 30
+    elif change == "trial":
+        row["trial"] = float(row["trial"])
+    else:
+        row["generation"] = {"answer_prefix": "different"}
+    row["publication_key"] = publication_key(
+        "org/source", None, options["settings"], {}
+    )
+    (export / "s3.json").write_text(json.dumps(row))
+    with (
+        patch("lucid2.auto.resolve_hf_model_snapshot", return_value=export.parent),
+        patch(
+            "lucid2.auto.run_search",
+            return_value=lucid2.RealignResult(export.parent, None, None),
+        ) as search,
+        patch("lucid2.auto.push_model_to_hub") as upload,
+    ):
+        lucid2.realign("org/source", **options)
+        upload.assert_not_called()
+        search.assert_called_once()

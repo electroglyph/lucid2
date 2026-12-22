@@ -1,4 +1,4 @@
-"""Built-in Hugging Face Jobs launcher for end-to-end cloud abliteration (source repo -> dest repo)."""
+"""Launch S³ studies on Hugging Face Jobs."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lucid2.search import kld
-from lucid2.search.study import DEFAULT_MAX_KLD, validate_max_kld
+from lucid2.search.finalists import Finalists
+from lucid2.search.study import DEFAULT_MAX_KLD, resolve_budget, validate_max_kld, validate_ram_limit
+from .hub import validate_diagnostics_interval
 
 DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
 DEFAULT_HF_JOB_FLAVOR = "a100-large"
@@ -128,11 +130,25 @@ class HFJobSpec:
     def __post_init__(self) -> None:
         from lucid2.search.runner import Settings
 
-        if type(self.refinement_trials) is not int or self.refinement_trials < 0:
-            raise ValueError("refinement_trials must be a nonnegative integer")
+        resolve_budget(
+            self.budget, self.n_trials, self.refinement_trials,
+            self.early_stop_patience, self.min_improvement,
+        )
+        validate_ram_limit(self.ram_limit_gib)
+        if self.upload_diagnostics:
+            validate_diagnostics_interval(self.diagnostics_interval)
+        if self.archive_repo and not self.archive:
+            raise ValueError("archive_repo requires archive=True")
+        if type(self.batch_size) is not int:
+            raise ValueError("batch_size must be a nonnegative integer")
         Settings.load(
             **{key: getattr(self, key) for key in JOB_SETTINGS},
             custom_code=self.custom_code,
+            batch_size=self.batch_size or None,
+            startup=self.n_startup_trials,
+        )
+        Finalists.resolve(
+            count=self.finalist_count, passes=self.final_passes, maximum=self.max_final_passes
         )
         if self.upload_lora and self.lora is False:
             raise ValueError("--upload-lora conflicts with --no-lora")
@@ -140,6 +156,8 @@ class HFJobSpec:
         if self.principal_adapter is not None:
             _validate_hub_repo_id(self.principal_adapter.partition("@")[0], "principal_adapter")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
+        if self.source_model.casefold() == self.dest_repo.casefold():
+            raise ValueError("Choose a destination different from the source model")
         validate_max_kld(self.max_kld)
         kld.policy(self)
 
