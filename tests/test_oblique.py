@@ -281,6 +281,13 @@ def test_local_cache_reuses_only_matching_stock_factors(monkeypatch):
         return digest
 
     apply()
+    from lucid2.search import audit
+
+    retained = list(audit.tensors(session._fit_cache))
+    assert retained
+    report = audit.caches(session)["_fit_cache"]
+    assert report["tensors"] == len(retained)
+    assert report["cpu_bytes"] == sum(t.nbytes for t in retained)
     assert len(calls) == 2
     apply(healing=0.7, input_protection=0.6)
     assert len(calls) == 2
@@ -298,6 +305,12 @@ def test_local_cache_reuses_only_matching_stock_factors(monkeypatch):
     updated = apply(covariance_ridge=0.2)
     session.joint_cache.clear()
     session._fit_versions = {}
+    assert apply(covariance_ridge=0.2) == updated
+    from types import SimpleNamespace
+
+    session.local = SimpleNamespace(cache={})
+    session.release_caches()
+    assert "_fit_cache" not in audit.caches(session)
     assert apply(covariance_ridge=0.2) == updated
 
     # Conversion can preserve Parameter identity and the in-place counter.

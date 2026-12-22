@@ -185,6 +185,7 @@ def caches(session):
         (
             session,
             (
+                "_fit_cache",
                 "ridge_cache",
                 "joint_cache",
                 "memory_cache",
@@ -207,7 +208,7 @@ def caches(session):
     ):
         for name in names:
             value = getattr(obj, "__dict__", {}).get(name)
-            if value is None:
+            if value is None or (name == "_fit_cache" and not value):
                 continue
             if name == "readout_cache":
                 value = [projection.axes for _, projection in value.values()]

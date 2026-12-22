@@ -94,6 +94,8 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].rejected_by_fit` | Counts of rejected parameter proposals by fit. These differ from duplicate deployments and from completed trials. The journal retains the full rejected parameters. |
 | `selection` | Once available, the selection protocol, winner, round pass counts and aggregate finalist results. Screening progress can precede selection. Compare the winner with `export.trial` for manual exports. |
 
+In `caches_before` and `caches_after`, `_fit_cache` counts retained regression, joint or oblique fit tensors separately from the shared basis and calibration caches. Empty fit caches are omitted. Byte counts describe tensor sizes and can include shared storage.
+
 Repeated resource and cache metrics share a `metric_keys` table. In a compact metric object, the first entry of `$` indexes that table and the remaining values follow its key order. Use `expand` to restore named metrics. It also accepts older uncompressed reports.
 
 ```python
