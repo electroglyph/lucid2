@@ -94,6 +94,36 @@ def _overlapping_writer(weight):
     return col // unit < weight.size(0) and row // unit < weight.size(1)
 
 
+def _writer_storage(writer, shared):
+    """Only touch the persistent storage visible to alias checks and replay."""
+    if not isinstance(writer, torch.nn.Linear):
+        return None
+    packed = hasattr(writer, "s3_storage") or hasattr(writer, "s3_deploy")
+    name = "s3_storage" if packed else "weight"
+    w = writer._parameters.get(name, writer._buffers.get(name))
+    if (
+        w is None
+        or w is not getattr(writer, name, None)
+        or w.is_meta
+        or w.layout != torch.strided
+        or not w.numel()
+        or id(w) in shared
+        or _overlapping_writer(w)
+    ):
+        return None
+    if packed:
+        if not all(
+            callable(getattr(writer, k, None)) for k in ("s3_deploy", "s3_project")
+        ):
+            return None
+    elif not w.is_floating_point() or w.shape != (
+        writer.out_features,
+        writer.in_features,
+    ):
+        return None
+    return w
+
+
 def inventory(layers, *, shared=None):
     if shared is None:
         layers = list(layers)
@@ -118,17 +148,11 @@ def inventory(layers, *, shared=None):
         if ff and ff.routed is not None:
             result[i].append(ff.routed)
         for m in result[i]:
-            w = getattr(m, "s3_storage", None)
-            if w is None:
-                w = m.weight
-            if (
-                w.is_meta
-                or (not w.is_floating_point() and not hasattr(m, "s3_deploy"))
-                or id(w) in seen
-                or id(w) in shared
-                or _overlapping_writer(w)
-            ):
-                raise ValueError(f"Nonresident, packed or shared writer at layer {i}")
+            w = _writer_storage(m, shared)
+            if w is None or id(w) in seen:
+                raise ValueError(
+                    f"Nonresident, unmapped, packed or shared writer at layer {i}"
+                )
             seen.add(id(w))
     if not result:
         raise ValueError("No supported output writers")
@@ -671,15 +695,7 @@ class Session:
 
         for name in projection_names(module):
             writer = getattr(module, name, None)
-            storage = getattr(writer, "s3_storage", None)
-            if storage is None:
-                storage = getattr(writer, "weight", None)
-            if (
-                storage is None
-                or storage.is_meta
-                or id(storage) in shared
-                or _overlapping_writer(storage)
-            ):
+            if _writer_storage(writer, shared) is None:
                 return False
             if self.codec is not None:
                 verify = getattr(self.codec, "memory_writer", None)

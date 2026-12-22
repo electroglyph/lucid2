@@ -297,3 +297,37 @@ def test_kernel_probe_is_private_and_dispatch_restores_on_error():
         raise KeyboardInterrupt
     assert len(calls) == 3 and owner.update is update
     assert torch.equal(state, torch.cat([torch.zeros_like(w[None, :, :2]), x, x], -1))
+
+
+@pytest.mark.parametrize("kind", ["computed", "mismatched", "unmapped"])
+def test_writer_requires_persistent_storage(kind):
+    from lucid2.modifiers.shared_subspace_steering.engine import Session, inventory
+
+    nn = torch.nn
+    layer = nn.Module()
+    layer.self_attn = nn.Module()
+    writer = layer.self_attn.o_proj = nn.Linear(4, 4, bias=False)
+    layer.self_attn.v_proj = nn.Linear(4, 4, bias=False)
+    session = Session.__new__(Session)
+    assert inventory([layer]) == {0: [writer]}
+    assert session._memory_supported(layer.self_attn, set())
+    if kind == "computed":
+
+        class Scaled(nn.Module):
+            def forward(self, w):
+                return 2 * w
+
+        nn.utils.parametrize.register_parametrization(writer, "weight", Scaled())
+        with torch.no_grad():
+            before = writer(torch.eye(4))
+            writer.weight.zero_()
+            assert torch.equal(writer(torch.eye(4)), before)
+    elif kind == "mismatched":
+        writer.weight = nn.Parameter(torch.ones(3, 4))
+    else:
+        writer.register_buffer("s3_storage", torch.zeros(16))
+
+    supported = session._memory_supported(layer.self_attn, set())
+    with pytest.raises(ValueError, match="writer"):
+        inventory([layer])
+    assert not supported

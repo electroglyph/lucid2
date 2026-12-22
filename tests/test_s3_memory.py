@@ -747,3 +747,42 @@ def test_readout_cache_tracks_reference_rows(repeated):
     fresh, _ = protect_readout(session, 0, delta)
     assert not torch.equal(first, fresh)
     assert torch.equal(second, fresh)
+
+
+@pytest.mark.parametrize("broken", ["binding", "convolution", "ambiguous"])
+def test_delta_discovery_only_accepts_layouts_used_by_capture_and_write(broken):
+    value = nn.Linear(6, 8)
+    multi = NS(
+        recurrent_value=value,
+        wv=value,
+        o_proj=nn.Linear(4, 6),
+        convolution=torch.ones(16, 3),
+    )
+    separate = layer()
+    model = NS(
+        batch=lambda: None,
+        get_layers=lambda: [NS(self_attn=multi), NS(linear_attn=separate)],
+    )
+    assert delta_writers(model) == {0: multi, 1: separate}
+    if broken == "ambiguous":
+        separate.in_proj_qkv = nn.Linear(6, 4)
+        assert delta_writers(model) == {0: multi}
+    else:
+        if broken == "binding":
+            multi.recurrent_value = nn.Linear(6, 8)
+        else:
+            multi.convolution = torch.ones(4, 3)
+        assert delta_writers(model) == {1: separate}
+
+
+@pytest.mark.parametrize("invalid", [None, 2.5, -2])
+def test_incomplete_fused_head_metadata_keeps_other_layers_available(invalid):
+    fused = fused_wrapper(False)
+    module = next(iter(delta_writers(fused).values()))
+    module.num_v_heads = invalid
+    separate = layer()
+    model = NS(
+        batch=lambda: None,
+        get_layers=lambda: [NS(linear_attn=module), NS(self_attn=separate)],
+    )
+    assert delta_writers(model) == {1: separate}

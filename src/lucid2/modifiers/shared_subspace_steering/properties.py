@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from torch import nn
+from torch import Tensor, nn
 
 
 def text_config(config):
@@ -158,15 +158,15 @@ def fused_delta_writer(module):
     ):
         return False
     conv = getattr(module, "conv1d", None)
-    k = getattr(module, "num_k_heads", 0)
-    v = getattr(module, "num_v_heads", 0)
-    keys = k * getattr(module, "head_k_dim", 0)
-    values = v * getattr(module, "head_v_dim", 0)
+    dims = ("num_k_heads", "num_v_heads", "head_k_dim", "head_v_dim")
+    sizes = [getattr(module, d, None) for d in dims]
+    if not all(isinstance(n, int) and n > 0 for n in sizes):
+        return False
+    k, v, key_dim, value_dim = sizes
+    keys, values = k * key_dim, v * value_dim
     width = keys * 2 + values
     return (
-        keys > 0
-        and values > 0
-        and v % k == 0
+        v % k == 0
         and getattr(module, "activation", None) in ("silu", "swish")
         and isinstance(conv, nn.Conv1d)
         and conv.in_channels == conv.out_channels == conv.groups == width
@@ -185,6 +185,26 @@ def fused_delta_writer(module):
     )
 
 
+def _memory_layout_supported(module):
+    # Match the branches used for capture and deployment. A partial fused
+    # layout must never qualify on the strength of a separate value path.
+    value = getattr(module, "recurrent_value", None)
+    if hasattr(module, "in_proj_qkv"):
+        return value is None and fused_delta_writer(module)
+    if value is None:
+        return delta_writer(module)
+    conv = getattr(module, "convolution", None)
+    return (
+        isinstance(value, nn.Linear)
+        and value is getattr(module, "wv", None)
+        and isinstance(getattr(module, "o_proj", None), nn.Linear)
+        and isinstance(conv, Tensor)
+        and conv.ndim == 2
+        and conv.size(0) >= value.out_features
+        and conv.size(1) > 0
+    )
+
+
 def delta_writers(model):
     found = {}
     if not callable(getattr(model, "batch", None)):
@@ -192,11 +212,7 @@ def delta_writers(model):
     for i, layer in enumerate(model.get_layers()):
         for name in ("self_attn", "linear_attn"):
             module = getattr(layer, name, None)
-            if (
-                delta_writer(module)
-                or fused_delta_writer(module)
-                or isinstance(getattr(module, "recurrent_value", None), nn.Linear)
-            ):
+            if _memory_layout_supported(module):
                 found[i] = module
                 break
     return found

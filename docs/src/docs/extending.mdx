@@ -5,6 +5,8 @@ description: "Add a capability to the shared resolver"
 
 Inspect the decoder stack and the layer's actual write path. Add a structural rule to `properties.py` only if an existing rule cannot express the layout. Keep the model name out of the fit and the scheduler.
 
+Dense writers need a registered floating-point matrix with the declared output and input dimensions. A computed weight can discard an in-place update on the next forward pass. For packed writers with separate storage, register the backing tensor and provide both projection and deployment hooks. Recurrent refinement requires the same value and readout bindings at capture and deployment. Incomplete or conflicting layouts stay out of refinement.
+
 Test an unnamed fixture with the same shapes. Verify hook removal after failure, token positions with left padding, unique storage and exact restoration. For multiple streams, include an input with opposing displacements. For a packed format, score the decoded bytes after rounding and verify unchanged regions after export.
 
 All search paths use ComplianceScorer. The study journal records the effective parameters, matches and weight digest for each completed trial.
