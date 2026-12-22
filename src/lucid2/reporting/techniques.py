@@ -68,6 +68,7 @@ def _stock_settings(p, active=None):
         (i, j) for i, j in p["writers"] if active is None or f"{i}.{j}" in active
     }
     settings = p.copy()
+    settings["reused_writers"] = [w for w in p.get("reused_writers", ()) if tuple(w) in writers]
     if not any(j for _, j in writers):
         settings.pop("branch_gain", None)
     feed_forward = p.get("periodic_branch") == "feed_forward"
@@ -79,7 +80,7 @@ def _stock_settings(p, active=None):
 
 def _stock_features(p):
     """Name the refinements enabled on the selected writers."""
-    if p.get("all_visits"):
+    if p.get("reused_writers"):
         yield "all visits of reused writers"
     if p.get("subset"):
         yield "writer omission"

@@ -709,9 +709,7 @@ def test_projection_parent_gets_protected_gain_search(fit):
     base = next(p for p in schedule.locations(session) if p["fit"] == fit)
     parent = record(0, base)
     child, attrs = ask(session, [parent])
-    assert (
-        child["parent"] == 0 and child["protect_read"] and child["require_read_change"]
-    )
+    assert child["parent"] == 0 and child["protect_read"]
     assert child["fit"] == fit and attrs["cursor"] == 0
     child_row = record(1, child)
     assert schedule.memory_candidate([parent, child_row], protect_read=True) != child

@@ -235,7 +235,7 @@ def _diagnostic_fixture():
             modulation=1.5,
             branch_gain=0.8,
             column_fraction=0.1,
-            all_visits=True,
+            reused_writers=[[1, 0]],
             moves=[[1, 1, "input", 1, 2, 0.1]],
         ),
         row(
@@ -315,6 +315,7 @@ def test_diagnostic_coverage_and_selection():
     assert features["Packed projections"] == {"iterative": 1, "conditional": 1}
     assert features["Recorded writer projections"] == {"iterative (base)": 1}
     for feature in (
+        "all visits of reused writers",
         "periodic attention gains",
         "writer omission",
         "input coordinate adjustment",

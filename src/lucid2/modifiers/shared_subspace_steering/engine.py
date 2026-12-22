@@ -744,12 +744,8 @@ class Session:
                     self.writer_stats[f"{i}.{name}"] = {"skipped": str(exc)}
                     continue
                 self.writer_stats[f"{i}.{name}"] = {"protected_rank": rank}
-                # Earlier journals accepted a write even if protection removed
-                # the entire read update. Preserve that path for exact replay.
-                if not p.get("require_read_change"):
-                    protected = True
                 # Match the relative rank tolerance of the input projector.
-                elif delta.norm() <= READOUT_RTOL * unprojected.float().norm().to(delta.device):
+                if delta.norm() <= READOUT_RTOL * unprojected.float().norm().to(delta.device):
                     self.writer_stats[f"{i}.{name}"]["skipped"] = "Empty projected readout"
                     continue
             if getattr(self, "codec", None) is not None:
@@ -790,7 +786,7 @@ class Session:
                 continue
             if w not in self.original:
                 self.original[w] = w.clone()
-            check_read = readout and p.get("require_read_change") and p.get("protect_read")
+            check_read = readout and p.get("protect_read")
             before = w.clone() if check_read and w in touched else self.original[w]
             apply_delta(w, delta, gain * scales.get((i, name), 1.0))
             grid = getattr(writer, "s3_grid", None)

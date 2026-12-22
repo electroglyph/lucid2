@@ -156,26 +156,24 @@ def stock_sites(session):
     return result
 
 
-def stock_inputs(session, i, j, *, all_visits):
-    """Keep the prompt axis intact until after the calibration split."""
+def stock_inputs(session, i, j):
+    """Keep all invocations of a prompt together for both planning and fitting."""
     x = session.x[i, j]
-    if all_visits:
-        visits = getattr(session, "visits", {}).get((i, j))
-        if visits is not None:
-            if (
-                visits.ndim != 3 or not visits.size(1)
-                or (visits.size(0), visits.size(2)) != x.shape
-            ):
-                raise IneligibleFit("Misaligned stock writer visits")
-            return visits
-    return x
+    visits = getattr(session, "visits", {}).get((i, j))
+    if visits is None:
+        return x
+    if (
+        visits.ndim != 3 or not visits.size(1)
+        or (visits.size(0), visits.size(2)) != x.shape
+    ):
+        raise IneligibleFit("Misaligned stock writer visits")
+    return visits
 
 
 def sparse_stock(session, i, j, params):
     """Regress a sparse input gate for the writer's own mean output contrast."""
     w = session.writers[i][j].weight.float()
-    # Earlier journals used only the final invocation of a reused writer.
-    rows = stock_inputs(session, i, j, all_visits=params.get("all_visits", False))
+    rows = stock_inputs(session, i, j)
     guards = getattr(session, "guards", {}).get((i, j))
     return fit_stock(w, rows, session.g[i], session.b[i], guards, params)
 

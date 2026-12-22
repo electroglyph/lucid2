@@ -770,7 +770,7 @@ def test_card_reports_stock_fit_and_only_active_writers():
         "principal", basis="stock", writers=[[2, 0], [2, 1], [3, 1]],
         column_fraction=.075, gate_ridge=.035, reference_weight=64., output_mix=.25,
         period=2, phase=0, modulation=1.5, periodic_branch="feed_forward",
-        branch_gain=.8, all_visits=True, subset=True,
+        branch_gain=.8, reused_writers=[[3, 1]], subset=True,
         moves=[[2, 0, "output", 0, 3, -.5], [3, 1, "input", 1, 2, .25]],
     )
     row["writer_stats"] = {
@@ -789,6 +789,9 @@ def test_card_reports_stock_fit_and_only_active_writers():
     assert "periodic feed-forward gains" in run and "writer omission" in run
     assert "strength screening" in run and "input coordinate" in run
     assert "output block" in run
+    row["parameters"]["reused_writers"] = [[2, 0]]
+    method, run = s3_card(row, [row]).split("## Run methodology")
+    assert "all visits" not in method and "all visits" in run
 
 
 def test_card_distinguishes_all_screened_fits_from_lora_export():

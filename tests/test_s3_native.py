@@ -824,7 +824,6 @@ def test_protected_recurrent_readouts_replay_and_export(tmp_path, fit):
         read=2.15,
         write=0.35,
         protect_read=True,
-        require_read_change=True,
     )
     stock = [w.clone() for w in model.parameters()]
     digest = s.apply(p)

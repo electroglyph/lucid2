@@ -1269,28 +1269,28 @@ def test_stock_optimizer_anchors_to_the_exact_omission(monkeypatch):
     assert anchors == [(selected["writers"], 1)]
 
 
-def test_stock_replay_preserves_last_visit_and_rejects_misaligned_visits():
+def test_stock_fit_always_uses_available_visits_and_rejects_misaligned_visits():
     from lucid2.search.schedule import principal_locations
     from lucid2.search.stock_windows import measure
 
     s = discovery_fixture()
     site = (0, 0)
     s.principal_sites = {site}
-    legacy = next(principal_locations(s))
-    assert "all_visits" not in legacy
-    digest = s.apply(legacy)
+    direct = next(principal_locations(s))
+    digest = s.apply(direct)
     s.restore()
     last = s.x[site]
     s.visits[site] = torch.stack([last.roll(1, dims=1), last], dim=1)
-    assert s.apply(legacy) == digest
-    s.restore()
     current = next(principal_locations(s))
-    assert s.apply(current) != digest
+    reused = s.apply(current)
+    assert reused != digest
+    s.restore()
+    assert s.apply(direct) == reused
     s.restore()
     s.visits[site] = s.visits[site][:-1]
     assert measure(s, [site]) == {}
     with pytest.raises(IneligibleFit):
-        s.apply(current)
+        s.apply(direct)
     assert not s.original
 
 
@@ -1303,7 +1303,8 @@ def test_reused_gate_matches_explicit_expansion_of_every_invocation():
     s.visits[0, 0] = x
     s.x[0, 0] = x[:, -1]
     s.guards = {(0, 0): torch.randn(8, 9, generator=gen)}
-    actual = principal.sparse_stock(s, 0, 0, dict(GATE, all_visits=True))
+    actual = principal.sparse_stock(s, 0, 0, GATE)
+    s.visits.clear()
     # Independent construction with three consecutive rows per prompt.
     s.x[0, 0] = torch.cat(list(x))
     s.g[0] = s.g[0].repeat_interleave(3, 0)
@@ -1636,3 +1637,26 @@ def test_disjoint_addition_shares_native_principal_digest():
     s.restore()
     assert s.apply(params) == legacy
     s.restore()
+
+
+def test_omitting_only_reused_writer_removes_reuse_from_trial_and_card():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import principal_locations, stock_subsets
+    from lucid2.reporting.cards import _stock_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    s = discovery_fixture()
+    s.principal_sites = {(0, 0), (1, 0)}
+    x = s.x[0, 0]
+    s.visits[0, 0] = torch.stack([x, x], dim=1)
+    p = next(principal_locations(s))
+    feature = ("Additional techniques", "all visits of reused writers")
+    attrs = dict(parameters=p, mean_kl=.05)
+    assert feature in set(trial_techniques(attrs))
+    row = Observation(0, attrs, 1., 0.)
+    drop, keep = stock_subsets([row], .1)
+    assert drop["writers"] == [[1, 0]]
+    assert feature in set(trial_techniques({"parameters": keep}))
+    assert feature not in set(trial_techniques({"parameters": drop}))
+    assert "all visits" in " ".join(_stock_lines(p, {"0.0"}))
+    assert "all visits" not in " ".join(_stock_lines(p, {"1.0"}))

@@ -76,7 +76,7 @@ def measure(session, sites):
             continue
         w = session.writers[i][j].weight.float()
         try:
-            x = stock_inputs(session, i, j, all_visits=True).to(w)
+            x = stock_inputs(session, i, j).to(w)
         except IneligibleFit:
             continue
         if len(x) != n + len(b) or g.shape[-1] != w.size(0):

@@ -52,8 +52,9 @@ def _principal_windows(session, basis, sites):
         )
         if basis == "stock":
             base.update(GATE)
-            if visits and any(site in visits for site in available):
-                base["all_visits"] = True
+            reused = [list(site) for site in available if site in visits]
+            if reused:
+                base["reused_writers"] = reused
             if any(j == 0 for _, j in available) and any(j != 0 for _, j in available):
                 base["branch_gain"] = 1.0
             variants = iter(patterns(available, measurements, cycle))
@@ -94,6 +95,10 @@ def stock_subsets(done, max_kld):
     writers = source["writers"]
     for i, site in enumerate(writers):
         candidate = dict(source, writers=writers[:i] + writers[i + 1:], subset=True)
+        if "reused_writers" in source:
+            candidate["reused_writers"] = [
+                w for w in source["reused_writers"] if w != list(site)
+            ]
         if "moves" in source:
             candidate["moves"] = [m for m in source["moves"] if m[:2] != list(site)]
         yield candidate
@@ -539,7 +544,6 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
                     )
                     if projected:
                         candidate["protect_read"] = True
-                        candidate["require_read_change"] = True
                     return candidate
     return None
 

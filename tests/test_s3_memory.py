@@ -549,7 +549,6 @@ def test_protected_fused_readout_preserves_query_and_key_rows(multimodal, fit, a
         next(p for p in locations(session) if p["fit"] == fit),
         parent=1,
         protect_read=True,
-        require_read_change=True,
         input_protection=alpha,
         read=2.0,
         write=0.25,
@@ -592,7 +591,6 @@ def test_null_readout_cannot_be_counted_as_protected_write(rotated):
                 "read": 1.0,
                 "write": 0.0,
                 "protect_read": True,
-                "require_read_change": True,
             },
             {},
             {(0, "o_proj"): delta},
@@ -600,11 +598,11 @@ def test_null_readout_cannot_be_counted_as_protected_write(rotated):
         )
     s.restore()
     assert torch.equal(before, m.o_proj.weight)
-    # A legacy combined edit must still reproduce its original value write.
+    # A value write alone cannot count as a protected readout.
     stock = m.v_proj.weight.clone()
     updates = {(0, "o_proj"): delta, (0, "v_proj"): torch.ones_like(stock)}
-    s._deploy_memory({"read": 1.0, "write": 1.0, "protect_read": True}, {}, updates, {})
-    assert torch.equal(m.v_proj.weight, stock + 1)
+    with pytest.raises(IneligibleFit, match="readout"):
+        s._deploy_memory({"read": 1.0, "write": 1.0, "protect_read": True}, {}, updates, {})
     s.restore()
     assert torch.equal(m.v_proj.weight, stock)
 
