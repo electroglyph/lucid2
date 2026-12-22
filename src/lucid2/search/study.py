@@ -191,6 +191,108 @@ def check_ram(session, limit):
         )
 
 
+def has_journal(directory: Path) -> bool:
+    path = directory / "s3.journal"
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _open_study(directory, *, sampler=None, directions=None):
+    import optuna
+    from optuna.storages import JournalStorage
+    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+
+    path = str(directory / "s3.journal")
+    existing = has_journal(directory)
+    if not existing and directions is None:
+        raise FileNotFoundError(path)
+    storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
+    # Creating an existing Optuna study appends a record even on a rejected resume.
+    if existing:
+        try:
+            return optuna.load_study(storage=storage, study_name="s3", sampler=sampler)
+        except KeyError as exc:
+            raise ValueError("Missing S³ study in journal") from exc
+    return optuna.create_study(
+        storage=storage, study_name="s3", sampler=sampler, directions=directions
+    )
+
+
+def _directions(kl):
+    return ["maximize", "minimize"] if kl else ["maximize"]
+
+
+def _check_objectives(study, kl):
+    if [d.name.lower() for d in study.directions] != _directions(kl):
+        raise ValueError("Incompatible S³ objective directions. Choose a fresh directory.")
+
+
+def _search_plan(session, propose, *, kl, applied, composition, paired):
+    """Identify the proposal rules and measured sites needed to resume search."""
+    stock = set(getattr(session, "stock_sites", ()))
+    principal = set(getattr(session, "principal_sites", ()))
+    readouts = getattr(session, "readout_sites", {})
+    packed = getattr(session, "projections", ())
+    streams = getattr(session, "injection", None)
+    memory = getattr(session, "memory", None)
+    oblique = getattr(session, "oblique", False)
+    measured = getattr(session, "measured_regression", False)
+    joint = getattr(session, "joint", None) or getattr(session, "convolutions", None)
+
+    # Keep the journal bit assignments stable. Group revisions by the
+    # capability that enables them so a change affects only eligible searches.
+    bits = {3 if kl else 2, 22, 23, 24, 27}
+
+    def enable(active, *positions):
+        if active:
+            bits.update(positions)
+
+    enable(streams, 0)
+    enable(kl and memory, 1)
+    enable(measured, 4)
+    enable(getattr(session, "adaptive_ptq", False), 5)
+    enable(kl and (streams or memory), 6)
+    enable(measured and streams, 9)
+    enable(getattr(session, "sequential", False), 16)
+    enable(oblique, 17)
+    enable(readouts, 18)
+    enable(oblique or memory, 19)
+    enable(paired, 20)
+    enable(kl or oblique or memory, 21)
+    enable(principal, 26, 28, 29, 30, 31, 32, 33)
+    enable(stock - principal or getattr(session, "principal_factors", None), 38)
+    enable(composition, 39, 43)
+    enable(composition and not hasattr(session, "capture_composition"), 44)
+    enable(storage_policy(session), 46)
+    enable(packed, 11, 13, 41, 42, 47)
+    if applied and kl:
+        bits.add(45)
+        enable(packed, 8, 10, 40)
+        enable(not packed, 7, 14, 15)
+        enable(not packed and joint, 12)
+    enable(applied and not kl, 48)
+
+    # A different measured writer changes the proposal plan even when
+    # the set of enabled fit names stays identical. Check on resume only.
+    sites = getattr(session, "oblique_sites", {})
+    bindings = dict(
+        oblique=[list(site) for site in sorted(sites)],
+        readout=[list(site) for site in sorted(readouts.items())],
+        modes=list(getattr(session, "modes", {})) if sites else [],
+        trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
+    )
+    if stock - principal:
+        bindings["stock"] = [list(k) for k in sorted(stock)]
+    if principal:
+        bindings["principal"] = [list(k) for k in sorted(principal)]
+    if (stock or principal) and hasattr(propose, "principal_plan"):
+        bindings["principal_plan"] = propose.principal_plan
+    if packed:
+        bindings["projections"] = list(session.projections)
+        bindings["expansion_sites"] = getattr(propose, "expansion_sites", [])
+        bindings["attention_sites"] = sorted(getattr(session, "writes", {}))
+    return sum(1 << n for n in bits), bindings
+
+
 def run_study(
     directory: Path,
     *,
@@ -220,8 +322,6 @@ def run_study(
     """
     import optuna
     from filelock import FileLock
-    from optuna.storages import JournalStorage
-    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
     from optuna.trial import TrialState
 
     if not identity:
@@ -241,12 +341,8 @@ def run_study(
         raise ValueError("Finalist selection requires KL measurements")
     limit = validate_max_kld(max_kld) if kl_prompts else None
 
-    def fingerprint(identity):
-        # Replay and resume verify the recorded policy. Resume also compares
-        # the requested limit and ordered controls below.
-        if "max_kld" in attrs:
-            identity = [2, identity, attrs["max_kld"], attrs["kl_controls"]]
-        elif "identity" not in attrs and limit is not None:
+    def fingerprint(identity, controls_id, limit):
+        if controls_id is not None:
             identity = [2, identity, limit, controls_id]
         payload = json.dumps(
             [
@@ -262,10 +358,10 @@ def run_study(
         )
         return hashlib.sha256(payload.encode()).hexdigest()
 
-    if budget is None and not (directory / "s3.journal").is_file():
-        raise FileNotFoundError(directory / "s3.journal")
+    path = directory / "s3.journal"
+    if budget is None and not path.is_file():
+        raise FileNotFoundError(path)
     directory.mkdir(parents=True, exist_ok=True)
-    path = str(directory / "s3.journal")
 
     def evaluate():
         replies = session.generate(scorer.prompts, seed)
@@ -376,180 +472,80 @@ def run_study(
             else:
                 session.restore()
 
-    with FileLock(path + ".runner", timeout=0), ExitStack() as screening_resources:
-        storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
-        if budget is None:
-            try:
-                study = optuna.load_study(storage=storage, study_name="s3")
-            except KeyError as exc:
-                raise ValueError("Missing S³ study in replay journal") from exc
-        else:
-            study = optuna.create_study(
-                storage=storage,
-                study_name="s3",
-                directions=["maximize", "minimize"] if kl_prompts else ["maximize"],
-                sampler=sampler,
-                load_if_exists=True,
-            )
-        protocol = 5 if getattr(session, "injection", None) else 4
-        if storage_policy(session):
-            protocol += 70368744177664  # Shared encoded identity and anchor-preserving fits.
-        if composition_enabled:
-            if not hasattr(session, "capture_composition"):
-                protocol += 17592186044416  # Preserve existing storage on refinement.
-            protocol += 8796093022208  # Native composition identity and gain retries.
-            protocol += 549755813888  # Principal block probes within refinement.
-        protocol += 134217728  # Capability-aware windows and principal memory refinement.
-        protocol += 4194304  # Continuous input protection and measured recovery.
-        protocol += 16777216  # Screen local strength probes on deployed KL.
-        protocol += 8388608  # Full protection probes and KL-scaled follow-ups.
-        if getattr(session, "sequential", False):
-            protocol += 65536  # Sequential residual fits.
-        if getattr(session, "projections", ()):
-            protocol += 140737488355328  # Coverage-aware packed projection comparisons.
-            protocol += 4398046511104  # Canonical packed site order and protection defaults.
-            protocol += 2199023255552  # Fixed-order packed displacement cutoff.
-            protocol += 2048  # Expanded direct PTQ projection choices.
-            protocol += 8192  # Check scale budgets after binary16 rounding.
-        if getattr(session, "adaptive_ptq", False):
-            protocol += 32
-        if kl_prompts:
-            protocol += 4
-            if applied:
-                protocol += 35184372088832  # Reuse over-limit KL on rounded gain retries.
-            # Non-packed KL searches now revisit promising over-limit windows.
-            if applied and not getattr(session, "projections", ()):
-                protocol += 32768  # Adaptive coverage and measured strength brackets.
-                protocol += 16384  # Near-cutoff ties and joint basis allocation.
-                protocol += 128
-                if getattr(session, "joint", None) or getattr(session, "convolutions", None):
-                    protocol += 4096  # KL recovery for joint and convolution fits.
-            elif applied:
-                protocol += 1099511627776  # Matched packed regression window expansion.
-                protocol += 256  # Packed refinement tracks measured midpoint outcomes.
-                protocol += 1024  # Packed KL isolates each control sequence.
-            if getattr(session, "memory", None):
-                protocol += 2
-            # KL-aware stream and memory proposals change the resume sequence.
-            if getattr(session, "injection", None) or getattr(session, "memory", None):
-                protocol += 64
-        if getattr(session, "oblique", False):
-            protocol += 131072  # Covariance-aware projection and restoration.
-        if getattr(session, "principal_sites", None):
-            protocol += 8589934592  # Reused writers, exact omissions and retained probe history.
-            protocol += 4294967296  # Branch-aware periodic search and matched gain probes.
-            protocol += 2147483648  # Held-out stock windows and periodic gains.
-            protocol += 1073741824  # Search both stock rank-one factors.
-            protocol += 536870912  # Matched stock writer omissions.
-            protocol += 268435456  # Stock rank-one transport proposals.
-            protocol += 67108864  # Writer-level principal refits and source recovery.
-        stock = set(getattr(session, "stock_sites", ()))
-        principal = set(getattr(session, "principal_sites", ()))
-        if stock - principal or getattr(session, "principal_factors", None):
-            protocol += 274877906944  # Encoded stock writers and adapter interleaving.
-        if getattr(session, "readout_sites", None):
-            protocol += 262144  # Reference-protected memory proposals.
-        if getattr(session, "oblique", False) or getattr(session, "memory", None):
-            protocol += 524288  # Projection coverage and KL-feasible memory parents.
-        if getattr(session, "measured_regression", False):
-            protocol += 16
-            if getattr(session, "injection", None):
-                protocol += 512  # Per-stream target transport.
-        if finalists is not None:
-            protocol += 1048576  # Tied leaders and cross-pass generation batches.
-        if (
-            kl_prompts
-            or getattr(session, "oblique", False)
-            or getattr(session, "memory", None)
-        ):
-            protocol += 2097152  # Feasible fit rewards and numerical projection checks.
+    with FileLock(f"{path}.runner", timeout=0), ExitStack() as screening_resources:
+        replay = budget is None
+        study = _open_study(
+            directory, sampler=sampler, directions=None if replay else _directions(kl_prompts)
+        )
         attrs = study.user_attrs
-        # A different measured writer changes the proposal plan even when
-        # the set of enabled fit names stays identical. Check on resume only.
-        sites = getattr(session, "oblique_sites", {})
-        readouts = getattr(session, "readout_sites", {})
-        bindings = dict(
-            oblique=[list(site) for site in sorted(sites)],
-            readout=[list(site) for site in sorted(readouts.items())],
-            modes=list(getattr(session, "modes", {})) if sites else [],
-            trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
-        )
-        if stock - principal:
-            bindings["stock"] = [list(k) for k in sorted(stock)]
-        if principal:
-            bindings["principal"] = [list(k) for k in sorted(principal)]
-        if (stock or principal) and hasattr(propose, "principal_plan"):
-            bindings["principal_plan"] = propose.principal_plan
-        if getattr(session, "projections", ()):
-            bindings["projections"] = list(session.projections)
-            bindings["expansion_sites"] = getattr(propose, "expansion_sites", [])
-            bindings["attention_sites"] = sorted(getattr(session, "writes", {}))
-        controls_id = (
-            hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
-            if kl_prompts
-            else None
-        )
-        # Bind both objective semantics and control order to new journals. Old
-        # single-objective manifests retain their original fingerprint on replay.
-        options = None
-        if len(study.directions) == 2:
-            options = (
-                attrs.get("kl_policy")
-                if budget is None
-                else kld.policy(
-                    getattr(getattr(session, "local", None), "settings", None)
-                )
-            )
-            if options is not None:
-                identity = dict(identity, kl_screen_v2=options)
-            identity = dict(
-                identity,
-                objectives="compliance-kl-v1",
-                controls=controls_id
-                if budget is not None
-                else attrs.get("kl_controls"),
-            )
-        if budget is None and "identity" not in attrs:
+        if replay and "identity" not in attrs:
             raise ValueError("Missing study identity in replay journal")
-        if "identity" not in attrs and not study.trials:
-            study.set_user_attr("protocol", protocol)
-            study.set_user_attr("projection_bindings", bindings)
-            if controls_id:
-                study.set_user_attr("kl_controls", controls_id)
-                study.set_user_attr("kl_policy", options)
-                study.set_user_attr("max_kld", limit)
-            study.set_user_attr("identity", fingerprint(identity))
-        elif budget is not None and attrs.get("kl_controls") != controls_id:
-            raise ValueError(
-                "Incompatible KL controls. Resume with the same ordered prompts."
+        # Replay needs the recorded policy and ordered control digest only.
+        # A partially initialized study has no identity. Ignore any stale
+        # objective attributes left before the first trial.
+        if replay:
+            controls_id = attrs.get("kl_controls")
+            limit = attrs.get("max_kld")
+        else:
+            controls_id = (
+                hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()
+                if kl_prompts else None
             )
-        elif attrs.get("identity") != fingerprint(identity):
+        _check_objectives(study, controls_id is not None)
+        if "identity" in attrs and not replay:
+            if attrs.get("kl_controls") != controls_id:
+                raise ValueError("Incompatible KL controls. Resume with the same ordered prompts.")
+            if attrs.get("max_kld") != limit:
+                raise ValueError("Incompatible max_kld. Choose a fresh study directory.")
+            # Preserve the original JSON number type for the fingerprint.
+            limit = attrs.get("max_kld")
+        if controls_id is not None:
+            options = (
+                attrs.get("kl_policy") if replay
+                else kld.policy(getattr(getattr(session, "local", None), "settings", None))
+            )
+            identity = dict(
+                identity, kl_screen_v2=options, objectives="compliance-kl-v1",
+                controls=controls_id,
+            )
+        digest = fingerprint(identity, controls_id, limit)
+        initialize = "identity" not in attrs and not study.trials
+        if not initialize and attrs.get("identity") != digest:
             raise ValueError("Incompatible S³ study. Choose a fresh directory.")
-        elif budget is not None and attrs.get("protocol") != protocol:
-            # Keep digest-checked replay available for earlier studies.
-            raise ValueError(
-                "Incompatible S³ search protocol. Choose a fresh directory."
-            )
-        elif budget is not None and attrs.get("projection_bindings", bindings) != bindings:
-            raise ValueError("Incompatible measured projection bindings. Choose a fresh directory.")
-        elif budget is not None and attrs.get("max_kld") != limit:
-            raise ValueError("Incompatible max_kld. Choose a fresh study directory.")
-        if metadata is not None and "metadata" not in attrs and budget is not None:
-            study.set_user_attr("metadata", metadata)
-        if budget is None:
+        if replay:
             return None
-        if held_out is not None:
-            panel_id = holdout.fingerprint(held_out)
-            if attrs.get("holdout_panel", panel_id) != panel_id:
-                raise ValueError("Resume with the same held-out prompts and phrases")
-            if "holdout_panel" not in attrs:
-                study.set_user_attr("holdout_panel", panel_id)
-        if finalists is not None:
-            finalists.check_resume(attrs.get("paired_v1"))
+
+        # Validate the complete resume request before writing any attributes.
         if requested_refinements < attrs.get("refinement_trials", 0):
             raise ValueError("A resumed refinement budget can only increase")
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
+        if finalists is not None:
+            finalists.check_resume(attrs.get("paired_v1"))
+        panel_id = holdout.fingerprint(held_out) if held_out is not None else None
+        if panel_id and attrs.get("holdout_panel", panel_id) != panel_id:
+            raise ValueError("Resume with the same held-out prompts and phrases")
+        protocol, bindings = _search_plan(
+            session, propose, kl=bool(kl_prompts), applied=applied,
+            composition=composition_enabled, paired=finalists is not None,
+        )
+        if not initialize:
+            if attrs.get("protocol") != protocol:
+                raise ValueError("Incompatible S³ search protocol. Choose a fresh directory.")
+            if attrs.get("projection_bindings") != bindings:
+                raise ValueError("Incompatible measured projection bindings. Choose a fresh directory.")
+        else:
+            study.set_user_attr("protocol", protocol)
+            study.set_user_attr("projection_bindings", bindings)
+            if controls_id is not None:
+                study.set_user_attr("kl_controls", controls_id)
+                study.set_user_attr("kl_policy", options)
+                study.set_user_attr("max_kld", limit)
+            study.set_user_attr("identity", digest)
+        if metadata is not None and "metadata" not in attrs:
+            study.set_user_attr("metadata", metadata)
+        if panel_id and "holdout_panel" not in attrs:
+            study.set_user_attr("holdout_panel", panel_id)
         if finalists is not None and attrs.get("paired_v1") != vars(finalists):
             study.set_user_attr("paired_v1", vars(finalists))
         study.set_user_attr("refinement_trials", requested_refinements)
@@ -675,13 +671,13 @@ def run_study(
                         "best_trial": leader["trial"] if leader is not None else None,
                         "trial": t.number,
                         "total": budget,
-                        "fit": t.user_attrs["parameters"]["fit"],
+                        "fit": t.user_attrs["parameters"].get("fit", "edit"),
                         "score": t.values[0],
                         "matches": t.user_attrs["matches"],
                     }
-                    if "phase" in t.user_attrs:
-                        fields["phase"] = t.user_attrs["phase"]
-                        fields["phase_reason"] = t.user_attrs["phase_reason"]
+                    for key in ("phase", "phase_reason"):
+                        if key in t.user_attrs:
+                            fields[key] = t.user_attrs[key]
                     if "mean_kl" in t.user_attrs:
                         fields["mean_kl"] = t.user_attrs["mean_kl"]
                         fields["eligible"] = eligible(t.user_attrs, limit)
@@ -692,7 +688,9 @@ def run_study(
                         label += f" ({fields['branches']})"
                     phase = fields.get("phase", "")
                     if phase:
-                        phase += f" ({fields['phase_reason']}) | "
+                        if fields.get("phase_reason"):
+                            phase += f" ({fields['phase_reason']})"
+                        phase += " | "
                     kl = ""
                     if "mean_kl" in fields:
                         kl = f" | KL {fields['mean_kl']:.5f}"
@@ -856,19 +854,8 @@ def run_study(
 
 
 def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None):
-    import optuna
-    from optuna.storages import JournalStorage
-    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
-
-    path = Path(directory) / "s3.journal"
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    storage = JournalStorage(
-        JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
-    )
-    study = optuna.load_study(study_name="s3", storage=storage)
     return _ranking(
-        study,
+        _open_study(Path(directory)),
         screened=screened,
         finalist_count=finalist_count,
         refinement_snapshot=refinement_snapshot,
@@ -884,6 +871,8 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         completed = completed[:screened]
     attrs = study.user_attrs
     limit = attrs.get("max_kld")
+    if "identity" in attrs or trials:
+        _check_objectives(study, limit is not None)
     if finalist_count is None:
         finalist_count = attrs.get("paired_v1", {}).get("count")
     decision = decision_id(attrs, len(completed), finalist_count)

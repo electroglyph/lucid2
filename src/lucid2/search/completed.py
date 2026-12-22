@@ -9,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 from .finalists import Finalists
 from .manifest import matches_study
 from .runner import RealignResult
-from .study import ranking
+from .study import has_journal, ranking
 
 
 def publication_key(repo, revision, settings, inputs):
@@ -58,7 +58,7 @@ def completed_export(
     diagnostics,
     archive,
 ):
-    if not key or not (work / "s3.journal").is_file():
+    if not key or not has_journal(work):
         return None
     report = ranking(work)
     decision = report["selection"]

@@ -12,6 +12,7 @@ from lucid2.infra.hub import PeriodicDiagnostics, push_model_to_hub
 from lucid2.search.study import (
     BUDGET_PRESETS as BUDGET_PRESETS,
     DEFAULT_MAX_KLD,
+    has_journal,
     resolve_budget,
     validate_max_kld,
     validate_ram_limit,
@@ -107,8 +108,7 @@ def realign(
     if push_to_hub and str(model).strip().casefold() == push_to_hub.strip().casefold():
         raise ValueError("Choose a destination different from the source model")
     work = Path(work_dir).expanduser().resolve()
-    journal = work / "s3.journal"
-    if resume_only and (not journal.is_file() or not journal.stat().st_size):
+    if resume_only and not has_journal(work):
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
         )

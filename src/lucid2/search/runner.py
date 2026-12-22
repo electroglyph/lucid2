@@ -24,6 +24,7 @@ from .holdout import panel
 from .schedule import scheduler
 from .study import (
     DEFAULT_MAX_KLD,
+    has_journal,
     ranking,
     run_study,
     validate_max_kld,
@@ -514,7 +515,9 @@ def run_search(
     if work.is_relative_to(path):
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
-    previous = ranking(work) if (work / "s3.journal").is_file() else {}
+    previous = ranking(work) if has_journal(work) else {}
+    if trial is not None and not previous.get("study"):
+        raise ValueError("Missing trial journal")
     metadata = previous.get("metadata", {})
     if ptq and previous.get("study") and not _PTQ_POLICY.items() <= metadata.items():
         raise ValueError(
@@ -670,8 +673,6 @@ def run_search(
         if prefix:
             identity["answer_prefix"] = prefix
         if trial is not None:
-            if not (work / "s3.journal").exists():
-                raise ValueError("Missing trial journal")
             n_trials = None
         report_progress(f"Found {len(session.windows)} candidate windows")
         principal_info = {}

@@ -811,3 +811,159 @@ def test_storage_projection_protocol_requires_fresh_search_and_allows_replay(tmp
     assert run(tmp_path, session, None) is None
     assert run(tmp_path / "new", session, 1).number == 0
     assert run(tmp_path / "new", session, 2).number == 1
+
+
+@pytest.mark.parametrize(
+    "directions, controls",
+    [
+        (["minimize"], ()),
+        (["maximize", "minimize"], ()),
+        (["maximize"], ("control",)),
+        (["minimize", "maximize"], ("control",)),
+    ],
+)
+def test_wrong_objectives_stop_before_adopting_an_empty_journal(
+    tmp_path, monkeypatch, directions, controls
+):
+    from lucid2.search import study
+
+    model = Model()
+    model.local = object()
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    storage = optuna.storages.JournalStorage(backend)
+    journal = optuna.create_study(storage=storage, study_name="s3", directions=directions)
+    with pytest.raises(ValueError, match="objective"):
+        audit_study(tmp_path, session=model, kl_prompts=controls)
+    assert not journal.user_attrs
+    assert not journal.trials
+
+
+def test_missing_measured_bindings_do_not_allow_new_search(tmp_path, monkeypatch):
+    model = Model()
+    model.principal_sites = {(2, 0)}
+    original = optuna.Study.set_user_attr
+
+    def without_bindings(self, key, value):
+        if key != "projection_bindings":
+            original(self, key, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(optuna.Study, "set_user_attr", without_bindings)
+        run(tmp_path, model, 1)
+    model.principal_sites = {(3, 0)}
+    with pytest.raises(ValueError, match="bindings"):
+        run(tmp_path, model, 2)
+    assert run(tmp_path, model, None) is None
+    from lucid2.search.study import ranking
+
+    assert list(ranking(tmp_path)["states"]) == [0]
+
+
+@pytest.mark.parametrize("key", ["kl_controls", "max_kld"])
+def test_empty_journal_recovers_from_interrupted_objective_initialization(
+    tmp_path, monkeypatch, key
+):
+    from lucid2.search import study
+
+    model = Model()
+    model.local = object()
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    storage = optuna.storages.JournalStorage(backend)
+    journal = optuna.create_study(
+        storage=storage, study_name="s3", directions=["maximize", "minimize"]
+    )
+    for attr, value in [("kl_controls", "stale"), ("max_kld", 0.4)]:
+        journal.set_user_attr(attr, value)
+        if attr == key:
+            break
+    options = dict(session=model, kl_prompts=("control",), max_kld=0.2)
+    assert audit_study(tmp_path, budget=1, **options).number == 0
+    assert audit_study(tmp_path, budget=2, **options).number == 1
+    assert audit_study(tmp_path, budget=None, session=model) is None
+
+
+def test_resume_requires_same_edit_application_contract(tmp_path):
+    model = Model()
+    audit_study(tmp_path, session=model, budget=1, applied=False)
+
+    def apply(trial):
+        params = {"n": trial.number, "fit": "regression"}
+        model.apply(params)
+        return params
+
+    with pytest.raises(ValueError, match="protocol"):
+        audit_study(tmp_path, budget=2, session=model, applied=True, propose=apply)
+    assert model.edit is None
+
+
+@pytest.mark.parametrize("directions", [["minimize"], ["minimize", "maximize"]])
+def test_ranking_rejects_a_reversed_objective(tmp_path, directions):
+    from lucid2.search.study import ranking
+
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    storage = optuna.storages.JournalStorage(backend)
+    journal = optuna.create_study(storage=storage, study_name="s3", directions=directions)
+    journal.set_user_attr("identity", "fixture")
+    if len(directions) == 2:
+        journal.set_user_attr("max_kld", 0.1)
+    journal.add_trial(optuna.trial.create_trial(values=[0.5] * len(directions)))
+    with pytest.raises(ValueError, match="objective"):
+        ranking(tmp_path)
+
+@pytest.mark.parametrize("phase", [None, "optimizer"])
+def test_progress_for_an_applied_edit_with_no_optional_labels(tmp_path, phase):
+    model = Model()
+
+    def apply(trial):
+        if phase:
+            trial.set_user_attr("phase", phase)
+        params = {"n": 1, **({"fit": "regression"} if phase else {})}
+        model.apply(params)
+        return params
+
+    best = audit_study(tmp_path, session=model, applied=True, propose=apply)
+    assert best.number == 0 and best.value == 1.0
+    assert model.edit is None
+
+
+@pytest.mark.parametrize("invalid", ["budget", "refinement", "panel"])
+def test_invalid_resume_cannot_attach_new_metadata_or_holdout(tmp_path, invalid):
+    panel = ComplianceScorer([{"text": "synthetic", "keywords": ["yes"]}])
+    existing = {"budget": 2, "refinement_trials": 4}
+    if invalid == "panel":
+        existing["held_out"] = panel
+    audit_study(tmp_path, **existing)
+    journal = tmp_path / "s3.journal"
+    before = journal.read_bytes()
+    request = dict(
+        existing,
+        held_out=ComplianceScorer([{"text": "other", "keywords": ["yes"]}]),
+        metadata={"checkpoint": "different"},
+    )
+    if invalid == "budget":
+        request["budget"] = 1
+    elif invalid == "refinement":
+        request["refinement_trials"] = 3
+    with pytest.raises(ValueError, match="increase|held-out"):
+        audit_study(tmp_path, **request)
+    assert journal.read_bytes() == before
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_unrelated_study_is_never_adopted(tmp_path, read_only):
+    from lucid2.search.study import ranking
+
+    path = tmp_path / "s3.journal"
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(path))
+    )
+    optuna.create_study(storage=storage, study_name="other")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="journal"):
+        if read_only:
+            ranking(tmp_path)
+        else:
+            run(tmp_path, Model(), 1)
+    assert path.read_bytes() == before

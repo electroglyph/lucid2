@@ -324,3 +324,13 @@ def test_retry_requires_resolved_settings_and_journal_trial_type(completed, chan
         lucid2.realign("org/source", **options)
         upload.assert_not_called()
         search.assert_called_once()
+
+
+def test_empty_journal_has_no_completed_upload(tmp_path):
+    from lucid2.search.completed import completed_export
+
+    (tmp_path / "s3.journal").touch()
+    assert completed_export(
+        tmp_path, None, "org/source", 1, 0.1, lucid2.S3Settings(), {}, "key",
+        diagnostics=False, archive=False,
+    ) is None

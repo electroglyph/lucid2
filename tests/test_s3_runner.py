@@ -609,10 +609,44 @@ def test_incompatible_packed_studies_stop_before_loading(tmp_path, monkeypatch, 
 
     source = tmp_path / "weights.gguf"
     source.touch()
-    (tmp_path / "s3.journal").touch()
+    (tmp_path / "s3.journal").write_text("record")
     metadata = dict(ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1)
     del metadata[missing]
     monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
     monkeypatch.setattr(runner, "rows", lambda *a, **kw: pytest.fail("loaded inputs"))
     with pytest.raises(ValueError, match="Incompatible PTQ1_0"):
         runner.run_search(source, work_dir=tmp_path, trial=trial)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_manual_trial_requires_journal_before_loading_inputs(tmp_path, monkeypatch, empty):
+    from lucid2.search import runner
+
+    source = tmp_path / "model"
+    source.mkdir()
+    (source / "config.json").write_text("{}")
+    if empty:
+        (tmp_path / "s3.journal").touch()
+    monkeypatch.setattr(runner, "rows", lambda *a, **kw: pytest.fail("loaded inputs"))
+    with pytest.raises(ValueError, match="journal"):
+        runner.run_search(source, work_dir=tmp_path, trial=0)
+
+
+def test_zero_length_journal_can_start_a_new_study(tmp_path, monkeypatch):
+    from lucid2.search import runner
+
+    source = tmp_path / "model"
+    source.mkdir()
+    (source / "config.json").write_text("{}")
+    (tmp_path / "s3.journal").touch()
+
+    class ReachedCheckpoint(Exception):
+        pass
+
+    def check(path):
+        assert path == source
+        raise ReachedCheckpoint
+
+    monkeypatch.setattr(runner, "checkpoint_id", check)
+    with pytest.raises(ReachedCheckpoint):
+        runner.run_search(source, work_dir=tmp_path)

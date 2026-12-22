@@ -31,7 +31,7 @@ Twelve trials are a compatibility check. Inspect `convergence` for coverage and 
 
 ## Resume, export and replay
 
-Increase the **total** budget from 12 to 24 trials and export the selected edit. Keep the model, input rows and settings the same. Choose a fresh directory for each export.
+Increase the **total** budget from 12 to 24 trials and export the selected edit. Keep the model, input rows and settings the same. Choose a fresh directory for each export. An empty `s3.journal` contains no study to replay. A normal search can initialize it. The GUI lists work directories with nonempty journals.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best

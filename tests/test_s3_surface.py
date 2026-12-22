@@ -32,7 +32,10 @@ def test_replay_requires_a_study_manifest_before_loading_anything(tmp_path):
 def test_gui_identifies_work_directories_by_the_journal(tmp_path):
     current = tmp_path / "current"
     current.mkdir()
-    (current / "s3.journal").touch()
+    (current / "s3.journal").write_text("record")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "s3.journal").touch()
     old = tmp_path / "old"
     (old / "search").mkdir(parents=True)
     (old / "search" / "trials.jsonl").touch()

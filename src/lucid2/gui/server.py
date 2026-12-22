@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from lucid2.auto import BUDGET_PRESETS
+from lucid2.search.study import has_journal
 from lucid2.infra.hf_jobs import DEFAULT_HF_JOB_FLAVOR, DEFAULT_HF_JOB_TIMEOUT, HF_JOB_FLAVORS
 
 
@@ -403,7 +404,7 @@ def list_local_entries(path_str: str) -> Dict[str, Any]:
             continue
         if entry.is_dir():
             is_ckpt = (entry / "config.json").is_file() or any(entry.glob("*.safetensors"))
-            is_work = (entry / "s3.journal").is_file()
+            is_work = has_journal(entry)
             dirs.append(
                 {
                     "name": entry.name,
