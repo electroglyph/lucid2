@@ -580,14 +580,12 @@ class Session:
     def supports_composition(self):
         return self.codec is None or callable(getattr(self.codec, "composition_keys", None))
 
-    def apply(self, p, *, value_updates=None):
+    def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
         if "composition" in p:
             from .composition import compose
 
-            if value_updates is not None:
-                raise ValueError("Cannot compose external value updates")
             return compose(self, p)
         self.factors = {}
         self.writer_stats = {}
@@ -663,27 +661,7 @@ class Session:
         if fit == "redirection" and self.gradients is None:
             self.gradients = self.redirect()
         try:
-            if value_updates is None:
-                return self._edit(p)
-            from .properties import fused_delta_writer
-
-            if fit != "joint" or not value_updates:
-                raise ValueError("Unsupported recurrent value update")
-            for (i, name), delta in value_updates.items():
-                m = self.memory.get(i)
-                if name == "in_proj_qkv" and fused_delta_writer(m):
-                    shape = (m.num_v_heads * m.head_v_dim, m.in_proj_qkv.in_features)
-                elif (
-                    name == "wv"
-                    and getattr(m, "recurrent_value", None) is not None
-                    and m.recurrent_value is m.wv
-                ):
-                    shape = m.wv.weight.shape
-                else:
-                    raise ValueError("Unsupported recurrent value update")
-                if delta.shape != shape:
-                    raise ValueError("Invalid recurrent value update shape")
-            return self._edit(p, value_updates=value_updates)
+            return self._edit(p)
         except BaseException:
             self._fit_versions, self._fit_cache = {}, {}
             self.restore()
@@ -1041,7 +1019,7 @@ class Session:
         return self._fit_cache
 
     @torch.no_grad()
-    def _edit(self, p, *, value_updates=None):
+    def _edit(self, p):
         touched = {}
         if p["fit"] == "principal":
             from . import principal
@@ -1239,8 +1217,6 @@ class Session:
             touched[w] = f"{i}.{j}"
         if "parent" in p:
             self._apply_memory(p, touched)
-        if value_updates is not None:
-            self._deploy_memory(p, touched, value_updates, {})
         self._touched = touched
         return deployed_digest(touched, self.original)
 

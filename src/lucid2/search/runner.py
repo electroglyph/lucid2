@@ -472,7 +472,6 @@ def run_search(
     _archive_source=None,
     _publication_key=None,
     diagnostics=None,
-    _experiment=None,
 ):
 
     validate_max_kld(max_kld)
@@ -690,20 +689,13 @@ def run_search(
         principal_info = {}
         recorded_factors = metadata.get("principal_factors")
         if principal_adapter is not None or recorded_factors is not None:
-            if _experiment is not None:
-                raise ValueError("Principal adapters require the standard search")
             from lucid2.infra.principal import attach
 
             principal_info["principal_factors"] = attach(
                 session, work, principal_adapter, expected=recorded_factors, token=hub_token
             )
             identity.update(principal_info)
-        if _experiment is None:
-            propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
-        else:
-            propose = _experiment
-            identity["writer_experiment"] = propose.prepare(session, settings, n_trials)
-            finalists = None
+        propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
         run_study(
             work,
             identity=identity,
@@ -717,7 +709,6 @@ def run_search(
             ),
             propose=propose,
             applied=True,
-            experiment=_experiment,
             diagnostics=diagnostics,
             kl_prompts=controls,
             max_kld=max_kld,
@@ -764,8 +755,6 @@ def run_search(
             refinement_snapshot=_replay_refinements,
             finalist_count=_replay_finalist_count if trial is not None else None,
         )
-        if _experiment is not None:
-            return report
         ranked = [r for r in report["trials"] if r.get("eligible", True)]
         if report["trials"] and not ranked:
             raise ValueError(

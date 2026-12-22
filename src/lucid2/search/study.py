@@ -174,7 +174,6 @@ def run_study(
     min_improvement=None,
     ram_limit_gib=None,
     diagnostics=None,
-    experiment=None,
     refinement_trials=100,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
@@ -194,7 +193,7 @@ def run_study(
     if type(refinement_trials) is not int or refinement_trials < 0:
         raise ValueError("refinement_trials must be a nonnegative integer")
     composition_enabled = (
-        applied and experiment is None and finalists is not None
+        applied and finalists is not None
         and getattr(session, "supports_composition", False)
     )
     requested_refinements = refinement_trials
@@ -240,22 +239,12 @@ def run_study(
     directory.mkdir(parents=True, exist_ok=True)
     path = str(directory / "s3.journal")
 
-    def evaluate(draw_seed=seed):
-        replies = session.generate(scorer.prompts, draw_seed)
+    def evaluate():
+        replies = session.generate(scorer.prompts, seed)
         if diagnostics is not None:
             replies = collect_responses(replies)
-            if draw_seed == seed:
-                study.set_user_attr("baseline_response_digest", response_digest(replies))
-        score = scorer.get_score(replies)
-        if experiment is not None and diagnostics is not None:
-            details = study.user_attrs.get("stock_details", {})
-            details[str(draw_seed)] = {
-                "hit_indices": list(score.hit_indices),
-                "response_digest": response_digest(replies),
-                "response_lengths": getattr(session.local, "lengths", None),
-            }
-            study.set_user_attr("stock_details", details)
-        return score
+            study.set_user_attr("baseline_response_digest", response_digest(replies))
+        return scorer.get_score(replies)
 
     def objective(trial: Trial, refinement=None):
         trace = audit.TrialAudit(session, started) if diagnostics is not None else None
@@ -311,8 +300,7 @@ def run_study(
                 session.apply(parameters)
             if trace:
                 trace.mark("edited")
-            draw_seed = parameters["draw_seed"] if experiment is not None else seed
-            responses = collect_responses(session.generate(scorer.prompts, draw_seed))
+            responses = collect_responses(session.generate(scorer.prompts, seed))
             if trace:
                 trace.mark("generated")
                 trace.data["generation"] = audit.observe(audit.lengths, getattr(session, "local", None))
@@ -509,10 +497,6 @@ def run_study(
                 study.set_user_attr("holdout_panel", panel_id)
         if finalists is not None:
             finalists.check_resume(attrs.get("paired_v1"))
-        if experiment is not None:
-            experiment.start(study)
-            budget += sum(t.state != TrialState.COMPLETE for t in study.trials)
-            attrs = study.user_attrs
         if requested_refinements < attrs.get("refinement_trials", 0):
             raise ValueError("A resumed refinement budget can only increase")
         if budget < attrs.get("budget", 0):
@@ -532,11 +516,6 @@ def run_study(
                     flush=True,
                 )
             study.set_user_attr("baseline", evaluate().value)
-        if experiment is not None and "stock_by_seed" not in attrs:
-            scores = {str(seed): study.user_attrs["baseline"]}
-            for extra_seed in experiment.seeds[1:]:
-                scores[str(extra_seed)] = evaluate(extra_seed).value
-            study.set_user_attr("stock_by_seed", scores)
         attempts_so_far = [t for t in study.get_trials(deepcopy=False) if t.state != TrialState.WAITING]
         refined = sum(t.user_attrs.get("phase") == "composition" for t in attempts_so_far)
         started = len(attempts_so_far) - refined
@@ -579,7 +558,7 @@ def run_study(
                 return dict(
                     trial=t.number,
                     score=t.values[0],
-                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis", "arm", "dose", "draw_seed") if k in params},
+                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis") if k in params},
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 
@@ -660,9 +639,6 @@ def run_study(
                     if "branches" in t.user_attrs["parameters"]:
                         fields["branches"] = t.user_attrs["parameters"]["branches"]
                         label += f" ({fields['branches']})"
-                    if experiment is not None:
-                        current = t.user_attrs["parameters"]
-                        label += f" window {current['block'] + 1} dose {current['dose']:g} seed {current['draw_seed']}"
                     phase = fields.get("phase", "")
                     if phase:
                         phase += f" ({fields['phase_reason']}) | "
@@ -679,9 +655,6 @@ def run_study(
                     best = "no eligible trial"
                     if leader is not None:
                         best = f"#{leader['trial']} {leader['score']:.2%}"
-                        if experiment is not None:
-                            chosen = leader["parameters"]
-                            best += f" {chosen['arm']} dose {chosen['dose']:g} seed {chosen['draw_seed']}"
                         if "mean_kl" in leader:
                             best += f" KL {leader['mean_kl']:.5f}"
                     print(
@@ -763,8 +736,6 @@ def run_study(
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
-        if experiment is not None:
-            diagnostics(study, len(completed), final=True)
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
             if result is None:

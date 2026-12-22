@@ -294,8 +294,6 @@ def projection(session, i, j, w, p, *, cache=None):
     repeated = getattr(session, "visits", {}).get((i, j))
     count = repeated.size(1) if repeated is not None else 1
     strength = p["strength"] / count ** p.get("attenuation", 0.0)
-    if "writer_scales" in p:
-        strength *= p["writer_scales"][f"{i}.{j}"]
     gains = session.joint
     if p.get("fit") == "oblique":
         gains = getattr(session, "oblique_sites", gains)

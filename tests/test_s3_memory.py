@@ -385,47 +385,6 @@ def fused_session(multimodal):
     return Session(wrapper, rows[:4], rows[4:])
 
 
-@pytest.mark.parametrize("multimodal", [False, True])
-@torch.no_grad()
-def test_dynamic_hybrid_writer_study(multimodal):
-    from lucid2.search.writer_experiment import Design, Experiment
-
-    session = fused_session(multimodal)
-    wrapper = session.local
-    design = Design(
-        pairs=4, methods_per_window=14, hybrid_steps=4, branch_exchange=False
-    )
-    exp = Experiment(design, NS(resume=lambda _: None))
-    exp.prepare(session, wrapper.settings, design.block)
-    exp.start(NS(get_trials=lambda **kw: []))
-    weight = session.memory[0].in_proj_qkv.weight
-    stock = weight.clone()
-    assert "branch_exchange" not in design.arms
-    rotating = Design(hybrid_steps=8, branch_exchange=False)
-    assert all(
-        {"stream_prior", "memory_write"} <= set(rotating.methods(i, 888))
-        for i in range(25)
-    )
-    for arm in design.arms:
-        attrs = {}
-        try:
-            p = exp(NS(set_user_attr=attrs.__setitem__))
-            assert p["arm"] == arm
-            if arm == "memory_write":
-                assert torch.equal(weight[:-24], stock[:-24])
-                assert not torch.equal(weight[-24:], stock[-24:])
-            if arm == "stream_prior":
-                assert len(attrs["displacement"]["readout_gains"]) == len(p["writers"])
-            for row in attrs["displacement"]["trajectory"]["target"]:
-                assert (
-                    len(row["shared_gate_change"]) == len(row["router_turnover"]) == 5
-                )
-                assert all(0 <= x <= 1 for x in row["shared_gate"])
-        finally:
-            session.restore()
-        assert torch.equal(stock, weight)
-
-
 def test_protected_readout_uses_reference_visits_and_preserves_value_fit():
     from lucid2.modifiers.shared_subspace_steering.engine import Session
     from lucid2.modifiers.shared_subspace_steering.memory import readout_sites

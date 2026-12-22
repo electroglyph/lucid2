@@ -324,34 +324,6 @@ def native_session(*, extended=False):
     return Session(model, ["12", "3"], ["45", "6"])
 
 
-def test_native_writer_experiment():
-    from lucid2.search.writer_experiment import ARMS, Design, Experiment, capture
-
-    session = native_session()
-    design = Design(pairs=2, methods_per_window=len(ARMS))
-    exp = Experiment(design, NS(resume=lambda _: None))
-    exp.prepare(session, session.local.settings, design.block * 5)
-    exp.start(NS(get_trials=lambda **kw: []))
-    stock = capture(session, exp.rows)
-    assert stock.shape == (4, 32)
-    torch.testing.assert_close(
-        session.local.model.lm_head(stock), session.local.get_logits(exp.rows)
-    )
-    branches = set()
-    for method in ARMS * (5 * design.repeats * len(design.strengths)):
-        attrs = {}
-        try:
-            p = exp(NS(set_user_attr=attrs.__setitem__))
-            branches.add(p["branches"])
-            assert p["arm"] == method
-            assert attrs["digest"]
-            assert len(attrs["displacement"]["calibration_reference_kl"]) == 2
-        finally:
-            session.restore()
-        assert torch.equal(stock, capture(session, exp.rows))
-    assert {"all", "feed_forward", "attention", "shared"} <= branches
-
-
 def test_native_token_batches_and_stream_edit():
     from lucid2.search.schedule import locations
 
@@ -825,42 +797,6 @@ def test_native_draw_scopes_discovered_kernels(available, legacy, interrupt):
     else:
         assert local.draw([], 1, 1, sample=False).item() == (2 if enabled else 1)
     assert target.forward is original
-
-
-def test_hybrid_experiment_restores_and_repeats():
-    from lucid2.search.writer_experiment import Design, Experiment
-
-    session = native_session(extended=True)
-    design = Design(pairs=4, methods_per_window=15, hybrid_steps=2)
-    exp = Experiment(design, NS(resume=lambda _: None))
-    exp.prepare(session, session.local.settings, design.block)
-    exp.start(NS(get_trials=lambda **kw: []))
-    stock = [w.detach().clone() for w in session.local.model.parameters()]
-    hashes = {}
-    for arm in design.arms * 4:
-        attrs = {}
-        try:
-            p = exp(NS(set_user_attr=attrs.__setitem__))
-            assert arm == p["arm"]
-            key = arm, p["dose"]
-            assert hashes.setdefault(key, attrs["digest"]) == attrs["digest"]
-            if arm == "memory_write":
-                assert attrs["digest"] != hashes["protected", p["dose"]]
-            if arm == "stream_prior":
-                assert len(attrs["displacement"]["readout_gains"]) == len(p["writers"])
-            trace = attrs["displacement"]["trajectory"]
-            for group in ("target", "reference"):
-                assert len(trace[group]) == 2
-                for row in trace[group]:
-                    assert len(row["progress"]) == len(row["router_turnover"])
-                    assert all(0 <= x <= 1 for x in row["router_turnover"])
-        finally:
-            session.restore()
-        assert all(
-            torch.equal(w, x)
-            for w, x in zip(session.local.model.parameters(), stock, strict=True)
-        )
-        assert all(not hasattr(m, "observe_routes") for m in exp.hybrid.routers)
 
 
 @torch.no_grad()
