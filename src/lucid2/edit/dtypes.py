@@ -26,7 +26,7 @@ def bf16_u16_to_f32(raw_u16: np.ndarray) -> np.ndarray:
 
 def f32_to_bf16_u16(arr: np.ndarray) -> np.ndarray:
     """Convert float32 array to uint16 BF16 using round-to-nearest-even."""
-    f32 = np.ascontiguousarray(arr, dtype=np.float32)
+    f32 = np.asarray(arr, dtype=np.float32)
     u32 = f32.view(np.uint32)
     # Handle NaNs cleanly: quiet them rather than overflowing
     is_nan = (u32 & np.uint32(0x7FFFFFFF)) > np.uint32(0x7F800000)
@@ -51,21 +51,14 @@ def _build_e4m3_lut() -> np.ndarray:
     exp = ((codes & 0x7F) >> 3).astype(np.int32)
     man = (codes & 0x07).astype(np.float32)
     val = np.where(exp == 0, np.ldexp(man, -9), np.ldexp(1.0 + man / 8.0, exp - 7)).astype(np.float32)
-    val = np.where(sign, -val, val)
     val[(codes & 0x7F) == 0x7F] = np.nan
-    return val
+    return np.where(sign, -val, val)
 
 
 E4M3_LUT: np.ndarray = _build_e4m3_lut()                         # 256 float32 values (with NaNs at 0x7F, 0xFF)
 E4M3_POS_LUT: np.ndarray = E4M3_LUT[:0x7F].copy()                # 127 monotonic non-negative values 0..448
 E4M3_GRID: np.ndarray = np.unique(E4M3_LUT[np.isfinite(E4M3_LUT)]).astype(np.float32)  # 253 sorted finite values
 E4M3_MAX: float = 448.0
-
-# Map each value in E4M3_GRID to its canonical uint8 code (0.0 -> 0x00)
-_E4M3_GRID_CODES: np.ndarray = np.array(
-    [0 if g == 0.0 else int(np.flatnonzero(E4M3_LUT == g)[0]) for g in E4M3_GRID],
-    dtype=np.uint8,
-)
 
 
 def e4m3_u8_to_f32(raw_u8: np.ndarray) -> np.ndarray:
@@ -75,14 +68,17 @@ def e4m3_u8_to_f32(raw_u8: np.ndarray) -> np.ndarray:
 
 def f32_to_e4m3_u8(arr: np.ndarray) -> np.ndarray:
     """Encode float32 array to nearest finite OCP FP8 E4M3FN uint8 codes."""
-    if _ml_dtypes is not None:
-        clipped = np.clip(np.asarray(arr, dtype=np.float32), -E4M3_MAX, E4M3_MAX)
-        return clipped.astype(_ml_dtypes.float8_e4m3fn).view(np.uint8)
     x = np.clip(np.asarray(arr, dtype=np.float32), -E4M3_MAX, E4M3_MAX)
-    j = np.clip(np.searchsorted(E4M3_GRID, x), 1, len(E4M3_GRID) - 1)
-    lo, hi = E4M3_GRID[j - 1], E4M3_GRID[j]
-    pick = np.where((x - lo) <= (hi - x), j - 1, j)
-    return _E4M3_GRID_CODES[pick]
+    if _ml_dtypes is not None:
+        return x.astype(_ml_dtypes.float8_e4m3fn).view(np.uint8)
+    # Positive codes increase with magnitude. At the midpoint prefer the
+    # even significand. Apply the sign bit separately, including for zero.
+    mag = np.abs(x)
+    j = np.clip(np.searchsorted(E4M3_POS_LUT, mag), 1, len(E4M3_POS_LUT) - 1)
+    midpoint = (E4M3_POS_LUT[j - 1] + E4M3_POS_LUT[j]) * 0.5
+    upper = (mag > midpoint) | ((mag == midpoint) & (j % 2 == 0))
+    code = np.where(np.isnan(mag), 0x7F, np.where(upper, j, j - 1))
+    return (code | (np.signbit(x).astype(np.uint8) << 7)).astype(np.uint8)
 
 
 def e4m3_grid_values_to_u8(grid_vals: np.ndarray) -> np.ndarray:
@@ -93,15 +89,17 @@ def e4m3_grid_values_to_u8(grid_vals: np.ndarray) -> np.ndarray:
 def e8m0_u8_to_f32(raw_u8: np.ndarray) -> np.ndarray:
     """Decode uint8 UE8M0 power-of-two scales to float32: 2^(code - 127)."""
     u = np.asarray(raw_u8, dtype=np.uint8)
-    out = np.ldexp(np.ones(u.shape, dtype=np.float32), u.astype(np.int32) - 127)
+    out = np.ldexp(np.ones(u.shape, dtype=np.float32), np.minimum(u, 254).astype(np.int32) - 127)
     return np.where(u == 255, np.nan, out).astype(np.float32)
 
 
 def f32_to_e8m0_u8(scales: np.ndarray) -> np.ndarray:
     """Encode positive scales to UE8M0 power-of-two ceiling codes."""
-    s = np.maximum(np.asarray(scales, dtype=np.float64), 2.0 ** -127)
-    exp = np.ceil(np.log2(s)).astype(np.int32) + 127
-    return np.clip(exp, 0, 254).astype(np.uint8)
+    s = np.clip(np.asarray(scales, dtype=np.float64), 2.0 ** -127, 2.0 ** 127)
+    # log2 can round a value just above an exact power down to that power.
+    fraction, exponent = np.frexp(s)
+    code = exponent + 127 - (fraction == 0.5)
+    return np.where(np.isnan(s), 255, code).astype(np.uint8)
 
 
 def pow2_ceil(scales: np.ndarray) -> np.ndarray:
@@ -147,12 +145,14 @@ def nvfp4_unit(block_scale_u8: np.ndarray, global_scale: np.ndarray, target_shap
 
 def pack_nvfp4_from_grid(Wq: np.ndarray, unit: np.ndarray) -> np.ndarray:
     """Pack grid-snapped NVFP4 float values back into uint8 nibble pairs (even=low, odd=high)."""
+    if Wq.shape[-1] % 2:
+        raise ValueError("NVFP4 packing requires an even number of columns")
     safe = np.where(unit > 0, unit, 1.0).astype(np.float32)
     q = Wq / safe
     mag_val = np.abs(q)
     j = np.clip(np.searchsorted(E2M1_POS, mag_val), 1, len(E2M1_POS) - 1)
     mag = np.where((mag_val - E2M1_POS[j - 1]) <= (E2M1_POS[j] - mag_val), j - 1, j).astype(np.uint8)
-    neg = ((q < 0) & (mag > 0)).astype(np.uint8)
+    neg = np.signbit(q).astype(np.uint8)
     nib = (mag + (neg << 3)).astype(np.uint8)
     return np.ascontiguousarray(nib[..., 0::2] | (nib[..., 1::2] << 4), dtype=np.uint8)
 

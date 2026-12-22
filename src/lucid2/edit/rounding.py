@@ -12,6 +12,27 @@ from typing import Optional
 import numpy as np
 
 
+def _diffusion_state(target, basis):
+    batches, rows, cols = target.shape
+    if basis.ndim != 2 or basis.shape[0] != rows:
+        raise ValueError(f"Target shape {target.shape} does not match basis {basis.shape}")
+    return np.zeros((basis.shape[1], batches, cols), dtype=np.float32)
+
+
+def _diffuse_row(target, lo, hi, q, error, lam):
+    # Square in double precision so very small or large finite errors
+    # remain distinguishable. Keep the running residual in weight precision.
+    def cost(delta):
+        residual = error + q * delta
+        return np.square(delta, dtype=np.float64) + lam * np.sum(
+            np.square(residual, dtype=np.float64), axis=0
+        )
+
+    value = np.where(cost(hi - target) < cost(lo - target), hi, lo)
+    error += q * (value - target)
+    return value
+
+
 def diffuse_grid(
     target: np.ndarray,
     unit: np.ndarray,
@@ -44,13 +65,11 @@ def diffuse_grid(
     G = np.asarray(grid, dtype=np.float32)
     Qf = np.asarray(Q, dtype=np.float32)
 
-    E_, R, C = T.shape
-    k = Qf.shape[1]
     safe = np.where(U != 0, U, 1.0).astype(np.float32)
-    e = np.zeros((k, E_, C), dtype=np.float32)
+    e = _diffusion_state(T, Qf)
     out = np.empty_like(T)
 
-    for i in range(R):
+    for i in range(T.shape[1]):
         t_i = T[:, i]
         u_i = U[:, i]
         o_i = O[:, i] if O is not None else 0.0
@@ -58,15 +77,8 @@ def diffuse_grid(
         j = np.clip(np.searchsorted(G, x), 1, len(G) - 1)
         lo = G[j - 1] * u_i + o_i
         hi = G[j] * u_i + o_i
-        dlo = lo - t_i
-        dhi = hi - t_i
-        q = Qf[i][:, None, None]
-        clo = dlo * dlo + lam * np.sum((e + q * dlo) ** 2, axis=0)
-        chi = dhi * dhi + lam * np.sum((e + q * dhi) ** 2, axis=0)
-        v = np.where(chi < clo, hi, lo)
-        v = np.where(u_i != 0, v, o_i if O is not None else np.zeros_like(v))
-        out[:, i] = v
-        e += q * (v - t_i)
+        # A zero unit makes both candidates equal to the offset.
+        out[:, i] = _diffuse_row(t_i, lo, hi, Qf[i, :, None, None], e, lam)
 
     return out[0] if squeeze else out
 
@@ -84,31 +96,22 @@ def bf16_diffuse(target: np.ndarray, Q: np.ndarray, *, lam: float = 100.0) -> np
     squeeze = target.ndim == 2
     T = np.ascontiguousarray(target[None, ...] if squeeze else target, dtype=np.float32)
     Qf = np.asarray(Q, dtype=np.float32)
-    E_, R, C = T.shape
-    k = Qf.shape[1]
-    e = np.zeros((k, E_, C), dtype=np.float32)
+    e = _diffusion_state(T, Qf)
     out = np.empty_like(T)
 
     mask = np.uint32(0xFFFF0000)
     step = np.uint32(0x00010000)
 
-    for i in range(R):
+    for i in range(T.shape[1]):
         x = np.ascontiguousarray(T[:, i], dtype=np.float32)
         xu = x.view(np.uint32)
         trunc = xu & mask
         tz = trunc.view(np.float32)                 # neighbor toward zero
         aw = (trunc + step).view(np.float32)        # neighbor away from zero
-        aw = np.where(tz == x, tz, aw)
+        aw = np.where((tz == x) | ~np.isfinite(aw), tz, aw)
         lo = np.minimum(tz, aw)
         hi = np.maximum(tz, aw)
-        dlo = lo - x
-        dhi = hi - x
-        q = Qf[i][:, None, None]
-        clo = dlo * dlo + lam * np.sum((e + q * dlo) ** 2, axis=0)
-        chi = dhi * dhi + lam * np.sum((e + q * dhi) ** 2, axis=0)
-        v = np.where(chi < clo, hi, lo)
-        out[:, i] = v
-        e += q * (v - x)
+        out[:, i] = _diffuse_row(x, lo, hi, Qf[i, :, None, None], e, lam)
 
     return out[0] if squeeze else out
 

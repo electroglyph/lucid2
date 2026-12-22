@@ -29,6 +29,8 @@ def project_weight_matrix(
     Column-wise rescaling multiplies each output column by a positive scalar, keeping `Q^T W' = 0`
     exact at `scale = 1.0` while preserving feature norms across layers.
     """
+    if W.ndim < 2 or Q.ndim != 2 or W.shape[-2] != Q.shape[0]:
+        raise ValueError(f"Weight shape {W.shape} does not match basis {Q.shape}")
     W_out = W - scale * np.einsum("dk,...kc->...dc", Q, np.einsum("dk,...dc->...kc", Q, W))
     if norm_preserving and abs(scale) > 1e-8:
         n0 = np.linalg.norm(W, axis=-2, keepdims=True)

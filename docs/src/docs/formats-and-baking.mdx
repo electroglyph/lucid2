@@ -105,6 +105,10 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the changes with the edit seed and keeps the longest prefix that fits. New studies sum only the shuffled change costs in a fixed order on the CPU in double precision. This avoids a variable GPU reduction order at the cutoff. It adds a host transfer for clipped writes.
 
+### Rounding saved edits
+
+The NumPy E4M3 encoder and the optional `ml_dtypes` path round midpoint values to the even code and preserve signed zero. UE8M0 scale conversion rounds up to the next representable power of two and saturates at the largest finite scale. The BF16 and codebook paths use the same row-wise error diffusion rule. They compare squared errors in double precision so that very small or large finite weights can still be rounded correctly.
+
 ### Patching a GGUF shard with a saved edit
 
 `patch_gguf_shard` applies an existing `EditSpec` directly to F32, F16 and BF16 matrices or to supported packed blocks. The NumPy path shares its decoder with the patcher for Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4, Q1_0 and Q2_0. It preserves block headers and keeps the original codes where the represented weight stays the same. Synthetic byte fixtures cover these layouts. Running a search on a packed model also requires an inference backend for that model.
