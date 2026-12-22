@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 """Conditional GP proposals adapted from Heretic ternary raven_sampler.py."""
 
+import json
 from math import ceil
 from random import Random
 from sys import float_info
@@ -40,6 +41,9 @@ class S3Sampler(GPSampler):
 STRENGTH = FloatDistribution(0.5, 12.0, log=True)
 # Startup leaves these optional coordinates at their backend defaults.
 WINDOW_DEFAULTS = {
+    "sequential": False,
+    "guard": False,
+    "input_fit": "displacement",
     "input_protection": 0.0,
     "geometry": "centroid",
     "normalize": False,
@@ -47,6 +51,21 @@ WINDOW_DEFAULTS = {
     "local_fraction": 0.0,
     "projection": "stochastic",
 }
+
+
+def proposal_key(p):
+    """Compare singles and companions using the effective backend defaults."""
+
+    def normalize(window):
+        return {
+            k: v for k, v in window.items()
+            if k not in WINDOW_DEFAULTS or v != WINDOW_DEFAULTS[k]
+        }
+
+    canonical = normalize(p)
+    if "companion" in p:
+        canonical["companion"] = normalize(p["companion"])
+    return json.dumps(canonical, sort_keys=True)
 
 
 def joint_projections(projections):
@@ -218,6 +237,17 @@ def gain_coordinates(p):
 def principal_family(p):
     return (p["basis"], p.get("period"), p.get("phase"), p.get("periodic_branch"),
             tuple(gain_coordinates(p)))
+
+
+def _compatible_regression(p, space):
+    if p["rank"] not in space["rank"].choices:
+        return False
+    if "projection" in space:
+        method = p.get("projection", WINDOW_DEFAULTS["projection"])
+        if method not in space["projection"].choices:
+            return False
+    # A single writer never observed the effect of decay or edge.
+    return all(k not in space or k in p for k in ("decay", "edge"))
 
 
 def stream_space(space, base, *, attention_sites=None):
@@ -463,7 +493,10 @@ def proposals(
             space["independent"] = CategoricalDistribution([False, True])
 
         def window_space(base):
-            active = stream_space(full_space, base, attention_sites=attention_sites)
+            active = (
+                stream_space(full_space, base, attention_sites=attention_sites)
+                if windows else full_space
+            )
             rows = history[fit]
             if fit == "principal":
                 family = principal_family(base)
@@ -472,19 +505,22 @@ def proposals(
                     if principal_family(t.user_attrs["parameters"]) == family
                 ]
                 active["strength"] = adaptive_range("strength", active["strength"], rows, max_kld)
+            else:
+                if windows and fit == "regression":
+                    rows = [
+                        t for t in rows
+                        if _compatible_regression(t.user_attrs["parameters"], active)
+                    ]
+                for name, dist in active.items():
+                    if isinstance(dist, FloatDistribution) and dist.log:
+                        active[name] = adaptive_range(name, dist, rows, max_kld)
             return active, rows
 
-        rows = history[fit]
-        if fit != "principal":
-            for name, dist in space.items():
-                if isinstance(dist, FloatDistribution) and dist.log:
-                    space[name] = adaptive_range(name, dist, rows, max_kld)
-        if windows:
-            full_space = space
-            base = next(windows)
-            space, rows = window_space(base)
+        full_space = space
+        base = next(windows) if windows else None
+        space, rows = window_space(base)
         sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
-        joint = bool(history[fit]) and isinstance(history[fit][0], Observation)
+        joint = bool(rows) and isinstance(rows[0], Observation)
         shadow = optuna.create_study(
             directions=["maximize", "minimize"] if joint else ["maximize"],
             sampler=sampler,
@@ -493,29 +529,12 @@ def proposals(
             p = {
                 **WINDOW_DEFAULTS,
                 "output_mix": 0.0,
-                "input_fit": "displacement",
                 "orientation": "contrast",
                 "ranking": "power",
-                "guard": False,
                 "decay": 1.0,
                 "edge": 1.0,
-                "sequential": False,
                 **t.user_attrs["parameters"],
             }
-            if windows and fit == "regression":
-                if p["rank"] not in space["rank"].choices:
-                    continue
-                if (
-                    "projection" in space
-                    and p["projection"] not in space["projection"].choices
-                ):
-                    continue
-                # A single writer never observed the effect of decay or edge.
-                if any(
-                    k in space and k not in t.user_attrs["parameters"]
-                    for k in ("decay", "edge")
-                ):
-                    continue
             shadow.add_trial(
                 optuna.trial.create_trial(
                     params={k: p[k] for k in space},
@@ -551,12 +570,8 @@ def proposals(
                     anchors = [
                         t for t in anchors if t.user_attrs["mean_kl"] < max_kld
                     ] or anchors
-                evidence = len(history[fit])
+                evidence = len(rows)
                 if fit == "principal":
-                    if not anchors:
-                        yield {**base, **params}
-                        attempt += 1
-                        continue
                     evidence = len(anchors)
                     # Each source has its own unit update. Keep the GP over the
                     # fit, but shrink sparse suggestions toward this window.

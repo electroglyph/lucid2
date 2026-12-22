@@ -273,6 +273,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         enable(not packed, 7, 14, 15)
         enable(not packed and joint, 12)
     enable(applied and not kl, 48)
+    enable(applied, 51)  # Pruned attempts and window-compatible observations.
 
     # A different measured writer changes the proposal plan even when
     # the set of enabled fit names stays identical. Check on resume only.

@@ -1330,3 +1330,112 @@ def test_packed_scheduler_skips_equivalent_defaults_before_application(
     assert attempts == ([base, fresh] if history == "same_trial" else [fresh])
     assert len(restored) == len(attempts) - 1
     assert meta.get("rejected", []) == ([base] if history == "same_trial" else [])
+
+
+@pytest.mark.parametrize("clipped", [False, True])
+def test_native_single_writer_skips_equivalent_or_saturated_edits(monkeypatch, clipped):
+    calls = []
+    session = fixture(windows=[(0, [0])])
+    base = next(schedule.locations(session))
+    prior = record(0, base, writer_stats={"0.0": dict(clipped=clipped, applied=2.)})
+    repeat = dict(base, strength=6.) if clipped else dict(
+        base, geometry="centroid", independent=False, normalize=False,
+        input_protection=0.0, local_fraction=0.0,
+    )
+    fresh = dict(base, strength=1.5)
+
+    def apply(p):
+        calls.append(p)
+        return "different" if p == fresh else prior.user_attrs["digest"]
+
+    session.apply = apply
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter([repeat, fresh]))
+    chosen, attrs = ask(session, [prior])
+    assert chosen == fresh and attrs["duplicates"] == 1
+    assert calls == [fresh]
+
+
+def test_pruned_base_resume_skips_known_attempts_and_keeps_real_scores(monkeypatch, tmp_path):
+    import optuna
+    from lucid2.search.study import _open_study
+
+    calls = []
+    session = fixture()
+    base = next(schedule.locations(session))
+    duplicate = dict(base, strength=1.7)
+    fresh = dict(base, strength=1.8)
+    prior = record(0, base)
+    study = _open_study(tmp_path, directions=["maximize", "minimize"])
+    trial = study.ask()
+    for key, value in prior.user_attrs.items():
+        trial.set_user_attr(key, value)
+    study.tell(trial, prior.values)
+    options = [duplicate]
+
+    def draws(plan, completed, *a, **kw):
+        assert [t.number for t in completed] == [0]
+        yield from options
+
+    def apply(p):
+        calls.append(p)
+        return "fresh" if p == fresh else prior.user_attrs["digest"]
+
+    monkeypatch.setattr(sampler, "proposals", draws)
+    session.apply = apply
+    trial = study.ask()
+    propose = schedule.scheduler(session, 0, 123, max_kld=.1)
+    assert propose(trial) is None and calls == [duplicate]
+    study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+    options.append(fresh)
+    resumed = _open_study(tmp_path)
+    assert propose(resumed.ask()) == fresh
+    assert calls == [duplicate, fresh]
+    assert resumed.trials[1].user_attrs["rejected"] == [duplicate]
+
+
+def test_pruned_redirection_failure_is_not_retried_on_resume(monkeypatch):
+    calls = []
+    session = fixture(eligible={(0, 0)})
+    *plan, redir = schedule.locations(session)
+    history = [record(i, p) for i, p in enumerate(plan)]
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter([redir]))
+
+    def apply(p):
+        calls.append(p)
+        raise GradientUnavailable("no gradients")
+
+    session.apply = apply
+    chosen, attrs = ask(session, history)
+    assert chosen is None
+    history.append(NS(number=len(history), state=NS(name="PRUNED"), user_attrs=attrs))
+    assert ask(session, history)[0] is None
+    assert calls == [redir]
+
+
+@pytest.mark.parametrize("incompatible", ["rank", "projection", "taper"])
+def test_window_regularization_uses_only_compatible_observations(monkeypatch, incompatible):
+    base = next(schedule.locations(fixture()))
+    options = dict(parallel=True, max_kld=.1)
+    other = dict(base, strength=10., source=1)
+    if incompatible == "rank":
+        other["rank"] = 8
+    elif incompatible == "projection":
+        other.update(writers=[[2, 0], [3, 0]], projection="attention_redirect")
+        options.update(projections=("stochastic", "attention_redirect"), attention_sites={2})
+    else:
+        other["writers"] = [[2, 0]]
+        other.pop("decay")
+        other.pop("edge", None)
+    observations = [
+        Observation(i, dict(parameters=p, mean_kl=.03), score, .2)
+        for i, (p, score) in enumerate([(base, .4), (other, 1.)])
+    ]
+    leaders = []
+
+    def anchor(params, leader, space, evidence):
+        leaders.append((leader, evidence))
+        return params
+
+    monkeypatch.setattr(sampler, "regularize", anchor)
+    next(sampler.proposals([base], observations, 31, **options))
+    assert leaders == [(base, 1)]

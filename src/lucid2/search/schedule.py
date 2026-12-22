@@ -159,12 +159,16 @@ def stock_directions(session, source):
                         move = [i, j, side, index, index + 1, amount]
                         yield dict(source, moves=[*previous, move])
 
-def principal_trials(session, done, offset, *, max_kld=None):
+
+def principal_trials(session, done, offset, *, max_kld=None, attempts=None):
     """Start with each family's leader and expand to measured alternatives."""
     sites = getattr(session, "principal_sites", None)
     if not sites:
         return
-    unavailable = {digest for t in done for digest in t.user_attrs.get("unavailable_principal", ())}
+    attempts = done if attempts is None else attempts
+    unavailable = {
+        digest for t in attempts for digest in t.user_attrs.get("unavailable_principal", ())
+    }
     # A successful refit remains useful even if a newer unrefitted source
     # takes the lead. Reconstruct its original unit proposal from the journal.
     retained = {
@@ -177,8 +181,8 @@ def principal_trials(session, done, offset, *, max_kld=None):
     }
     attempted = {
         p["template_digest"]
-        for t in done
-        for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
+        for t in attempts
+        for p in (t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ()))
         if "template_digest" in p
     }
     best, previous, windows = {}, [], {}
@@ -1140,17 +1144,16 @@ def coverage_due(done, candidate, limit):
 
 
 def scheduler(session, startup, seed, *, max_kld=None):
+    from .sampler import proposal_key as signature
+
     plan = list(locations(session))
     packed = bool(getattr(session, "projections", ())) and max_kld is not None
     if packed:
-        from .packed import Expansion, proposal_key as signature
+        from .packed import Expansion
 
         expansion = Expansion(session, plan)
     else:
         expansion = None
-
-        def signature(p):
-            return json.dumps(p, sort_keys=True)
 
     depth_shape = None
     visits = len(getattr(session, "trace", ()))
@@ -1169,16 +1172,17 @@ def scheduler(session, startup, seed, *, max_kld=None):
         i = trial.number - sum(
             t.user_attrs.get("phase") == "composition" for t in history
         )
-        done = observations([
+        # Pruned searches can rule out deployments, but have no objective values.
+        history = [
             t for t in history
-            if t.state.name == "COMPLETE" and t.user_attrs.get("phase") != "composition"
-        ])
-        del history
-        cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
+            if t.state.name in ("COMPLETE", "PRUNED") and t.user_attrs.get("phase") != "composition"
+        ]
+        done = observations([t for t in history if t.state.name == "COMPLETE"])
+        cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
         disabled = next(
             (
                 t.user_attrs["redirect_unavailable"]
-                for t in done
+                for t in history
                 if t.user_attrs.get("redirect_unavailable")
             ),
             None,
@@ -1218,7 +1222,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
         options = plan[cursor:] if planned else []
         count = len(options)
         refits = list(principal_trials(
-            session, done, propose.plan_counts.get("principal", 0), max_kld=max_kld
+            session, done, propose.plan_counts.get("principal", 0),
+            max_kld=max_kld, attempts=history,
         ))
         # A supplied adapter and local strength probes can otherwise monopolize
         # the refinement slots. Give the first measured refit a matched trial.
@@ -1268,12 +1273,10 @@ def scheduler(session, startup, seed, *, max_kld=None):
             GradientUnavailable,
         )
 
+        from lucid2.modifiers.shared_subspace_steering.principal import UnavailableSource
         from .sampler import proposals
 
-        from lucid2.modifiers.shared_subspace_steering.principal import UnavailableSource
-
         unavailable = set()
-
         subsets = list(stock_subsets(done, max_kld))
 
         def draw():
@@ -1314,7 +1317,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
         tried = {
             signature(p)
-            for t in done
+            for t in history
             for p in (t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ()))
             if p is not None
         }
@@ -1352,7 +1355,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         if max_kld is not None:
             misses = {
                 probe["digest"]: probe["mean_kl"]
-                for t in done
+                for t in history
                 for field in ("strength_probes", "readout_probes")
                 for probe in t.user_attrs.get(field, ())
                 if probe.get("digest") and probe["mean_kl"] >= max_kld
@@ -1363,6 +1366,16 @@ def scheduler(session, startup, seed, *, max_kld=None):
         duplicates = attempts = 0
         rejected = []
         parents = {t.number: t for t in done if isinstance(t, Observation)}
+
+        def record_attempts(failed):
+            if readout_history:
+                trial.set_user_attr("readout_probes", readout_history)
+            if strength_history:
+                trial.set_user_attr("strength_probes", strength_history)
+            trial.set_user_attr("duplicates", duplicates)
+            trial.set_user_attr("proposal_attempts", attempts)
+            if failed:
+                trial.set_user_attr("rejected", failed)
 
         def check_plateau(candidate, digest):
             nonlocal attempts
@@ -1381,7 +1394,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 continue
             tried.add(key)
             rejected.append(p)
-            if getattr(session, "injection", None) and saturated_single(p, done):
+            if not packed and saturated_single(p, done):
                 duplicates += 1
                 continue
             direction_probe = p is current_rotation
@@ -1494,14 +1507,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     trial.set_user_attr("direction_probe", True)
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
-                if readout_history:
-                    trial.set_user_attr("readout_probes", readout_history)
-                if strength_history:
-                    trial.set_user_attr("strength_probes", strength_history)
-                trial.set_user_attr("duplicates", duplicates)
-                trial.set_user_attr("proposal_attempts", attempts)
-                if rejected[:-1]:
-                    trial.set_user_attr("rejected", rejected[:-1])
+                record_attempts(rejected[:-1])
                 if getattr(session, "writer_stats", None):
                     trial.set_user_attr("writer_stats", session.writer_stats)
                 if getattr(session, "projection_stats", None):
@@ -1509,6 +1515,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 return p
             duplicates += 1
             session.restore()
+        record_attempts(rejected)
+        trial.set_user_attr("cursor", cursor + count)
+        trial.set_user_attr("skip_reason", "No distinct base edit available")
         return None
 
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))

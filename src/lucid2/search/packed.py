@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Journal-driven comparisons for the packed regression backend."""
 
-import json
 from collections import Counter, defaultdict
 from itertools import combinations
 from math import exp, isclose, isfinite, sqrt
@@ -9,7 +8,7 @@ from random import Random
 from statistics import median
 
 from .balance import confidence
-from .sampler import WINDOW_DEFAULTS, window_projections
+from .sampler import proposal_key, window_projections
 
 
 def _params(t):
@@ -23,21 +22,6 @@ def _kl(t):
 def _value(t, limit):
     """Proposal priority only. Near misses still carry evidence."""
     return t.score * limit / max(limit, _kl(t))
-
-
-def proposal_key(p):
-    """Compare singles and companions using PackedSession’s effective defaults."""
-
-    def normalize(window):
-        return {
-            k: v for k, v in window.items()
-            if k not in WINDOW_DEFAULTS or v != WINDOW_DEFAULTS[k]
-        }
-
-    canonical = normalize(p)
-    if "companion" in p:
-        canonical["companion"] = normalize(p["companion"])
-    return json.dumps(canonical, sort_keys=True)
 
 
 def _seen(done):
