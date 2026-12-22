@@ -465,6 +465,7 @@ def run_search(
     _replay_screened=None,
     base_model=None,
     _archive_source=None,
+    _publication_key=None,
     diagnostics=None,
     _experiment=None,
 ):
@@ -793,6 +794,8 @@ def run_search(
                 "answer_prefix": prefix,
             },
         )
+        if _publication_key:
+            row["publication_key"] = _publication_key
         if base_model:
             row["base_model"] = base_model
         row.pop("audit", None)

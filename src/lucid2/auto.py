@@ -357,11 +357,13 @@ def realign(
     upload_diagnostics=False,
     upload_lora=False,
     require_lora=False,
+    resume_only=False,
     diagnostics_interval=10,
     **kwargs,
 ) -> RealignResult:
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
+    resume_only requires an existing journal and allows publication of its verified legacy winner.
     n_startup_trials overrides settings.startup within the total n_trials budget.
     require_lora=True requests adapter upload and prevents merged-only publication.
     If required LoRA export fails, the result includes the saved export and no Hub URL.
@@ -371,11 +373,14 @@ def realign(
     """
     validate_max_kld(max_kld)
     validate_ram_limit(ram_limit_gib)
-    if push_to_hub:
-        if str(model).strip().casefold() == push_to_hub.strip().casefold():
-            raise ValueError("Choose a destination different from the source model")
-        if not output:
-            output = Path(work_dir) / "exports" / uuid4().hex
+    if push_to_hub and str(model).strip().casefold() == push_to_hub.strip().casefold():
+        raise ValueError("Choose a destination different from the source model")
+    work = Path(work_dir).expanduser().resolve()
+    journal = work / "s3.journal"
+    if resume_only and (not journal.is_file() or not journal.stat().st_size):
+        raise FileNotFoundError(
+            f"No s3.journal in {work}. Refusing to start a new study."
+        )
     preset = BUDGET_PRESETS[budget]
     settings = settings or Settings(startup=preset["n_startup_trials"])
     if require_lora:
@@ -386,12 +391,56 @@ def realign(
         settings = replace(settings, lora=True)
     if n_startup_trials is not None:
         settings = replace(settings, startup=n_startup_trials)
+    n_trials = preset["n_trials"] if n_trials is None else n_trials
     archive_source = None
+    publication_key = None
     if is_hf_repo_id(model):
         repo = str(model).strip()
         if base_model is not None and base_model != repo:
             raise ValueError("base_model must match the source Hub repository")
         base_model = repo
+        if (
+            push_to_hub
+            and not archive_repo
+            and principal_adapter is None
+            and not kwargs.get("interactive")
+            and kwargs.get("trial") is None
+            and kwargs.keys() <= {"good", "bad", "evaluation", "kl_prompts", "trial", "interactive"}
+        ):
+            from lucid2.search.completed import (
+                completed_export,
+                publication_key as request_key,
+            )
+
+            publication_key = request_key(
+                repo, hub_revision, settings, dict(kwargs, holdout=holdout)
+            )
+            saved = completed_export(
+                work,
+                Path(output).expanduser().absolute() if output else None,
+                repo,
+                n_trials,
+                max_kld,
+                settings,
+                dict(
+                    count=finalist_count, passes=final_passes, maximum=max_final_passes
+                ),
+                publication_key,
+                legacy=resume_only and hub_revision is None,
+                diagnostics=upload_diagnostics,
+                archive=archive,
+            )
+            if saved is not None:
+                return _publish_result(
+                    saved,
+                    push_to_hub,
+                    hub_private,
+                    hub_token,
+                    upload_diagnostics,
+                    upload_lora,
+                    require_lora,
+                    base_model=repo,
+                )
         print("[lucid2] Resolving Hugging Face model snapshot", flush=True)
         model = resolve_hf_model_snapshot(
             str(model), token=hub_token, revision=hub_revision
@@ -400,13 +449,19 @@ def realign(
             snapshot = Path(model)
             archive_source = dict(
                 repo=repo,
-                revision=snapshot.name if snapshot.parent.name == "snapshots" else hub_revision,
+                revision=snapshot.name
+                if snapshot.parent.name == "snapshots"
+                else hub_revision,
             )
+    if push_to_hub and not output:
+        output = work / "exports" / uuid4().hex
     diagnostics = None
     if upload_diagnostics:
         diagnostics = PeriodicDiagnostics(
-            push_to_hub, interval=diagnostics_interval if push_to_hub else 0,
-            token=hub_token, private=hub_private
+            push_to_hub,
+            interval=diagnostics_interval if push_to_hub else 0,
+            token=hub_token,
+            private=hub_private,
         )
     result = run_search(
         model,
@@ -427,12 +482,36 @@ def realign(
         finalist_count=finalist_count,
         final_passes=final_passes,
         max_final_passes=max_final_passes,
-        n_trials=preset["n_trials"] if n_trials is None else n_trials,
+        n_trials=n_trials,
+        _publication_key=publication_key,
         settings=settings,
         principal_adapter=principal_adapter,
         **kwargs,
     )
+    return _publish_result(
+        result,
+        push_to_hub,
+        hub_private,
+        hub_token,
+        upload_diagnostics,
+        upload_lora,
+        require_lora,
+        source_model=model,
+    )
+
+
+def _publish_result(
+    result,
+    push_to_hub,
+    hub_private,
+    hub_token,
+    upload_diagnostics,
+    upload_lora,
+    require_lora,
+    **source,
+):
     if push_to_hub and result.output:
+
         def retry_command(include_lora):
             import shlex
 
@@ -463,7 +542,7 @@ def realign(
                 push_to_hub,
                 private=hub_private,
                 token=hub_token,
-                source_model=model,
+                **source,
                 upload_diagnostics=upload_diagnostics,
                 upload_lora=upload_lora,
             )

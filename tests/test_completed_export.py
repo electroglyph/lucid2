@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+from dataclasses import asdict
+from unittest.mock import patch
+
+import pytest
+
+import lucid2
+
+
+@pytest.fixture
+def completed(tmp_path):
+    optuna = pytest.importorskip("optuna")
+    from optuna.storages.journal import JournalFileBackend
+
+    storage = optuna.storages.JournalStorage(
+        JournalFileBackend(str(tmp_path / "s3.journal"))
+    )
+    study = optuna.create_study(
+        study_name="s3", storage=storage, directions=["maximize", "minimize"]
+    )
+    for i in range(500):
+        study.add_trial(
+            optuna.trial.create_trial(
+                values=[1.0, 0.02715], user_attrs={"mean_kl": 0.02715, "digest": str(i)}
+            )
+        )
+    selection = {
+        "winner": 419,
+        "screened": 500,
+        "finalists": [{"trial": 419, "digest": "419"}],
+    }
+    metadata = {"base_model": "org/source", "checkpoint": "stock"}
+    for key, value in {
+        "selection_v1/500": selection,
+        "identity": "study",
+        "metadata": metadata,
+        "budget": 500,
+        "max_kld": 0.1,
+        "validation_v1/500": {"done": True},
+        "holdout_v1/419": {"trial": 419},
+    }.items():
+        study.set_user_attr(key, value)
+    export = tmp_path / "exports" / "saved"
+    export.mkdir(parents=True)
+    settings = lucid2.S3Settings(seed=777, batch_size=80, lora=True)
+    recorded = asdict(settings)
+    recorded.pop("system_prompt")
+    row = dict(
+        **metadata,
+        study="study",
+        selection=selection,
+        trial=419,
+        digest="419",
+        max_kld=0.1,
+        settings=recorded,
+        source_weight_format="layout",
+        draws=8,
+        response_digest="resp",
+        verification={"rows": 8, "seed": 777, "response_digest": "resp"},
+        validation={"done": True},
+        holdout={"trial": 419},
+        lora_unavailable="unsupported",
+    )
+    (export / "s3.json").write_text(json.dumps(row))
+    (export / "audit.json").write_text("{}")
+    options = {
+        "work_dir": tmp_path,
+        "n_trials": 500,
+        "settings": settings,
+        "max_kld": 0.1,
+        "push_to_hub": "org/out",
+        "hub_private": True,
+        "upload_diagnostics": True,
+        "upload_lora": True,
+        "resume_only": True,
+    }
+    return export, options, row
+
+
+def test_completed_publication_skips_snapshot_and_search(completed):
+    export, options, _ = completed
+    with (
+        patch(
+            "lucid2.auto.resolve_hf_model_snapshot",
+            side_effect=AssertionError("download"),
+        ),
+        patch("lucid2.auto.run_search", side_effect=AssertionError("search")),
+        patch("lucid2.auto.push_model_to_hub", return_value="url") as upload,
+    ):
+        result = lucid2.realign("org/source", **options)
+    assert result.selected_trial == 419 and result.output == export
+    assert result.pushed_repo_url == "url"
+    upload.assert_called_once_with(
+        export,
+        "org/out",
+        token=None,
+        private=True,
+        base_model="org/source",
+        upload_diagnostics=True,
+        upload_lora=False,
+    )
+
+
+def test_resume_only_never_starts_over(tmp_path):
+    with (
+        patch(
+            "lucid2.auto.resolve_hf_model_snapshot",
+            side_effect=AssertionError("download"),
+        ),
+        pytest.raises(FileNotFoundError, match="journal"),
+    ):
+        lucid2.realign("org/source", work_dir=tmp_path, resume_only=True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "digest",
+        "selection",
+        "verification",
+        "study",
+        "source_weight_format",
+        "budget",
+        "seed",
+        "finalists",
+    ],
+)
+def test_stale_export_uses_normal_journal_resume(completed, change):
+    export, options, row = completed
+    if change == "budget":
+        options["n_trials"] += 1
+    elif change == "seed":
+        options["settings"] = lucid2.S3Settings(seed=1)
+    elif change == "finalists":
+        options["final_passes"] = 30
+    else:
+        row.pop(change)
+        (export / "s3.json").write_text(json.dumps(row))
+    with (
+        patch("lucid2.auto.resolve_hf_model_snapshot", return_value=export.parent),
+        patch(
+            "lucid2.auto.run_search",
+            return_value=lucid2.RealignResult(export.parent, None, None),
+        ) as search,
+        patch("lucid2.auto.push_model_to_hub") as upload,
+    ):
+        lucid2.realign("org/source", **options)
+        search.assert_called_once()
+        upload.assert_not_called()
+
+
+def test_identical_publication_retries_automatically(completed):
+    export, options, row = completed
+    options.pop("resume_only")
+    options.update(good="org/reference", bad="org/target")
+    with (
+        patch(
+            "lucid2.auto.resolve_hf_model_snapshot", return_value=export.parent
+        ) as resolve,
+        patch("lucid2.auto.run_search") as search,
+        patch("lucid2.auto.push_model_to_hub", return_value="url") as upload,
+    ):
+        # The old manifest has no request key and needs explicit legacy resume.
+        search.return_value = lucid2.RealignResult(export.parent, 419, row, export)
+        lucid2.realign("org/source", **options)
+        key = search.call_args.kwargs["_publication_key"]
+        assert key
+        row["publication_key"] = key
+        (export / "s3.json").write_text(json.dumps(row))
+        search.reset_mock()
+        resolve.reset_mock()
+        upload.reset_mock()
+        assert lucid2.realign("org/source", **options).output == export
+        resolve.assert_not_called()
+        search.assert_not_called()
+        upload.assert_called_once()
+        options["good"] = "org/changed"
+        lucid2.realign("org/source", **options)
+        search.assert_called_once()
+
+
+def test_recovered_upload_still_checks_weight_format(completed):
+    export, options, _ = completed
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    write_safetensors_file(export / "model.safetensors", {"w": ("F32", [1], bytes(4))})
+    (export / "config.json").write_text("{}")
+    with (
+        patch(
+            "lucid2.auto.resolve_hf_model_snapshot",
+            side_effect=AssertionError("download"),
+        ),
+        patch("huggingface_hub.HfApi") as api,
+        pytest.raises(ValueError, match="Staged weight format differs"),
+    ):
+        lucid2.realign("org/source", **options)
+    api.return_value.create_repo.assert_not_called()
