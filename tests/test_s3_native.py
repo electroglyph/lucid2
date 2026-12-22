@@ -350,7 +350,7 @@ def test_native_token_batches_and_stream_edit():
     # A zero memory delta must not create another distinct deployment.
     recurrent = net.model.layers[0].attention
     session.memory = {0: recurrent}
-    session.memory_cache = (1, {(0, "wv"): torch.zeros_like(recurrent.wv.weight)}, {})
+    session.memory_cache = (dict(p, parent=1), {(0, "wv"): torch.zeros_like(recurrent.wv.weight)}, {})
     assert session.apply(dict(p, parent=1, balance=0, write=1.0)) == parent_digest
     session.restore()
     assert all(torch.equal(w, x) for w, x in zip(net.parameters(), stock, strict=True))
@@ -614,7 +614,7 @@ def test_memory_refinement_rounds_only_modified_fused_rows():
     delta = torch.full((2, 4), 0.3)
     session = Session.__new__(Session)
     session.memory = {0: NS(qkv=writer)}
-    session.memory_cache = (1, {(0, "qkv"): delta}, {})
+    session.memory_cache = (dict(parent=1), {(0, "qkv"): delta}, {})
     session.original = {}
     session.codec = None
     session.factors = {writer.weight: (None, None)}
@@ -927,7 +927,7 @@ def test_composed_memory_edit_export_reload(tmp_path):
     anchor = dict(parent, parent=1, read=1.0, write=0.5, balance=0)
     writer = net.model.layers[0].attention.wv
     writer.s3_grid = (torch.ones(writer.out_features, writer.in_features // 4), 4)
-    session.memory_cache = (1, {(0, "wv"): torch.full_like(writer.weight, .25)}, {})
+    session.memory_cache = (dict(parent, parent=1), {(0, "wv"): torch.full_like(writer.weight, .25)}, {})
     d = session.apply(donor)
     changes = {w: w.detach().float() - stock[w].float() for w in session.original}
     session.restore()

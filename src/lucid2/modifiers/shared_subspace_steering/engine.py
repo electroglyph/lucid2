@@ -24,6 +24,7 @@ from .geometry import (
     writer_geometry,
 )
 from .layout import WRITER_PATHS
+from .projection import tensor_stamp
 from .properties import attention_streams, feed_forward, stream_count
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import (
@@ -545,6 +546,11 @@ class Session:
             versions = getattr(self, "_fit_versions", {})
             if w in versions:
                 versions[w] = w._version
+            # Only the deployment and this restore may advance a cached stock
+            # tensor. Any other write forces recomputation on the next use.
+            stock = getattr(self, "_ridge_stock", {}).get(id(w))
+            if stock is not None and not w.is_inference() and w._version == stock[0] + 2:
+                stock[0] = w._version
         self.original.clear()
         self.factors = {}
         self._touched = {}
@@ -556,6 +562,7 @@ class Session:
         self._fit_versions = {}
         self._fit_cache = {}
         self.ridge_cache.clear()
+        self._ridge_stock.clear()
         self._basis_stamp = None
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
@@ -707,7 +714,12 @@ class Session:
         if p.get("protect_read") and not self.readout_sites:
             raise IneligibleFit("No measured recurrent readout inputs")
 
-        parent = p["parent"]
+        # A trial number is local to a study. Only deployment gains and
+        # readout protection are independent of the fitted parent.
+        parent = {
+            k: v for k, v in p.items()
+            if k not in ("balance", "read", "write", "protect_read")
+        }
         if self.memory_cache is None or self.memory_cache[0] != parent:
             # Drop the previous dense deltas before allocating their replacement.
             self.memory_cache = None
@@ -719,7 +731,7 @@ class Session:
             updates = fitter.fit(
                 self.local, prompts(self.good), prompts(self.bad), self.stock
             )
-            self.memory_cache = (parent, updates, fitter.costs)
+            self.memory_cache = (deepcopy(parent), updates, fitter.costs)
         _, updates, costs = self.memory_cache
         scales = allocation(costs, p["balance"])
         self._deploy_memory(p, touched, updates, scales)
@@ -867,37 +879,49 @@ class Session:
     def ridge_cache(self):
         return {}
 
+    @cached_property
+    def _ridge_stock(self):
+        return {}
+
     def ridge_stats(self, i, j, p):
-        # The session owns one immutable calibration and one stock model.
         redirect = p["fit"] == "redirection"
         orientation = p.get("orientation", "contrast") if redirect else None
         ranking = p.get("ranking", "power") if redirect else None
         key = i, j, redirect, orientation, ranking
-        if key not in self.ridge_cache:
-            w = self.writers[i][j].weight
-            direction = self.d[i + 1].to(w.device)
-            span = build_leak_span(direction, [self.specs[i][j]])
-            x = (
-                getattr(self, "visits", {})
-                .get((i, j), self.x[i, j])
-                .to(w.device)
-                .float()
-            )
-            n = len(self.good)
+        w = self.writers[i][j].weight
+        direction = self.d[i + 1]
+        gradient = self.gradients[i] if redirect else None
+        spec = self.specs[i][j]
+        rows = getattr(self, "visits", {}).get((i, j), self.x[i, j])
+        n = len(self.good)
+        # All orientations of this writer share the same stock generation.
+        stock = self._ridge_stock.get(id(w))
+        if stock is None or w.is_inference() or stock[0] != w._version:
+            stock = [None if w.is_inference() else w._version, object()]
+            self._ridge_stock[id(w)] = stock
+        stamp = (
+            stock[1], weakref.ref(w.untyped_storage()), w.dtype, w.device,
+            n, tensor_stamp(rows), tensor_stamp(direction),
+            tensor_stamp(gradient) if redirect else None,
+            tuple(map(tuple, spec.get("taps", ()))),
+        )
+        previous, stats = self.ridge_cache.get(key, (None, None))
+        if previous != stamp:
+            direction = direction.to(w.device)
+            span = build_leak_span(direction, [spec])
+            x = rows.to(w.device).float()
             if x.ndim == 3:
                 n *= x.size(1)
                 x = x.flatten(0, 1)
-            self.ridge_cache[key] = prepare_s_ridge(
-                w,
-                span,
-                x[:n],
-                x[n:],
-                self.gradients[i].to(w.device) if redirect else None,
+            stats = prepare_s_ridge(
+                w, span, x[:n], x[n:],
+                gradient.to(w.device) if redirect else None,
                 direction=direction,
                 orientation=orientation or "contrast",
                 ranking=ranking or "power",
             )
-        return self.ridge_cache[key]
+            self.ridge_cache[key] = stamp, stats
+        return stats
 
     def _remaining_fit(self, p, window, goal, basis):
         """Measure the deployed prefix at the same exit as the stream allocation."""

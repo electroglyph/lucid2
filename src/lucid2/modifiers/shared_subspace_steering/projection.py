@@ -2,7 +2,19 @@
 # Copyright 2026 electroglyph
 """Experimental input-space preservation for S³ fits."""
 
+import weakref
+
 import torch
+
+
+def tensor_stamp(t):
+    """Identify a tensor view without retaining its storage or copying its contents."""
+    if t.is_inference():
+        return object()  # No mutation counter. Always refit.
+    return (
+        weakref.ref(t.untyped_storage()), t.storage_offset(), t.shape,
+        t.stride(), t.dtype, t.device, t._version,
+    )
 
 
 class IneligibleFit(ValueError):

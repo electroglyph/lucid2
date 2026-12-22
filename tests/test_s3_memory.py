@@ -270,7 +270,7 @@ def test_codec_memory_roundtrip(tmp_path, format):
         codec.record = True
         session.memory = {0: model}
         session.original, session.factors = {}, {}
-        session.memory_cache = (0, {(0, names[1]): torch.ones(2, 256)}, {})
+        session.memory_cache = (dict(parent=0), {(0, names[1]): torch.ones(2, 256)}, {})
         stock = model.in_proj_qkv.weight.clone()
         for name in names:
             getattr(model, name).s3_project = partial(codec.project, name)
@@ -315,7 +315,7 @@ def test_codec_memory_roundtrip(tmp_path, format):
         session.writer_stats = {}
         before = model.out_proj.weight.clone()
         session.memory_cache = (
-            1,
+            dict(parent=1),
             {(0, "out_proj"): torch.ones_like(before).float()},
             {},
         )
@@ -355,7 +355,7 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
     session.memory = {}
     session.local = None
     session.good = session.bad = []
-    session.memory_cache = (1, {(0, "wv"): torch.ones(32)}, {})
+    session.memory_cache = (dict(parent=1), {(0, "wv"): torch.ones(32)}, {})
     previous = weakref.ref(session.memory_cache[1][0, "wv"])
 
     def fit(self, *args):
@@ -364,7 +364,7 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
 
     monkeypatch.setattr(MemoryFit, "fit", fit)
     session._apply_memory({"parent": 2, "balance": 0}, {})
-    assert session.memory_cache[0] == 2
+    assert session.memory_cache[0] == {"parent": 2}
 
 
 def fused_session(multimodal):
@@ -417,7 +417,7 @@ def test_protected_readout_uses_reference_visits_and_preserves_value_fit():
         (0, "o_proj"): torch.ones_like(read),
         (0, "v_proj"): torch.ones_like(write),
     }
-    session.memory_cache = (1, updates, {})
+    session.memory_cache = (dict(parent=1), updates, {})
     params = {
         "parent": 1,
         "read": 2.0,
@@ -696,3 +696,54 @@ def test_native_digest_orders_recurrent_and_residual_writers_consistently():
         deployed = []
         assert deployed_digest(dict(order), stock, deployed=deployed) == expected
         assert deployed == names
+
+
+def test_memory_cache_follows_parent_recipe_and_reuses_gain_changes(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.memory import MemoryFit
+
+    session = Session.__new__(Session)
+    session.memory, session.memory_cache = {}, None
+    session.good = session.bad = []
+    session.local = None
+    calls = []
+
+    def fit(self, *args):
+        calls.append(1)
+        return {}
+
+    monkeypatch.setattr(MemoryFit, "fit", fit)
+    p = dict(parent=3, balance=0, read=1.0, write=0.0, strength=1.0, writers=[[0, 0]])
+    session._apply_memory(p, {})
+    session._apply_memory(dict(p, read=0.5, write=0.1, balance=1), {})
+    assert len(calls) == 1
+    p["strength"] = 0.5
+    session._apply_memory(p, {})
+    assert len(calls) == 2
+    p["writers"][0][0] = 1
+    session._apply_memory(p, {})
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_readout_cache_tracks_reference_rows(repeated):
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.memory import protect_readout
+
+    session = Session.__new__(Session)
+    m = layer()
+    session.memory, session.writers = {0: m}, {0: [m.o_proj]}
+    session.good, session.readout_sites = range(1), {0: 0}
+    rows = torch.eye(4)
+    session.x, session.visits = {(0, 0): rows}, {}
+    if repeated:
+        session.visits[0, 0] = rows[:, None, :].repeat(1, 2, 1)
+        rows = session.visits[0, 0]
+    delta = torch.ones_like(m.o_proj.weight)
+    first, _ = protect_readout(session, 0, delta)
+    rows[0].copy_(rows[1])
+    second, _ = protect_readout(session, 0, delta)
+    session.readout_cache.clear()
+    fresh, _ = protect_readout(session, 0, delta)
+    assert not torch.equal(first, fresh)
+    assert torch.equal(second, fresh)

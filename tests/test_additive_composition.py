@@ -854,7 +854,7 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
             delta = torch.zeros(8, 512)
             if side == "readout":
                 delta[:, :256] = 0.03
-            session.memory_cache = (0, {(0, "o_proj"): delta}, {})
+            session.memory_cache = (dict(base, parent=0), {(0, "o_proj"): delta}, {})
             parent_digest = spec["anchor_digest"]
             params = dict(base, parent=0, read=1.0, write=0.0, balance=0.0)
         if side == "sum":

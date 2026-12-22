@@ -210,7 +210,7 @@ def caches(session):
             if value is None:
                 continue
             if name == "readout_cache":
-                value = [projection.axes for projection in value.values()]
+                value = [projection.axes for _, projection in value.values()]
             counts = dict(
                 entries=len(value) if isinstance(value, (Mapping, list, tuple)) else 1,
                 tensors=0,
