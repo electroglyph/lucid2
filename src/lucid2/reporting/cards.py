@@ -457,7 +457,18 @@ def _method_lines(row, title, modes):
                 f"- **Strength weighting** {'measured branch effect' if params['weighted'] else 'uniform'}",
             ]
         )
-    if spec := params.get("composition"):
+    spec = params.get("composition")
+    if spec and "transfers" in spec:
+        lines.append(
+            f"- **Principal move crossover** Anchor trial {spec['anchor_trial']}"
+        )
+        for transfer in spec["transfers"]:
+            i, j, side, lo, hi, amount = transfer["move"]
+            lines.append(
+                f"  - Trial {transfer['trial']} · writer {i}.{j} · "
+                f"{side} [{lo}, {hi}) · {spec['gain']:g} × {amount:.8g}"
+            )
+    elif spec:
         donor = spec["donor"]
         lines.append(
             f"- **Additive composition** Trial {spec['anchor_trial']} plus "
@@ -492,7 +503,7 @@ def _method_lines(row, title, modes):
                 i for i, j in [*params["writers"], *companion.get("writers", [])]
                 if f"{i}.{j}" not in stats or f"{i}.{j}" in active
             }
-            if spec:
+            if spec and "donor" in spec:
                 layers.update(i for i, _ in donor["writers"])
                 layers.update(i for i, _ in donor.get("companion", {}).get("writers", ()))
         if layers:
@@ -525,7 +536,7 @@ def _method_lines(row, title, modes):
         lines.append("- **Second regression window**")
         lines.extend("  " + line for line in _window_lines(companion, True))
     selected = set(_recorded_projections(row))
-    if spec:
+    if spec and "donor" in spec:
         selected.update(_recorded_projections({"parameters": donor}))
     if selected:
         lines.append("- **Recorded writer projections** " + ", ".join(sorted(selected)))

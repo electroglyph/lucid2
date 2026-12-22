@@ -1300,3 +1300,89 @@ def test_reused_gate_matches_explicit_expansion_of_every_invocation():
     expected = principal.sparse_stock(s, 0, 0, GATE)
     for value, reference in zip(actual, expected):
         torch.testing.assert_close(value, reference)
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path):
+    import json
+    from lucid2.search.schedule import principal_locations
+    from lucid2.search.replay import replay
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.reporting.techniques import trial_techniques
+    from lucid2.infra.lora import export_lora
+
+    s = sample()
+    p = dict(
+        next(principal_locations(s)), strength=0.87, period=2, phase=0, modulation=1.5
+    )
+    s.local.model.bfloat16()
+    if mapped:
+        from functools import partial
+        from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+
+        codec = s.codec = Codec.__new__(Codec)
+        codec.formats, codec.edited, codec.storage = {}, {}, {}
+        codec.record = True
+        source = {}
+        codec.get = source.__getitem__
+        for name, module in s.local.model.named_modules():
+            if isinstance(module, torch.nn.Linear):
+                codec.formats[name] = "dense"
+                codec.storage[name] = name + ".weight"
+                source[name + ".weight"] = module.weight.clone()
+                module.s3_project = partial(codec.project, name)
+        assert principal.sites(s) == s.principal_sites
+    weights = [s.writers[i][0].weight for i in range(2)]
+    stock = [w.clone() for w in weights]
+    digest = s.apply(p)
+    anchor = [w.clone() for w in weights]
+    left, right = s.factors[weights[0]]
+    updated = left.clone()
+    updated[1:4] += 0.25 * 0.071 * 0.87 * 1.5
+    expected = (anchor[0].float() + (updated @ right - left @ right)).bfloat16()
+    assert not torch.equal(expected, anchor[0])
+    assert not torch.equal(expected, (stock[0].float() + updated @ right).bfloat16())
+    s.restore()
+    spec = dict(
+        anchor_trial=3,
+        anchor_digest=digest,
+        gain=0.25,
+        transfers=[dict(trial=4, digest="donor", move=[0, 0, "output", 1, 4, 0.071])],
+    )
+    params = dict(p, composition=spec)
+    result = s.apply(params)
+    assert result and torch.equal(weights[0], expected)
+    if not mapped:
+        import hashlib
+
+        actual = hashlib.sha256()
+        for i, j in p["writers"]:
+            actual.update(f"{i}.{j}:".encode())
+            actual.update(s.writers[i][j].weight.view(torch.uint8).numpy())
+        assert result == actual.hexdigest()
+    assert torch.equal(weights[1], anchor[1])
+    assert torch.equal(s.factors[weights[0]][0], updated)
+    if mapped:
+        assert torch.equal(s.codec.edited["layers.0.self_attn.o_proj.weight"], expected)
+    else:
+        assert export_lora(s, tmp_path / "lora") == dict(rank=1, modules=2)
+    row = dict(parameters=params, trial=5, writer_stats=s.writer_stats)
+    assert ("Additional techniques", "principal move crossover") in trial_techniques(
+        row
+    )
+    assert "Principal move crossover" in "\n".join(_method_lines(row, "Result", []))
+    s.restore()
+    assert replay(s, json.loads(json.dumps(row))) == result
+    s.restore()
+    with pytest.raises(ValueError, match="anchor replay"):
+        s.apply(dict(p, composition=dict(spec, anchor_digest="bad")))
+    spec["transfers"].append(
+        dict(trial=8, digest="other", move=[1, 0, "input", 2, 11, 0.2])
+    )
+    with pytest.raises(ValueError, match="block"):
+        s.apply(params)
+    assert not s.original and all(torch.equal(w, x) for w, x in zip(weights, stock))
+    spec["transfers"][1]["move"][4] = 8
+    assert s.apply(params) != result
+    assert torch.equal(weights[0], expected) and not torch.equal(weights[1], anchor[1])
+    s.restore()

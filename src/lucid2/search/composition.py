@@ -2,6 +2,7 @@
 """Choose complementary deployed edits using evidence from the same study."""
 
 from collections import defaultdict
+from itertools import takewhile, zip_longest
 from math import isfinite
 
 from .finalists import Finalists, select, shortlist
@@ -91,11 +92,120 @@ def pilot_pool(base, limit, count):
     return sorted(tied, key=lambda t: order[t.number])[:count]
 
 
+def _stock(trial, limit):
+    p = trial.user_attrs["parameters"]
+    return (
+        p.get("fit") == "principal"
+        and p.get("basis") == "stock"
+        and "composition" not in p
+        and "parent" not in p
+        and trial.user_attrs.get("digest")
+        and all(map(isfinite, trial.values))
+        and trial.values[1] < limit
+    )
+
+
+def _siblings(anchor, stocks):
+    """Rank the final, novel block of each donor, ignoring its inherited moves."""
+    p = anchor.user_attrs["parameters"]
+    sites = set(map(tuple, p["writers"]))
+    previous = p.get("moves", [])
+    occupied = {tuple(m[:5]) for m in previous}
+    ranked = []
+    for t in stocks:
+        q = t.user_attrs["parameters"]
+        if not q.get("moves") or t.user_attrs["digest"] == anchor.user_attrs["digest"]:
+            continue
+        *prefix, move = q["moves"]
+        site = tuple(move[:2])
+        if site not in sites or tuple(move[:5]) in occupied:
+            continue
+        if move[2] == "input" and p.get("input_protection"):
+            continue
+        donor_sites = set(map(tuple, q["writers"]))
+        if site not in donor_sites:
+            continue
+        shared = sum(
+            1 for _ in takewhile(lambda ab: ab[0] == ab[1], zip(previous, prefix))
+        )
+        priority = (
+            -t.values[0],
+            -shared,
+            len(sites ^ donor_sites),
+            t.values[1],
+            t.number,
+        )
+        ranked.append((priority, t, move))
+    seen = set()
+    for _, t, move in sorted(ranked, key=lambda entry: entry[0]):
+        if tuple(move) not in seen:
+            seen.add(tuple(move))
+            yield {"trial": t.number, "digest": t.user_attrs["digest"], "move": move}
+
+
+def _crossovers(base, results, limit):
+    stocks = [t for t in base if _stock(t, limit)]
+    hits = {r["trial"]: r["matches"] for r in results}
+    anchors = sorted(
+        (t for t in stocks if t.number in hits),
+        key=lambda t: (-hits[t.number], t.values[1], t.number),
+    )
+
+    def proposals(anchor):
+        moves = list(_siblings(anchor, stocks))
+        if not moves:
+            return
+        if len({tuple(m["move"][:2]) for m in moves}) == 1:
+            for move in moves:
+                yield anchor, [move], 0.5
+            return
+        yield anchor, [moves[0]], 0.5
+        # Alternate singles with pairs so a large donor pool cannot crowd
+        # out individual moves. Visit pairs in order of the weaker sibling.
+        doubles = (
+            [moves[j], move]
+            for i, move in enumerate(moves)
+            for j in range(i)
+            if moves[j]["move"][:2] != move["move"][:2]
+        )
+        for single, pair in zip_longest(moves[1:], doubles):
+            if single:
+                yield anchor, [single], 0.5
+            if pair:
+                yield anchor, pair, 0.25
+
+    for group in zip_longest(*(proposals(t) for t in anchors)):
+        for proposal in group:
+            if not proposal:
+                continue
+            anchor, transfers, gain = proposal
+            yield dict(
+                anchor.user_attrs["parameters"],
+                composition={
+                    "anchor_trial": anchor.number,
+                    "anchor_digest": anchor.user_attrs["digest"],
+                    "transfers": transfers,
+                    "gain": gain,
+                },
+            )
+
+
+def _identity(spec):
+    if "transfers" in spec:
+        return spec["anchor_digest"], tuple(
+            sorted(tuple(m["move"]) for m in spec["transfers"])
+        )
+    return spec["anchor_digest"], spec["donor_digest"]
+
+
 def candidates(study, trials, session, scorer, seed, limit, config):
     base = [t for t in trials if t.user_attrs.get("phase") != "composition"]
     active = pilot_pool(base, limit, max(1, config.count))
     results = [{"trial": t.number, "matches": t.user_attrs["matches"]} for t in active]
-    if not next(pairs(base, results, limit), None):
+    if not (
+        next(_crossovers(base, results, limit), None)
+        or next(pairs(base, results, limit), None)
+    ):
         return
     if len(active) > 1:
         # Reuse the first round's journaled draws when the final race starts.
@@ -115,12 +225,24 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             [{k: r[k] for k in ("trial", "matches", "draws")} for r in results],
         )
     seen = {
-        (c["anchor_digest"], c["donor_digest"])
+        _identity(c)
         for t in study.get_trials(deepcopy=False)
         if t.state.name in ("COMPLETE", "PRUNED")
         and (c := t.user_attrs.get("composition"))
     }
 
+    streams = _crossovers(base, results, limit), _additive(base, results, limit)
+    for group in zip_longest(*streams):
+        for params in group:
+            if params is None:
+                continue
+            key = _identity(params["composition"])
+            if key not in seen:
+                seen.add(key)
+                yield params
+
+
+def _additive(base, results, limit):
     def recipe(attrs):
         p = attrs["parameters"]
         if attrs.get("encoded_projections"):
@@ -130,9 +252,6 @@ def candidates(study, trials, session, scorer, seed, limit, config):
     for anchor, donor in pairs(base, results, limit):
         a, d = anchor.user_attrs, donor.user_attrs
         key = a["digest"], d["digest"]
-        if key in seen:
-            continue
-        seen.add(key)
         yield dict(
             recipe(a),
             composition={

@@ -17,17 +17,15 @@ class GainTooLarge(IneligibleFit):
 def compose(session, params):
     anchor = params.copy()
     spec = anchor.pop("composition")
-    donor = spec["donor"]
     gain = spec["gain"]
-    if (
-        "composition" in donor
-        or "parent" in donor
-        or not math.isfinite(gain)
-        or gain <= 0
-        or not session.supports_composition
-    ):
+    if not math.isfinite(gain) or gain <= 0 or not session.supports_composition:
         raise ValueError("Invalid additive composition")
     try:
+        if "transfers" in spec:
+            return _crossover(session, anchor, spec)
+        donor = spec["donor"]
+        if "composition" in donor or "parent" in donor:
+            raise ValueError("Invalid additive composition")
         if session.apply(donor) != spec["donor_digest"]:
             raise ValueError("Composition donor replay digest mismatch")
         capture = getattr(session, "capture_composition", None)
@@ -39,6 +37,86 @@ def compose(session, params):
     except BaseException:
         session.restore()
         raise
+
+
+def _crossover(session, anchor, spec):
+    """Change a principal factor relative to the deployed anchor, rounding once."""
+    from .engine import deployed_digest
+    from .principal import writer_strength
+
+    transfers = spec["transfers"]
+    if (
+        anchor.get("fit") != "principal"
+        or anchor.get("basis") != "stock"
+        or "parent" in anchor
+        or "donor" in spec
+        or len(transfers) not in (1, 2)
+    ):
+        raise ValueError("Invalid principal crossover")
+    if session.apply(anchor) != spec["anchor_digest"]:
+        raise ValueError("Crossover anchor replay digest mismatch")
+    gain = spec["gain"]
+    changed = set()
+    for transfer in transfers:
+        i, j, side, lo, hi, amount = transfer["move"]
+        if (
+            [i, j] not in anchor["writers"]
+            or (i, j) not in session.principal_sites
+            or side not in ("output", "input")
+            or not math.isfinite(amount)
+            or (side == "input" and anchor.get("input_protection"))
+        ):
+            raise ValueError("Invalid principal crossover target")
+        module = session.writers[i][j]
+        w = module.weight
+        if w in changed:
+            raise ValueError("Repeated principal crossover writer")
+        if w not in session.original or w not in session.factors:
+            raise IneligibleFit("Inactive principal crossover writer")
+        left, right = session.factors[w]
+        a, b = left.float().clone(), right.float().clone()
+        vector = (a if side == "output" else b).flatten()
+        if (
+            type(lo) is not int
+            or type(hi) is not int
+            or not 0 <= lo < hi <= vector.numel()
+        ):
+            raise ValueError("Invalid principal crossover block")
+        scale = writer_strength(anchor, i, j) if side == "output" else 1.0
+        vector[lo:hi] += amount * gain * scale
+        # Compute both products in the same FP32 coordinates used by the
+        # archived factors. Rebuilding from stock would lose anchor rounding.
+        delta = a @ b - left.float() @ right.float()
+        target = w.float() + delta.to(w.device)
+        if not target.isfinite().all():
+            raise IneligibleFit("Nonfinite principal crossover")
+        update = (
+            module.s3_project(target)
+            if session.codec is not None
+            else target.to(w.dtype)
+        )
+        if not update.isfinite().all():
+            raise IneligibleFit("Nonfinite deployed principal crossover")
+        if torch.equal(w, update) or torch.equal(
+            update, session.original[w].to(w.device)
+        ):
+            raise IneligibleFit("Unchanged or cancelled principal crossover writer")
+        w.copy_(update)
+        session.factors[w] = a, b
+        changed.add(w)
+    if session.codec is not None:
+        return _digest(session, len(changed), gain)
+    touched = {
+        session.writers[i][j].weight: f"{i}.{j}"
+        for i, j in anchor["writers"]
+        if session.writers[i][j].weight in session.original
+    }
+    session.writer_stats["composition"] = {
+        "changed_writers": len(touched),
+        "donor_writers": len(changed),
+        "gain": gain,
+    }
+    return deployed_digest(touched, session.original)
 
 
 def _capture(session):

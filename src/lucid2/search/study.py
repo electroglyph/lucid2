@@ -265,7 +265,12 @@ def run_study(
                 from .composition import deploy
 
                 trial.set_user_attr("phase", "composition")
-                trial.set_user_attr("phase_reason", "complementary deployed writers")
+                trial.set_user_attr(
+                    "phase_reason",
+                    "principal move crossover"
+                    if "transfers" in refinement["composition"]
+                    else "complementary deployed writers",
+                )
                 parameters = refinement
                 measurement = deploy(session, trial, parameters, limit, measure_kl, seen)
                 if measurement is None:
@@ -351,7 +356,7 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
-            protocol += 34359738368  # Codec-aware composition and same-site fallback.
+            protocol += 68719476736  # Principal move crossover.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
@@ -713,10 +718,12 @@ def run_study(
                     )
                     study.set_user_attr("kl_noise", floors)
                 spec = params["composition"]
+                donors = (", ".join(f"#{m['trial']}" for m in spec["transfers"])
+                          if "transfers" in spec else f"#{spec['donor_trial']}")
                 refined += 1
                 print(
                     f"[lucid2] Additive refinement {refined}/{refinement_trials} | "
-                    f"anchor #{spec['anchor_trial']} + donor #{spec['donor_trial']}",
+                    f"anchor #{spec['anchor_trial']} + {donors}",
                     flush=True,
                 )
                 study.optimize(lambda t: objective(t, params), n_trials=1)

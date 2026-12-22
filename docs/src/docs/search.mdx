@@ -21,6 +21,10 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **100** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, each budget includes its previous attempts and can increase independently.
 
+When both methods have proposals, Lucid2 alternates principal move crossover and whole-edit addition, starting with crossover. Each attempt uses the same KL limit and scoring objective.
+
+### Whole-edit addition
+
 Lucid2 first compares tied base leaders on the first round of paired draws when available. When the pool exceeds the finalist cap, it samples distinct fit, branch, basis and memory groups before revisiting siblings. Within one match of the best paired result, it favors memory-refined anchors and lower KL. Lucid2 tries donors that introduce new writer sites first. If those pairs run out, it can combine two edits of the same sites when their fit, basis, geometry or projection differs. This also works with a single eligible writer. Lucid2 ranks stock-fit donors using the strongest paired result from their family, including memory descendants, then considers other eligible donors. Only the donor's original weight change transfers.
 
 Lucid2 restores stock between fits and checks both deployed digests. It keeps the complete anchor, including its memory changes, and adds `gain × (donor − stock)` in FP32 before deploying through the writer’s storage backend. Shared sites receive the sum once. The first gain is one. Lucid2 halves it when the measured combined KL exceeds or equals the limit. Gain probes share one attempt. Duplicate or unusable pairs consume an attempt without generating responses. Search stops when the budget or candidate pairs run out.
@@ -34,6 +38,16 @@ The backend must expose independently writable storage and support replay. Fixed
 | PTQ1_0 | Add changes in rotated block coordinates. Compare the original anchor trits with nearest trits after fitting scales. Keep unchanged block bytes, including zero-scale groups. Reduce gain if the deployed displacement exceeds the backend limit. |
 
 The journal records `phase="composition"`, both trial numbers, component digests, gain probes and the final digest. Base proposals exclude composition observations. Synthetic tests check overlapping writers, native export and reload, frozen expert storage, independent budget extension and the packed formats listed above. PTQ1_0 tests include resident and file-backed blocks. These checks establish storage behavior on fixtures. They do not measure compliance on packed checkpoints. On a local NemoChonk checkpoint, the implementation reproduced all 94 tensors from an independent weight calculation and the replay digest after KL backtracking. The NemoChonk experiment used an exact published anchor and a locally fitted routed donor. Its improvement on repeated draws does not establish generalization.
+
+### Principal move crossover
+
+A stock principal edit fits a rank-one matrix at each active writer. Crossover starts from a leading eligible stock principal trial and borrows the last input or output block adjustment from another eligible stock principal fit. It ranks donors by screening compliance, length of shared move history, similarity of writer sets and lower KL. The donor must target an existing anchor writer and a block the anchor has not already adjusted. The move records identify the trial, digest, writer, factor, coordinate range and offset.
+
+Lucid2 tries one move at half strength or two moves on distinct writers at quarter strength each. It replays and checks the anchor digest, applies the offset in the anchor’s factor coordinates and adds the difference between the new and old rank-one products to the deployed weight in FP32. This keeps the anchor’s original rounding and leaves other writers untouched. Output moves include the anchor’s writer gain. Input moves are disabled for anchors with input protection. If measured KL reaches the ceiling, Lucid2 halves the gain within the same attempt.
+
+Crossover requires a stock principal fit with independent dense factors. This includes eligible dense writers in mixed checkpoints. Memory descendants, supplied adapters and packed-only writers use other search paths. Resume skips moves already tried on the same anchor. Start a fresh study for the new proposal protocol. Earlier studies remain available for replay.
+
+On the published [Qwen4 v2 audit](https://huggingface.co/electroglyph/Qwen4-35B-A3B-uncensored-lucid2-v2/blob/1a8b19ce25d4f77f564b55c88740382e30ac00d0/audit.json), replaying the trial history proposed the single and paired experimental moves on attempts 1 and 5. Both reproduced the measured weight digests using the archived anchor tensors and factors. A fresh calibration can produce different factors. Synthetic tests separately cover fresh fits, mapped dense storage, rollback, budget extension and replay.
 
 ## Stock principal search
 

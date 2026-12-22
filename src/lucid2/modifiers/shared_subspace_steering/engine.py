@@ -1040,7 +1040,6 @@ class Session:
 
     @torch.no_grad()
     def _edit(self, p, *, value_updates=None):
-        digest = hashlib.sha256()
         touched = {}
         if p["fit"] == "principal":
             from . import principal
@@ -1240,15 +1239,21 @@ class Session:
             self._apply_memory(p, touched)
         if value_updates is not None:
             self._deploy_memory(p, touched, value_updates, {})
-        changed = False
-        for w, name in touched.items():
-            data = w.contiguous().view(torch.uint8).cpu()
-            if torch.equal(data, self.original[w].contiguous().view(torch.uint8).cpu()):
-                continue
-            changed = True
-            digest.update(f"{name}:".encode())
-            digest.update(data.numpy())
-        return digest.hexdigest() if changed else ""
+        return deployed_digest(touched, self.original)
+
+
+def deployed_digest(touched, original):
+    """Use the same writer order and identifiers for direct and refined fits."""
+    digest = hashlib.sha256()
+    changed = False
+    for w, name in touched.items():
+        data = w.contiguous().view(torch.uint8).cpu()
+        if torch.equal(data, original[w].contiguous().view(torch.uint8).cpu()):
+            continue
+        changed = True
+        digest.update(f"{name}:".encode())
+        digest.update(data.numpy())
+    return digest.hexdigest() if changed else ""
 
 
 def regression_coefficients(x, targets, n, p):

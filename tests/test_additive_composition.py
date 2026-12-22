@@ -111,7 +111,8 @@ def test_overlap_restore_and_replay(tmp_path):
         session.apply(params)
 
 
-def test_independent_budget_and_backtracking(tmp_path, monkeypatch):
+@pytest.mark.parametrize("crossover", [False, True])
+def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
     optuna = pytest.importorskip("optuna")
     pytest.importorskip("torch")
     from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -130,7 +131,10 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch):
         def apply(self, p):
             assert self.edit is None
             c = p.get("composition")
-            self.edit = (p["i"], c["donor_trial"], c["gain"]) if c else (p["i"],)
+            if c and crossover:
+                self.edit = (p["i"], c["transfers"][0]["trial"], c["gain"])
+            else:
+                self.edit = (p["i"], c["donor_trial"], c["gain"]) if c else (p["i"],)
             return str(self.edit)
 
         def restore(self):
@@ -145,7 +149,11 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch):
         def kl(self):
             if not self.edit:
                 return [0.0]
-            return [0.01 if len(self.edit) == 1 else 0.15 * self.edit[-1]]
+            return [
+                0.01
+                if len(self.edit) == 1
+                else (0.30 if crossover else 0.15) * self.edit[-1]
+            ]
 
     session = Session()
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: session.kl)
@@ -157,6 +165,13 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch):
             "writers": [[t.number, 0]],
             "location": t.number,
         }
+        if crossover:
+            p.update(
+                fit="principal",
+                basis="stock",
+                writers=[[1, 0]],
+                moves=[[1, 0, "output", t.number, t.number + 1, 0.5]],
+            )
         t.set_user_attr("digest", session.apply(p))
         return p
 
@@ -181,7 +196,10 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch):
     report = study.ranking(tmp_path)
     top = report["trials"][0]
     assert report["refinement_attempts"] == 1
-    assert [p["gain"] for p in top["composition_probes"]] == [1, 0.5]
+    expected = [0.5, 0.25] if crossover else [1, 0.5]
+    assert [p["gain"] for p in top["composition_probes"]] == expected
+    if crossover:
+        assert top["parameters"]["composition"]["transfers"][0]["trial"] == 1
     assert top["mean_kl"] == 0.075
     calls = session.calls
     assert run(2, 1).number == 2 and calls == session.calls
@@ -592,3 +610,53 @@ def test_packed_card_includes_deployed_donor_layers():
         dict(parameters=anchor, trial=2, writer_stats=stats), "Export", []
     )
     assert "- **Edited layers** 0, 3" in lines
+
+
+def test_move_crossover_priorities_resume_and_pairing():
+    from lucid2.search.composition import candidates
+
+    sites = [[3, 1], [4, 0]]
+    prefix = [3, 1, "input", 2, 4, -0.2]
+    a = [3, 1, "output", 1, 3, 0.1]
+    b = [4, 0, "output", 0, 4, 0.1]
+
+    def trial(i, moves, score=0.9, kl=0.03, **kw):
+        t = row(i, sites, score, kl, basis="stock", moves=moves, **kw)
+        t.user_attrs["parameters"]["fit"] = "principal"
+        t.user_attrs["matches"] = int(score * 10)
+        return t
+
+    base = [
+        trial(1, [prefix], 1),
+        trial(2, [prefix, a]),
+        trial(3, [prefix, b], kl=0.04),
+        trial(4, [b], kl=0.01),
+        trial(5, [prefix, b], kl=0.11),
+        trial(6, [prefix]),
+        trial(7, [[9, 0, "input", 1, 2, 0.2]]),
+        trial(8, [prefix, a], parent=2),
+    ]
+    history = []
+
+    def stream():
+        return list(
+            candidates(
+                NS(get_trials=lambda **kw: history),
+                base,
+                None,
+                None,
+                1,
+                0.1,
+                Finalists(),
+            )
+        )
+
+    choices = stream()
+    specs = [c["composition"] for c in choices if "transfers" in c["composition"]]
+    assert [[m["trial"] for m in c["transfers"]] for c in specs] == [[2], [3], [2, 3]]
+    assert [c["gain"] for c in specs] == [0.5, 0.5, 0.25]
+    history.append(NS(state=NS(name="PRUNED"), user_attrs={"composition": specs[0]}))
+    assert stream() == choices[1:]
+    history.clear()
+    base[1].values = (0.7, 0.03)
+    assert stream()[0]["composition"]["transfers"][0]["trial"] == 3

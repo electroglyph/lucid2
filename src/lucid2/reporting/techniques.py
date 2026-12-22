@@ -144,7 +144,9 @@ def trial_techniques(trial):
     p = trial.get("parameters", {})
     if not p.get("fit"):
         return
-    if "composition" in p:
+    if "transfers" in p.get("composition", {}):
+        yield "Additional techniques", "principal move crossover"
+    elif "composition" in p:
         yield "Additional techniques", "additive composition"
         yield from trial_techniques({"parameters": p["composition"]["donor"]})
     fit = p["fit"]
