@@ -380,6 +380,7 @@ def run_study(
         if getattr(session, "sequential", False):
             protocol += 65536  # Sequential residual fits.
         if getattr(session, "projections", ()):
+            protocol += 140737488355328  # Coverage-aware packed projection comparisons.
             protocol += 4398046511104  # Canonical packed site order and protection defaults.
             protocol += 2199023255552  # Fixed-order packed displacement cutoff.
             protocol += 2048  # Expanded direct PTQ projection choices.

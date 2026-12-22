@@ -158,6 +158,8 @@ def trial_techniques(trial):
         return
     if trial.get("packed_action") == "expand":
         yield "Additional techniques", "packed window expansion"
+    elif trial.get("packed_action") == "projection":
+        yield "Additional techniques", "packed projection comparison"
     if p.get("composition", {}).get("probe"):
         yield "Additional techniques", "principal block probe"
     elif "transfers" in p.get("composition", {}):

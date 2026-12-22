@@ -351,7 +351,11 @@ def test_kl_refinement_protocol_resumes_and_allows_legacy_replay(tmp_path, packe
         optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
-    journal.set_user_attr("protocol", journal.user_attrs["protocol"] - (2048 if packed else 4096))
+    assert bool(journal.user_attrs["protocol"] & 140737488355328) == packed
+    journal.set_user_attr(
+        "protocol",
+        journal.user_attrs["protocol"] - (140737488355328 if packed else 4096),
+    )
     with pytest.raises(ValueError, match="protocol"):
         run(3)
     assert run(None) is None
@@ -521,7 +525,18 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
         ]
         == 1
     )
-    row.update(packed_action="optimizer", rejected_packed_action="expand")
+    row.update(packed_action="projection")
+    assert "Changed the projection from trial 0" in s3_card(row, [row])
+    assert (
+        payload(report)["techniques"]["Additional techniques"][
+            "packed projection comparison"
+        ]
+        == 1
+    )
+    row.update(packed_action="optimizer", rejected_packed_action="projection")
+    assert "Changed the projection" not in s3_card(row, [row])
+    assert "packed projection comparison" not in str(payload(report)["techniques"])
+    row.update(rejected_packed_action="expand")
     assert "window expansion" not in s3_card(row, [row]).lower()
     assert "packed window expansion" not in str(payload(report)["techniques"])
 
@@ -543,7 +558,13 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
             self.windows = [(6, [5, 6])]
             self.writers = dict.fromkeys(range(7))
             self.x = {(i, 0): True for i in self.writers}
-            self.projections = ("stochastic",)
+            self.projections = ("stochastic", "b", "c")
+
+        def key(self, p):
+            return (*super().key(p), p.get("projection", "stochastic"))
+
+        def outcome(self, key, seed):
+            return super().outcome(key[:-1], seed)
 
         def apply(self, p):
             key = self.key(p)
@@ -583,8 +604,9 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
         ]
 
     run("split", 3)
-    result = run("split", 6)
-    assert result == run("whole", 6)
+    result = run("split", 12)
+    assert result == run("whole", 12)
+    assert any(action == "projection" for _, action, *_ in result)
     assert any(action == "expand" for _, action, *_ in result)
 
 
@@ -711,3 +733,59 @@ def test_comparison_reports_only_verified_results(replay, capsys):
             evaluate_case(*args)
         assert not capsys.readouterr().out
     assert len(restores) == 2
+
+
+def test_projection_comparisons_spread_across_promising_widths():
+    narrow = trial(0, 0.75, 0.02)
+    alternate = trial(1, 0.5, 0.03, method="b")
+    wider = trial(2, 0.7, 0.02, packed_action="expand")
+    p = wider.user_attrs["parameters"]
+    p.update(writers=[[0, 0], [1, 0]], location=1)
+    done = [narrow, alternate, wider]
+    methods = ("a", "b", "c")
+
+    proposal, parents = compare_projection(done, methods, 0.1)
+    assert parents == [2]
+    assert proposal == dict(p, projection="c")
+    # Changing the evidence must change the preferred comparison.
+    weak = Observation(2, wider.user_attrs, 0.1, wider.loss)
+    assert compare_projection([narrow, alternate, weak], methods, 0.1)[1] == [0]
+    wider.user_attrs["rejected"] = [proposal]
+    assert compare_projection(done, methods, 0.1)[1] == [0]
+
+
+def test_projection_ties_use_seed_instead_of_method_registration_order():
+    leader = trial(0, 0.75, 0.01)
+    methods = ("a", "b", "c", "d")
+
+    def choices(order):
+        return [
+            compare_projection([leader], order, 0.1, seed=seed)[0]["projection"]
+            for seed in range(12)
+        ]
+
+    assert choices(methods) == choices(tuple(reversed(methods)))
+    assert set(choices(methods)) == {"b", "c", "d"}
+
+
+def test_projection_coverage_survives_strength_changes_and_rejections():
+    a = trial(0, 0.8, 0.01)
+    b = trial(1, 0.7, 0.01, method="b", strength=1.5)
+    rejected = dict(a.user_attrs["parameters"], projection="c", strength=1.5)
+    a.user_attrs["rejected"] = [rejected]
+    p, parents = compare_projection([a, b], ("a", "b", "c", "d"), 0.1)
+    assert parents == [0]
+    assert p == dict(a.user_attrs["parameters"], projection="d")
+    # Once all methods have been tried on these writers, a matched
+    # comparison at a different strength is still useful.
+    assert compare_projection([a, b], ("a", "b", "c"), 0.1) is not None
+
+
+def test_projection_rewards_are_specific_to_the_fit():
+    leader = trial(0, 0.9, 0.01)
+    other = trial(1, 0.5, 0.02, method="b")
+    other.user_attrs["parameters"]["fit"] = "joint"
+    methods = ("a", "b", "c")
+    for seed in range(6):
+        expected = compare_projection([leader], methods, 0.1, seed=seed)
+        assert compare_projection([leader, other], methods, 0.1, seed=seed) == expected

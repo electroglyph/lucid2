@@ -1242,6 +1242,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
                 special, details = packed_candidate(
                     done, session.projections, max_kld, getattr(session, "writes", None), expansion,
+                    seed=seed,
                 )
             else:
                 step, strength_parent = strength_step(done, max_kld)

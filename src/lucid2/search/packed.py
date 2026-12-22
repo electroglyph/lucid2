@@ -5,6 +5,7 @@ import json
 from collections import Counter, defaultdict
 from itertools import combinations
 from math import exp, isclose, isfinite, sqrt
+from random import Random
 from statistics import median
 
 from .balance import confidence
@@ -198,34 +199,61 @@ def _probes(family, leader, limit):
         yield values, leader
 
 
-def compare_projection(done, methods, limit, *, attention_sites=None):
-    """Compare methods at fixed settings, crediting same-method KL recovery."""
+def _projection_window(p):
+    # Strength retries and changes in the winning projection should not
+    # reset coverage for the same fit, source and deployed writer set.
+    return p["fit"], p.get("source"), tuple(sorted(map(tuple, p.get("writers", ()))))
+
+
+def compare_projection(done, methods, limit, *, attention_sites=None, seed=0):
+    """Compare methods at fixed settings across promising writer windows."""
     singles = [t for t in done if "companion" not in _params(t)]
     seen = _seen(done)
+    coverage = defaultdict(set)
     rewards = defaultdict(dict)
+    counts = Counter()
+    for t in done:
+        for p in (_params(t), *t.user_attrs.get("rejected", ())):
+            if "companion" not in p:
+                coverage[_projection_window(p)].add(p.get("projection", "stochastic"))
     for t in singles:
-        method = _params(t).get("projection", "stochastic")
-        scores = rewards[method]
+        p = _params(t)
+        fit = p["fit"]
+        counts[fit] += 1
+        method = p.get("projection", "stochastic")
+        scores = rewards[fit, method]
         scores[t.number] = t.score if _kl(t) < limit else 0.0
         for parent in t.user_attrs.get("packed_parents", ()):
             if parent in scores:
                 scores[parent] = max(scores[parent], scores[t.number])
 
-    def priority(method):
-        scores = rewards[method].values()
-        return confidence(list(scores), len(singles))
+    # Keep measured method priorities, breaking ties reproducibly without
+    # favoring whichever method happened to be registered first.
+    order = sorted(methods)
+    Random(seed).shuffle(order)
 
-    ordered = sorted(methods, key=priority, reverse=True)
-    for t in sorted(singles, key=lambda t: _value(t, limit), reverse=True):
+    def priority(t):
+        tried = coverage[_projection_window(_params(t))]
+        return _value(t, limit) / sqrt(len(tried))
+
+    for t in sorted(singles, key=priority, reverse=True):
         if not t.score:
             continue
-        choices = window_projections(ordered, _params(t), attention_sites)
-        for method in choices:
-            if method == "attention_redirect" and _params(t).get("input_protection"):
+        base = _params(t)
+        fit = base["fit"]
+        tried = coverage[_projection_window(base)]
+        choices = window_projections(order, base, attention_sites)
+
+        def method_priority(method, fit=fit, tried=tried):
+            scores = rewards[fit, method].values()
+            return method not in tried, confidence(list(scores), counts[fit])
+
+        for method in sorted(choices, key=method_priority, reverse=True):
+            if method == "attention_redirect" and base.get("input_protection"):
                 continue
-            if method == _params(t).get("projection", "stochastic"):
+            if method == base.get("projection", "stochastic"):
                 continue
-            p = dict(_params(t), projection=method)
+            p = dict(base, projection=method)
             if _key(p) not in seen:
                 return p, [t.number]
 
@@ -328,7 +356,7 @@ class Expansion:
                 }
 
 
-def candidate(done, methods, limit, attention_sites=None, expansion=None):
+def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0):
     """Compete with independent GP proposals using observed returns."""
     rewards = defaultdict(list)
     for t in done:
@@ -348,7 +376,7 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None):
             result = expansion.propose(done, limit) if expansion else None
         elif action == "projection":
             result = compare_projection(
-                done, methods, limit, attention_sites=attention_sites
+                done, methods, limit, attention_sites=attention_sites, seed=seed
             )
         elif action == "combine":
             result = combine(done, limit)

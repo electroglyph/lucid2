@@ -442,6 +442,11 @@ def _method_lines(row, title, modes):
     lines.append("")
     if row.get("packed_action") == "expand" and row.get("packed_parents"):
         lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
+    if row.get("packed_action") == "projection" and row.get("packed_parents"):
+        lines.append(
+            f"- **Packed projection comparison** Changed the projection from trial "
+            f"{row['packed_parents'][0]} while keeping the same writers and fit settings."
+        )
     if fit == "principal":
         source = _principal_source(params)
         if params["basis"] == "trial":
