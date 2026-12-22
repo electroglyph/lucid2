@@ -285,6 +285,7 @@ def capture(
 
 
 class Session:
+    codec = None
     retention = None
 
     def __init__(self, local, good, bad):
@@ -577,10 +578,9 @@ class Session:
         self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]
-        if "storage_policy" in p and (
-            p["storage_policy"] != "exact"
-            or not callable(getattr(self.codec, "project_refinement", None))
-        ):
+        if self.codec is not None and not callable(getattr(self.codec, "project_refinement", None)):
+            raise ValueError("Codec lacks exact storage projection")
+        if "storage_policy" in p and (self.codec is None or p["storage_policy"] != "exact"):
             raise ValueError("Unsupported storage projection policy")
         if "input_protection" in p and (
             fit not in ("regression", "joint", "oblique", "principal")
@@ -751,17 +751,11 @@ class Session:
             if getattr(self, "codec", None) is not None:
                 target = w.clone()
                 apply_delta(target, delta, gain * scales.get((i, name), 1.0))
-                policy = p.get("storage_policy")
-                if policy:
-                    rounded = self.codec.project_refinement(
-                        writer, target, policy=policy, rows=len(delta)
-                    )
-                else:
-                    rounded = writer.s3_project(target, rows=len(delta))
+                rounded = self.codec.project_refinement(writer, target, rows=len(delta))
                 storage = getattr(writer, "s3_storage", w)
                 if hasattr(writer, "s3_deploy"):
                     updated = writer.s3_deploy()
-                elif policy and storage in self.original and torch.equal(
+                elif storage in self.original and torch.equal(
                     rounded, self.original[storage].to(rounded.device)
                 ):
                     self.codec.discard(writer)
@@ -773,7 +767,7 @@ class Session:
                         storage.copy_(self.original.pop(storage))
                         touched.pop(storage, None)
                         self.factors.pop(storage, None)
-                        protected |= bool(policy and readout)
+                        protected |= readout
                     continue
                 if torch.equal(updated, storage):
                     continue
@@ -1181,10 +1175,8 @@ class Session:
 
                 updated, stats = deploy(w, target, *grid, basis)
                 self.writer_stats[f"{i}.{j}"].update(stats)
-            elif project and p.get("storage_policy"):
-                updated = self.codec.project_refinement(
-                    self.writers[i][j], target, policy=p["storage_policy"]
-                )
+            elif self.codec is not None:
+                updated = self.codec.project_refinement(self.writers[i][j], target)
             else:
                 updated = project(updated) if project else updated.to(w.dtype)
             if basis is not None:
@@ -1224,7 +1216,7 @@ class Session:
         if "parent" in p:
             self._apply_memory(p, touched)
         self._touched = touched
-        if p.get("storage_policy"):
+        if self.codec is not None:
             from .composition import storage_digest
 
             return storage_digest(self)
@@ -1235,7 +1227,13 @@ def deployed_digest(touched, original, *, deployed=None):
     """Use the same writer order and identifiers for direct and refined fits."""
     digest = hashlib.sha256()
     changed = False
-    for w, name in touched.items():
+
+    # Hash residual writers in layer/slot order, then the memory updates.
+    def order(item):
+        layer, slot = item[1].split(".", 1)
+        return (0, int(layer), int(slot)) if slot.isdigit() else (1, int(layer), slot)
+
+    for w, name in sorted(touched.items(), key=order):
         data = w.contiguous().view(torch.uint8).cpu()
         if torch.equal(data, original[w].contiguous().view(torch.uint8).cpu()):
             continue

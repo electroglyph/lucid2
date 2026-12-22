@@ -205,10 +205,7 @@ def test_projection_preserves_untouched_negative_zero_codes(tmp_path, kind):
     delta = torch.zeros_like(module.weight)
     delta[0, 0] = 1.0
     target = module.weight.float() + delta
-    codec.project_refinement(module, target, policy="anchor")
-    assert codec.edited[packed][0, 0] == 2  # Earlier composition recipe.
-    codec.edited.clear()
-    codec.project_refinement(module, target, policy="exact")
+    codec.project_refinement(module, target)
     expected = codec.get(packed).clone()
     expected[0, 0] = 0x82
     assert torch.equal(codec.edited[packed], expected)

@@ -268,7 +268,7 @@ class Codec:
             self.decode(name, self.get).bfloat16(), writer.weight.detach().cpu()
         )
 
-    def project_refinement(self, module, target, *, policy=True, rows=None):
+    def project_refinement(self, module, target, *, rows=None):
         """Keep the anchor's full storage precision outside the update."""
         (name,) = module.s3_project.args
         key = self.storage[name]
@@ -276,11 +276,11 @@ class Codec:
         if self.formats[name] == "dense":
             anchor = previous if previous is not None else self.get(key)
             target = torch.where(target == module.weight, anchor.to(target.device), target)
-        elif policy == "exact":
+        else:
             # Adding zero can otherwise change the sign of a packed zero.
             target = torch.where(target == module.weight, module.weight, target)
         rounded = self.project(name, target, rows=rows)
-        if self.record and policy == "exact":
+        if self.record:
             if torch.equal(rounded, module.weight):
                 # There is no live update to export. Keep any previous edit.
                 if previous is None:

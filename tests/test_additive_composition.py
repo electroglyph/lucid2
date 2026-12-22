@@ -683,7 +683,6 @@ def test_move_crossover_priorities_resume_and_pairing():
 
     choices = stream()
     specs = [c["composition"] for c in choices if "transfers" in c["composition"]]
-    assert all(spec["preserve_storage"] == "anchor" for spec in specs)
     assert [[m["trial"] for m in c["transfers"]] for c in specs] == [[2], [3], [2, 3]]
     assert [c["gain"] for c in specs] == [0.5, 0.5, 0.25]
     history.append(NS(state=NS(name="PRUNED"), user_attrs={"composition": specs[0]}))
@@ -838,7 +837,6 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
         session.writers, session.original = {0: [module]}, {}
         params = crossover_fixture(session)
         spec = params["composition"]
-        spec["preserve_storage"] = "anchor"
         if side == "input":
             spec["transfers"][0]["move"] = [0, 0, "input", 0, 128, 0.3]
         elif side == "zero":
@@ -846,13 +844,6 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
             with pytest.raises(IneligibleFit):
                 session.apply(params)
             assert not session.original and not codec.edited
-            # Both earlier recipe versions projected the full matrix from stock.
-            spec["preserve_storage"] = True
-            prior = session.apply(params)
-            session.restore()
-            del spec["preserve_storage"]
-            assert session.apply(params) == prior
-            session.restore()
             return
         base = {k: v for k, v in params.items() if k != "composition"}
         assert session.apply(base) == spec["anchor_digest"]
@@ -864,18 +855,8 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
             if side == "readout":
                 delta[:, :256] = 0.03
             session.memory_cache = (0, {(0, "o_proj"): delta}, {})
-            parent_digest = session.apply(dict(base, storage_policy="exact"))
-            assert all(
-                torch.equal(old, new)
-                for old, new in zip(anchor, module.parts(), strict=True)
-            )
-            session.restore()
-            legacy = dict(base, parent=0, read=1.0, write=0.0, balance=0.0)
-            if side == "zero_readout":
-                # The original journal path re-fitted even the untouched groups.
-                assert session.apply(legacy) != spec["anchor_digest"]
-                session.restore()
-            params = dict(legacy, storage_policy="exact")
+            parent_digest = spec["anchor_digest"]
+            params = dict(base, parent=0, read=1.0, write=0.0, balance=0.0)
         if side == "sum":
             # A donor with a zero input coefficient on the second group.
             donor = dict(base, column_fraction=0.25, strength=1.2)
@@ -945,18 +926,12 @@ def test_disjoint_full_gain_keeps_exact_donor_bytes():
             donor_digest="1",
             donor=dict(index=1, value=1e-8),
             gain=1.0,
-            site_digest=True,
-            preserve_storage="anchor",
         ),
     )
     assert session.apply(params)
     assert torch.equal(weights[1], torch.tensor([1e-8]))
     session.restore()
     assert all(torch.equal(w, torch.ones(1)) for w in weights)
-    del params["composition"]["preserve_storage"]
-    assert session.apply(params)
-    assert weights[1].item() == 0.0  # Original FP32 subtraction on legacy replay
-    session.restore()
 
 
 def test_stalled_composition_accelerates_retries_without_repeat_inference():
@@ -1014,8 +989,7 @@ def test_gain_acceleration_cannot_jump_past_only_feasible_deployment(unchanged):
     assert attrs["composition"]["gain"] == 0.125
 
 
-@pytest.mark.parametrize("site_digest", [True, False])
-def test_composed_card_counts_only_deployed_writers(site_digest):
+def test_composed_card_counts_only_deployed_writers():
     torch = pytest.importorskip("torch")
     from lucid2.modifiers.shared_subspace_steering.engine import Session
     from lucid2.reporting.cards import _method_lines
@@ -1050,7 +1024,6 @@ def test_composed_card_counts_only_deployed_writers(site_digest):
             donor_digest="-1",
             donor=donor,
             gain=1.0,
-            site_digest=site_digest,
             anchor_trial=0,
             donor_trial=1,
         ),
@@ -1223,7 +1196,6 @@ def test_mixed_precision_identity_uses_only_deployed_storage(
     session.original = {}
     p = crossover_fixture(session)
     p.pop("composition")
-    p["storage_policy"] = "exact"
     full = session.apply(p)
     deployed = {k: v.clone() for k, v in codec.edited.items()}
     if mode == "untouched":
@@ -1242,6 +1214,9 @@ def test_mixed_precision_identity_uses_only_deployed_storage(
         assert changed != full
         session.restore()
     if mode == "identity":
+        assert session.apply(dict(p, storage_policy="exact")) == full
+        assert all(torch.equal(codec.edited[k], deployed[k]) for k in keys)
+        session.restore()
         anchor = dict(p, writers=[[0, 0]])
         donor = dict(p, writers=[[1, 0]])
         anchor_digest = session.apply(anchor)
@@ -1253,8 +1228,6 @@ def test_mixed_precision_identity_uses_only_deployed_storage(
             donor_digest=donor_digest,
             donor=donor,
             gain=1.0,
-            site_digest=True,
-            preserve_storage="anchor",
         )
         merged = session.apply(dict(anchor, composition=spec))
         assert all(torch.equal(codec.edited[k], deployed[k]) for k in keys)

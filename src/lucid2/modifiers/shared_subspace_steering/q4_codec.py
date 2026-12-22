@@ -274,12 +274,11 @@ class PackedQ4:
             for k, v in zip(keys, writer.parts(), strict=True)
         )
 
-    def project_refinement(self, module, target, *, policy, rows=None):
+    def project_refinement(self, module, target, *, rows=None):
         (name,) = module.s3_project.args
         keys = self.composition_keys(name)
-        # Older crossover recipes used the stock grid alone.
         anchor = None
-        if policy in ("anchor", "exact") and all(k in self.edited for k in keys):
+        if all(k in self.edited for k in keys):
             anchor = tuple(self.edited[k] for k in keys)
         return self.project(name, target, anchor=anchor, rows=rows)
 

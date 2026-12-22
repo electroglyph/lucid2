@@ -301,7 +301,7 @@ def test_codec_memory_roundtrip(tmp_path, format):
         session.restore()
         assert torch.equal(model.in_proj_qkv.weight, stock) and not codec.edited
         touched = {}
-        recipe = dict(parent=0, balance=0, write=1, read=0, storage_policy="exact")
+        recipe = dict(parent=0, balance=0, write=1, read=0)
         session._apply_memory(recipe, touched)
         session._apply_memory(dict(recipe, write=-1), touched)
         assert not session.original and not touched and not codec.edited
@@ -326,14 +326,15 @@ def test_codec_memory_roundtrip(tmp_path, format):
             "balance": 0.0,
             "protect_read": True,
         }
-        encode = model.out_proj.s3_project
+        encode = codec.project_refinement
 
-        def check_projected(target, **kwargs):
+        def check_projected(module, target, **kwargs):
+            assert module is model.out_proj
             assert torch.equal(target[:, :3], before[:, :3])
             assert torch.equal(target[:, 3:], before[:, 3:] + 2)
-            return encode(target, **kwargs)
+            return encode(module, target, **kwargs)
 
-        model.out_proj.s3_project = check_projected
+        codec.project_refinement = check_projected
         session._apply_memory(params, {})
         assert session.writer_stats["0.out_proj"]["protected_rank"] == 3
         assert not torch.equal(before, model.out_proj.weight)
@@ -672,7 +673,7 @@ def test_mixed_dense_memory_preserves_unmodified_full_precision(tmp_path, dtype,
         touched[layer.weight] = "0.0"
     delta = torch.zeros(4, 16)
     delta[:, 5] = 0.5
-    params = dict(read=1.0, write=0.0, storage_policy="exact")
+    params = dict(read=1.0, write=0.0)
     session._deploy_memory(params, touched, {(0, "o_proj"): delta}, {})
     codec.export(tmp_path / "out", model, session.original)
     saved = load_file(tmp_path / "out" / "model.safetensors")[key]
@@ -680,3 +681,18 @@ def test_mixed_dense_memory_preserves_unmodified_full_precision(tmp_path, dtype,
     assert torch.equal(saved.bfloat16(), layer.weight)
     session.restore()
     assert torch.equal(layer.weight, stock.bfloat16()) and not codec.edited
+
+
+def test_native_digest_orders_recurrent_and_residual_writers_consistently():
+    from itertools import permutations
+
+    from lucid2.modifiers.shared_subspace_steering.engine import deployed_digest
+
+    names = ["2.1", "10.0", "3.o_proj", "3.v_proj"]
+    writers = [(torch.tensor([i + 1.0]), name) for i, name in enumerate(names)]
+    stock = {w: torch.zeros_like(w) for w, _ in writers}
+    expected = deployed_digest(dict(writers), stock)
+    for order in permutations(writers):
+        deployed = []
+        assert deployed_digest(dict(order), stock, deployed=deployed) == expected
+        assert deployed == names

@@ -346,8 +346,6 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             key = _identity(params["composition"])
             if key not in seen:
                 seen.add(key)
-                if not hasattr(session, "capture_composition"):
-                    params["composition"]["preserve_storage"] = "anchor"
                 yield params
 
 
@@ -369,7 +367,6 @@ def _additive(base, results, limit):
                 "anchor_digest": key[0],
                 "donor_digest": key[1],
                 "donor": recipe(d),
-                "site_digest": True,
                 "gain": 1.0,
             },
         )

@@ -128,6 +128,9 @@ def test_measured_replay(streams, encoded):
     session.x = {(i, 0): torch.randn(12, 5) for i in range(2)}
     session.writers = {i: [torch.nn.Linear(5, 4, bias=False)] for i in range(2)}
     if encoded:
+        session.local = SimpleNamespace(
+            model=torch.nn.ModuleList([ws[0] for ws in session.writers.values()])
+        )
         session.codec = SimpleNamespace(edited={})
         for group in session.writers.values():
             group[0].s3_project = lambda w: w.bfloat16().float()
@@ -152,6 +155,11 @@ def test_measured_replay(streams, encoded):
         session.b = {i: torch.randn(6, 3, 4) for i in range(2)}
         session.guards = {key: torch.randn_like(x) for key, x in session.x.items()}
         p.update(guard=True, input_fit="displacement", preservation="balanced")
+    if encoded:
+        with pytest.raises(ValueError, match="storage projection"):
+            session.apply(p)
+        assert not session.original and not session.codec.edited
+        session.codec.project_refinement = lambda writer, target: writer.s3_project(target)
     a = session.apply(p)
     assert a and all("stable_rank" in v for v in session.writer_stats.values())
     session.restore()

@@ -263,7 +263,9 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(stock - principal or getattr(session, "principal_factors", None), 38)
     enable(composition, 39, 43)
     enable(composition and not hasattr(session, "capture_composition"), 44)
-    enable(storage_policy(session), 46)
+    encoded = storage_policy(session)
+    enable(encoded, 46)
+    enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:
         bits.add(45)

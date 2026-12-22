@@ -1362,7 +1362,6 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
     s.restore()
     spec = dict(
         anchor_trial=3,
-        preserve_storage=True,
         anchor_digest=digest,
         gain=0.25,
         transfers=[dict(trial=4, digest="donor", move=[0, 0, "output", 1, 4, 0.071])],
@@ -1630,12 +1629,25 @@ def test_disjoint_addition_shares_native_principal_digest():
     assert all(torch.equal(w, e) for w, e in zip(stock, expected))
     assert merged == direct
     s.restore()
-    # Unversioned recipes use the previously recorded module-name digest.
-    del params["composition"]["site_digest"]
-    legacy = s.apply(params)
-    assert legacy and legacy != direct
+    # The storage digest must agree even for a manually constructed edit.
+    spec = params["composition"]
+    fields = ("anchor_digest", "donor_digest", "gain", "donor")
+    params["composition"] = {key: spec[key] for key in fields}
+    assert s.apply(params) == direct
     s.restore()
-    assert s.apply(params) == legacy
+
+
+def test_native_digest_ignores_writer_enumeration_order():
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    p = next(principal_locations(s))
+    direct = s.apply(p)
+    expected = [w.clone() for w in s.local.model.parameters()]
+    s.restore()
+    reverse = s.apply(dict(p, writers=p["writers"][::-1]))
+    assert all(torch.equal(w, e) for w, e in zip(s.local.model.parameters(), expected, strict=True))
+    assert reverse == direct
     s.restore()
 
 

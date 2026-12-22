@@ -353,6 +353,7 @@ def test_kl_refinement_protocol_resumes_and_allows_digest_checked_replay(tmp_pat
     journal = optuna.load_study(storage=storage, study_name="s3")
     assert bool(journal.user_attrs["protocol"] & (1 << 47)) == packed
     assert bool(journal.user_attrs["protocol"] & (1 << 49)) == packed
+    assert bool(journal.user_attrs["protocol"] & (1 << 50)) == (not packed)
     journal.set_user_attr(
         "protocol",
         journal.user_attrs["protocol"] - (1 << (49 if packed else 12)),
