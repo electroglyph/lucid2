@@ -194,10 +194,17 @@ def prepare(session, params, writers):
     ):
         raise ValueError("Invalid principal writer selection")
     if params["basis"] == "stock":
+        if any(k in params for k in ("period", "phase", "modulation")) and not (
+            type(params.get("period")) is int and params["period"] >= 2
+            and type(params.get("phase")) is int and 0 <= params["phase"] < params["period"]
+            and 0 < params.get("modulation", 0) < math.inf
+        ):
+            raise ValueError("Invalid principal period or phase")
         if "template" in params or "template_digest" in params:
             raise ValueError("Unexpected template for stock principal fit")
         if not (
-            0 <= params.get("output_mix", 0.0) <= 1
+            0 < params.get("branch_gain", 1.0) < math.inf
+            and 0 <= params.get("output_mix", 0.0) <= 1
             and 0 < params["column_fraction"] <= 1
             and 0 < params["gate_ridge"] < math.inf
             and 0 < params["reference_weight"] < math.inf
@@ -267,11 +274,23 @@ def prepare(session, params, writers):
     return result
 
 
+def writer_strength(params, i, j):
+    strength = params["strength"]
+    if params["basis"] != "stock":
+        return strength
+    if j:
+        return strength * params.get("branch_gain", 1.0)
+    if "period" in params:
+        gain = params["modulation"]
+        return strength * gain if i % params["period"] == params["phase"] else strength / gain
+    return strength
+
+
 def projection(session, i, j, weight, params, factors):
     from .oblique import protect, references
 
     u, c = factors[i, j]
-    basis = u.to(weight.device) * params["strength"]
+    basis = u.to(weight.device) * writer_strength(params, i, j)
     coeff = c.to(weight.device)
     if params.get("input_protection"):
         x = references(session, i, j, weight, basis)

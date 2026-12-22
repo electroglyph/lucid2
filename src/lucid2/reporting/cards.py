@@ -401,6 +401,14 @@ def _method_lines(row, title, modes):
         if params["basis"] == "trial":
             source = f"Deployed {source}"
         lines.append(f"- **Direction source** {source}")
+        if "modulation" in params:
+            lines.append(
+                f"- **Attention gains** Layer indices congruent to {params['phase']} "
+                f"modulo {params['period']} use ×{params['modulation']:.4g}. "
+                f"Other attention writers use ×{1 / params['modulation']:.4g}."
+            )
+        if "branch_gain" in params:
+            lines.append(f"- **Feed-forward gain** ×{params['branch_gain']:.4g}")
         if "template" in params:
             lines.append("- Only the extracted rank-one terms carry over from the source trial.")
             lines.extend(_correction_lines(params["template"], source=True))

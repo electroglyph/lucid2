@@ -2,6 +2,7 @@
 # Copyright 2026 electroglyph
 """Evidence-driven selection across fits, source layers and writer windows."""
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from itertools import chain, islice, zip_longest
@@ -18,21 +19,39 @@ def principal_locations(session):
         sites = sorted(getattr(session, "principal_sites", ()))
     if not sites:
         return
-    seen = set()
     windows = (w for _, w in session.windows)
     if basis == "adapter":
         windows = chain(([i for i, _ in sites],), windows)
+    spans = {}
     for window in windows:
-        available = tuple(site for site in sites if site[0] in window)
-        if not available or available in seen:
-            continue
-        seen.add(available)
+        layers = set(window)
+        available = tuple(site for site in sites if site[0] in layers)
+        if available:
+            spans[available] = None
+    if basis == "stock":
+        from .stock_windows import GATE, cycle_length, measure, patterns, ranked
+
+        cycle = cycle_length(session)
+        measurements = measure(session, sites)
+        spans = ranked(list(spans), measurements, cycle)
+    for available in spans:
         base = dict(
             fit="principal", basis=basis, writers=list(map(list, available)),
             strength=1.0, input_protection=0.0,
         )
         if basis == "stock":
-            base.update(output_mix=0.0, column_fraction=0.075, gate_ridge=0.035, reference_weight=64.0)
+            base.update(GATE)
+            if any(j == 0 for _, j in available) and any(j != 0 for _, j in available):
+                base["branch_gain"] = 1.0
+            variants = iter(patterns(available, measurements, cycle))
+            first = next(variants, None)
+            if first is not None:
+                base["strength"] = 1.2
+                yield dict(base, **first)
+                yield base
+                for pattern in variants:
+                    yield dict(base, **pattern)
+                continue
         yield base
 
 
@@ -1405,6 +1424,12 @@ def scheduler(session, startup, seed, *, max_kld=None):
         return None
 
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
+    if "principal" in propose.plan_counts:
+        digest = hashlib.sha256()
+        for p in plan:
+            if p["fit"] == "principal":
+                digest.update(json.dumps(p, sort_keys=True).encode())
+        propose.principal_plan = digest.hexdigest()
     propose.probe_strength = max_kld is not None
     propose.probe_readout = bool(getattr(session, "readout_sites", None))
     return propose

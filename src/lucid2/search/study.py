@@ -361,6 +361,7 @@ def run_study(
         if getattr(session, "oblique", False):
             protocol += 131072  # Covariance-aware projection and restoration.
         if getattr(session, "principal_sites", None):
+            protocol += 2147483648  # Held-out stock windows and periodic gains.
             protocol += 1073741824  # Search both stock rank-one factors.
             protocol += 536870912  # Matched stock writer omissions.
             protocol += 268435456  # Stock rank-one transport proposals.
@@ -394,6 +395,8 @@ def run_study(
         )
         if getattr(session, "principal_sites", None):
             bindings["principal"] = [list(k) for k in sorted(session.principal_sites)]
+            if hasattr(propose, "principal_plan"):
+                bindings["principal_plan"] = propose.principal_plan
         if getattr(session, "projections", ()):
             bindings["projections"] = list(session.projections)
             bindings["attention_sites"] = sorted(getattr(session, "writes", {}))

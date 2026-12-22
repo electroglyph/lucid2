@@ -930,3 +930,128 @@ def test_direction_probe_skips_ineligible_writer():
     with pytest.raises(IneligibleFit, match="move"):
         s.apply(dict(p, moves=[[0, 0, "input", 0, 1, .25]]))
     assert not s.original
+
+
+def test_periodic_stock_gains_preserve_phase_after_omission():
+    from lucid2.search.schedule import principal_locations, stock_subsets
+    from lucid2.search.balance import Observation
+
+    s = discovery_fixture()
+    s.memory = {i: object() for i in range(12) if i % 4 != 3}
+    choices = list(principal_locations(s))
+    p = next(q for q in choices if q.get("period") == 2 and q["phase"] == 0)
+    row = Observation(0, dict(parameters=p, mean_kl=.05), .875, .3)
+    q = next(q for q in stock_subsets([row], .1) if [1, 0] not in q["writers"])
+    digest = s.apply(q)
+    for i, j in q["writers"]:
+        w = s.writers[i][j].weight
+        expected = 1.2 if j else (1.6 if i % 2 == 0 else .9)
+        assert s.writer_stats[f"{i}.{j}"]["applied"] == pytest.approx(expected)
+        assert (w - torch.eye(4)).norm() == pytest.approx(.3 * expected)
+    s.restore()
+    assert s.apply(q) == digest
+    s.restore()
+    with pytest.raises(ValueError):
+        s.apply(dict(q, phase=2))
+    assert not s.original
+
+
+def test_stock_plan_prefers_selective_windows_and_detects_signal_period():
+    from lucid2.search.stock_windows import patterns, ranked
+
+    spans = [tuple((i, 0) for i in range(start, start + 9)) for start in (0, 9)]
+    measurements = {site: (1., .8) for site in spans[0]}
+    measurements.update({site: (1., .05 if site[0] % 3 == 1 else .2) for site in spans[1]})
+    assert ranked(spans, measurements, 1) == spans[::-1]
+    assert any(p["period"] == 3 and p["phase"] == 1
+               for p in patterns(spans[1], measurements, 1))
+    assert not list(patterns(spans[0], measurements, 1))
+    assert ranked(spans, {}, 1) == spans
+
+
+def test_stock_measurement_preserves_random_state_and_all_windows():
+    from lucid2.search.stock_windows import measure
+    from lucid2.search.schedule import principal_locations
+
+    s = discovery_fixture()
+    for contrast in s.b.values():
+        contrast.fill_(1.)
+    before = torch.random.get_rng_state()
+    measurements = measure(s, sorted(s.principal_sites))
+    assert len(measurements) == 24
+    assert torch.equal(before, torch.random.get_rng_state())
+    assert {tuple(sorted({i for i, j in p["writers"]})) for p in principal_locations(s)} == {
+        tuple(w) for _, w in s.windows
+    }
+
+
+def test_periodic_stock_search_discovers_hidden_pattern_and_omission():
+    import optuna
+    from lucid2.search.schedule import scheduler
+
+    s = discovery_fixture()
+    layers = []
+    for i in range(12):
+        layer = torch.nn.Module()
+        parent = torch.nn.Sequential() if i % 4 == 3 else torch.nn.Module()
+        parent.add_module("out", s.writers[i][0])
+        layer.add_module("branch", parent)
+        layers.append(layer)
+    s.local.get_layers = lambda: layers
+    goal = {}
+    for i, j in s.x:
+        mat = torch.eye(4)
+        if (i, j) != (1, 0):
+            index = (i + j) % 4
+            gain = 1.2 if j else (.9 if i % 2 else 1.6)
+            mat[index, index] -= torch.tensor(.3) * gain
+        goal[i, j] = mat
+    propose = scheduler(s, None, 12, max_kld=.1)
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    for _ in range(30):
+        trial = study.ask()
+        params = propose(trial, probe_kl=lambda digest: .05)
+        assert params is not None
+        matches = sum(torch.equal(s.writers[i][j].weight, w) for (i, j), w in goal.items())
+        trial.set_user_attr("parameters", params)
+        trial.set_user_attr("mean_kl", .05)
+        study.tell(trial, [matches / len(goal), .05])
+        s.restore()
+        if matches == len(goal):
+            break
+    assert matches == len(goal)
+    assert s.apply(params) == trial.user_attrs["digest"]
+    s.restore()
+
+
+def test_stock_optimizer_conditions_modulation_and_branch_gain():
+    from lucid2.search import sampler, schedule
+    from lucid2.search.balance import Observation
+
+    s = discovery_fixture()
+    for x in s.x.values():
+        x[:4] = torch.eye(4) * 0.01
+    s.memory = {i: object() for i in range(12) if i % 4 != 3}
+    choices = [p for p in schedule.locations(s) if p["fit"] == "principal"]
+    history = [
+        Observation(i, dict(parameters=p, mean_kl=.05), .75, .3)
+        for i, p in enumerate(choices[:2])
+    ]
+    draws = list(sampler.proposals(choices, history, 7, max_kld=.1))
+    assert any(p.get("branch_gain", 1.) != 1. for p in draws)
+    assert any(p.get("modulation", 1.) != 1. for p in draws)
+    for p in draws:
+        assert ("modulation" in p) == ("phase" in p)
+        assert s.apply(p)
+        s.restore()
+
+
+def test_ranked_principal_plan_binds_measured_cycle():
+    from lucid2.search.schedule import scheduler
+
+    s = discovery_fixture()
+    before = scheduler(s, None, 888).principal_plan
+    s.memory = {i: object() for i in range(12) if i % 4 != 3}
+    changed = scheduler(s, None, 888).principal_plan
+    assert changed != before
+    assert scheduler(s, None, 888).principal_plan == changed

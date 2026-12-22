@@ -1125,7 +1125,7 @@ class Session:
                 self.writer_stats[f"{i}.{j}"] = {
                     "rank": 1,
                     "requested": p["strength"],
-                    "applied": p["strength"],
+                    "applied": principal.writer_strength(p, i, j),
                 }
             elif p["fit"] in ("joint", "oblique"):
                 from .joint import projection

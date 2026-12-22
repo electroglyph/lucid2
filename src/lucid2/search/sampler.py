@@ -122,7 +122,8 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
     def key(p):
         if p["fit"] == "principal":
             source = "subset" if p.get("subset") else p["basis"]
-            return source, tuple(map(tuple, p["writers"])), p.get("template_digest")
+            return (source, tuple(map(tuple, p["writers"])), p.get("template_digest"),
+                    p.get("period"), p.get("phase"))
         if p["fit"] in ("redirection", "suppression"):
             # These use each writer's own direction, independent of the anchor.
             return p["fit"], tuple(map(tuple, p["writers"]))
@@ -190,6 +191,10 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
         yield ordered[(attempt // len(order)) % len(ordered)]
 
 
+def principal_family(p):
+    return p["basis"], p.get("period"), p.get("phase"), "branch_gain" in p
+
+
 def stream_space(space, base, *, attention_sites=None):
     """Keep only coordinates that can change this deployment."""
     active = dict(space)
@@ -198,6 +203,11 @@ def stream_space(space, base, *, attention_sites=None):
         if name not in base:
             active.pop(name, None)
     if base["fit"] == "principal" and base["basis"] == "stock":
+        slots = {j for _, j in base["writers"]}
+        if "branch_gain" in base and 0 in slots and len(slots) > 1:
+            active["branch_gain"] = FloatDistribution(0.25, 4.0, log=True)
+        if "modulation" in base and 0 in slots:
+            active["modulation"] = FloatDistribution(1.0, 4.0, log=True)
         active.update(
             output_mix=FloatDistribution(0.0, 1.0),
             column_fraction=FloatDistribution(0.01, 1.0, log=True),
@@ -459,7 +469,7 @@ def proposals(
                 "projection": "stochastic",
                 **t.user_attrs["parameters"],
             }
-            if fit == "principal" and p["basis"] != base["basis"]:
+            if fit == "principal" and principal_family(p) != principal_family(base):
                 continue
             if windows and fit == "regression":
                 if p["rank"] not in space["rank"].choices:
@@ -513,7 +523,8 @@ def proposals(
                 evidence = len(history[fit])
                 if fit == "principal":
                     anchors = [
-                        t for t in anchors if t.user_attrs["parameters"]["basis"] == base["basis"]
+                        t for t in anchors
+                        if principal_family(t.user_attrs["parameters"]) == principal_family(base)
                     ]
                     if not anchors:
                         yield {**base, **params}
