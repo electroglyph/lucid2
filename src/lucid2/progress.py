@@ -137,7 +137,7 @@ def memory_text(fields):
     gib = 1024**3
     text = ""
     if "rss_bytes" in fields:
-        text += f" | RAM {fields['rss_bytes'] / gib:.2f} GiB RSS"
+        text += f" | RAM {fields['rss_bytes'] / gib:.2f} GiB"
     if "cgroup_current_bytes" in fields and "cgroup_limit_bytes" in fields:
         text += f" | cgroup {fields['cgroup_current_bytes'] / gib:.2f}/{fields['cgroup_limit_bytes'] / gib:.2f} GiB"
     if "vram_bytes" in fields:

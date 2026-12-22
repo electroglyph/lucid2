@@ -35,7 +35,7 @@ def test_memory_reports_process_and_allocator_without_initializing_cuda(monkeypa
     fields = memory()
     assert fields["vram_bytes"] == 2**30
     assert "VRAM 1.00" in memory_text(fields)
-    assert "RAM 1.00" in memory_text({"rss_bytes": 2**30})
+    assert " | RAM 1.00 GiB" == memory_text({"rss_bytes": 2**30})
 
 
 def test_convergence_uses_unique_locations_and_eligible_screening_scores():
