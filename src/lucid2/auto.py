@@ -308,8 +308,15 @@ def _copy_checkpoint_for_bake(src_dir: Path, dst_dir: Path, touched_shards: Set[
     Shards modified in-place by `bake_safetensors` are copied (dereferencing symlinks);
     untouched files are hardlinked when on the same filesystem to save disk space.
     """
-    if dst_dir.exists():
-        shutil.rmtree(dst_dir)
+    src, dst = src_dir.resolve(), dst_dir.resolve()
+    if src.is_relative_to(dst) or dst.is_relative_to(src):
+        raise ValueError("Keep the bake destination separate from the source checkpoint")
+    if not src.is_dir():
+        raise NotADirectoryError(src_dir)
+    if dst_dir.is_symlink() or (dst_dir.exists() and any(dst_dir.iterdir())):
+        raise FileExistsError(dst_dir)
+    touched_shards = {Path(name).as_posix() for name in touched_shards}
+    touched_shards.update(("realignment-edit.npz", "reproduce.json"))
     dst_dir.mkdir(parents=True, exist_ok=True)
     for root, dirs, files in os.walk(src_dir):
         rel_root = Path(root).relative_to(src_dir)

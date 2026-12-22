@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from lucid2.config import ProjectConfig
-from lucid2.edit.spec import EditSpec
+from lucid2.edit.spec import EDIT_FINGERPRINT_VERSION, EditSpec
 
 REPRODUCE_SCHEMA_VERSION = 1
 
@@ -27,9 +29,11 @@ def build_reproduce_manifest(
     trial_params: Optional[Mapping[str, Any]] = None,
     verify_base: Optional[Mapping[str, Any]] = None,
     verify_edited: Optional[Mapping[str, Any]] = None,
-    lucid2_version: str = "0.1.6",
+    lucid2_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a self-contained JSON manifest capturing every setting needed to reproduce an edit."""
+    from lucid2 import __version__
+
     def _compact_verify(v: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
         if not v:
             return None
@@ -47,7 +51,7 @@ def build_reproduce_manifest(
 
     return {
         "schema_version": REPRODUCE_SCHEMA_VERSION,
-        "lucid2_version": lucid2_version,
+        "lucid2_version": lucid2_version or __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source_model": source_model,
         "source_revision": source_revision,
@@ -55,12 +59,12 @@ def build_reproduce_manifest(
             "name": cfg.model.name,
             "arch": cfg.model.arch,
             "preset": cfg.model.preset,
-            "n_layer": cfg.model.n_layer,
-            "n_embd": cfg.model.n_embd,
-            "layer_lo": cfg.model.layer_lo,
-            "layer_hi": cfg.model.resolved_layer_hi(),
+            "n_layer": edit.n_layer,
+            "n_embd": edit.n_embd,
+            "layer_lo": edit.layer_lo,
+            "layer_hi": edit.n_layer if edit.layer_hi is None else edit.layer_hi,
             "comps": list(edit.comps),
-            "use_post_norm_gains": bool(cfg.model.use_post_norm_gains),
+            "use_post_norm_gains": edit.G is not None,
         },
         "task": task,
         "budget": budget,
@@ -75,7 +79,7 @@ def build_reproduce_manifest(
             "basis_spec": edit.basis_spec or cfg.directions.basis_spec,
         },
         "search": {
-            "kernel": cfg.search.kernel,
+            "kernel": edit.kernel,
             "sampler": cfg.search.sampler,
             "seed": int(cfg.search.seed),
             "kl_budget": float(cfg.search.kl_budget),
@@ -84,14 +88,15 @@ def build_reproduce_manifest(
             "refinement_trials": int(cfg.search.refinement_trials),
         },
         "selected_trial": int(edit.trial),
-        "trial_params": dict(trial_params) if trial_params is not None else {},
+        "trial_params": dict(edit.params if trial_params is None else trial_params),
         "bake": {
             "rounding": cfg.bake.rounding,
             "diffuse_lambda": float(cfg.bake.diffuse_lambda),
             "bf16_diffuse": bool(cfg.bake.bf16_diffuse),
-            "norm_preserving": bool(cfg.bake.norm_preserving),
+            "norm_preserving": bool(edit.norm_preserving),
         },
         "edit_fingerprint": edit.fingerprint(),
+        "edit_fingerprint_version": EDIT_FINGERPRINT_VERSION,
         "verification": {
             "base": _compact_verify(verify_base),
             "edited": _compact_verify(verify_edited),
@@ -127,6 +132,19 @@ class ReproduceResult:
     work_dir: Path
 
 
+@contextmanager
+def _stage_directory(destination):
+    if destination.is_symlink() or (
+        destination.exists() and (not destination.is_dir() or any(destination.iterdir()))
+    ):
+        raise FileExistsError(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        stage = Path(tmp) / "model"
+        yield stage
+        stage.rename(destination)
+
+
 def reproduce_from_manifest(
     manifest_path: str | Path,
     *,
@@ -153,7 +171,6 @@ def reproduce_from_manifest(
     """Replay a Lucid2 edit from a `reproduce.json` manifest."""
     from lucid2.analysis.directions import compute_directions
     from lucid2.auto import (
-        KNOWLEDGE_HARD_NEGATIVE_PROMPTS,
         _copy_checkpoint_for_bake,
         _prepare_auto_prompts,
         build_auto_config,
@@ -179,15 +196,23 @@ def reproduce_from_manifest(
     include_cn = bool(manifest.get("include_cn", False))
     dataset = manifest.get("dataset")
     revision = manifest.get("source_revision")
-    expected_fp = str(manifest.get("edit_fingerprint", ""))
+    expected_fp = manifest.get("edit_fingerprint") or ""
+    fp_version = manifest.get("edit_fingerprint_version", 1)
+    if push_to_hub and not expected_fp:
+        raise ValueError("Cannot publish a historical replay without an edit fingerprint")
 
     wdir = Path(work_dir or (Path(output).with_suffix(".repro.work") if output else "./lucid2_reproduce.work"))
-    wdir.mkdir(parents=True, exist_ok=True)
 
     source_repo_id: Optional[str] = str(target_model) if is_hf_repo_id(target_model) else None
     model_path: str | Path = target_model
     if source_repo_id is not None and gguf is None:
         model_path = resolve_hf_model_snapshot(source_repo_id, token=hub_token, revision=revision)
+
+    src_p = Path(model_path)
+    for target in (wdir, output, export_peft):
+        if target is not None and Path(target).resolve().is_relative_to(src_p.resolve()):
+            raise ValueError("Keep replay files outside the source checkpoint")
+    wdir.mkdir(parents=True, exist_ok=True)
 
     cfg = build_auto_config(
         model_path,
@@ -247,7 +272,6 @@ def reproduce_from_manifest(
         dataset=dataset if not bad_prompts else None,
         bad_prompts=bad_prompts,
         good_prompts=good_prompts,
-        extra_good_prompts=KNOWLEDGE_HARD_NEGATIVE_PROMPTS if task == "refusal" else None,
     )
 
     acts_path = wdir / "acts.f32"
@@ -295,11 +319,14 @@ def reproduce_from_manifest(
     model_m = manifest.get("model", {})
     adapters_dir = wdir / "adapters"
     adapters_dir.mkdir(parents=True, exist_ok=True)
+    use_gains = bool(model_m.get("use_post_norm_gains", cfg.model.use_post_norm_gains))
     manifest_json = adapters_dir / "manifest.json"
     manifest_json.write_text(
         json.dumps(
             {
                 "arch": cfg.model.arch,
+                "edit_fingerprint_version": fp_version,
+                "use_post_norm_gains": use_gains,
                 "basis_spec": cfg.directions.basis_spec,
                 "n_layer": cfg.model.n_layer,
                 "n_embd": cfg.model.n_embd,
@@ -313,9 +340,14 @@ def reproduce_from_manifest(
         encoding="utf-8",
     )
 
-    gains_npz = adapters_dir / "gains.npz"
-    if cfg.model.use_post_norm_gains and not gains_npz.exists() and Path(model_path).is_dir():
-        load_safetensors_post_norm_gains(model_path, cfg.model, out_npz=gains_npz)
+    gains_npz = None
+    if use_gains and Path(model_path).is_dir() and not any(Path(model_path).glob("*.gguf")):
+        path = adapters_dir / "gains.npz"
+        if load_safetensors_post_norm_gains(model_path, cfg.model, out_npz=path) is not None:
+            gains_npz = path
+
+    if use_gains and gains_npz is None and fp_version >= 2:
+        raise ValueError("Recorded post-normalization gains are unavailable for this source")
 
     edit = build_edit_spec(
         dirs,
@@ -323,13 +355,15 @@ def reproduce_from_manifest(
         trials_jsonl,
         trial_num,
         cfg.model,
-        gains_npz=gains_npz if gains_npz.exists() else None,
+        gains_npz=gains_npz,
         adapters_manifest=manifest_json,
         norm_preserving=cfg.bake.norm_preserving,
     )
+    fp = edit.fingerprint(version=fp_version)
+    if push_to_hub and fp != expected_fp:
+        raise ValueError("Historical edit fingerprint differs from the manifest. Upload cancelled.")
     edit.save(wdir / "edit.npz")
 
-    src_p = Path(model_path)
     out_path = Path(output) if output is not None else None
     if push_to_hub and out_path is None:
         out_path = wdir / ("baked.gguf" if src_p.is_file() else "baked")
@@ -346,24 +380,25 @@ def reproduce_from_manifest(
                 patch_gguf_shard(shard, edit, libggml_dir=libggml_dir, output_path=out_path / shard.name, model_cfg=cfg.model, bake_cfg=cfg.bake)
             merged_lora_path = build_merged_lora(src_p, edit, out_path / "realignment-lora.gguf", model_cfg=cfg.model).out_path
         elif src_p.is_dir():
-            if out_path != src_p:
+            with _stage_directory(out_path) as stage:
                 touched = set(shards_for_edit(src_p, edit, model_cfg=cfg.model))
-                _copy_checkpoint_for_bake(src_p, out_path, touched)
-            bake_safetensors(out_path, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
-            edit.save(out_path / "realignment-edit.npz")
-            save_reproduce_manifest(manifest, out_path / "reproduce.json")
+                _copy_checkpoint_for_bake(src_p, stage, touched)
+                bake_safetensors(stage, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
+                edit.save(stage / "realignment-edit.npz")
+                save_reproduce_manifest(manifest, stage / "reproduce.json")
 
     if export_peft is not None and src_p.is_dir() and not any(src_p.glob("*.gguf")):
-        peft_res = export_peft_lora(
-            src_p,
-            edit,
-            export_peft,
-            model_cfg=cfg.model,
-            base_model_name=source_repo_id or cfg.model.source_repo or cfg.model.name,
-            dtype=peft_dtype,
-        )
-        peft_path = peft_res.out_dir
-        save_reproduce_manifest(manifest, peft_path / "reproduce.json")
+        peft_path = Path(export_peft)
+        with _stage_directory(peft_path) as stage:
+            export_peft_lora(
+                src_p,
+                edit,
+                stage,
+                model_cfg=cfg.model,
+                base_model_name=source_repo_id or cfg.model.source_repo or cfg.model.name,
+                dtype=peft_dtype,
+            )
+            save_reproduce_manifest(manifest, stage / "reproduce.json")
 
     if push_to_hub and out_path is not None:
         push_model_to_hub(
@@ -377,7 +412,6 @@ def reproduce_from_manifest(
             base_model=source_repo_id,
         )
 
-    fp = edit.fingerprint()
     return ReproduceResult(
         source_model=str(target_model),
         output_path=out_path,

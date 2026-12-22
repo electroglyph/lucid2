@@ -23,6 +23,16 @@ ExtractorFn = Callable[[np.ndarray, np.ndarray, bool, Dict[str, Any]], Tuple[np.
 EXTRACTORS: Registry[ExtractorFn] = Registry("direction_extractor")
 
 
+def save_arrays(path, payload):
+    """Return the file actually written, including NumPy's default extension."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.name.endswith(".npz"):
+        target = target.with_name(target.name + ".npz")
+    np.savez(target, **payload)
+    return target
+
+
 def _safe_unit(v: np.ndarray) -> np.ndarray:
     norm = np.linalg.norm(v, axis=-1, keepdims=True)
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -282,8 +292,6 @@ class DirectionSet:
 
     def save(self, path: str | Path) -> Path:
         """Save directions, means, and separation arrays to `.npz`."""
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
         payload: Dict[str, Any] = {
             "_meta": np.array(json.dumps({
                 "families": self.families,
@@ -296,16 +304,19 @@ class DirectionSet:
         }
         for f in self.families:
             payload[f"dir_{f}"] = self.directions[f].astype(np.float32)
-            payload[f"mean_bad_{f}"] = self.mean_pos[f].astype(np.float32)
-            payload[f"mean_good_{f}"] = self.mean_neg[f].astype(np.float32)
-            payload[f"sep_{f}"] = self.separation[f].astype(np.float32)
-        np.savez(p, **payload)
-        return p
+            for prefix, arrays in (("mean_bad", self.mean_pos), ("mean_good", self.mean_neg), ("sep", self.separation)):
+                if f in arrays:
+                    payload[f"{prefix}_{f}"] = arrays[f].astype(np.float32)
+        return save_arrays(path, payload)
 
     @classmethod
     def load(cls, path: str | Path) -> "DirectionSet":
         """Load a `dirs.npz` file into a DirectionSet."""
-        z = np.load(path, allow_pickle=False)
+        with np.load(path, allow_pickle=False) as z:
+            return cls._from_arrays(z)
+
+    @classmethod
+    def _from_arrays(cls, z):
         meta: Dict[str, Any] = {}
         if "_meta" in z.files:
             meta = json.loads(str(z["_meta"].item()))

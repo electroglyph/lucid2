@@ -612,7 +612,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     print(f"Source model:   {res.source_model}")
     print(f"Edit fp:        {res.edit_fingerprint} (expected: {res.expected_fingerprint or 'n/a'})")
     if res.expected_fingerprint:
-        print(f"Exact match:    {'yes' if res.fingerprint_matched else 'no (different hardware/quant)'}")
+        print(f"Exact match:    {'yes' if res.fingerprint_matched else 'no'}")
     if res.output_path:
         print(f"Output saved:   {res.output_path}")
     if res.peft_path:
@@ -1046,7 +1046,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("reproduce", help="Replay an S³ trial or a historical edit")
     sp.add_argument("manifest", help="Path to s3.json or a historical reproduce.json")
-    sp.add_argument("-o", "--out", help="Output path for the reproduced model directory or GGUF file")
+    sp.add_argument("-o", "--out", help="New model directory or GGUF file outside the source checkpoint")
     sp.add_argument("--base-model", help="Source Hub ID (org/model) for a local S³ model card")
     sp.add_argument("--model", help="Optional local path or HF repo override for source_model")
     sp.add_argument("--gguf", help="Optional GGUF path for hybrid capture/search")

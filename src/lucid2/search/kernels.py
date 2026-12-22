@@ -74,6 +74,15 @@ def constant_kernel(il: int, max_w: float, peak: float, width: float, min_frac: 
     return float(max_w) if abs(il - peak) <= max(width, 0.0) else 0.0
 
 
+def _adapter_scale(value: float) -> float:
+    """Legacy adapter requests serialize strengths to four decimal places."""
+    return round(value, 4) if abs(value) > 1e-6 else 0.0
+
+
+def _component_args(params, comp):
+    return tuple(float(params[f"{comp}_{field}"]) for field in ("max", "peak", "width", "min"))
+
+
 def compute_scales_matrix(
     params: Mapping[str, Any],
     comps: Sequence[str],
@@ -82,18 +91,17 @@ def compute_scales_matrix(
     kernel_name: str = "triangular",
     layer_lo: int = 0,
     layer_hi: Optional[int] = None,
+    adapter_precision: bool = False,
 ) -> np.ndarray:
     """Evaluate a trial's parameter dict into a `(n_layer, len(comps))` float32 scales array."""
     kfn = KERNELS.get(kernel_name)
     hi = n_layer if layer_hi is None else min(layer_hi, n_layer)
     scales = np.zeros((n_layer, len(comps)), dtype=np.float32)
     for ci, comp in enumerate(comps):
-        max_w = float(params[f"{comp}_max"])
-        peak = float(params[f"{comp}_peak"])
-        width = float(params[f"{comp}_width"])
-        min_frac = float(params[f"{comp}_min"])
+        args = _component_args(params, comp)
         for il in range(max(0, layer_lo), hi):
-            scales[il, ci] = kfn(il, max_w, peak, width, min_frac)
+            value = kfn(il, *args)
+            scales[il, ci] = _adapter_scale(value) if adapter_precision else value
     return scales
 
 
@@ -116,7 +124,7 @@ def build_lora_scales_for_params(
         if il < layer_lo or (layer_hi is not None and il >= layer_hi):
             continue
         c = str(entry["comp"])
-        s = kfn(il, float(params[f"{c}_max"]), float(params[f"{c}_peak"]), float(params[f"{c}_width"]), float(params[f"{c}_min"]))
-        if abs(s) > 1e-6:
-            lora.append({"id": int(entry.get("id", i)), "scale": round(s, 4)})
+        s = _adapter_scale(kfn(il, *_component_args(params, c)))
+        if s:
+            lora.append({"id": int(entry.get("id", i)), "scale": s})
     return lora

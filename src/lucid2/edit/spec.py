@@ -11,9 +11,12 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from lucid2.analysis.basis import build_basis, gain_corrected_basis
-from lucid2.analysis.directions import DirectionSet
+from lucid2.analysis.directions import DirectionSet, save_arrays
 from lucid2.config import ModelConfig
 from lucid2.search.kernels import compute_scales_matrix
+
+
+EDIT_FINGERPRINT_VERSION = 2
 
 
 def project_weight_matrix(
@@ -70,9 +73,17 @@ class EditSpec:
             raise ValueError(f"3D Q layers ({self.Q.shape[0]}) != scales layers ({self.scales.shape[0]})")
         if self.scales.shape[1] != len(self.comps):
             raise ValueError(f"scales columns ({self.scales.shape[1]}) != len(comps) ({len(self.comps)})")
+        if not self.rank or not self.n_embd or not self.n_layer or not self.n_comps:
+            raise ValueError("Empty EditSpec dimensions")
+        if len(set(self.comps)) != self.n_comps:
+            raise ValueError("Duplicate EditSpec component")
+        if not np.isfinite(self.Q).all() or not np.isfinite(self.scales).all():
+            raise ValueError("Non-finite edit directions or scales")
         if self.G is not None:
             self.G = np.asarray(self.G, dtype=np.float32)
             expected = (self.n_layer, self.n_comps, self.n_embd)
+            if not np.isfinite(self.G).all():
+                raise ValueError("Non-finite edit gains")
             if self.G.shape != expected:
                 raise ValueError(f"G shape {self.G.shape} != expected {expected}")
 
@@ -93,15 +104,20 @@ class EditSpec:
         return int(self.scales.shape[1])
 
     def basis_for(self, layer: int, comp_idx: int) -> np.ndarray:
-        """Return float64 orthonormal basis `(n_embd, k)` for `(layer, comp_idx)` (layer-local & gain-corrected if set)."""
+        """Return the selected columns for a slot, applying gain correction when configured."""
         Q_l = self.Q[layer] if self.Q.ndim == 3 else self.Q
         if self.G is None:
             return Q_l.astype(np.float64)
         return gain_corrected_basis(Q_l, self.G[layer, comp_idx])
 
-    def fingerprint(self) -> str:
-        """Deterministic SHA-256 fingerprint of the numerical edit tensors."""
+    def fingerprint(self, *, version: int = EDIT_FINGERPRINT_VERSION) -> str:
+        """Identify the edit including array layout. Version 1 reads historical artifacts."""
         h = hashlib.sha256()
+        if version == 2:
+            layout = [self.Q.shape, self.scales.shape, self.comps, self.norm_preserving, self.G is not None]
+            h.update(json.dumps(layout, separators=(",", ":")).encode("utf-8"))
+        elif version != 1:
+            raise ValueError(f"Unsupported edit fingerprint version {version}")
         h.update(np.ascontiguousarray(self.Q, dtype=np.float32).tobytes())
         h.update(np.ascontiguousarray(self.scales, dtype=np.float32).tobytes())
         h.update(",".join(self.comps).encode("utf-8"))
@@ -124,8 +140,6 @@ class EditSpec:
 
     def save(self, path: str | Path) -> Path:
         """Serialize the EditSpec to `.npz`."""
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
         payload: Dict[str, Any] = {
             "Q": self.Q.astype(np.float32),
             "scales": self.scales.astype(np.float32),
@@ -141,18 +155,22 @@ class EditSpec:
                 "layer_hi": self.layer_hi,
                 "norm_preserving": self.norm_preserving,
                 "fingerprint": self.fingerprint(),
+                "fingerprint_version": EDIT_FINGERPRINT_VERSION,
                 "metadata": self.metadata,
             }, ensure_ascii=False)),
         }
         if self.G is not None:
             payload["G"] = self.G.astype(np.float32)
-        np.savez(p, **payload)
-        return p
+        return save_arrays(path, payload)
 
     @classmethod
     def load(cls, path: str | Path) -> "EditSpec":
         """Load an EditSpec from `.npz`."""
-        z = np.load(path, allow_pickle=False)
+        with np.load(path, allow_pickle=False) as z:
+            return cls._from_arrays(z)
+
+    @classmethod
+    def _from_arrays(cls, z):
         Q = z["Q"].astype(np.float32)
         scales = z["scales"].astype(np.float32)
         comps = [str(c) for c in z["comps"]] if "comps" in z.files else ["attn", "mlp", "exp"][: scales.shape[1]]
@@ -161,7 +179,7 @@ class EditSpec:
         trial = int(z["trial"].item()) if "trial" in z.files else -1
         G = z["G"].astype(np.float32) if "G" in z.files else None
         meta = json.loads(str(z["lucid2_meta"].item())) if "lucid2_meta" in z.files else {}
-        return cls(
+        edit = cls(
             Q=Q,
             scales=scales,
             comps=comps,
@@ -177,6 +195,11 @@ class EditSpec:
             norm_preserving=bool(meta.get("norm_preserving", False)),
             metadata=meta.get("metadata", {}),
         )
+        if "fingerprint" in meta or "fingerprint_version" in meta:
+            actual = edit.fingerprint(version=meta.get("fingerprint_version", 1))
+            if meta.get("fingerprint") != actual:
+                raise ValueError("EditSpec fingerprint mismatch")
+        return edit
 
 
 def load_safetensors_post_norm_gains(
@@ -278,8 +301,15 @@ def build_edit_spec(
 ) -> EditSpec:
     """Build an EditSpec from a 0-indexed search `trial_number` (matching `trials.jsonl`), preserving exact search-time parity."""
     manifest: Dict[str, Any] = {}
-    if adapters_manifest and Path(adapters_manifest).exists():
-        manifest = json.loads(Path(adapters_manifest).read_text(encoding="utf-8"))
+    if adapters_manifest is not None:
+        path = Path(adapters_manifest)
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if manifest.get("use_post_norm_gains") is False:
+            gains_npz = None
+        elif gains_npz is None and manifest.get("gains_file"):
+            gains_npz = path.parent / manifest["gains_file"]
+
+    legacy = manifest.get("edit_fingerprint_version") == 1
 
     resolved_comps = list(comps or manifest.get("comps") or model_cfg.component_names())
     n_layer = int(manifest.get("n_layer", model_cfg.n_layer))
@@ -287,11 +317,9 @@ def build_edit_spec(
     layer_hi = int(manifest.get("layer_hi", model_cfg.resolved_layer_hi()))
     resolved_spec = manifest.get("basis_spec") or basis_spec
 
-    rec = next(
-        (json.loads(line) for line in Path(trials_jsonl).read_text(encoding="utf-8").splitlines()
-         if line.strip() and json.loads(line)["trial"] == int(trial_number)),
-        None,
-    )
+    with Path(trials_jsonl).open(encoding="utf-8") as stream:
+        records = (json.loads(line) for line in stream if line.strip())
+        rec = next((r for r in records if r["trial"] == int(trial_number)), None)
     if rec is None:
         raise KeyError(f"Trial {trial_number} (0-indexed) not found in {trials_jsonl}")
 
@@ -303,10 +331,11 @@ def build_edit_spec(
     if basis.is_per_layer:
         Q64 = basis.truncated_per_layer(k, n_layer=n_layer)
         if Q64.shape[0] < n_layer:
-            pad = np.repeat(Q64[-1:], n_layer - Q64.shape[0], axis=0)
+            fallback = Q64[-1] if legacy else basis.truncated(k)
+            pad = np.repeat(fallback[None], n_layer - Q64.shape[0], axis=0)
             Q64 = np.concatenate([Q64, pad], axis=0)
-    elif not basis.is_orthonormal and k > 1:
-        # Ensure columns are orthonormalized if someone picked multiple non-SVD points
+    elif legacy and not basis.is_orthonormal and k > 1:
+        # Historical manifests compiled explicit points with an additional QR.
         Q64, _ = np.linalg.qr(basis.truncated(k), mode="reduced")
     else:
         Q64 = basis.truncated(k)
@@ -318,13 +347,14 @@ def build_edit_spec(
         kernel_name=resolved_kernel,
         layer_lo=layer_lo,
         layer_hi=layer_hi,
+        adapter_precision=not legacy,
     )
 
     G: Optional[np.ndarray] = None
-    if gains_npz is not None and Path(gains_npz).exists():
-        gz = np.load(gains_npz, allow_pickle=False)
-        G_all = gz["G"].astype(np.float32)
-        g_comps = [str(c) for c in gz["comps"]] if "comps" in gz.files else resolved_comps
+    if gains_npz is not None:
+        with np.load(gains_npz, allow_pickle=False) as gz:
+            G_all = gz["G"].astype(np.float32)
+            g_comps = [str(c) for c in gz["comps"]] if "comps" in gz.files else resolved_comps
         if g_comps == resolved_comps:
             G = G_all[:n_layer]
         else:
