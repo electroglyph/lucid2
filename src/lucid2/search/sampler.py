@@ -121,7 +121,8 @@ def stream_windows(choices, history, seed, *, attempts=None, limit=None):
 
     def key(p):
         if p["fit"] == "principal":
-            return p["basis"], tuple(map(tuple, p["writers"])), p.get("template_digest")
+            source = "subset" if p.get("subset") else p["basis"]
+            return source, tuple(map(tuple, p["writers"])), p.get("template_digest")
         if p["fit"] in ("redirection", "suppression"):
             # These use each writer's own direction, independent of the anchor.
             return p["fit"], tuple(map(tuple, p["writers"]))
@@ -196,6 +197,12 @@ def stream_space(space, base, *, attention_sites=None):
     for name in ("decay", "edge"):
         if name not in base:
             active.pop(name, None)
+    if base["fit"] == "principal" and base["basis"] == "stock":
+        active.update(
+            column_fraction=FloatDistribution(0.01, 1.0, log=True),
+            gate_ridge=FloatDistribution(0.001, 1.0, log=True),
+            reference_weight=FloatDistribution(1.0, 256.0, log=True),
+        )
     if base["fit"] not in ("joint", "oblique", "regression"):
         return active
     if base["fit"] in ("joint", "oblique"):
@@ -450,6 +457,8 @@ def proposals(
                 "projection": "stochastic",
                 **t.user_attrs["parameters"],
             }
+            if fit == "principal" and p["basis"] != base["basis"]:
+                continue
             if windows and fit == "regression":
                 if p["rank"] not in space["rank"].choices:
                     continue
@@ -501,6 +510,14 @@ def proposals(
                     ] or anchors
                 evidence = len(history[fit])
                 if fit == "principal":
+                    anchors = [
+                        t for t in anchors if t.user_attrs["parameters"]["basis"] == base["basis"]
+                    ]
+                    if not anchors:
+                        yield {**base, **params}
+                        attempt += 1
+                        continue
+                    evidence = len(anchors)
                     # Each source has its own unit update. Keep the GP over the
                     # fit, but shrink sparse suggestions toward this window.
                     local = [

@@ -11,20 +11,51 @@ from .balance import Observation, observations, confidence, uncertainty
 
 
 def principal_locations(session):
-    """Try the supplied directions at their recorded scale before narrower spans."""
+    """Propose calibrated stock windows or the supplied adapter at recorded scale."""
     sites = sorted(getattr(session, "principal_factors", {}))
+    basis = "adapter" if sites else "stock"
+    if not sites:
+        sites = sorted(getattr(session, "principal_sites", ()))
     if not sites:
         return
     seen = set()
-    for window in chain(([i for i, _ in sites],), (w for _, w in session.windows)):
+    windows = (w for _, w in session.windows)
+    if basis == "adapter":
+        windows = chain(([i for i, _ in sites],), windows)
+    for window in windows:
         available = tuple(site for site in sites if site[0] in window)
         if not available or available in seen:
             continue
         seen.add(available)
-        yield dict(
-            fit="principal", basis="adapter", writers=list(map(list, available)),
+        base = dict(
+            fit="principal", basis=basis, writers=list(map(list, available)),
             strength=1.0, input_protection=0.0,
         )
+        if basis == "stock":
+            base.update(column_fraction=0.075, gate_ridge=0.035, reference_weight=64.0)
+        yield base
+
+
+def stock_subsets(done, max_kld):
+    """Let the optimizer remove individual writers within a promising span."""
+    source = None
+    best = (0, -float("inf"))
+    for trial in done:
+        p = trial.user_attrs["parameters"]
+        if p.get("basis") != "stock" or p["fit"] != "principal" or "parent" in p:
+            continue
+        kl = trial.user_attrs.get("mean_kl", 0)
+        if len(p["writers"]) < 2 or (max_kld is not None and kl >= max_kld):
+            continue
+        score = trial.score if isinstance(trial, Observation) else trial.value
+        if score > 0 and (score, -kl) > best:
+            best = score, -kl
+            source = p
+    if source is None:
+        return
+    writers = source["writers"]
+    for i in range(len(writers)):
+        yield dict(source, writers=writers[:i] + writers[i + 1:], subset=True)
 
 
 def principal_trials(session, done, offset, *, max_kld=None):
@@ -112,9 +143,13 @@ def locations(session):
         if getattr(session, "oblique", False)
         else ()
     )
-    for p in chain.from_iterable(
-        zip_longest(principal_locations(session), existing, joint_locations(session), oblique)
-    ):
+    groups = (existing, joint_locations(session), oblique)
+    principal = principal_locations(session)
+    if getattr(session, "principal_factors", None):
+        groups = (principal, *groups)
+    else:
+        groups = (*groups, principal)
+    for p in chain.from_iterable(zip_longest(*groups)):
         if p is None:
             continue
         fit = p["fit"]
@@ -405,12 +440,16 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
 
 def strength_retries(parent, p, limit, probes):
     """Backtrack only between identical fits with a measured feasible anchor."""
-    base = parent.user_attrs["parameters"]
-    kl = parent.user_attrs["mean_kl"]
-    low = base["strength"]
-    if kl >= limit or p["strength"] <= low or dict(p, strength=low) != base:
-        return
-    root = sqrt(max(0., kl))
+    if parent is None:
+        # A stock transport at zero strength is exactly the original model.
+        low = root = 0.0
+    else:
+        base = parent.user_attrs["parameters"]
+        kl = parent.user_attrs["mean_kl"]
+        low = base["strength"]
+        if kl >= limit or p["strength"] <= low or dict(p, strength=low) != base:
+            return
+        root = sqrt(max(0., kl))
     yield p
     while probes:
         high = probes[-1]["strength"]
@@ -1099,6 +1138,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
             active.extend(refits)
+            active.extend(stock_subsets(done, max_kld))
             history = [
                 t
                 for t in done
@@ -1175,7 +1215,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
                         parent = parents.get(strength_parent)
                     elif p is special and details.get("packed_action") == "tune":
                         parent = parents.get(details["packed_parents"][0])
-                    if parent is not None:
+                    if parent is not None or (
+                        p.get("basis") == "stock" and "parent" not in p
+                    ):
                         probes = []
                         for candidate in strength_retries(parent, p, max_kld, probes):
                             if candidate is not p:
@@ -1187,7 +1229,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                                 attempts += 1
                                 if p is step:
                                     step = candidate
-                                else:
+                                elif p is special:
                                     special = candidate
                                 p = candidate
                                 digest = session.apply(p)

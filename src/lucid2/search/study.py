@@ -361,6 +361,7 @@ def run_study(
         if getattr(session, "oblique", False):
             protocol += 131072  # Covariance-aware projection and restoration.
         if getattr(session, "principal_sites", None):
+            protocol += 268435456  # Stock rank-one transport proposals.
             protocol += 67108864  # Writer-level principal refits and source recovery.
         if getattr(session, "readout_sites", None):
             protocol += 262144  # Reference-protected memory proposals.

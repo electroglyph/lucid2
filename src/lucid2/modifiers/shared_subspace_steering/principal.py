@@ -114,14 +114,72 @@ def sites(session):
     return result
 
 
+def sparse_stock(session, i, j, params):
+    """Regress a sparse input gate for the writer's own mean output contrast."""
+    w = session.writers[i][j].weight.float()
+    x = session.x[i, j].to(w)
+    n = len(session.g[i])
+    if not 0 < n < len(x) or session.g[i].shape[-1] != w.size(0):
+        raise IneligibleFit("Sparse principal fit requires aligned calibration groups")
+    contrast = session.g[i].mean(0) - session.b[i].mean(0)
+    direction = contrast.reshape(-1, w.size(0)).mean(0).to(w)
+    scores = (direction @ w).abs() * x[n:].square().mean(0).sqrt()
+    if not scores.isfinite().all() or scores.max() <= 0:
+        raise IneligibleFit("No active contrast columns")
+    count = max(1, round(params["column_fraction"] * x.size(1)))
+    cols = scores.argsort(descending=True, stable=True)[:count]
+    active = x[:, cols]
+    guards = getattr(session, "guards", {}).get((i, j))
+    if guards is not None and len(guards):
+        extra = guards.to(x)[:, cols] * math.sqrt(0.4 * n / len(guards))
+        active = torch.cat((extra, active))
+    # Weight the zero-response rows more heavily to suppress background writes.
+    split = len(active) - (len(x) - n)
+    design = active.double()
+    design[:split] *= math.sqrt(params["reference_weight"])
+    labels = design.new_zeros(len(design))
+    labels[split:] = 1
+    gram = design @ design.T
+    gram.diagonal().add_(params["gate_ridge"] * gram.diagonal().mean())
+    gate = (torch.linalg.solve(gram, labels) @ design).float()
+    y = x @ w.T
+    shift = y[:n].mean(0) - y[n:].mean(0)
+    if not gate.isfinite().all() or gate.norm() <= 1e-9 or shift.norm() <= 1e-9:
+        raise IneligibleFit("No usable sparse writer contrast")
+    c = x.new_zeros(x.size(1))
+    c[cols] = gate / gate.norm()
+    if (x[n:] @ c).mean() <= 1e-10:
+        raise IneligibleFit("No positive target activation")
+    return (shift / shift.norm())[:, None].contiguous(), (c * w.norm() * 0.15)[None]
+
+
 def prepare(session, params, writers):
-    """Recover a recorded trial from stock or use a verified adapter decomposition."""
+    """Fit from calibration, a recorded deployment or a verified adapter."""
     if (
         not set(writers) <= session.principal_sites
         or not 0 < params["strength"] < math.inf
         or ("parent" in params and not getattr(session, "memory", None))
     ):
         raise ValueError("Invalid principal writer selection")
+    if params["basis"] == "stock":
+        if "template" in params or "template_digest" in params:
+            raise ValueError("Unexpected template for stock principal fit")
+        if not (
+            0 < params["column_fraction"] <= 1
+            and 0 < params["gate_ridge"] < math.inf
+            and 0 < params["reference_weight"] < math.inf
+        ):
+            raise ValueError("Invalid stock principal fit parameters")
+        result = {}
+        for i, j in writers:
+            try:
+                u, c = sparse_stock(session, i, j, params)
+            except IneligibleFit:
+                continue
+            result[i, j] = u.cpu(), c.cpu()
+        if not result:
+            raise IneligibleFit("No eligible stock principal directions")
+        return result
     if params["basis"] == "adapter":
         factors = session.principal_factors
         if not set(writers) <= factors.keys() or "template" in params:

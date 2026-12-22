@@ -536,6 +536,8 @@ def test_scheduler_records_unavailable_source_once(monkeypatch):
     attempted = []
 
     def unavailable(session, params, writers):
+        if params["basis"] == "stock":
+            raise IneligibleFit("No stock calibration signal in this fixture")
         attempted.append(params["template_digest"])
         raise principal.UnavailableSource("No independent direction")
 
@@ -637,3 +639,108 @@ def test_depth_rank_follows_measured_visits_and_replays(monkeypatch, fit, basis,
     s.restore()
     assert s.apply(p) == attrs["digest"]
     s.restore()
+
+
+def test_stock_principal_without_template_replays(tmp_path):
+    from lucid2.infra.lora import export_lora
+    from lucid2.infra.principal import attach
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    p = next(principal_locations(s))
+    assert p["basis"] == "stock" and "template" not in p
+    old = [m.weight.clone() for layer in s.writers.values() for m in layer if m is not None]
+    digest = s.apply(p)
+    assert digest and s.factors
+    assert export_lora(s, tmp_path / "export") == {"rank": 1, "modules": 2}
+    fresh = sample()
+    attach(fresh, tmp_path / "work", tmp_path / "export")
+    fresh.apply(next(principal_locations(fresh)))
+    for a, b in zip(s.local.model.parameters(), fresh.local.model.parameters()):
+        torch.testing.assert_close(a, b, atol=1e-5, rtol=1e-5)
+    s.restore()
+    assert s.apply(p) == digest
+    s.restore()
+    assert all(torch.equal(a, b) for a, b in zip(old, s.local.model.parameters()))
+
+
+def test_stock_principal_rejects_missing_contrast():
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    p = next(principal_locations(s))
+    with pytest.raises(ValueError, match="Invalid stock"):
+        s.apply(dict(p, column_fraction=0))
+    s.b = s.g
+    with pytest.raises(IneligibleFit, match="No eligible"):
+        s.apply(p)
+    assert not s.original
+
+
+def test_stock_window_can_omit_an_interior_writer():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import stock_subsets
+
+    writers = [[i, j] for i in range(12) for j in range(2)]
+    p = dict(fit="principal", basis="stock", strength=1., input_protection=0.,
+             location=5, writers=writers)
+    attrs = dict(parameters=p, mean_kl=0.04)
+    row = Observation(3, attrs, 0.75, 0.4)
+    variants = list(stock_subsets([row], 0.1))
+    assert len(variants) == len(writers)
+    assert any(q["writers"] == writers[:2] + writers[3:] for q in variants)
+    assert not list(stock_subsets([row], 0.03))
+    assert not list(stock_subsets([Observation(3, attrs, 0., 0.)], 0.1))
+
+
+def test_stock_startup_backtracks_from_measured_kl(monkeypatch):
+    import optuna
+    from lucid2.search.schedule import scheduler
+
+    s = sample()
+    trial = optuna.create_study(directions=["maximize", "minimize"]).ask()
+    from lucid2.search import schedule
+
+    plan = [p for p in schedule.locations(s) if p["fit"] == "principal"]
+    monkeypatch.setattr(schedule, "locations", lambda session: iter(plan))
+    readings = iter([0.16, 0.05])
+    p = scheduler(s, None, 888, max_kld=0.1)(trial, probe_kl=lambda digest: next(readings))
+    assert p["basis"] == "stock" and 0 < p["strength"] < 1
+    assert trial.user_attrs["strength_probes"][-1]["digest"] == trial.user_attrs["digest"]
+    s.restore()
+    assert s.apply(p) == trial.user_attrs["digest"]
+    s.restore()
+
+
+def test_sparse_stock_replay_and_support():
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    p = next(principal_locations(s))
+    digest = s.apply(p)
+    assert digest
+    for u, c in s.factors.values():
+        assert torch.count_nonzero(c) == 1
+    s.restore()
+    assert s.apply(p) == digest
+    s.restore()
+
+
+def test_stock_optimizer_keeps_gate_parameters_local():
+    from lucid2.search import schedule, sampler
+    from lucid2.search.balance import Observation
+
+    s = sample()
+    choices = [p for p in schedule.locations(s) if p["fit"] == "principal"]
+    stock = choices[0]
+    trial = dict(fit="principal", basis="trial", template_digest="a", location=4,
+                 writers=[[0, 0]], strength=1., input_protection=0.)
+    history = [
+        Observation(i, dict(parameters=p, mean_kl=0.04), 0.5, 0.3)
+        for i, p in enumerate([stock, trial])
+    ]
+    draws = list(sampler.proposals([*choices, trial], history, 42, max_kld=0.1))
+    assert {p["basis"] for p in draws} == {"stock", "trial"}
+    for p in draws:
+        for name in ("column_fraction", "gate_ridge", "reference_weight"):
+            assert (name in p) == (p["basis"] == "stock")

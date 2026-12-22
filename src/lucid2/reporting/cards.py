@@ -284,7 +284,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
-    "principal": "Principal fitting separates row rescaling and keeps one direction per active writer.",
+    "principal": "Principal fitting uses one rank-one update per active writer.",
     "oblique": "Oblique projection uses reference covariance to limit changes outside the steering directions.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
     "regression": "Regression fits writer inputs to a shared change in residual activations.",
@@ -330,6 +330,8 @@ def _projection_name(params, packed):
 
 
 def _principal_source(params):
+    if params["basis"] == "stock":
+        return "stock writer calibration"
     if params["basis"] == "adapter":
         return "supplied LoRA"
     return f"{params['template']['fit']} trial"

@@ -483,7 +483,7 @@ def test_stream_edit_and_rollback(layout):
     session = Session(local, ["1", "2"], ["5", "6"])
     plan = list(locations(session))
     (p,) = [p for p in plan if p["fit"] == "regression"]
-    assert {p["fit"] for p in plan} == {"regression", "oblique"}
+    assert {p["fit"] for p in plan} == {"regression", "oblique", "principal"}
     w = raw.layers[0].self_attn.o_proj.weight
     stock = w.detach().clone()
     digest = session.apply(p)
