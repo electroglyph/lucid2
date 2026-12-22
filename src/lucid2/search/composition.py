@@ -2,7 +2,7 @@
 """Choose complementary deployed edits using evidence from the same study."""
 
 from collections import defaultdict
-from itertools import takewhile, zip_longest
+from itertools import chain, takewhile, zip_longest
 from math import isfinite
 
 from .finalists import Finalists, select, shortlist
@@ -199,6 +199,98 @@ def _crossovers(base, results, limit):
             )
 
 
+def _block_probes(session, trials, base, results, limit):
+    """Explore coarse moves when the base search supplied too few donors."""
+    from .schedule import block_moves
+
+    hits = {r["trial"]: r["matches"] for r in results}
+    sites = getattr(session, "stock_sites", getattr(session, "principal_sites", ()))
+    if not sites:
+        return
+
+    def probe(anchor):
+        attrs = anchor.user_attrs
+        p = attrs["parameters"]
+        writers = []
+        for i, j in p["writers"]:
+            if (i, j) not in sites or attrs.get("writer_stats", {}).get(
+                f"{i}.{j}", {}
+            ).get("skipped"):
+                continue
+            module = session.writers[i][j]
+            writers.append((i, j, (module.out_features, module.in_features)))
+        occupied = {tuple(m[:5]) for m in p.get("moves", ())}
+        moves = [block_moves(i, j, shape, 1) for i, j, shape in writers]
+        for group in zip_longest(*moves):
+            for move in group:
+                if not move or tuple(move[:5]) in occupied:
+                    continue
+                spec = {
+                    "anchor_trial": anchor.number,
+                    "anchor_digest": attrs["digest"],
+                    "probe": True,
+                    "gain": 0.5,
+                    "transfers": [{"move": move}],
+                }
+                yield dict(p, composition=spec)
+                # The caller appends successful trials before requesting another
+                # proposal. Rebuild this same decision from the journal on resume.
+                pair = _probe_pair(trials, anchor, spec, limit)
+                if pair:
+                    transfers = [
+                        {
+                            "trial": t.number,
+                            "digest": t.user_attrs["digest"],
+                            "move": t.user_attrs["composition"]["transfers"][0]["move"],
+                        }
+                        for t in pair
+                    ]
+                    gain = min(t.user_attrs["composition"]["gain"] for t in pair) / 2
+                    yield dict(
+                        p,
+                        composition={
+                            "anchor_trial": anchor.number,
+                            "anchor_digest": attrs["digest"],
+                            "gain": gain,
+                            "transfers": transfers,
+                        },
+                    )
+
+    anchors = sorted(
+        (t for t in base if t.number in hits and _principal(t, limit)),
+        key=lambda t: (-hits[t.number], t.values[1], t.number),
+    )
+    for group in zip_longest(*(probe(t) for t in anchors)):
+        yield from (p for p in group if p is not None)
+
+
+def _probe_pair(trials, anchor, spec, limit):
+    """Pair a successful probe with the strongest earlier one on another writer."""
+    move = spec["transfers"][0]["move"]
+    best = None
+    for t in trials:
+        c = t.user_attrs.get("composition", {})
+        if (
+            not c.get("probe")
+            or c["anchor_digest"] != spec["anchor_digest"]
+            or not all(map(isfinite, t.values))
+            or t.values[1] >= limit
+            or t.values[0] < anchor.values[0]
+        ):
+            continue
+        other = c["transfers"][0]["move"]
+        if other == move:
+            if best is None:
+                return None
+            return best, t
+        if other[:2] != move[:2] and (
+            best is None
+            or (t.values[0], -t.values[1]) > (best.values[0], -best.values[1])
+        ):
+            best = t
+    return None
+
+
 def _identity(spec):
     if "transfers" in spec:
         return spec["anchor_digest"], tuple(
@@ -214,6 +306,7 @@ def candidates(study, trials, session, scorer, seed, limit, config):
     if not (
         next(_crossovers(base, results, limit), None)
         or next(pairs(base, results, limit), None)
+        or next(_block_probes(session, trials, base, results, limit), None)
     ):
         return
     if len(active) > 1:
@@ -240,7 +333,11 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         and (c := t.user_attrs.get("composition"))
     }
 
-    streams = _crossovers(base, results, limit), _additive(base, results, limit)
+    principal = chain(
+        _crossovers(base, results, limit),
+        _block_probes(session, trials, base, results, limit),
+    )
+    streams = principal, _additive(base, results, limit)
     for group in zip_longest(*streams):
         for params in group:
             if params is None:

@@ -1514,3 +1514,65 @@ def test_unusable_grid_does_not_disable_other_stock_sites():
     s.writers[0][0].s3_grid = (torch.ones(6, 1), 4)
     s.principal_sites = principal.sites(s)
     assert principal.stock_sites(s) == {(1, 0)}
+
+
+def test_short_budget_principal_probes_and_recombines_on_resume():
+    from lucid2.search.composition import candidates
+    from lucid2.search.finalists import Finalists
+    from lucid2.search.schedule import principal_locations
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    s = sample()
+    p = next(principal_locations(s))
+    anchor = s.apply(p)
+    s.restore()
+    history = [
+        NS(
+            number=0,
+            values=(0.9, 0.05),
+            state=NS(name="COMPLETE"),
+            user_attrs=dict(digest=anchor, parameters=p, matches=9),
+        )
+    ]
+    study = NS(get_trials=lambda **kw: history)
+
+    def choose():
+        return candidates(study, history, s, None, 42, 0.1, Finalists())
+
+    stream = choose()
+    for i in (1, 2):
+        q = next(stream)
+        spec = q["composition"]
+        assert spec["probe"] and spec["transfers"][0]["move"][0] == i - 1
+        digest = s.apply(q)
+        assert digest and digest != anchor
+        s.restore()
+        row = dict(trial=i, parameters=q, writer_stats=s.writer_stats)
+        assert "Principal block probe" in "\n".join(_method_lines(row, "Edit", []))
+        assert ("Additional techniques", "principal block probe") in trial_techniques(
+            row
+        )
+        history.append(
+            NS(
+                number=i,
+                values=(0.9, 0.04),
+                state=NS(name="COMPLETE"),
+                user_attrs=dict(
+                    phase="composition", parameters=q, composition=spec, digest=digest
+                ),
+            )
+        )
+    combined = next(stream)
+    assert next(choose()) == combined
+    spec = combined["composition"]
+    assert [m["trial"] for m in spec["transfers"]] == [1, 2]
+    assert spec["gain"] == 0.25
+    digest = s.apply(combined)
+    s.restore()
+    assert digest and s.apply(combined) == digest
+    s.restore()
+    history[1].user_attrs["composition"]["gain"] = 0.125
+    assert next(choose())["composition"]["gain"] == 0.0625
+    history[1].values = (0.4, 0.01)
+    assert next(choose())["composition"]["probe"]

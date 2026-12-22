@@ -98,6 +98,19 @@ def stock_subsets(done, max_kld):
         yield candidate
 
 
+def block_moves(i, j, shape, level):
+    """Partition either factor into signed blocks, including an odd tail."""
+    for side, size in zip(("output", "input"), shape):
+        if 2 ** (level - 1) >= size:
+            continue
+        width = (size + 2**level - 1) // 2**level
+        for start in range(0, size, width):
+            stop = min(start + width, size)
+            step = 0.5 / sqrt(max(1, (stop - start) / 2))
+            for amount in (step, -step):
+                yield [i, j, side, start, stop, amount]
+
+
 def stock_directions(session, source):
     """Probe residual alignment, then refine both factors from coarse blocks to coordinates."""
     if source is None:
@@ -126,16 +139,8 @@ def stock_directions(session, source):
     depth = max((max(shape) - 1).bit_length() for _, _, shape in sites)
     for level in range(1, depth + 1):
         for i, j, shape in sites:
-            for side, size in zip(("output", "input"), shape):
-                if 2 ** (level - 1) >= size:
-                    continue
-                width = (size + 2**level - 1) // 2**level
-                for start in range(0, size, width):
-                    stop = min(start + width, size)
-                    step = 0.5 / sqrt(max(1, (stop - start) / 2))
-                    for amount in (step, -step):
-                        move = [i, j, side, start, stop, amount]
-                        yield dict(source, moves=[*previous, move])
+            for move in block_moves(i, j, shape, level):
+                yield dict(source, moves=[*previous, move])
     # Refine each coordinate on successively finer float32 grids. Generation
     # stays lazy: the scheduler requests only the next untried moves.
     for exponent in range(2, 150):

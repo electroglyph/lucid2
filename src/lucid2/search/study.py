@@ -267,7 +267,9 @@ def run_study(
                 trial.set_user_attr("phase", "composition")
                 trial.set_user_attr(
                     "phase_reason",
-                    "principal move crossover"
+                    "principal block probe"
+                    if refinement["composition"].get("probe")
+                    else "principal move crossover"
                     if "transfers" in refinement["composition"]
                     else "complementary deployed writers",
                 )
@@ -356,7 +358,7 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
-            protocol += 137438953472  # Protected crossover and backend-aware deployment.
+            protocol += 549755813888  # Principal block probes within refinement.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
@@ -724,8 +726,12 @@ def run_study(
                     )
                     study.set_user_attr("kl_noise", floors)
                 spec = params["composition"]
-                donors = (", ".join(f"#{m['trial']}" for m in spec["transfers"])
-                          if "transfers" in spec else f"#{spec['donor_trial']}")
+                if spec.get("probe"):
+                    donors = "principal block probe"
+                elif "transfers" in spec:
+                    donors = ", ".join(f"#{m['trial']}" for m in spec["transfers"])
+                else:
+                    donors = f"#{spec['donor_trial']}"
                 refined += 1
                 print(
                     f"[lucid2] Additive refinement {refined}/{refinement_trials} | "

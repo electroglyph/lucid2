@@ -459,13 +459,15 @@ def _method_lines(row, title, modes):
         )
     spec = params.get("composition")
     if spec and "transfers" in spec:
-        lines.append(
-            f"- **Principal move crossover** Anchor trial {spec['anchor_trial']}"
+        method = (
+            "Principal block probe" if spec.get("probe") else "Principal move crossover"
         )
+        lines.append(f"- **{method}** Anchor trial {spec['anchor_trial']}")
         for transfer in spec["transfers"]:
             i, j, side, lo, hi, amount = transfer["move"]
+            source = "Probe" if spec.get("probe") else f"Trial {transfer['trial']}"
             lines.append(
-                f"  - Trial {transfer['trial']} · writer {i}.{j} · "
+                f"  - {source} · writer {i}.{j} · "
                 f"{side} [{lo}, {hi}) · {spec['gain']:g} × {amount:.8g}"
             )
     elif spec:
