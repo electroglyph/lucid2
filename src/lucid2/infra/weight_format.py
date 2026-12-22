@@ -18,6 +18,34 @@ PACKING = (
 )
 
 
+def _quantization(data):
+    """Retain the location of packing settings in nested model configs."""
+    if isinstance(data, list):
+        items = [_quantization(v) for v in data]
+        return items if any(items) else {}
+    result = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key in (
+                "quantization_config",
+                "compression_config",
+                "quantization",
+                "quant_method",
+            ):
+                if value is not None:
+                    result[key] = value
+            elif isinstance(value, (dict, list)) and (child := _quantization(value)):
+                result.setdefault("nested", {})[key] = child
+    return result
+
+
+def packed_lookup_bytes(rows, width):
+    """Five trits per byte, followed by one FP16 scale per row."""
+    if not all(type(n) is int and n > 0 for n in (rows, width)):
+        raise ValueError("Invalid lookup shape")
+    return (rows * width + 4) // 5 + 2 * rows
+
+
 def _layout(path):
     if path.suffix == ".gguf":
         from lucid2.edit.gguf_io import read_gguf_header
@@ -48,6 +76,8 @@ def _layout(path):
             result[k] = (v["dtype"], v["shape"], b - a)
     if not result:
         raise ValueError(f"Empty safetensors shard: {path.name}")
+    if packing := _quantization(header.get("__metadata__")):
+        result["__metadata__"] = packing
     return result
 
 
@@ -63,20 +93,29 @@ def fingerprint(source):
         files = {p.name for p in root.iterdir() if p.name.endswith(WEIGHTS)}
         for p in root.iterdir():
             if p.name.endswith(INDEXES):
-                from lucid2.edit.safetensors_io import read_weight_index
+                from lucid2.edit.safetensors_io import read_weight_manifest
 
-                mapping = read_weight_index(p)
+                index = read_weight_manifest(p)
+                mapping = index["weight_map"]
+                if packing := _quantization(index.get("metadata")):
+                    metadata[p.name + ".metadata"] = packing
                 metadata[p.name] = mapping
                 files.update(mapping.values())
             elif p.name in PACKING:
                 metadata[p.name] = json.loads(p.read_text())
             elif p.name == "config.json":
                 config = json.loads(p.read_text())
-                for key in ("quantization_config", "compression_config"):
-                    if config.get(key) is not None:
-                        metadata[key] = config[key]
+                metadata.update(_quantization(config))
         if "pack.json" in metadata:
-            files.update(metadata["pack.json"]["files"])
+            pack = metadata["pack.json"]
+            files.update(pack["files"])
+            if "lookup_shape" in pack:
+                size = packed_lookup_bytes(*pack["lookup_shape"])
+                for name in pack.get("lookup", {}).values():
+                    if Path(name).is_absolute() or ".." in Path(name).parts:
+                        raise ValueError(f"Invalid lookup path: {name}")
+                    if (root / name).stat().st_size != size:
+                        raise ValueError(f"Invalid lookup shard size: {name}")
     if not files or len({Path(f).suffix for f in files}) != 1:
         raise ValueError("Missing or mixed checkpoint weight formats")
     layouts = {}
@@ -93,7 +132,7 @@ def fingerprint(source):
     for index, mapping in metadata.items():
         if index.endswith(INDEXES):
             for tensor, shard in mapping.items():
-                if tensor not in layouts.get(shard, {}):
+                if tensor == "__metadata__" or tensor not in layouts.get(shard, {}):
                     raise ValueError(
                         f"Weight index {index} assigns {tensor} to the wrong shard: {shard}"
                     )

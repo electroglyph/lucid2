@@ -14,6 +14,8 @@ import torch
 from safetensors import safe_open
 from torch import nn
 
+from lucid2.infra.weight_format import packed_lookup_bytes
+
 
 def trits(data, start, count):
     # Five values share a byte. Expert and embedding boundaries can split it.
@@ -113,13 +115,14 @@ class DiskLookup(nn.Module):
             "weight", torch.empty(0, dtype=torch.bfloat16), persistent=False
         )
         self.files = []
-        size = (self.rows * width + 4) // 5
+        total = packed_lookup_bytes(self.rows, width)
+        size = total - 2 * self.rows
         if shape[1] != width or shape[0] % self.rows:
             raise ValueError("Invalid lookup shape")
         for i in range(shape[0] // self.rows):
             name = key.removesuffix(".weight") + f".shard_{i}.weight"
             path = archive.folder / archive.meta["lookup"][name]
-            if path.stat().st_size != size + 2 * self.rows:
+            if path.stat().st_size != total:
                 raise ValueError(f"Invalid lookup shard {name}")
             raw = torch.from_file(
                 str(path), size=path.stat().st_size, dtype=torch.uint8

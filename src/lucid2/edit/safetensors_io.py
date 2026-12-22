@@ -106,7 +106,7 @@ def read_safetensors_header(
         return hdr, 8 + n
 
 
-def read_weight_index(path: Path) -> Dict[str, str]:
+def read_weight_manifest(path: Path) -> Dict[str, Any]:
     """Validate the index without requiring all shards to be locally available."""
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
     mapping = data.get("weight_map") if isinstance(data, dict) else None
@@ -120,7 +120,11 @@ def read_weight_index(path: Path) -> Dict[str, str]:
             or ".." in Path(name).parts
         ):
             raise ValueError(f"Invalid weight shard: {name}")
-    return mapping
+    return data
+
+
+def read_weight_index(path: Path) -> Dict[str, str]:
+    return read_weight_manifest(path)["weight_map"]
 
 
 def read_tensor_bytes(f: BinaryIO, data_start: int, info: Mapping[str, Any]) -> bytes:

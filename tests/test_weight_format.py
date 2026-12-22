@@ -355,3 +355,67 @@ def test_layout_allows_reordered_safetensors_and_zero_length_tensors(tmp_path):
         data.replace(b'"a"', b'"x"').replace(b'"c"', b'"a"').replace(b'"x"', b'"c"')
     )
     assert fingerprint(path) == expected
+
+
+@pytest.mark.parametrize("location", ["text", "vision", "header", "index"])
+def test_quantization_metadata_survives_staging(tmp_path, location):
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    def checkpoint(bits):
+        header, index, config = {}, {}, {}
+        spec = {"quant_method": "grouped", "bits": bits}
+        if location == "header":
+            header["quantization_config"] = json.dumps(spec)
+        elif location == "index":
+            index["quantization_config"] = spec
+        else:
+            config[location + "_config"] = {"quantization_config": spec}
+        name = "weights.safetensors"
+        write_safetensors_file(
+            tmp_path / name, {"w": ("U8", [1], b"x")}, metadata=header
+        )
+        (tmp_path / "model.safetensors.index.json").write_text(
+            json.dumps({"metadata": index, "weight_map": {"w": name}})
+        )
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+    checkpoint(4)
+    (tmp_path / "s3.json").write_text(
+        json.dumps({"source_weight_format": fingerprint(tmp_path)})
+    )
+    checkpoint(8)
+    api = Mock()
+    api.list_repo_files.return_value = []
+    with pytest.raises(ValueError, match="weight format"):
+        push_model_to_hub(tmp_path, "org/model", api=api)
+    api.create_repo.assert_not_called()
+    checkpoint(4)
+    push_model_to_hub(tmp_path, "org/model", api=api)
+    api.upload_folder.assert_called_once()
+
+
+def test_truncated_packed_lookup_stops_upload(tmp_path):
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    shard = "shared.safetensors"
+    write_safetensors_file(tmp_path / shard, {"w": ("U8", [1], b"x")})
+    (tmp_path / "lookup").mkdir()
+    table = tmp_path / "lookup/table.dat"
+    table.write_bytes(bytes(8))  # 2 x 10 trits, then two FP16 scales
+    (tmp_path / "pack.json").write_text(
+        json.dumps(
+            dict(files=[shard], lookup={"k": "lookup/table.dat"}, lookup_shape=[2, 10])
+        )
+    )
+    (tmp_path / "s3.json").write_text(
+        json.dumps({"source_weight_format": fingerprint(tmp_path)})
+    )
+    api = Mock()
+    api.list_repo_files.return_value = []
+    table.write_bytes(bytes(7))
+    with pytest.raises(ValueError, match="lookup|weight format"):
+        push_model_to_hub(tmp_path, "org/model", api=api)
+    api.create_repo.assert_not_called()
+    table.write_bytes(bytes(8))
+    push_model_to_hub(tmp_path, "org/model", api=api)
+    api.upload_folder.assert_called_once()
