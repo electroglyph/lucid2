@@ -3,6 +3,7 @@
 
 import json
 import re
+from collections import Counter
 
 
 def export_lora(session, directory):
@@ -13,11 +14,18 @@ def export_lora(session, directory):
 
     originals = getattr(session, "original", {})
     factors = getattr(session, "factors", {})
-    if not originals or any(w not in factors for w in originals):
+    if not originals:
         raise ValueError("Edit has no complete low-rank factorization")
     targets = {}
+    saved = {}
     formats = getattr(getattr(session, "codec", None), "formats", {})
     model = session.local.model
+    native = getattr(model, "s3_native_adapter", False)
+    if native:
+        storage = Counter(
+            (p.device, p.untyped_storage().data_ptr())
+            for _, p in model.named_parameters(remove_duplicate=False)
+        )
     for name, module in model.named_modules(remove_duplicate=False):
         w = getattr(module, "weight", None)
         if not isinstance(w, torch.Tensor) or w not in originals:
@@ -26,16 +34,32 @@ def export_lora(session, directory):
             not name
             or not plain_linear(module)
             or not w.is_floating_point()
-            or any(
-                hasattr(module, attr) for attr in ("s3_grid", "s3_deploy", "native_key")
+            or hasattr(module, "s3_deploy")
+            or (not native and (hasattr(module, "native_key") or hasattr(module, "s3_grid")))
+            or (
+                native
+                and (
+                    not getattr(module, "native_key", None)
+                    or storage[w.device, w.untyped_storage().data_ptr()] != 1
+                    or module.bias is not None
+                )
             )
             or (hasattr(module, "s3_project") and formats.get(name) != "dense")
             or w in targets
         ):
             raise ValueError("Adapter requires independent unencoded linear writers")
-        targets[w] = name
-    if len(targets) != len(originals):
+        # PEFT can preserve a complete projection when rounding or a later
+        # recurrent update invalidates the fitted low-rank delta.
+        if native and (w not in factors or hasattr(module, "s3_grid")):
+            saved[w] = name
+        elif w in factors:
+            targets[w] = name
+        else:
+            raise ValueError("Edit has no complete low-rank factorization")
+    if len(targets) + len(saved) != len(originals):
         raise ValueError("Unable to map every edited writer to a module")
+    if not targets:
+        raise ValueError("Edit has no eligible low-rank projection")
     rank = max(factors[w][0].size(1) for w in targets)
     tensors = {}
     for w, name in targets.items():
@@ -70,9 +94,21 @@ def export_lora(session, directory):
         bias="none",
         target_modules="(?:" + "|".join(map(re.escape, targets.values())) + ")",
     )
+    if native:
+        # The native decoder is an nn.Module without GenerationMixin.
+        config["task_type"] = None
+        if saved:
+            config["modules_to_save"] = list(saved.values())
+        for w, name in saved.items():
+            if not w.isfinite().all():
+                raise ValueError("Nonfinite saved projection")
+            tensors[f"base_model.model.{name}.weight"] = w.detach().cpu().contiguous()
     directory.mkdir()
     save_file(
         tensors, directory / "adapter_model.safetensors", metadata={"format": "pt"}
     )
     (directory / "adapter_config.json").write_text(json.dumps(config, indent=2) + "\n")
-    return {"rank": rank, "modules": len(targets)}
+    info = {"rank": rank, "modules": len(targets)}
+    if native:
+        info.update(backend="consolidated", modules_to_save=len(saved))
+    return info

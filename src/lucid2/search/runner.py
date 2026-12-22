@@ -384,6 +384,8 @@ def stage_export(session, source, stage, row, scorer, checks=None):
                 (stage/NAME).unlink(missing_ok=True)
                 print(f"[lucid2] Compact edit unavailable: {exc}",flush=True)
         if getattr(settings, "lora", False):
+            if getattr(getattr(session.local, "model", None), "s3_native_adapter", False):
+                row["native_adapter_attempted"] = True
             row.pop("lora", None)
             row.pop("lora_unavailable", None)
             try:

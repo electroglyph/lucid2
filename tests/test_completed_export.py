@@ -125,11 +125,14 @@ def test_resume_only_never_starts_over(tmp_path):
         "seed",
         "finalists",
         "expanded",
+        "legacy_native_adapter",
     ],
 )
 def test_stale_export_uses_normal_journal_resume(completed, change):
     export, options, row = completed
-    if change == "budget":
+    if change == "legacy_native_adapter":
+        (export / "consolidated.safetensors.index.json").touch()
+    elif change == "budget":
         options["n_trials"] += 1
     elif change == "seed":
         options["settings"] = lucid2.S3Settings(seed=1)

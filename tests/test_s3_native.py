@@ -930,3 +930,52 @@ def test_protected_recurrent_readouts_replay_and_export(tmp_path, fit):
     assert all(
         torch.equal(w, x) for w, x in zip(model.parameters(), stock, strict=True)
     )
+
+
+def test_native_mixed_lora_reload(tmp_path):
+    peft = pytest.importorskip("peft")
+    from lucid2.infra.lora import export_lora
+
+    model = tiny()
+    dense = model.model.layers[1].mlp.routed_output
+    grid = model.model.layers[1].mlp.down_proj
+    grid.s3_grid = (torch.ones(32, 8), 4)
+    recurrent = model.model.layers[0].attention.wo
+    originals = {m.weight: m.weight.clone() for m in (dense, grid, recurrent)}
+    factors = {}
+    for m in (dense, grid):
+        a = torch.ones(m.out_features, 1) * 0.01
+        b = torch.ones(1, m.in_features)
+        factors[m.weight] = a, b
+        m.weight.addmm_(a, b)
+    grid.weight.round_()
+    recurrent.weight.mul_(0.9)
+    session = NS(local=NS(model=model), original=originals, factors=factors)
+    ids = torch.arange(8)[None]
+    expected = model(ids, ids.ne(0))
+    dest = tmp_path / "adapter"
+    metadata = export_lora(session, dest)
+    assert metadata["modules"] == 1 and metadata["modules_to_save"] == 2
+    for w, stock in originals.items():
+        w.copy_(stock)
+    adapted = peft.PeftModel.from_pretrained(model, dest)
+    torch.testing.assert_close(adapted(ids, ids.ne(0)), expected)
+    merged = adapted.merge_and_unload()
+    torch.testing.assert_close(merged(ids, ids.ne(0)), expected)
+    assert torch.equal(
+        merged.model.layers[1].mlp.down_proj.weight, originals[grid.weight].add(0.01).round()
+    )
+
+
+def test_native_adapter_rejects_aliases_and_unfactored_only(tmp_path):
+    from lucid2.infra.lora import export_lora
+
+    model = tiny()
+    w = model.model.layers[0].attention.wo.weight
+    session = NS(local=NS(model=model), original={w: w.clone()}, factors={})
+    with pytest.raises(ValueError, match="no eligible low-rank"):
+        export_lora(session, tmp_path / "adapter")
+    model.alias = torch.nn.Parameter(w.detach())
+    with pytest.raises(ValueError, match="independent"):
+        export_lora(session, tmp_path / "adapter")
+    assert not (tmp_path / "adapter").exists()

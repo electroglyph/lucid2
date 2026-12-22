@@ -120,6 +120,16 @@ def completed_export(
             continue
         if settings.lora and not (row.get("lora") or "lora_unavailable" in row):
             continue
+        # Earlier consolidated exports rejected all native projections.
+        # Replay the saved decision once with the new adapter exporter.
+        if (
+            settings.lora
+            and output is None
+            and "lora_unavailable" in row
+            and not row.get("native_adapter_attempted")
+            and (path / "consolidated.safetensors.index.json").is_file()
+        ):
+            continue
         if diagnostics and not (path / "audit.json").is_file():
             continue
         if not row.get("source_weight_format") or not row.get("response_digest"):

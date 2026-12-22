@@ -236,6 +236,20 @@ def adapter_card(repo_id, record):
     details = ""
     if info.get("rank") and info.get("modules"):
         details = f" It uses rank {info['rank']} across {info['modules']} modules."
+    if info.get("backend") == "consolidated":
+        count = info["modules_to_save"]
+        return (
+            "\n\n## LoRA adapter\n\n"
+            f"Use this [PEFT adapter](https://huggingface.co/{repo_id}/tree/main/lora) "
+            f"with the Lucid2 consolidated decoder.{details} "
+            f"It also stores {count} complete projections. "
+            "Load the original checkpoint once. The merged model already includes this edit.\n\n"
+            "```python\nfrom pathlib import Path\nfrom peft import PeftModel\n"
+            "from lucid2.modifiers.shared_subspace_steering.consolidated import load\n\n"
+            'base, tokenizer = load(Path("original-checkpoint"))\n'
+            f'adapted = PeftModel.from_pretrained(base, "{repo_id}", subfolder="lora")\n'
+            "```\n"
+        )
     return (
         "\n\n## LoRA adapter\n\n"
         f"The [PEFT adapter](https://huggingface.co/{repo_id}/tree/main/lora) is in `lora/`.{details} "

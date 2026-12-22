@@ -418,7 +418,14 @@ class OutputProjection(nn.Module):
         return F.linear(x.float(), self.weight.float())
 
 
+class DecoderConfig(SimpleNamespace):
+    def to_dict(self):
+        return vars(self).copy()
+
+
 class Decoder(nn.Module):
+    s3_native_adapter = True
+
     def __init__(self, config, read):
         super().__init__()
         self.model = Backbone(config, read)
@@ -426,7 +433,7 @@ class Decoder(nn.Module):
             read("output.weight"), config.get("unemb_logits_in_fp32", False)
         )
         self.device = self.lm_head.weight.device
-        self.config = SimpleNamespace(
+        self.config = DecoderConfig(
             hc_count=len(self.model.readout), num_hidden_layers=len(self.model.layers)
         )
 
