@@ -356,7 +356,7 @@ def run_study(
             )
         protocol = 5 if getattr(session, "injection", None) else 4
         if composition_enabled:
-            protocol += 68719476736  # Principal move crossover.
+            protocol += 137438953472  # Protected crossover and backend-aware deployment.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
@@ -395,6 +395,10 @@ def run_study(
             protocol += 536870912  # Matched stock writer omissions.
             protocol += 268435456  # Stock rank-one transport proposals.
             protocol += 67108864  # Writer-level principal refits and source recovery.
+        stock = set(getattr(session, "stock_sites", ()))
+        principal = set(getattr(session, "principal_sites", ()))
+        if stock - principal or getattr(session, "principal_factors", None):
+            protocol += 274877906944  # Encoded stock writers and adapter interleaving.
         if getattr(session, "readout_sites", None):
             protocol += 262144  # Reference-protected memory proposals.
         if getattr(session, "oblique", False) or getattr(session, "memory", None):
@@ -422,10 +426,12 @@ def run_study(
             modes=list(getattr(session, "modes", {})) if sites else [],
             trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
         )
-        if getattr(session, "principal_sites", None):
-            bindings["principal"] = [list(k) for k in sorted(session.principal_sites)]
-            if hasattr(propose, "principal_plan"):
-                bindings["principal_plan"] = propose.principal_plan
+        if stock - principal:
+            bindings["stock"] = [list(k) for k in sorted(stock)]
+        if principal:
+            bindings["principal"] = [list(k) for k in sorted(principal)]
+        if (stock or principal) and hasattr(propose, "principal_plan"):
+            bindings["principal_plan"] = propose.principal_plan
         if getattr(session, "projections", ()):
             bindings["projections"] = list(session.projections)
             bindings["attention_sites"] = sorted(getattr(session, "writes", {}))

@@ -49,7 +49,7 @@ When improving the scorer, collect concrete false positives and false negatives 
 
 ## Versioning
 
-- Bump the `lucid2-toolkit` package version whenever you change Lucid2 algorithms or runtime behavior, including search, scoring, calibration, editing, inference and export. Include the bump with the change.
+- Use revision (patch) bumps only, for example `0.12.0` to `0.12.1`, unless the user explicitly requests otherwise. Bump the `lucid2-toolkit` package version whenever you change Lucid2 algorithms or runtime behavior, including search, scoring, calibration, editing, inference and export. Include the bump with the change.
 - Update `[project].version` in `pyproject.toml` and the matching editable package entry in `uv.lock`. Verify the lockfile and check that `lucid2.__version__` matches the installed distribution after reinstalling. Version incompatible study protocols separately to protect resume and replay.
 
 ## PyPI release checks

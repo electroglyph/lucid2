@@ -92,13 +92,12 @@ def pilot_pool(base, limit, count):
     return sorted(tied, key=lambda t: order[t.number])[:count]
 
 
-def _stock(trial, limit):
+def _principal(trial, limit):
     p = trial.user_attrs["parameters"]
     return (
         p.get("fit") == "principal"
-        and p.get("basis") == "stock"
+        and p.get("basis") in ("stock", "adapter", "trial")
         and "composition" not in p
-        and "parent" not in p
         and trial.user_attrs.get("digest")
         and all(map(isfinite, trial.values))
         and trial.values[1] < limit
@@ -120,7 +119,11 @@ def _siblings(anchor, stocks):
         site = tuple(move[:2])
         if site not in sites or tuple(move[:5]) in occupied:
             continue
-        if move[2] == "input" and p.get("input_protection"):
+        key = f"{site[0]}.{site[1]}"
+        if any(
+            t0.user_attrs.get("writer_stats", {}).get(key, {}).get("skipped")
+            for t0 in (anchor, t)
+        ):
             continue
         donor_sites = set(map(tuple, q["writers"]))
         if site not in donor_sites:
@@ -144,10 +147,16 @@ def _siblings(anchor, stocks):
 
 
 def _crossovers(base, results, limit):
-    stocks = [t for t in base if _stock(t, limit)]
+    principals = [t for t in base if _principal(t, limit)]
+    stocks = [
+        t
+        for t in principals
+        if t.user_attrs["parameters"]["basis"] == "stock"
+        and "parent" not in t.user_attrs["parameters"]
+    ]
     hits = {r["trial"]: r["matches"] for r in results}
     anchors = sorted(
-        (t for t in stocks if t.number in hits),
+        (t for t in principals if t.number in hits),
         key=lambda t: (-hits[t.number], t.values[1], t.number),
     )
 

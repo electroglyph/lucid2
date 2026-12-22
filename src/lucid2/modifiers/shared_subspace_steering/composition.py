@@ -47,8 +47,7 @@ def _crossover(session, anchor, spec):
     transfers = spec["transfers"]
     if (
         anchor.get("fit") != "principal"
-        or anchor.get("basis") != "stock"
-        or "parent" in anchor
+        or anchor.get("basis") not in ("stock", "trial", "adapter")
         or "donor" in spec
         or len(transfers) not in (1, 2)
     ):
@@ -56,19 +55,23 @@ def _crossover(session, anchor, spec):
     if session.apply(anchor) != spec["anchor_digest"]:
         raise ValueError("Crossover anchor replay digest mismatch")
     gain = spec["gain"]
+    sites = session.principal_sites
+    if anchor["basis"] == "stock":
+        sites = getattr(session, "stock_sites", sites)
+    writers = set(map(tuple, anchor["writers"]))
     changed = set()
     for transfer in transfers:
         i, j, side, lo, hi, amount = transfer["move"]
         if (
-            [i, j] not in anchor["writers"]
-            or (i, j) not in session.principal_sites
+            (i, j) not in writers
+            or (i, j) not in sites
             or side not in ("output", "input")
             or not math.isfinite(amount)
-            or (side == "input" and anchor.get("input_protection"))
         ):
             raise ValueError("Invalid principal crossover target")
         module = session.writers[i][j]
-        w = module.weight
+        weight = module.weight
+        w = getattr(module, "s3_storage", weight)
         if w in changed:
             raise ValueError("Repeated principal crossover writer")
         if w not in session.original or w not in session.factors:
@@ -83,18 +86,28 @@ def _crossover(session, anchor, spec):
         ):
             raise ValueError("Invalid principal crossover block")
         scale = writer_strength(anchor, i, j) if side == "output" else 1.0
-        vector[lo:hi] += amount * gain * scale
+        if side == "input" and anchor.get("input_protection"):
+            from .oblique import protect, references
+
+            # Reference protection is linear for fixed calibration inputs.
+            # Apply it only to the new term. The anchor is already protected.
+            offset = torch.zeros_like(b, device=weight.device)
+            offset[:, lo:hi] = amount * gain
+            x = references(session, i, j, weight, a)
+            b += protect(x, offset, anchor).cpu()
+        else:
+            vector[lo:hi] += amount * gain * scale
         # Compute both products in the same FP32 coordinates used by the
         # archived factors. Rebuilding from stock would lose anchor rounding.
         delta = a @ b - left.float() @ right.float()
-        target = w.float() + delta.to(w.device)
+        target = weight.float() + delta.to(weight.device)
         if not target.isfinite().all():
             raise IneligibleFit("Nonfinite principal crossover")
-        update = (
-            module.s3_project(target)
-            if session.codec is not None
-            else target.to(w.dtype)
-        )
+        update = _round(module, weight, target, a.to(weight.device))
+        if hasattr(module, "s3_deploy"):
+            update = module.s3_deploy()
+            if update is None:
+                raise IneligibleFit("Cancelled principal crossover writer")
         if not update.isfinite().all():
             raise IneligibleFit("Nonfinite deployed principal crossover")
         if torch.equal(w, update) or torch.equal(
@@ -106,11 +119,7 @@ def _crossover(session, anchor, spec):
         changed.add(w)
     if session.codec is not None:
         return _digest(session, len(changed), gain)
-    touched = {
-        session.writers[i][j].weight: f"{i}.{j}"
-        for i, j in anchor["writers"]
-        if session.writers[i][j].weight in session.original
-    }
+    touched = session._principal_touched
     session.writer_stats["composition"] = {
         "changed_writers": len(touched),
         "donor_writers": len(changed),
@@ -119,10 +128,26 @@ def _crossover(session, anchor, spec):
     return deployed_digest(touched, session.original)
 
 
+def _round(module, weight, target, basis=None):
+    grid = getattr(module, "s3_grid", None)
+    if grid is not None:
+        from .grid import deploy
+
+        return deploy(weight, target, *grid, basis)[0]
+    project = getattr(module, "s3_project", None)
+    return project(target) if project is not None else target.to(weight.dtype)
+
+
 def _capture(session):
     codec = session.codec
     bindings = {}
-    if codec is not None:
+    if codec is None:
+        for module in session.local.model.modules():
+            if hasattr(module, "s3_grid") or hasattr(module, "s3_project"):
+                w = module._parameters.get("weight")
+                if w in session.original:
+                    bindings[w] = module, ()
+    else:
         for name, module in session.local.model.named_modules():
             if not hasattr(module, "s3_project"):
                 continue
@@ -189,7 +214,7 @@ def _project(w, stock, donor, gain, codec, module, keys):
     if not target.isfinite().all():
         raise IneligibleFit("Nonfinite combined writer")
     if codec is None:
-        return target.to(w.dtype)
+        return _round(module, w, target)
     previous = {k: codec.edited[k] for k in keys if k in codec.edited}
     update = module.s3_project(target)
     if hasattr(module, "s3_deploy"):

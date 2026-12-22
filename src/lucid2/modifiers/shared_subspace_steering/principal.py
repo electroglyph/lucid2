@@ -114,6 +114,49 @@ def sites(session):
     return result
 
 
+def stock_sites(session):
+    """Include measured writers with a verified storage projection for stock fits."""
+    result = session.principal_sites.copy()
+    codec = getattr(session, "codec", None)
+    names = (
+        {m: n for n, m in session.local.model.named_modules()}
+        if codec is not None
+        else {}
+    )
+    for i, j in sorted(set(session.oblique_sites) - result):
+        m = session.writers[i][j]
+        x = session.x[i, j]
+        if (
+            not isinstance(m, torch.nn.Linear)
+            or x.ndim != 2
+            or min(m.in_features, m.out_features) < 2
+            or x.size(1) != m.in_features
+        ):
+            continue
+        project = getattr(m, "s3_project", None)
+        if codec is not None:
+            verify = getattr(codec, "stock_writer", None)
+            if project is not None and verify and m in names and verify(names[m], m):
+                result.add((i, j))
+        elif plain_linear(m) and m.weight.is_floating_point():
+            grid = getattr(m, "s3_grid", None)
+            if grid is not None and project is None:
+                from .grid import supported
+
+                if supported(m.weight, grid):
+                    result.add((i, j))
+                else:
+                    print(
+                        f"[lucid2] Skipping stock principal writer {i}.{j} with incompatible block scales"
+                    )
+            elif getattr(m, "s3_combined", False):
+                owner = getattr(getattr(project, "func", None), "__self__", None)
+                verify = getattr(owner, "stock_writer", None)
+                if verify and verify(m):
+                    result.add((i, j))
+    return result
+
+
 def stock_inputs(session, i, j, *, all_visits):
     """Keep the prompt axis intact until after the calibration split."""
     x = session.x[i, j]
@@ -210,7 +253,8 @@ def apply_moves(factors, moves):
 def prepare(session, params, writers):
     """Fit from calibration, a recorded deployment or a verified adapter."""
     if (
-        not set(writers) <= session.principal_sites
+        not set(writers) <= (getattr(session, "stock_sites", session.principal_sites)
+                              if params["basis"] == "stock" else session.principal_sites)
         or not 0 < params["strength"] < math.inf
         or ("parent" in params and not getattr(session, "memory", None))
     ):

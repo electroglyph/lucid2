@@ -39,7 +39,7 @@ def cycle_length(session):
         eligible = tuple(
             (j, tuple(module.weight.shape))
             for j, module in enumerate(session.writers[i])
-            if (i, j) in session.principal_sites
+            if (i, j) in getattr(session, "stock_sites", session.principal_sites)
         )
         layout.append((i in memory, parent, tuple(weight.shape), eligible))
     for length in range(1, len(layout) // 2 + 1):

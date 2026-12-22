@@ -12,11 +12,20 @@ from .balance import Observation, observations, confidence, uncertainty
 
 
 def principal_locations(session):
-    """Propose calibrated stock windows or the supplied adapter at recorded scale."""
-    sites = sorted(getattr(session, "principal_factors", {}))
-    basis = "adapter" if sites else "stock"
-    if not sites:
-        sites = sorted(getattr(session, "principal_sites", ()))
+    """Keep the full adapter first and alternate with calibrated stock windows."""
+    adapter = sorted(getattr(session, "principal_factors", {}))
+    stock = sorted(
+        getattr(session, "stock_sites", getattr(session, "principal_sites", ()))
+    )
+    streams = (
+        _principal_windows(session, "adapter", adapter),
+        _principal_windows(session, "stock", stock),
+    )
+    for pair in zip_longest(*streams):
+        yield from (p for p in pair if p is not None)
+
+
+def _principal_windows(session, basis, sites):
     if not sites:
         return
     windows = (w for _, w in session.windows)

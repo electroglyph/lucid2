@@ -240,6 +240,15 @@ class PackedQ4:
         ]
         return FractionalLinear.pack(parts, device)
 
+    def stock_writer(self, name, writer):
+        deploy = getattr(writer, "s3_deploy", None)
+        return (
+            getattr(deploy, "func", None) == self.deploy
+            and deploy.args[:1] == (name,)
+            and getattr(writer.s3_project, "args", ()) == (name,)
+            and self.memory_writer(writer)
+        )
+
     def memory_writer(self, writer):
         project = getattr(writer, "s3_project", None)
         if (

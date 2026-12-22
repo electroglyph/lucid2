@@ -4,7 +4,7 @@
 import torch
 
 
-def scales(weight, old, width):
+def _previous(weight, old, width):
     if (
         weight.ndim != 2
         or width < 1
@@ -12,12 +12,30 @@ def scales(weight, old, width):
         or old.shape != (len(weight), weight.size(1) // width)
     ):
         raise ValueError("Incompatible block scale layout")
-    peak = weight.float().reshape(len(weight), -1, width).abs().amax(-1)
     previous = (
         torch.exp2(old.float() - 127) if old.dtype == torch.uint8 else old.float()
     )
     if not previous.isfinite().all() or (previous <= 0).any():
         raise ValueError("Invalid block scale")
+    return previous
+
+
+def supported(weight, grid):
+    if not isinstance(grid, (list, tuple)) or len(grid) != 2:
+        return False
+    old, width = grid
+    if type(width) is not int or not torch.is_tensor(old) or old.device != weight.device:
+        return False
+    try:
+        _previous(weight, old, width)
+    except ValueError:
+        return False
+    return True
+
+
+def scales(weight, old, width):
+    previous = _previous(weight, old, width)
+    peak = weight.float().reshape(len(weight), -1, width).abs().amax(-1)
     # Compare to the actual FP8 limit first. Rounding a required scale to
     # a power of two can otherwise enlarge a perfectly usable source scale.
     mantissa, exponent = torch.frexp(peak)

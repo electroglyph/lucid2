@@ -93,6 +93,8 @@ def test_adapter_startup_optimizer_replay_and_export(tmp_path):
     plan = list(schedule.locations(session))
     assert plan[0]["fit"] == "principal"
     choices = [p for p in plan if p["fit"] == "principal"]
+    assert any(p["basis"] == "stock" for p in choices)
+    choices = [p for p in choices if p["basis"] == "adapter"]
     assert len(choices) == 3
     schedule_fn = schedule.scheduler(session, None, 444, max_kld=0.1)
     trial = optuna.create_study(directions=["maximize", "minimize"]).ask()
@@ -1386,3 +1388,129 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
     assert s.apply(params) != result
     assert torch.equal(weights[0], expected) and not torch.equal(weights[1], anchor[1])
     s.restore()
+
+
+@pytest.mark.parametrize("basis", ["stock", "adapter", "trial"])
+def test_protected_input_crossover_preserves_memory_and_hashes_all_sites(basis):
+    from lucid2.modifiers.shared_subspace_steering.oblique import protect
+    from lucid2.search.schedule import principal_locations, locations
+
+    s = sample()
+    p = next(principal_locations(s))
+    if basis == "adapter":
+        s.principal_factors = principal.prepare(s, p, list(map(tuple, p["writers"])))
+        p = next(principal_locations(s))
+    elif basis == "trial":
+        template = next(
+            x for x in locations(s) if x["fit"] == "oblique" and len(x["writers"]) == 2
+        )
+        p = dict(
+            p,
+            basis="trial",
+            template=template,
+            template_digest=s.apply(template),
+            refit_version=2,
+        )
+        s.restore()
+    s.memory = {0: object()}
+    extra = s.local.model.memory = torch.nn.Parameter(
+        torch.ones(3), requires_grad=False
+    )
+
+    def memory(params, touched):
+        s.original[extra] = extra.clone()
+        extra.add_(params["write"])
+        touched[extra] = "0.value"
+
+    s._apply_memory = memory
+    p = dict(p, parent=1, input_protection=0.8, write=0.5)
+    w = s.writers[0][0].weight
+    digest = s.apply(p)
+    left, right = s.factors[w]
+    delta = torch.zeros_like(right)
+    delta[:, 1:4] = 0.25
+    expected = right + protect(s.x[0, 0][:4], delta, p)
+    s.restore()
+    spec = dict(
+        anchor_trial=2,
+        anchor_digest=digest,
+        gain=0.5,
+        transfers=[dict(trial=3, digest="move", move=[0, 0, "input", 1, 4, 0.5])],
+    )
+    params = dict(p, composition=spec)
+    result = s.apply(params)
+    assert result
+    torch.testing.assert_close(s.factors[w][1], expected)
+    assert torch.equal(extra, torch.full_like(extra, 1.5))
+    s.restore()
+    assert torch.equal(extra, torch.ones_like(extra))
+    params["write"] = 0.75
+    spec["anchor_digest"] = s.apply(dict(p, write=0.75))
+    s.restore()
+    assert s.apply(params) != result
+    s.restore()
+
+
+def test_crossover_grid_addition_deploys_on_grid():
+    from lucid2.modifiers.shared_subspace_steering import grid
+    from lucid2.modifiers.shared_subspace_steering.composition import _capture
+
+    s = sample()
+    w = s.writers[0][0].weight
+    s.writers[0][0].s3_grid = (torch.ones(6, 1), 9)
+    w.fill_(1.0)
+    s.original[w] = w.clone()
+    w.fill_(1.125)
+    merge = _capture(s)
+    s.restore()
+    s.writer_stats = {}
+    merge(0.3)
+    expected, _ = grid.deploy(w, torch.full_like(w, 1.0375), torch.ones(6, 1), 9, None)
+    assert torch.equal(w, expected)
+    s.restore()
+
+
+def test_adapter_start_keeps_calibrated_stock_move_donors():
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    s.principal_factors = {(0, 0): (torch.ones(6, 1), torch.ones(1, 9))}
+    first, *rest = principal_locations(s)
+    assert first["basis"] == "adapter"
+    assert any(p["basis"] == "stock" for p in rest)
+
+
+def test_measured_grid_principal_crossover_uses_exportable_scales():
+    from lucid2.modifiers.shared_subspace_steering import grid
+    from lucid2.search.schedule import principal_locations
+
+    s = sample()
+    writer = s.writers[0][0]
+    old = torch.ones(6, 1)
+    writer.s3_grid = (old, 9)
+    s.principal_sites = principal.sites(s)
+    s.stock_sites = principal.stock_sites(s)
+    assert (0, 0) in s.stock_sites - s.principal_sites
+    p = next(p for p in principal_locations(s) if [0, 0] in p["writers"])
+    stock = writer.weight.clone()
+    digest = s.apply(p)
+    s.restore()
+    p["composition"] = dict(
+        anchor_digest=digest,
+        gain=0.5,
+        transfers=[dict(trial=3, move=[0, 0, "output", 0, 2, 2.0])],
+    )
+    result = s.apply(p)
+    q, _ = grid.deploy(stock, writer.weight, old, 9, None)
+    assert torch.equal(writer.weight, q)
+    s.restore()
+    assert torch.equal(stock, writer.weight)
+    assert s.apply(p) == result
+    s.restore()
+
+
+def test_unusable_grid_does_not_disable_other_stock_sites():
+    s = sample()
+    s.writers[0][0].s3_grid = (torch.ones(6, 1), 4)
+    s.principal_sites = principal.sites(s)
+    assert principal.stock_sites(s) == {(1, 0)}

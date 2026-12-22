@@ -245,6 +245,18 @@ class Codec:
     def composition_keys(self, name):
         return (self.storage[name],)
 
+    def stock_writer(self, name, writer):
+        from .properties import plain_linear
+
+        return (
+            plain_linear(writer)
+            and writer.weight.dtype == torch.bfloat16
+            and self.formats.get(name) in ("compressed", "modelopt", "fp8", "int8")
+            and getattr(writer.s3_project, "args", ()) == (name,)
+            and self.storage.get(name) in self.index
+            and self.memory_writer(writer)
+        )
+
     def memory_writer(self, writer):
         project = getattr(writer, "s3_project", None)
         if getattr(project, "func", None) != self.project or not hasattr(

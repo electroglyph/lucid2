@@ -181,7 +181,8 @@ def test_routed_packed_experts(monkeypatch):
     assert not can_fuse(m)
 
 
-def test_packed_archive_reload_reproduces_projection(tmp_path):
+@pytest.mark.parametrize("crossover", [False, True])
+def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
     import json
     from safetensors.torch import save_file
     from lucid2.modifiers.shared_subspace_steering.packed_moe import PackedMoE
@@ -200,7 +201,9 @@ def test_packed_archive_reload_reproduces_projection(tmp_path):
     (tmp_path / "pack.json").write_text(json.dumps(meta))
     save_file(
         {
-            "weight.q": torch.full((256,), 127, dtype=torch.uint8),
+            "weight.q": torch.full(
+                (256,), 128 if crossover else 127, dtype=torch.uint8
+            ),
             "weight.s": torch.ones(2, dtype=torch.float16),
         },
         tmp_path / files[0],
@@ -211,9 +214,44 @@ def test_packed_archive_reload_reproduces_projection(tmp_path):
     )
     pack = PackedMoE(tmp_path, "cpu")
     model = torch.nn.Linear(128, 2, bias=False, dtype=torch.bfloat16)
-    scored = pack.project("weight", torch.linspace(-1.0, 2.0, 256).view(2, 128))
-    with torch.no_grad():
-        model.weight.copy_(scored)
+    if crossover:
+        from functools import partial
+        from types import SimpleNamespace as NS
+        from lucid2.modifiers.shared_subspace_steering import principal
+        from lucid2.modifiers.shared_subspace_steering.engine import Session
+        from lucid2.search.schedule import principal_locations
+
+        model.requires_grad_(False)
+        model.weight.copy_(pack.shared("weight"))
+        model.s3_project = partial(pack.project, "weight")
+        model.s3_combined = True
+        s = Session.__new__(Session)
+        s.local = NS(model=model)
+        s.writers = {0: [model]}
+        s.original, s.visits, s.injection, s.codec = {}, {}, {}, None
+        s.oblique_sites = {(0, 0): 1.0}
+        rng = torch.Generator().manual_seed(3)
+        s.x = {(0, 0): torch.randn(16, 128, generator=rng)}
+        s.g = {0: torch.zeros(8, 2)}
+        s.b = {0: torch.ones(8, 2)}
+        s.windows = [(0, [0])]
+        s.principal_sites = principal.sites(s)
+        s.stock_sites = principal.stock_sites(s)
+        assert s.stock_sites == {(0, 0)}
+        p = next(principal_locations(s))
+        digest = s.apply(p)
+        s.restore()
+        p["composition"] = dict(
+            anchor_digest=digest,
+            gain=0.5,
+            transfers=[dict(move=[0, 0, "output", 0, 1, 0.65])],
+        )
+        assert s.apply(p)
+        scored = model.weight.clone()
+    else:
+        scored = pack.project("weight", torch.linspace(-1.0, 2.0, 256).view(2, 128))
+        with torch.no_grad():
+            model.weight.copy_(scored)
     out = tmp_path / "out"
     pack.save(model, out)
     assert (out / files[1]).read_bytes() == (tmp_path / files[1]).read_bytes()

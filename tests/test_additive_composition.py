@@ -264,7 +264,7 @@ def test_registered_composition_backends(backend):
 
 
 @pytest.mark.parametrize("kind", ["nvfp4", "modelopt", "fp8", "int8", "q4", "dense"])
-@pytest.mark.parametrize("gain", [1.0, 0.5])
+@pytest.mark.parametrize("gain", [1.0, 0.5, None])
 def test_codec_sum_export_and_replay(tmp_path, kind, gain):
     import json
     from contextlib import ExitStack
@@ -390,10 +390,18 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
                 "gain": gain,
             },
         }
+        if gain is None:
+            session = Session.__new__(Session)
+            session.local = NS(model=model)
+            session.codec = codec
+            session.writers = {0: [model.first], 1: [model.second]}
+            session.original = {}
+            params = crossover_fixture(session)
         digest = session.apply(params)
         assert digest
-        assert torch.equal(model.first.weight, stock + 1 + 2 * gain)
-        assert torch.equal(model.second.weight, stock + 2 * gain)
+        if gain is not None:
+            assert torch.equal(model.first.weight, stock + 1 + 2 * gain)
+            assert torch.equal(model.second.weight, stock + 2 * gain)
         out = tmp_path / "export"
         codec.export(out, model, session.original)
         assert fingerprint(out) == fingerprint(src)
@@ -660,3 +668,63 @@ def test_move_crossover_priorities_resume_and_pairing():
     history.clear()
     base[1].values = (0.7, 0.03)
     assert stream()[0]["composition"]["transfers"][0]["trial"] == 3
+
+
+def crossover_fixture(session):
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering import principal
+    from lucid2.search.schedule import principal_locations
+
+    rng = torch.Generator().manual_seed(5)
+    s = session
+    s.eligible = set()
+    s.injection, s.visits, s.modes = {}, {}, {}
+    s.good = range(8)
+    s.oblique_sites = {(i, 0): 1.0 for i in s.writers}
+    s.windows = [(0, list(s.writers))]
+    s.g, s.b, s.x = {}, {}, {}
+    for i, ws in s.writers.items():
+        s.g[i] = torch.randn(8, ws[0].out_features, generator=rng)
+        s.b[i] = s.g[i] + 1
+        s.x[i, 0] = torch.randn(16, ws[0].in_features, generator=rng)
+    s.principal_sites = principal.sites(s)
+    s.stock_sites = principal.stock_sites(s)
+    assert s.stock_sites == set(s.x)
+    p = next(principal_locations(s))
+    assert p["basis"] == "stock"
+    p.update(strength=2.0, writers=[[i, 0] for i in s.writers])
+    digest = s.apply(p)
+    assert digest
+    s.restore()
+    return dict(
+        p,
+        composition=dict(
+            anchor_digest=digest,
+            gain=0.5,
+            transfers=[dict(trial=8, move=[0, 0, "output", 0, 1, 0.8])],
+        ),
+    )
+
+
+@pytest.mark.parametrize("basis", ["adapter", "trial", "stock"])
+def test_memory_anchor_and_protected_move_selection(basis):
+    from lucid2.search.composition import candidates
+
+    anchor = row(1, [[1, 0]], 1, 0.05, basis=basis, parent=8, input_protection=0.6)
+    anchor.user_attrs.update(matches=10)
+    move = [1, 0, "input", 0, 2, 0.15]
+    donor = row(2, [[1, 0]], 0.9, 0.02, basis="stock", moves=[move])
+    for t in (anchor, donor):
+        t.user_attrs["parameters"]["fit"] = "principal"
+    study = NS(get_trials=lambda **kwargs: [])
+
+    def choices():
+        return [
+            p
+            for p in candidates(study, [anchor, donor], None, None, 1, 0.1, Finalists())
+            if p["composition"].get("transfers")
+        ]
+
+    assert choices()[0]["composition"]["transfers"][0]["move"] == move
+    anchor.user_attrs["writer_stats"] = {"1.0": {"skipped": "Unchanged after rounding"}}
+    assert not choices()

@@ -257,6 +257,17 @@ class PackedMoE:
             device_map = device_map[""]
         return cls(folder, device_map).load()
 
+    def stock_writer(self, writer):
+        project = writer.s3_project
+        if project.func != self.project or len(project.args) != 1:
+            return False
+        (key,) = project.args
+        return (
+            key + ".q" in self.where
+            and key + ".s" in self.where
+            and torch.equal(self.shared(key), writer.weight)
+        )
+
     def _encode(self, key, value):
         q, s = key + ".q", key + ".s"
         codes = self.where[q][0].get_tensor(q).to(value.device)
