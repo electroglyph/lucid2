@@ -799,7 +799,7 @@ def test_repeated_displacement_rejection_stops_when_precision_exhausted():
     assert result is None and attrs["skip_reason"]
 
 
-@pytest.mark.parametrize("side", ["output", "input", "zero", "sum"])
+@pytest.mark.parametrize("side", ["output", "input", "zero", "sum", "readout", "zero_readout"])
 def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
     import json
     from contextlib import ExitStack
@@ -856,6 +856,24 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
         assert session.apply(base) == spec["anchor_digest"]
         anchor = [x.clone() for x in module.parts()]
         session.restore()
+        if side in ("readout", "zero_readout"):
+            session.memory = {0: NS(o_proj=module)}
+            delta = torch.zeros(8, 512)
+            if side == "readout":
+                delta[:, :256] = 0.03
+            session.memory_cache = (0, {(0, "o_proj"): delta}, {})
+            parent_digest = session.apply(dict(base, storage_policy="exact"))
+            assert all(
+                torch.equal(old, new)
+                for old, new in zip(anchor, module.parts(), strict=True)
+            )
+            session.restore()
+            legacy = dict(base, parent=0, read=1.0, write=0.0, balance=0.0)
+            if side == "zero_readout":
+                # The original journal path re-fitted even the untouched groups.
+                assert session.apply(legacy) != spec["anchor_digest"]
+                session.restore()
+            params = dict(legacy, storage_policy="exact")
         if side == "sum":
             # A donor with a zero input coefficient on the second group.
             donor = dict(base, column_fraction=0.25, strength=1.2)
@@ -878,11 +896,15 @@ def test_fractional_refinement_preserves_unmoved_anchor_groups(tmp_path, side):
             session.restore()
         digest = session.apply(params)
         assert digest
+        if side in ("readout", "zero_readout"):
+            assert (digest == parent_digest) == (side == "zero_readout")
         codec.export(tmp_path / "export", model, session.original)
         saved = st.load_file(tmp_path / "export" / "model.safetensors")
 
         def untouched(x):
             groups = x.view(8, 2, -1)
+            if side == "zero_readout":
+                return groups
             return groups[1:] if side == "output" else groups[:, 1:]
 
         for key, original in zip(keys, anchor, strict=True):
@@ -1154,3 +1176,86 @@ def test_composed_recorded_projection_names_follow_deployment():
     assert {
         v for k, v in trial_techniques(row) if k == "Recorded writer projections"
     } == {"hybrid", "stochastic"}
+
+
+@pytest.mark.parametrize("mode", ["untouched", "identity", "distinct", "skipped"])
+def test_mixed_precision_identity_uses_only_deployed_storage(
+    tmp_path, monkeypatch, mode
+):
+    from functools import partial
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    from lucid2.modifiers.shared_subspace_steering import principal
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+
+    def fit(s, i, j, p):
+        a = torch.zeros(4, 1)
+        a[0] = 1.0 if mode != "skipped" or not i else 0.0001
+        b = torch.zeros(1, 16)
+        b[0, 0] = 0.25
+        return a, b
+
+    monkeypatch.setattr(principal, "sparse_stock", fit)
+    model = torch.nn.ModuleList(
+        [torch.nn.Linear(16, 4, bias=False, dtype=torch.bfloat16) for _ in range(2)]
+    )
+    keys = ["0.weight", "1.weight"]
+    stock = torch.full((4, 16), 1.0009765625)
+    state = {
+        **{k: stock.clone() for k in keys},
+        "aux.weight_packed": torch.full((1, 8), 0x22, dtype=torch.uint8),
+        "aux.weight_scale": torch.ones(1, 1).to(torch.float8_e4m3fn),
+        "aux.weight_global_scale": torch.ones(1),
+    }
+    st.save_file(state, tmp_path / "model.safetensors")
+    codec = Codec(tmp_path)
+    model.load_state_dict(codec.state({}), strict=False)
+    codec.record = True
+    for i, module in enumerate(model):
+        module.s3_project = partial(codec.project, str(i))
+    session = Session.__new__(Session)
+    session.local, session.codec = NS(model=model), codec
+    session.writers = {0: [model[0]], 1: [model[1]]}
+    session.original = {}
+    p = crossover_fixture(session)
+    p.pop("composition")
+    p["storage_policy"] = "exact"
+    full = session.apply(p)
+    deployed = {k: v.clone() for k, v in codec.edited.items()}
+    if mode == "untouched":
+        codec.export(tmp_path / "out", model, session.original)
+        saved = st.load_file(tmp_path / "out" / "model.safetensors")
+        for key in keys:
+            assert torch.equal(saved[key].flatten()[1:], stock.flatten()[1:])
+    if mode == "skipped":
+        assert len(session.original) == 1
+        assert set(codec.edited) == {"0.weight"}
+    session.restore()
+    if mode == "distinct":
+        changed = session.apply(dict(p, strength=2.001))
+        assert not torch.equal(deployed["0.weight"], codec.edited["0.weight"])
+        assert torch.equal(deployed["0.weight"].bfloat16(), model[0].weight)
+        assert changed != full
+        session.restore()
+    if mode == "identity":
+        anchor = dict(p, writers=[[0, 0]])
+        donor = dict(p, writers=[[1, 0]])
+        anchor_digest = session.apply(anchor)
+        session.restore()
+        donor_digest = session.apply(donor)
+        session.restore()
+        spec = dict(
+            anchor_digest=anchor_digest,
+            donor_digest=donor_digest,
+            donor=donor,
+            gain=1.0,
+            site_digest=True,
+            preserve_storage="anchor",
+        )
+        merged = session.apply(dict(anchor, composition=spec))
+        assert all(torch.equal(codec.edited[k], deployed[k]) for k in keys)
+        assert merged == full
+        session.restore()
+    assert not session.original and not codec.edited

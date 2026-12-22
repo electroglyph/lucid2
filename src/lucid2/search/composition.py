@@ -211,6 +211,7 @@ def _block_probes(session, trials, base, results, limit):
     sites = getattr(session, "stock_sites", getattr(session, "principal_sites", ()))
     if not sites:
         return
+    from .stock_windows import writer_shape
 
     def probe(anchor):
         attrs = anchor.user_attrs
@@ -221,8 +222,7 @@ def _block_probes(session, trials, base, results, limit):
                 f"{i}.{j}", {}
             ).get("skipped"):
                 continue
-            module = session.writers[i][j]
-            writers.append((i, j, (module.out_features, module.in_features)))
+            writers.append((i, j, writer_shape(session.writers[i][j])))
         occupied = {tuple(m[:5]) for m in p.get("moves", ())}
         moves = [block_moves(i, j, shape, 1) for i, j, shape in writers]
         for group in zip_longest(*moves):

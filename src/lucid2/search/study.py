@@ -19,6 +19,7 @@ from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select
+from .schedule import storage_policy
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -365,6 +366,8 @@ def run_study(
                 load_if_exists=True,
             )
         protocol = 5 if getattr(session, "injection", None) else 4
+        if storage_policy(session):
+            protocol += 70368744177664  # Shared encoded identity and anchor-preserving fits.
         if composition_enabled:
             if not hasattr(session, "capture_composition"):
                 protocol += 17592186044416  # Preserve existing storage on refinement.

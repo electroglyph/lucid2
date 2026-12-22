@@ -1251,3 +1251,48 @@ def test_stock_plateau_retries_do_not_jump_past_a_viable_gain(monkeypatch, round
     )
     assert p["fit"] == "principal" and attrs["digest"] == "feasible"
     assert p["strength"] == pytest.approx(0.125)
+
+
+def test_stock_direction_search_never_decodes_packed_weights_for_shapes():
+    from itertools import islice
+
+    class Packed:
+        in_features, out_features = 256, 5
+
+        @property
+        def weight(self):
+            raise AssertionError("materialized a packed weight to read its shape")
+
+    p = dict(writers=[[0, 0]], fit="principal", basis="stock")
+    module = Packed()
+    session = NS(writers={0: [module]})
+    proposals = list(islice(schedule.stock_directions(session, p), 15))
+    dense = NS(writers={0: [NS(weight=NS(shape=(5, 256)))]})
+    assert proposals == list(islice(schedule.stock_directions(dense, p), 15))
+
+
+def test_packed_layout_uses_storage_and_logical_shape_without_decompression():
+    from lucid2.search.stock_windows import cycle_length
+
+    class Packed:
+        in_features = 256
+        s3_storage = NS(shape=(1024,))
+
+        @property
+        def weight(self):
+            raise AssertionError("decoded the packed matrix during layout detection")
+
+    writers = {i: [Packed()] for i in range(5)}
+    for i in writers:
+        writers[i][0].out_features = 5 + i % 2
+    session = NS(writers=writers, principal_sites={(i, 0) for i in writers})
+    assert cycle_length(session) == 2
+
+
+def test_scheduler_records_storage_policy_for_direct_and_memory_replay():
+    session = fixture(codec=NS(project_refinement=lambda *a, **kw: None), memory={0: 1})
+    base, _ = ask(session, [], startup=1)
+    assert base["storage_policy"] == "exact"
+    memory, _ = ask(session, [record(0, base)])
+    assert memory["parent"] == 0 and memory["storage_policy"] == "exact"
+    assert "storage_policy" not in ask(fixture(), [], startup=1)[0]

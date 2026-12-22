@@ -34,7 +34,9 @@ def compose(session, params):
             capture()
             if capture
             else _capture(
-                session, spec.get("site_digest", False), spec.get("preserve_storage")
+                session,
+                spec.get("site_digest", False),
+                anchor.get("storage_policy", spec.get("preserve_storage")),
             )
         )
         session.restore()
@@ -122,7 +124,7 @@ def _crossover(session, anchor, spec):
             target,
             a.to(weight.device),
             codec=session.codec,
-            policy=spec.get("preserve_storage"),
+            policy=anchor.get("storage_policy", spec.get("preserve_storage")),
         )
         if hasattr(module, "s3_deploy"):
             update = module.s3_deploy()
@@ -138,7 +140,7 @@ def _crossover(session, anchor, spec):
         session.factors[w] = a, b
         changed.add(w)
     if session.codec is not None:
-        return _digest(session, len(changed), gain)
+        return storage_digest(session, len(changed), gain)
     return _native_digest(session, session._touched, len(changed), gain)
 
 
@@ -241,7 +243,7 @@ def _capture(session, site_digest=False, policy=None):
 
             touched = dict(sorted(session._touched.items(), key=order))
             return _native_digest(session, touched, len(saved), gain)
-        return _digest(session, len(saved), gain)
+        return storage_digest(session, len(saved), gain)
 
     return merge
 
@@ -275,7 +277,8 @@ def _project(w, stock, donor, gain, codec, module, keys, policy):
     return update
 
 
-def _digest(session, donor_count, gain):
+def storage_digest(session, donor_count=None, gain=None):
+    """Hash live tensors and exported codes in a common order across fits."""
     digest = hashlib.sha256()
     remaining = set(session.original)
     deployed = []
@@ -299,7 +302,8 @@ def _digest(session, donor_count, gain):
         for key, tensor in sorted(session.codec.edited.items()):
             digest.update(f"{key}:".encode())
             digest.update(tensor.contiguous().view(torch.uint8).cpu().numpy())
-    _record_stats(session, deployed, donor_count, gain)
+    if donor_count is not None:
+        _record_stats(session, deployed, donor_count, gain)
     return digest.hexdigest() if deployed else ""
 
 

@@ -590,6 +590,11 @@ class Session:
         self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]
+        if "storage_policy" in p and (
+            p["storage_policy"] != "exact"
+            or not callable(getattr(self.codec, "project_refinement", None))
+        ):
+            raise ValueError("Unsupported storage projection policy")
         if "input_protection" in p and (
             fit not in ("regression", "joint", "oblique", "principal")
             or not 0 <= p["input_protection"] <= 1
@@ -763,15 +768,29 @@ class Session:
             if getattr(self, "codec", None) is not None:
                 target = w.clone()
                 apply_delta(target, delta, gain * scales.get((i, name), 1.0))
-                rounded = writer.s3_project(target, rows=len(delta))
+                policy = p.get("storage_policy")
+                if policy:
+                    rounded = self.codec.project_refinement(
+                        writer, target, policy=policy, rows=len(delta)
+                    )
+                else:
+                    rounded = writer.s3_project(target, rows=len(delta))
                 storage = getattr(writer, "s3_storage", w)
-                updated = (
-                    writer.s3_deploy() if hasattr(writer, "s3_deploy") else rounded
-                )
+                if hasattr(writer, "s3_deploy"):
+                    updated = writer.s3_deploy()
+                elif policy and storage in self.original and torch.equal(
+                    rounded, self.original[storage].to(rounded.device)
+                ):
+                    self.codec.discard(writer)
+                    updated = None
+                else:
+                    updated = rounded
                 if updated is None:
                     if storage in self.original:
                         storage.copy_(self.original.pop(storage))
                         touched.pop(storage, None)
+                        self.factors.pop(storage, None)
+                        protected |= bool(policy and readout)
                     continue
                 if torch.equal(updated, storage):
                     continue
@@ -1179,6 +1198,10 @@ class Session:
 
                 updated, stats = deploy(w, target, *grid, basis)
                 self.writer_stats[f"{i}.{j}"].update(stats)
+            elif project and p.get("storage_policy"):
+                updated = self.codec.project_refinement(
+                    self.writers[i][j], target, policy=p["storage_policy"]
+                )
             else:
                 updated = project(updated) if project else updated.to(w.dtype)
             if basis is not None:
@@ -1218,6 +1241,10 @@ class Session:
         if "parent" in p:
             self._apply_memory(p, touched)
         self._touched = touched
+        if p.get("storage_policy"):
+            from .composition import storage_digest
+
+            return storage_digest(self)
         return deployed_digest(touched, self.original)
 
 

@@ -117,6 +117,7 @@ def stock_directions(session, source):
     if source is None:
         return
     from .sampler import gain_coordinates
+    from .stock_windows import writer_shape
 
     # Compare relative gains at fixed settings before changing factor directions.
     for scale in (0.75, 4 / 3):
@@ -127,7 +128,7 @@ def stock_directions(session, source):
     for mix in (0.25, 1.0):
         yield dict(source, output_mix=mix)
     sites = [
-        (i, j, session.writers[i][j].weight.shape)
+        (i, j, writer_shape(session.writers[i][j]))
         for i, j in source["writers"]
     ]
     previous = source.get("moves", [])
@@ -223,10 +224,19 @@ def principal_trials(session, done, offset, *, max_kld=None):
             fit="principal", basis="trial", writers=writers, strength=1.0, refit_version=2,
             input_protection=0.0, template=p, template_digest=a["digest"],
             location=offset + trial.number,
+            **storage_policy(session),
         )
 
 
+def storage_policy(session):
+    codec = getattr(session, "codec", None)
+    if callable(getattr(codec, "project_refinement", None)):
+        return {"storage_policy": "exact"}
+    return {}
+
+
 def locations(session):
+    policy = storage_policy(session)
     counters = {}
     parallel = bool(getattr(session, "injection", None))
     existing = stream_locations(session) if parallel else _locations(session)
@@ -248,6 +258,7 @@ def locations(session):
         if p is None:
             continue
         fit = p["fit"]
+        p.update(policy)
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p

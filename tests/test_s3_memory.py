@@ -300,12 +300,12 @@ def test_codec_memory_roundtrip(tmp_path, format):
         assert torch.equal(actual, deployed)
         session.restore()
         assert torch.equal(model.in_proj_qkv.weight, stock) and not codec.edited
-        if format == "q4":
-            touched = {}
-            session._apply_memory(dict(parent=0, balance=0, write=1, read=0), touched)
-            session._apply_memory(dict(parent=0, balance=0, write=-1, read=0), touched)
-            assert not session.original and not touched and not codec.edited
-            assert torch.equal(model.in_proj_qkv.weight, stock)
+        touched = {}
+        recipe = dict(parent=0, balance=0, write=1, read=0, storage_policy="exact")
+        session._apply_memory(recipe, touched)
+        session._apply_memory(dict(recipe, write=-1), touched)
+        assert not session.original and not touched and not codec.edited
+        assert torch.equal(model.in_proj_qkv.weight, stock)
         # Read protection must run before either codec rounds its input.
         session.readout_sites = {0: 0}
         session.writers = {0: [model.out_proj]}
@@ -634,3 +634,51 @@ def test_memory_factorization_retries_same_ridge_in_double(monkeypatch):
     torch.testing.assert_close(factor @ factor.T, x.T @ x + 1.25 * torch.eye(2))
     with pytest.raises(IneligibleFit, match="Nonfinite"):
         _write_cholesky(x * float("nan"))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("prior", [False, True])
+@torch.no_grad()
+def test_mixed_dense_memory_preserves_unmodified_full_precision(tmp_path, dtype, prior):
+    from functools import partial
+    from safetensors.torch import load_file, save_file
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+
+    stock = torch.full((4, 16), 1.0009765625, dtype=dtype)
+    key = "o_proj.weight"
+    save_file(
+        {
+            key: stock,
+            "packed.weight_packed": torch.full((1, 8), 0x22, dtype=torch.uint8),
+            "packed.weight_scale": torch.ones(1, 1).to(torch.float8_e4m3fn),
+            "packed.weight_global_scale": torch.ones(1),
+        },
+        tmp_path / "model.safetensors",
+    )
+    model = nn.Module()
+    layer = model.o_proj = nn.Linear(16, 4, bias=False, dtype=torch.bfloat16)
+    codec = Codec(tmp_path)
+    layer.weight.copy_(codec.state({})[key])
+    layer.s3_project = partial(codec.project, "o_proj")
+    codec.record = True
+    session = Session.__new__(Session)
+    session.codec, session.memory = codec, {0: model}
+    session.original, session.factors, session.writer_stats = {}, {}, {}
+    before = stock
+    touched = {}
+    if prior:
+        before = stock + 0.25
+        session.original[layer.weight] = layer.weight.clone()
+        layer.weight.copy_(layer.s3_project(before))
+        touched[layer.weight] = "0.0"
+    delta = torch.zeros(4, 16)
+    delta[:, 5] = 0.5
+    params = dict(read=1.0, write=0.0, storage_policy="exact")
+    session._deploy_memory(params, touched, {(0, "o_proj"): delta}, {})
+    codec.export(tmp_path / "out", model, session.original)
+    saved = load_file(tmp_path / "out" / "model.safetensors")[key]
+    assert torch.equal(saved[delta == 0], before[delta == 0])
+    assert torch.equal(saved.bfloat16(), layer.weight)
+    session.restore()
+    assert torch.equal(layer.weight, stock.bfloat16()) and not codec.edited

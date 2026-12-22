@@ -268,14 +268,32 @@ class Codec:
             self.decode(name, self.get).bfloat16(), writer.weight.detach().cpu()
         )
 
-    def project_refinement(self, module, target, *, policy=True):
+    def project_refinement(self, module, target, *, policy=True, rows=None):
         """Keep the anchor's full storage precision outside the update."""
         (name,) = module.s3_project.args
+        key = self.storage[name]
+        previous = self.edited.get(key)
         if self.formats[name] == "dense":
-            key = self.storage[name]
-            anchor = self.edited[key] if key in self.edited else self.get(key)
+            anchor = previous if previous is not None else self.get(key)
             target = torch.where(target == module.weight, anchor.to(target.device), target)
-        return self.project(name, target)
+        elif policy == "exact":
+            # Adding zero can otherwise change the sign of a packed zero.
+            target = torch.where(target == module.weight, module.weight, target)
+        rounded = self.project(name, target, rows=rows)
+        if self.record and policy == "exact":
+            if torch.equal(rounded, module.weight):
+                # There is no live update to export. Keep any previous edit.
+                if previous is None:
+                    self.edited.pop(key, None)
+                else:
+                    self.edited[key] = previous
+            elif previous is not None and rows is not None and rows < len(target):
+                self.edited[key][:-rows].copy_(previous[:-rows])
+        return rounded
+
+    def discard(self, module):
+        (name,) = module.s3_project.args
+        self.edited.pop(self.storage[name], None)
 
     def project(self, name, target, *, rows=None):
         kind = self.formats[name]

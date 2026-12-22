@@ -274,14 +274,14 @@ class PackedQ4:
             for k, v in zip(keys, writer.parts(), strict=True)
         )
 
-    def project_refinement(self, module, target, *, policy):
+    def project_refinement(self, module, target, *, policy, rows=None):
         (name,) = module.s3_project.args
         keys = self.composition_keys(name)
         # Older crossover recipes used the stock grid alone.
         anchor = None
-        if policy == "anchor" and all(k in self.edited for k in keys):
+        if policy in ("anchor", "exact") and all(k in self.edited for k in keys):
             anchor = tuple(self.edited[k] for k in keys)
-        return self.project(name, target, anchor=anchor)
+        return self.project(name, target, anchor=anchor, rows=rows)
 
     def project(self, name, target, *, rows=None, anchor=None):
         keys = self.composition_keys(name)
@@ -308,7 +308,7 @@ class PackedQ4:
         if rows is not None and rows < len(target):
             result[:-rows].copy_(target[:-rows])
             if self.record:
-                for k, v in zip(keys, src, strict=True):
+                for k, v in zip(keys, anchor or src, strict=True):
                     self.edited[k][:-rows].copy_(v[:-rows])
         if self.record and all(
             torch.equal(self.edited[k], v) for k, v in zip(keys, src, strict=True)

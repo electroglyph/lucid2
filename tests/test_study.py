@@ -802,3 +802,16 @@ def test_progress_and_ranking_both_exclude_derived_locations(tmp_path, capsys):
     assert (
         progress["by_fit"] == convergence["by_fit"] == {"regression": 1, "principal": 1}
     )
+
+
+def test_storage_projection_protocol_requires_fresh_search_and_allows_replay(tmp_path):
+    from types import SimpleNamespace
+
+    session = Model()
+    run(tmp_path, session, 1)
+    session.codec = SimpleNamespace(project_refinement=lambda *_: None)
+    with pytest.raises(ValueError, match="protocol"):
+        run(tmp_path, session, 2)
+    assert run(tmp_path, session, None) is None
+    assert run(tmp_path / "new", session, 1).number == 0
+    assert run(tmp_path / "new", session, 2).number == 1

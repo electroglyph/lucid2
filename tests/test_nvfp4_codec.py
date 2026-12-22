@@ -177,3 +177,38 @@ def test_stacked_expert_scales(tmp_path):
         codec.project("experts", w)
     with pytest.raises(ValueError, match="global scale"):
         fp4.units(codes, scales, factors[:2], True)
+
+
+@pytest.mark.parametrize("kind", ["compressed", "modelopt"])
+def test_projection_preserves_untouched_negative_zero_codes(tmp_path, kind):
+    from functools import partial
+    from safetensors.torch import save_file
+
+    packed = "proj.weight_packed" if kind == "compressed" else "proj.weight"
+    outer = (
+        "proj.weight_global_scale" if kind == "compressed" else "proj.weight_scale_2"
+    )
+    save_file(
+        {
+            packed: torch.full((2, 8), 0x88, dtype=torch.uint8),
+            "proj.weight_scale": torch.ones(2, 1).to(torch.float8_e4m3fn),
+            outer: torch.ones(1),
+        },
+        tmp_path / "model.safetensors",
+    )
+    codec = fp4.Codec(tmp_path)
+    module = torch.nn.Linear(16, 2, bias=False, dtype=torch.bfloat16)
+    with torch.no_grad():
+        module.weight.copy_(codec.state({})["proj.weight"])
+    module.s3_project = partial(codec.project, "proj")
+    codec.record = True
+    delta = torch.zeros_like(module.weight)
+    delta[0, 0] = 1.0
+    target = module.weight.float() + delta
+    codec.project_refinement(module, target, policy="anchor")
+    assert codec.edited[packed][0, 0] == 2  # Earlier composition recipe.
+    codec.edited.clear()
+    codec.project_refinement(module, target, policy="exact")
+    expected = codec.get(packed).clone()
+    expected[0, 0] = 0x82
+    assert torch.equal(codec.edited[packed], expected)

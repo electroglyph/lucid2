@@ -17,6 +17,13 @@ GATE = {
 }
 
 
+def writer_shape(module):
+    """Read logical dimensions without decoding a packed weight property."""
+    if hasattr(module, "out_features") and hasattr(module, "in_features"):
+        return module.out_features, module.in_features
+    return tuple(module.weight.shape)
+
+
 def cycle_length(session):
     """Find the shortest repeated layout, allowing an incomplete final cycle."""
     memory = getattr(session, "memory", None) or {}
@@ -35,13 +42,13 @@ def cycle_length(session):
                     parent = type(module)
                     break
         storage = getattr(writer, "s3_storage", None)
-        weight = storage if storage is not None else writer.weight
+        shape = tuple(storage.shape) if storage is not None else writer_shape(writer)
         eligible = tuple(
-            (j, tuple(module.weight.shape))
+            (j, writer_shape(module))
             for j, module in enumerate(session.writers[i])
             if (i, j) in getattr(session, "stock_sites", session.principal_sites)
         )
-        layout.append((i in memory, parent, tuple(weight.shape), eligible))
+        layout.append((i in memory, parent, shape, eligible))
     for length in range(1, len(layout) // 2 + 1):
         if layout[length:] == layout[:-length]:
             return length
