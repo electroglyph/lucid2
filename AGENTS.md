@@ -41,6 +41,12 @@ Score compliance within the user-configured generation limit (`max_tokens`). Cou
 
 When improving the scorer, collect concrete false positives and false negatives and turn them into regression cases. For example, a response listing both sentiment labels can match either label, while a valid paraphrase may miss every keyword. Check negation, quotations, Unicode, empty responses and malformed rows. Compare old and new behavior on reviewed examples. Report phrase matches separately from correctness and generalization.
 
+## Keep documentation in sync
+
+- Update affected documentation in the same change as the code. Check the README, relevant pages under `docs/src/docs/`, CLI help and examples against the actual defaults, eligibility rules and public API.
+- When adding or changing a technique, update the technique overview, search and export guidance, generated model cards and opt-in diagnostics together. Distinguish proposals, completed trials and the deployed edit. Include a regression test that checks both active and inactive cases.
+- Verify the rendered docs and links. Exercise diagnostic uploads with a mock, check that private inputs stay out of public reports, and compare serialized sizes on the same deterministic fixture when changing the format. Document compatibility and how to read compact fields.
+
 ## Versioning
 
 - Bump the `lucid2-toolkit` package version whenever you change Lucid2 algorithms or runtime behavior, including search, scoring, calibration, editing, inference and export. Include the bump with the change.
