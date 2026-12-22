@@ -101,6 +101,8 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 **Why packing matters.** In an earlier Bonsai experiment, researchers fitted edits using 128 examples and measured the output change after repacking across 23 projections in layers 40–62. Median gain along the requested direction was 0% with nearest rounding, 66.60% with stochastic rounding and 94.57% with scale regression. A gain of 100% means the projection moved the requested distance along that direction. This measurement does not evaluate generated responses.
 
+If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the changes with the edit seed and keeps the longest prefix that fits. New studies sum only the shuffled change costs in a fixed order on the CPU in double precision. This avoids a variable GPU reduction order at the cutoff. It adds a host transfer for clipped writes.
+
 ## Adaptive PTQ1_0 edits
 
 With at least three calibration examples per group, the packed search can compare five additional methods. They fit the stored FP16 scales while keeping the ternary codes fixed. Each writer must improve reconstruction on separate calibration probes. The search still ranks the deployed model by compliance and checks the configured KL limit.

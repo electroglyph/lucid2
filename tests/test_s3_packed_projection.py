@@ -489,3 +489,30 @@ def test_adaptive_step_matches_dense_weight_metric_line_search():
     assert gain == pytest.approx(
         float(1 - residual.square().sum() / goal.double().square().sum()), abs=1e-6
     )
+
+
+def test_packed_cutoff_keeps_exact_boundary_and_rejects_tiny_excess(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _round
+
+    monkeypatch.setattr(torch, "randperm", lambda n, **kw: torch.arange(n))
+    codes = torch.zeros(1, 3, 1)
+    scales = torch.tensor([[1.0, 2**-13, 1.0]])
+    args = codes, scales, scales[..., None], torch.tensor(1.0), 17, True
+    assert _round(*args).flatten().tolist() == [1, 0, 0]
+    assert _round(*args, True).flatten().tolist() == [1, 1, 0]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_packed_cuda_cutoff_replays_without_global_determinism():
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _round
+
+    generator = torch.Generator(device="cuda").manual_seed(41)
+    scales = torch.rand(8192, 2, device="cuda", generator=generator).half().float()
+    codes = torch.zeros(8192, 2, 128, device="cuda")
+    target = scales[..., None].expand_as(codes)
+    limit = target.norm() * 0.7
+    args = codes, scales, target, limit, 42, True
+    first = _round(*args)
+    assert (first * scales[..., None]).double().norm() <= limit
+    for _ in range(5):
+        assert torch.equal(_round(*args), first)

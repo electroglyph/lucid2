@@ -13,6 +13,8 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 | `lora/` | Apply a compatible low-rank edit | Original base and PEFT |
 | `study-DIGEST.zip` | Restore the experiment, including its inputs | Original checkpoint and compatible environment |
 
+For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. New studies use a fixed-order cutoff for ternary changes. Older studies replay with their original cutoff and must still match the stored digest.
+
 ## Compact edits
 
 For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.

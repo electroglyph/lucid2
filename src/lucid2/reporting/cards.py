@@ -440,6 +440,8 @@ def _method_lines(row, title, modes):
     elif fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
+    if row.get("packed_action") == "expand" and row.get("packed_parents"):
+        lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
     if fit == "principal":
         source = _principal_source(params)
         if params["basis"] == "trial":

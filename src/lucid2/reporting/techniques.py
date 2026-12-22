@@ -144,6 +144,8 @@ def trial_techniques(trial):
     p = trial.get("parameters", {})
     if not p.get("fit"):
         return
+    if trial.get("packed_action") == "expand":
+        yield "Additional techniques", "packed window expansion"
     if p.get("composition", {}).get("probe"):
         yield "Additional techniques", "principal block probe"
     elif "transfers" in p.get("composition", {}):

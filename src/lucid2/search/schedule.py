@@ -1111,6 +1111,11 @@ def coverage_due(done, candidate, limit):
 
 def scheduler(session, startup, seed, *, max_kld=None):
     plan = list(locations(session))
+    expansion = None
+    if getattr(session, "projections", ()) and max_kld is not None:
+        from .packed import Expansion
+
+        expansion = Expansion(session, plan)
     depth_shape = None
     visits = len(getattr(session, "trace", ()))
     if visits > 1 and any(p["fit"] in ("joint", "oblique") for p in plan):
@@ -1210,7 +1215,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 from .packed import candidate as packed_candidate
 
                 special, details = packed_candidate(
-                    done, session.projections, max_kld, getattr(session, "writes", None),
+                    done, session.projections, max_kld, getattr(session, "writes", None), expansion,
                 )
             else:
                 step, strength_parent = strength_step(done, max_kld)
@@ -1237,6 +1242,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
 
         def draw():
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
+            if expansion:
+                active.extend(expansion.completed(done))
             active.extend(refits)
             active.extend(subsets)
             history = [
@@ -1450,6 +1457,10 @@ def scheduler(session, startup, seed, *, max_kld=None):
         return None
 
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
+    if expansion:
+        propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})
+        if expansion.extra:
+            propose.plan_counts["regression"] += expansion.extra
     if "principal" in propose.plan_counts:
         digest = hashlib.sha256()
         for p in plan:

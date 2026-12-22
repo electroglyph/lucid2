@@ -1,5 +1,7 @@
 # Ternary Bonsai 2.5 27B regression comparison
 
+These are historical fixed-setting experiments. For the original cutoff and script use revision `638e1b6`. Current PTQ1_0 studies use a fixed-order displacement cutoff that can change digests and scores. The shared optimizer discovers widths from calibrated writers and measured trials. It does not import these comparison cases.
+
 ## Wider windows on the stock GGUF
 
 The strongest three-seed result was **47/48 phrase matches (97.92%)** from one edit. Source 47 guided writers 8–47 inclusive, with nearest rounding, rank 4, ridge 1, balanced preservation, uniform weighting and total strength 5.467351764695185. It scored 16/16 twice and 15/16 once. Its first-token KL was 0.00333547 against a limit of 0.1. The deployed SHA-256 was `f501b92fcad07f01ecd5663138cfe7830f4f25bd3e8c3f0f4fde10a855d75d58`.

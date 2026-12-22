@@ -366,6 +366,7 @@ def run_study(
         if getattr(session, "sequential", False):
             protocol += 65536  # Sequential residual fits.
         if getattr(session, "projections", ()):
+            protocol += 2199023255552  # Fixed-order packed displacement cutoff.
             protocol += 2048  # Expanded direct PTQ projection choices.
             protocol += 8192  # Check scale budgets after binary16 rounding.
         if getattr(session, "adaptive_ptq", False):
@@ -380,6 +381,7 @@ def run_study(
                 if getattr(session, "joint", None) or getattr(session, "convolutions", None):
                     protocol += 4096  # KL recovery for joint and convolution fits.
             elif applied:
+                protocol += 1099511627776  # Matched packed regression window expansion.
                 protocol += 256  # Packed refinement tracks measured midpoint outcomes.
                 protocol += 1024  # Packed KL isolates each control sequence.
             if getattr(session, "memory", None):
@@ -436,6 +438,7 @@ def run_study(
             bindings["principal_plan"] = propose.principal_plan
         if getattr(session, "projections", ()):
             bindings["projections"] = list(session.projections)
+            bindings["expansion_sites"] = getattr(propose, "expansion_sites", [])
             bindings["attention_sites"] = sorted(getattr(session, "writes", {}))
         controls_id = (
             hashlib.sha256(json.dumps(kl_prompts).encode()).hexdigest()

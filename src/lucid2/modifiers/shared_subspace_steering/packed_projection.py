@@ -37,7 +37,7 @@ def transfer_error(gains):
     return median(abs(g - 1) for g in gains)
 
 
-def _round(codes, scales, target, limit, seed, nearest):
+def _round(codes, scales, target, limit, seed, nearest, legacy_prefix=False):
     d = scales[..., None]
     fractional = torch.where(d > 0, target / d, codes).clamp(-1, 1)
     lower = fractional.floor()
@@ -48,22 +48,32 @@ def _round(codes, scales, target, limit, seed, nearest):
     if nearest:
         rounded = fractional.round()
     cost = ((rounded - codes) * d).square().flatten()
-    if cost.sum() > limit.square():
+    budget = limit.square() if legacy_prefix else limit.double().square()
+    if cost.sum(dtype=budget.dtype) > budget:
         # Shuffle only changed trits, never the entire dense FFN matrix.
         flips = cost.nonzero().flatten()
         order = flips[torch.randperm(len(flips), device=codes.device, generator=gen)]
-        drop = order[cost[order].cumsum(0) > limit.square()]
+        if legacy_prefix:
+            drop = order[cost[order].cumsum(0) > budget]
+        else:
+            # A parallel CUDA scan can change its reduction order between
+            # calls. Scan only shuffled changes in a fixed order on the host.
+            prefix = cost[order].cpu().cumsum(0, dtype=torch.float64)
+            keep = torch.searchsorted(prefix, budget.cpu(), right=True).item()
+            drop = order[keep:]
         # flatten() can return a temporary for transposed block layouts.
         rounded = rounded.contiguous()
         rounded.view(-1)[drop] = codes.flatten()[drop]
     return rounded
 
 
-def _row_round(codes, scales, target, limit, seed, x, desired):
+def _row_round(codes, scales, target, limit, seed, x, desired, legacy_prefix=False):
     """Choose trits on fit inputs only. Keep the first draw as a feasible fallback."""
     best = None
     for draw in range(4):
-        candidate = _round(codes, scales, target, limit, seed + 1000 * draw, False)
+        candidate = _round(
+            codes, scales, target, limit, seed + 1000 * draw, False, legacy_prefix
+        )
         offset = (candidate - codes) * scales[..., None]
         loss = (offset.flatten(1) @ x.T - desired).square().sum(1)
         if best is None:
@@ -305,6 +315,7 @@ def project(
             desired = torch.cat(
                 (desired, desired.new_zeros(len(desired), len(guards))), 1
             )
+    legacy_prefix = getattr(writer, "legacy_prefix", False)
     rounded = None
     results = {}
     fractions = {}
@@ -314,11 +325,24 @@ def project(
         if name in ("stochastic", "hybrid", "nearest"):
             if row_hybrid:
                 rounded, hybrid_stats["row_fallback"] = _row_round(
-                    codes, scales, base + delta, 0.999 * limit, seed, x, desired
+                    codes,
+                    scales,
+                    base + delta,
+                    0.999 * limit,
+                    seed,
+                    x,
+                    desired,
+                    legacy_prefix,
                 )
             elif rounded is None:
                 rounded = _round(
-                    codes, scales, base + delta, 0.999 * limit, seed, name == "nearest"
+                    codes,
+                    scales,
+                    base + delta,
+                    0.999 * limit,
+                    seed,
+                    name == "nearest",
+                    legacy_prefix,
                 )
             trits = rounded
         if name in ridges or name == "hybrid":

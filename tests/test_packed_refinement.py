@@ -376,3 +376,209 @@ def test_projection_comparisons_require_a_live_attention_site():
     p, ids = compare_projection([a, b], ("a", "attention_redirect"), .1, attention_sites={1})
     assert ids == [1] and p["projection"] == "attention_redirect"
     assert compare_projection([a], ("a", "attention_redirect"), .1, attention_sites={1}) is None
+
+
+def test_packed_expansion_uses_measured_parent_and_stable_locations():
+    from lucid2.search.schedule import locations, scheduler
+
+    layers = [1, 3, 4, 6, 7, 10, 11, 15, 18]
+    session = NS(
+        windows=[(15, [11, 15]), (10, [7, 10])],
+        eligible=set(),
+        writers=dict.fromkeys(layers),
+        x={(i, 0): None for i in layers if i != 4},
+        projections=("stochastic", "nearest"),
+        memory=None,
+        apply=lambda p: repr(p),
+        restore=lambda: None,
+    )
+    plan = list(locations(session))
+    history = []
+
+    def record(p, score, kl, **attrs):
+        history.append(
+            NS(
+                number=len(history),
+                state=NS(name="COMPLETE"),
+                values=(score, kl),
+                user_attrs=dict(parameters=p, mean_kl=kl, digest=repr(p), **attrs),
+            )
+        )
+
+    def propose():
+        attrs = {}
+        t = NS(
+            study=NS(get_trials=lambda *, deepcopy: history),
+            number=len(history),
+            set_user_attr=attrs.__setitem__,
+        )
+        return scheduler(session, 0, 12, max_kld=0.1)(t), attrs
+
+    parent = dict(plan[0], strength=2.713, rank=2, projection="nearest")
+    record(parent, 0.8, 0.01, packed_action="optimizer")
+    record(plan[1], 0.4, 0.01)
+    p, attrs = propose()
+    assert attrs["packed_action"] == "expand"
+    assert attrs["packed_parents"] == [0]
+    assert p["writers"] == [[7, 0], [10, 0], [11, 0], [15, 0]]
+    assert p["location"] >= len(plan)
+    assert all(p[k] == parent[k] for k in ("source", "strength", "rank", "projection"))
+    assert (p, attrs) == propose()
+    history[0].values = (0.2, 0.01)
+    assert propose()[0]["writers"] == [[3, 0], [6, 0], [7, 0], [10, 0]]
+
+
+def test_expansion_brackets_failed_wider_edits_and_returns_to_optimizer():
+    from lucid2.search.packed import Expansion
+    from lucid2.search.sampler import proposals
+    from lucid2.search.schedule import locations
+
+    layers = range(13)
+    session = NS(
+        windows=[(12, [11, 12]), (12, list(range(9, 13)))],
+        writers=dict.fromkeys(layers),
+        x={(i, 0): True for i in layers},
+        eligible=set(),
+        memory=None,
+        projections=("nearest", "stochastic"),
+    )
+    plan = list(locations(session))
+    grid = Expansion(session, plan)
+
+    def point(n, p, score, kl=0.01, **attrs):
+        return Observation(
+            n, dict(parameters=p, mean_kl=kl, **attrs), score, kl / (kl + 0.01)
+        )
+
+    parent = point(0, plan[0], 0.6)
+    four, _ = grid.propose([parent], 0.1)
+    assert four == plan[1]
+    child = point(1, four, 0.8)
+    eight, ids = grid.propose([parent, child], 0.1)
+    assert len(eight["writers"]) == 8 and ids == [1]
+    weaker = point(2, eight, 0.4)
+    for other in (weaker, point(2, eight, 1.0, 0.1)):
+        middle, ids = grid.propose([parent, child, other], 0.1)
+        assert ids == [1] and len(middle["writers"]) == 6
+    rejected = point(1, four, 0.8, rejected=[eight])
+    assert grid.propose([parent, rejected], 0.1) == (middle, ids)
+    stronger = point(2, eight, 0.95)
+    full, ids = grid.propose([parent, child, stronger], 0.1)
+    assert ids == [2] and len(full["writers"]) == len(layers)
+    assert full["location"] != eight["location"]
+    history = [parent, child, stronger]
+    extra = list(grid.completed(history))
+    assert len(extra) == 1 and extra[0]["writers"] == eight["writers"]
+    assert next(
+        proposals(
+            plan + extra, history, 12, max_kld=0.1, projections=session.projections
+        )
+    )
+    for invalid in (
+        dict(four, companion=four),
+        dict(four, fit="joint"),
+        dict(four, source=11),
+    ):
+        assert grid.propose([point(0, invalid, 1.0)], 0.1) is None
+    assert grid.propose([point(0, four, 0.0)], 0.1) is None
+    assert grid.propose([point(0, full, 0.9)], 0.1) is None
+
+
+def test_expansion_card_and_diagnostics_distinguish_rejection():
+    from lucid2.reporting.cards import s3_card
+    from lucid2.search.audit import payload
+
+    row = {
+        "trial": 2,
+        "matches": 1,
+        "score": 0.5,
+        "draws": 2,
+        "baseline": 0.0,
+        "parameters": {
+            "fit": "regression",
+            "projection": "nearest",
+            "writers": [[1, 0], [2, 0]],
+        },
+        "packed_action": "expand",
+        "packed_parents": [0],
+    }
+    report = {
+        "study": "fixture",
+        "baseline": 0.0,
+        "max_kld": 0.1,
+        "convergence": {},
+        "early_stop": None,
+        "trials": [row],
+    }
+    assert "Extended trial 0" in s3_card(row, [row])
+    assert (
+        payload(report)["techniques"]["Additional techniques"][
+            "packed window expansion"
+        ]
+        == 1
+    )
+    row.update(packed_action="optimizer", rejected_packed_action="expand")
+    assert "window expansion" not in s3_card(row, [row]).lower()
+    assert "packed window expansion" not in str(payload(report)["techniques"])
+
+
+def test_expansion_resume_preserves_budget_and_history(tmp_path):
+    from check_optimizer import (
+        ComplianceScorer,
+        Landscape,
+        S3Sampler,
+        run_study,
+        scheduler,
+    )
+    from lucid2.search.study import ranking
+
+    class Fixture(Landscape):
+        def __init__(self):
+            super().__init__("tradeoff", 12)
+            self.injection = {}
+            self.windows = [(6, [5, 6])]
+            self.writers = dict.fromkeys(range(7))
+            self.x = {(i, 0): True for i in self.writers}
+            self.projections = ("stochastic",)
+
+        def apply(self, p):
+            key = self.key(p)
+            if key not in self.truth:
+                self.truth[key] = NS(matches=len(p["writers"]), kl=0.02)
+            return super().apply(p)
+
+    def run(name, budget):
+        session = Fixture()
+        root = tmp_path / name
+        run_study(
+            root,
+            identity={"case": "packed"},
+            budget=budget,
+            seed=12,
+            scorer=ComplianceScorer([{"text": "fixture", "keywords": ["hit"]}] * 8),
+            session=session,
+            sampler=S3Sampler(seed=12, n_startup_trials=1),
+            propose=scheduler(session, 1, 12, max_kld=0.1),
+            applied=True,
+            kl_prompts=("control",),
+            max_kld=0.1,
+        )
+        assert session.current is None
+        rows = ranking(root)["trials"]
+        assert len(rows) == len({r["digest"] for r in rows}) == budget
+        return [
+            (
+                r["trial"],
+                r.get("packed_action"),
+                r["parameters"],
+                r["digest"],
+                r["score"],
+                r["mean_kl"],
+            )
+            for r in rows
+        ]
+
+    run("split", 3)
+    result = run("split", 6)
+    assert result == run("whole", 6)
+    assert any(action == "expand" for _, action, *_ in result)

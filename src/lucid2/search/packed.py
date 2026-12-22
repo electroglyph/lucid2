@@ -223,7 +223,105 @@ def compare_projection(done, methods, limit, *, attention_sites=None):
                 return p, [t.number]
 
 
-def candidate(done, methods, limit, attention_sites=None):
+class Expansion:
+    """Index calibrated suffixes without adding them to planned startup."""
+
+    def __init__(self, session, plan):
+        inputs = getattr(session, "x", {})
+        layers = sorted(i for i in getattr(session, "writers", {}) if (i, 0) in inputs)
+        self.sites = {}
+        self.locations = {}
+        regression = [p for p in plan if p["fit"] == "regression"]
+        self.offset = len(regression)
+        for p in regression:
+            source = p["source"]
+            if source not in layers or p["writers"][-1] != [source, 0]:
+                continue
+            if source not in self.sites:
+                self.sites[source] = layers[: layers.index(source) + 1]
+            size = len(p["writers"])
+            if self.matches(p):
+                self.locations[source, size] = p["location"]
+        self.extra = 0
+        for source, sites in sorted(self.sites.items()):
+            for size in range(2, len(sites) + 1):
+                if (source, size) not in self.locations:
+                    self.locations[source, size] = self.offset + self.extra
+                    self.extra += 1
+
+    def matches(self, p):
+        if p["fit"] != "regression" or "parent" in p or "companion" in p:
+            return False
+        sites = self.sites.get(p["source"], ())
+        return bool(sites) and p["writers"] == [
+            [i, 0] for i in sites[-len(p["writers"]) :]
+        ]
+
+    @staticmethod
+    def settings(p):
+        # Ignore width-dependent coordinates and normalize single-site defaults.
+        settings = {"decay": 1.0, "edge": 1.0}
+        settings.update(
+            {k: v for k, v in p.items() if k not in ("writers", "location", "center")}
+        )
+        return _key(settings)
+
+    def propose(self, done, limit):
+        measured = defaultdict(set)
+        eligible = []
+        for t in done:
+            for p in (_params(t), *t.user_attrs.get("rejected", ())):
+                if self.matches(p):
+                    measured[self.settings(p)].add(len(p["writers"]))
+            if t.score and _kl(t) < limit and self.matches(_params(t)):
+                eligible.append(t)
+        for t in sorted(eligible, key=lambda t: t.value, reverse=True):
+            p = _params(t)
+            source = p["source"]
+            sites = self.sites[source]
+            size = len(p["writers"])
+            # Double the span until a wider attempt bounds the next step.
+            # A failed or duplicate deployment also closes that boundary.
+            higher = [n for n in measured[self.settings(p)] if n > size]
+            width = (size + min(higher)) // 2 if higher else min(2 * size, len(sites))
+            if width <= size:
+                continue
+            layers = sites[-width:]
+            center = min(layers, key=lambda i: abs(2 * i - layers[0] - layers[-1]))
+            return dict(
+                p,
+                writers=[[i, 0] for i in layers],
+                center=center,
+                decay=p.get("decay", 1.0),
+                edge=p.get("edge", 1.0),
+                location=self.locations[source, width],
+            ), [t.number]
+
+    def completed(self, done):
+        """Make measured extensions available for ordinary optimizer revisits."""
+        seen = set()
+        for t in done:
+            p = _params(t)
+            if not self.matches(p):
+                continue
+            location = p["location"]
+            if location >= self.offset and location not in seen:
+                seen.add(location)
+                yield {
+                    k: p[k]
+                    for k in (
+                        "fit",
+                        "source",
+                        "writers",
+                        "location",
+                        "center",
+                        "edge",
+                        "decay",
+                    )
+                }
+
+
+def candidate(done, methods, limit, attention_sites=None, expansion=None):
     """Compete with independent GP proposals using observed returns."""
     rewards = defaultdict(list)
     for t in done:
@@ -233,14 +331,18 @@ def candidate(done, methods, limit, attention_sites=None):
         action = t.user_attrs.get("packed_action")
         if action:
             rewards[action].append(_value(t, limit))
-    actions = ("optimizer", "tune", "combine", "projection")
+    actions = ("optimizer", "expand", "tune", "combine", "projection")
     ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True
     )
     # The regular optimizer wins ties and handles all lower priorities.
     for action in ordered[: ordered.index("optimizer")]:
-        if action == "projection":
-            result = compare_projection(done, methods, limit, attention_sites=attention_sites)
+        if action == "expand":
+            result = expansion.propose(done, limit) if expansion else None
+        elif action == "projection":
+            result = compare_projection(
+                done, methods, limit, attention_sites=attention_sites
+            )
         elif action == "combine":
             result = combine(done, limit)
         else:

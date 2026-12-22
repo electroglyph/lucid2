@@ -17,6 +17,14 @@ During refinement, a window that exceeds the KL limit receives no reward for tha
 
 For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the base budget. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
 
+## Packed window expansion
+
+After startup, a packed search with KL controls can compare a single regression window with a wider one ending at the same source. The parent must have matched at least one phrase, stayed below the KL limit and used consecutive calibrated writers up to the source. Candidates compete by their measured compliance and KL balance. Pairing, projection comparisons, strength tuning and independent proposals still compete for the same base trials.
+
+The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. The optimizer can revisit completed extensions and tune their parameters later.
+
+Start a fresh PTQ1_0 study for the updated protocol. Older journals remain available for digest-checked replay. No CLI option is required.
+
 ## Additive refinement
 
 Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **100** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, each budget includes its previous attempts and can increase independently.

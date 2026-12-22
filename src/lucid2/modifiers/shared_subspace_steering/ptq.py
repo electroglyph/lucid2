@@ -337,7 +337,10 @@ def encode_projection(
             writer, base, scales, delta, method, RIDGES["scales"], limit * 0.999, carry
         )
     elif method == "stochastic":
-        q = packed_projection._round(codes, scales, base + delta, limit, seed, False)
+        q = packed_projection._round(
+            codes, scales, base + delta, limit, seed, False,
+            getattr(writer, "legacy_prefix", False),
+        )
         d, stats = scales.half(), {"selected": method}
     else:
         q, d, stats = packed_projection.project(

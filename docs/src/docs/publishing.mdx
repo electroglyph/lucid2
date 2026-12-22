@@ -78,6 +78,8 @@ Diagnostics add synchronization, hashing and memory transfers. Cache sizes count
 
 ### Reading compact diagnostics
 
+For PTQ1_0, `packed_action="expand"` identifies a completed window expansion and `packed_parents` names the parent trial. A fallback with `rejected_packed_action="expand"` does not count as a completed expansion. The model card lists expansion among tested techniques when it ran and identifies the parent when the exported trial itself was an expansion.
+
 The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank.
 
 | Field | What it tells you |
