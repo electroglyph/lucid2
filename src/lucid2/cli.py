@@ -106,7 +106,7 @@ def _cmd_run(args):
         compact_edit=args.compact_edit,lora=args.lora,**_kl_options(args))
     result=realign(args.model,base_model=args.base_model,output=args.out,work_dir=args.work_dir,settings=settings,
         principal_adapter=args.principal_adapter,
-        budget=args.budget,n_trials=args.trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
+        budget=args.budget,n_trials=args.trials, refinement_trials=args.refinement_trials,good=args.good,bad=args.bad,evaluation=args.evaluation,kl_prompts=args.kl_prompts, max_kld=args.max_kld,
         early_stop_patience=args.early_stop_patience,
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
@@ -172,7 +172,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         flavor=args.flavor,
         timeout=args.timeout,
         budget=args.budget,
-        n_trials=args.trials, n_startup_trials=args.startup,
+        n_trials=args.trials, refinement_trials=args.refinement_trials, n_startup_trials=args.startup,
         task=args.task,
         backend=args.backend,
         include_cn=args.include_cn,
@@ -736,7 +736,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-o","--out",help="Directory for the edited model")
     sp.add_argument("--work-dir",default="lucid2_work")
     sp.add_argument("--budget",choices=sorted(BUDGET_PRESETS),default="balanced")
-    sp.add_argument("--trials",type=int,help="Total study budget including prior trials")
+    sp.add_argument("--trials",type=int,help="Base search trials including prior base trials")
     sp.add_argument("--base-model", help="Source Hub ID (org/model) for a local checkpoint’s model card")
     sp.add_argument("--config",help="S³ TOML settings")
     sp.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
@@ -790,7 +790,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--timeout", default=DEFAULT_HF_JOB_TIMEOUT, help=f"Job timeout (default: {DEFAULT_HF_JOB_TIMEOUT})")
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
     sp_hfr.set_defaults(task="refusal",backend="hf_torch",include_cn=False,load_in_4bit=False,winsorize=None)
-    sp_hfr.add_argument("--trials", type=int, help="Total trials including startup")
+    sp_hfr.add_argument("--trials", type=int, help="Base search trials including startup")
     sp_hfr.add_argument("--startup", type=int, help="Planned trials within the total (0 starts adaptive proposals immediately)")
     sp_hfr.add_argument("--good", help="Reference calibration source")
     sp_hfr.add_argument("--bad", help="Target calibration source")
@@ -808,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
         ):
             command.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None, help=help_text)
+        command.add_argument("--refinement-trials", type=int, default=100, help="Additional additive refinement attempts (default 100, 0 disables)")
         command.add_argument("--early-stop-patience", type=int, help="Opt in to early stopping after this many stagnant refinement trials")
         command.add_argument("--ram-limit-gib", type=float, help="Process RAM threshold in GiB. Clean caches and pause if still over before another trial.")
         command.add_argument("--min-improvement", type=float, help="Negligible compliance gain in [0,1] for early stopping")

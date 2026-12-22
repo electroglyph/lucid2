@@ -175,6 +175,7 @@ def run_study(
     ram_limit_gib=None,
     diagnostics=None,
     experiment=None,
+    refinement_trials=100,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 
@@ -190,6 +191,15 @@ def run_study(
     if (budget is not None and (type(budget) is not int or budget < 1)) or not identity:
         raise ValueError("A positive trial budget and study identity are required")
 
+    if type(refinement_trials) is not int or refinement_trials < 0:
+        raise ValueError("refinement_trials must be a nonnegative integer")
+    composition_enabled = (
+        applied and experiment is None and finalists is not None
+        and getattr(session, "supports_composition", False)
+    )
+    requested_refinements = refinement_trials
+    if not composition_enabled:
+        refinement_trials = 0
     if early_stop_patience is not None and (
         type(early_stop_patience) is not int or early_stop_patience <= 0
     ):
@@ -247,11 +257,21 @@ def run_study(
             study.set_user_attr("stock_details", details)
         return score
 
-    def objective(trial: Trial):
+    def objective(trial: Trial, refinement=None):
         trace = audit.TrialAudit(session, started) if diagnostics is not None else None
         try:
             measured = {}
-            if (
+            if refinement is not None:
+                from .composition import deploy
+
+                trial.set_user_attr("phase", "composition")
+                trial.set_user_attr("phase_reason", "complementary deployed writers")
+                parameters = refinement
+                measurement = deploy(session, trial, parameters, limit, measure_kl, seen)
+                if measurement is None:
+                    raise optuna.TrialPruned("No distinct feasible composition")
+                measured[trial.user_attrs["digest"]] = measurement
+            elif (
                 applied
                 and measure_kl is not None
                 and (
@@ -330,6 +350,8 @@ def run_study(
                 load_if_exists=True,
             )
         protocol = 5 if getattr(session, "injection", None) else 4
+        if composition_enabled:
+            protocol += 17179869184  # Separately budgeted additive refinement.
         protocol += 134217728  # Capability-aware windows and principal memory refinement.
         protocol += 4194304  # Continuous input protection and measured recovery.
         protocol += 16777216  # Screen local strength probes on deployed KL.
@@ -473,10 +495,13 @@ def run_study(
             experiment.start(study)
             budget += sum(t.state != TrialState.COMPLETE for t in study.trials)
             attrs = study.user_attrs
+        if requested_refinements < attrs.get("refinement_trials", 0):
+            raise ValueError("A resumed refinement budget can only increase")
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
         if finalists is not None and attrs.get("paired_v1") != vars(finalists):
             study.set_user_attr("paired_v1", vars(finalists))
+        study.set_user_attr("refinement_trials", requested_refinements)
         study.set_user_attr("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
             study.tell(trial.number, state=TrialState.FAIL)
@@ -494,7 +519,15 @@ def run_study(
             for extra_seed in experiment.seeds[1:]:
                 scores[str(extra_seed)] = evaluate(extra_seed).value
             study.set_user_attr("stock_by_seed", scores)
-        started = sum(t.state != TrialState.WAITING for t in study.trials)
+        attempts_so_far = [t for t in study.get_trials(deepcopy=False) if t.state != TrialState.WAITING]
+        refined = sum(t.user_attrs.get("phase") == "composition" for t in attempts_so_far)
+        started = len(attempts_so_far) - refined
+        prior_compositions = sum(
+            t.state == TrialState.COMPLETE and t.user_attrs.get("phase") == "composition"
+            for t in attempts_so_far
+        )
+        del attempts_so_far
+        measure_kl = None
         if applied:
             print(
                 f"[lucid2] Stock {study.user_attrs['baseline']:.2%} | Budget used {started}/{budget}",
@@ -535,6 +568,7 @@ def run_study(
             screening = [
                 screening_row(t)
                 for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+                if t.user_attrs.get("phase") != "composition"
             ]
 
             previous_completed = len(screening)
@@ -646,7 +680,7 @@ def run_study(
                     print("[s3] " + json.dumps(fields), flush=True)
 
                 if diagnostics is not None and t.state == TrialState.COMPLETE:
-                    diagnostics(study, len(screening))
+                    diagnostics(study, prior_compositions + len(screening))
                 if not stop_now and started + attempts < budget and t.state == TrialState.COMPLETE:
                     check_ram(session, ram_limit_gib)
 
@@ -656,7 +690,48 @@ def run_study(
                     objective, n_trials=budget - started, callbacks=[progress]
                 )
             if diagnostics is not None and len(screening) > previous_completed:
-                diagnostics(study, len(screening), final=True)
+                diagnostics(study, prior_compositions + len(screening), final=True)
+        if refined < refinement_trials:
+            from itertools import islice
+            from .composition import candidates
+
+            history = study.get_trials(deepcopy=False)
+            completed = [t for t in history if t.state == TrialState.COMPLETE]
+            before_refinement = len(completed)
+            seen = {t.user_attrs.get("digest") for t in completed}
+            seen.update(
+                probe["digest"] for t in history
+                for probe in t.user_attrs.get("composition_probes", ())
+                if t.state in (TrialState.COMPLETE, TrialState.PRUNED)
+            )
+            choices = candidates(study, completed, session, scorer, seed, limit, finalists)
+            for params in islice(choices, refinement_trials - refined):
+                check_ram(session, ram_limit_gib)
+                if measure_kl is None:
+                    measure_kl, floors = screening_resources.enter_context(
+                        kld.monitor(session.local, kl_prompts, seed, limit, first_token_monitor)
+                    )
+                    study.set_user_attr("kl_noise", floors)
+                spec = params["composition"]
+                refined += 1
+                print(
+                    f"[lucid2] Additive refinement {refined}/{refinement_trials} | "
+                    f"anchor #{spec['anchor_trial']} + donor #{spec['donor_trial']}",
+                    flush=True,
+                )
+                study.optimize(lambda t: objective(t, params), n_trials=1)
+                last = study.get_trials(deepcopy=False)[-1]
+                if last.state == TrialState.COMPLETE:
+                    completed.append(last)
+                    print(
+                        f"[lucid2] Composition #{last.number} | gain {spec['gain']:g} | "
+                        f"compliance {last.values[0]:.2%} | KL {last.values[1]:.6g}",
+                        flush=True,
+                    )
+                    if diagnostics is not None:
+                        diagnostics(study, len(completed))
+            if diagnostics is not None and len(completed) > before_refinement:
+                diagnostics(study, len(completed), final=True)
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
@@ -730,6 +805,7 @@ def _ranking(study, *, screened=None, finalist_count=None):
     if finalist_count is None:
         finalist_count = attrs.get("paired_v1", {}).get("count")
     decision = decision_id(attrs, len(completed), finalist_count)
+    base_count = sum(t.user_attrs.get("phase") != "composition" for t in completed)
     selection = attrs.get(f"selection_v1/{decision}")
     finals = selection["finalists"] if selection else []
     places = {r["trial"]: i for i, r in enumerate(finals)}
@@ -745,7 +821,9 @@ def _ranking(study, *, screened=None, finalist_count=None):
         rows.append(row)
     runs = {k.split("/")[1]: v for k, v in attrs.items() if k.startswith("audit_run/")}
     failures = [
-        {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit")}
+        {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit"),
+         **{k: t.user_attrs[k] for k in ("phase", "composition", "composition_probes", "skip_reason")
+            if k in t.user_attrs}}
         for t in trials if t.state.name in ("FAIL", "PRUNED")
     ] if runs else []
     return {
@@ -753,8 +831,9 @@ def _ranking(study, *, screened=None, finalist_count=None):
             "baseline_response_digest": attrs.get("baseline_response_digest")} if runs else {}),
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "early_stop": attrs.get("early_stop")
-        if (attrs.get("early_stop") or {}).get("completed") == len(completed)
+        if (attrs.get("early_stop") or {}).get("completed") == base_count
         else None,
+        "composition_pilot": attrs.get(f"composition_pilot/{base_count}/{finalist_count}"),
         "selection": selection,
         "validation": attrs.get(f"validation_v1/{decision}"),
         "holdout": attrs.get(f"holdout_v1/{selection['winner']}")
@@ -769,6 +848,8 @@ def _ranking(study, *, screened=None, finalist_count=None):
         "protocol": attrs.get("protocol"),
         "projection_bindings": attrs.get("projection_bindings", {}),
         "budget": attrs.get("budget"),
+        **({"refinement_trials": attrs["refinement_trials"]} if "refinement_trials" in attrs else {}),
+        "refinement_attempts": sum(t.user_attrs.get("phase") == "composition" for t in trials),
         "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in trials},
         "trials": sorted(

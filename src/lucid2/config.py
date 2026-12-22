@@ -135,6 +135,7 @@ class SearchConfig:
     kernel: str = "triangular"
     sampler: str = "tpe"
     n_trials: int = 45
+    refinement_trials: int = 100
     n_startup_trials: Optional[int] = None
     workers: int = 16
     search_n: int = 40

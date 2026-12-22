@@ -336,6 +336,7 @@ def realign(
     work_dir="lucid2_work",
     budget="balanced",
     n_trials=None,
+    refinement_trials=100,
     n_startup_trials=None,
     early_stop_patience=None,
     ram_limit_gib=None,
@@ -381,6 +382,8 @@ def realign(
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
         )
+    if type(refinement_trials) is not int or refinement_trials < 0:
+        raise ValueError("refinement_trials must be a nonnegative integer")
     preset = BUDGET_PRESETS[budget]
     settings = settings or Settings(startup=preset["n_startup_trials"])
     if require_lora:
@@ -426,6 +429,7 @@ def realign(
                     count=finalist_count, passes=final_passes, maximum=max_final_passes
                 ),
                 publication_key,
+                refinement_trials=refinement_trials,
                 legacy=resume_only and hub_revision is None,
                 diagnostics=upload_diagnostics,
                 archive=archive,
@@ -483,6 +487,7 @@ def realign(
         final_passes=final_passes,
         max_final_passes=max_final_passes,
         n_trials=n_trials,
+        refinement_trials=refinement_trials,
         _publication_key=publication_key,
         settings=settings,
         principal_adapter=principal_adapter,

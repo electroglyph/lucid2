@@ -979,3 +979,53 @@ def test_native_adapter_rejects_aliases_and_unfactored_only(tmp_path):
     with pytest.raises(ValueError, match="independent"):
         export_lora(session, tmp_path / "adapter")
     assert not (tmp_path / "adapter").exists()
+
+
+def test_composed_memory_edit_export_reload(tmp_path):
+    from lucid2.search.schedule import locations
+
+    tiny(tmp_path)
+    (tmp_path / "tekken.json").touch()
+    session = native_session(extended=True)
+    net = session.local.model
+    net.source = tmp_path
+    stock = {w: w.detach().clone() for w in net.parameters()}
+    joint = [p for p in locations(session) if p["fit"] == "joint"]
+    donor = max(joint, key=lambda p: len(p["writers"]))
+    parent = min(joint, key=lambda p: len(p["writers"]))
+    assert set(map(tuple, donor["writers"])) - set(map(tuple, parent["writers"]))
+    anchor = dict(parent, parent=1, read=1.0, write=0.5, balance=0)
+    writer = net.model.layers[0].attention.wv
+    writer.s3_grid = (torch.ones(writer.out_features, writer.in_features // 4), 4)
+    session.memory_cache = (1, {(0, "wv"): torch.full_like(writer.weight, .25)}, {})
+    d = session.apply(donor)
+    changes = {w: w.detach().float() - stock[w].float() for w in session.original}
+    session.restore()
+    a = session.apply(anchor)
+    expected = {
+        w: (w.detach().float() + .5 * changes.get(w, 0)).to(w.dtype)
+        for w in stock
+    }
+    session.restore()
+    params = dict(anchor, composition=dict(
+        donor=donor, donor_digest=d, anchor_digest=a, gain=.5,
+    ))
+    digest = session.apply(params)
+    assert digest and all(torch.equal(w, target) for w, target in expected.items())
+    assert not torch.equal(writer.weight, stock[writer.weight])
+    out = tmp_path / "combined"
+    out.mkdir()
+    backend.stage_weights(out, net, session.original)
+    saved = load_file(out / "fixture.safetensors")
+    reloaded = backend.Decoder(
+        json.loads((out / "params.json").read_text()), saved.__getitem__
+    )
+    for before, after in zip(net.parameters(), reloaded.parameters(), strict=True):
+        assert torch.equal(before, after)
+    for name, value in load_file(tmp_path / "fixture.safetensors").items():
+        if ".experts." in name:
+            assert torch.equal(saved[name], value)
+    session.restore()
+    assert all(torch.equal(w, original) for w, original in stock.items())
+    assert session.apply(params) == digest
+    session.restore()

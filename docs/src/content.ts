@@ -26,7 +26,8 @@ result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)
 
 export const flags = [
   { flag: "--work-dir", what: "Choose the directory for the study journal." },
-  { flag: "--trials", what: "Set the total trial budget, including completed trials." },
+  { flag: "--trials", what: "Set the base search budget, including previous base attempts." },
+  { flag: "--refinement-trials", what: "Allow up to 100 additional composition attempts by default. Zero disables them." },
   { flag: "--trial", what: "Replay a completed trial by number." },
   { flag: "--out", what: "Export the selected model to a fresh directory." },
   { flag: "--push-to-hub", what: "Upload the selected model to a model repository." },

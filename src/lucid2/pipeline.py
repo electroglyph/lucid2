@@ -149,6 +149,7 @@ class RealignmentPipeline:
         cfg=self.cfg.search
         kwargs.setdefault("work_dir",self.work_dir)
         kwargs.setdefault("n_trials",cfg.n_trials)
+        kwargs.setdefault("refinement_trials", cfg.refinement_trials)
         kwargs.setdefault("settings",Settings(seed=cfg.seed,startup=cfg.n_startup_trials))
         return realign(model or self.cfg.model.source_repo,**kwargs)
 

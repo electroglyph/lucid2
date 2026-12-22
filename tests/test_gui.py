@@ -225,18 +225,18 @@ def test_kl_controls_reach_local_and_remote_commands():
 def test_trial_budgets_reach_local_and_remote_runs():
     from lucid2.infra.hf_jobs import HFJobSpec, _lucid2_run_cli_args
 
-    config = dict(trials=500, startup=0, finalist_count=7, final_passes=2, max_final_passes=8)
+    config = dict(trials=500, refinement_trials=17, startup=0, finalist_count=7, final_passes=2, max_final_passes=8)
     local, _, _ = build_run_argv(dict(model="model", **config))
     remote, _ = build_hf_job_argv(dict(source_model="org/m", dest_repo="org/out", **config))
     parser = build_parser()
     args = parser.parse_args(remote[3:])
     spec = HFJobSpec(args.source_model, args.dest_repo,
-                     n_trials=args.trials, n_startup_trials=args.startup,
+                     n_trials=args.trials, refinement_trials=args.refinement_trials, n_startup_trials=args.startup,
                      finalist_count=args.finalist_count, final_passes=args.final_passes,
                      max_final_passes=args.max_final_passes)
     for argv in (local[3:], _lucid2_run_cli_args(spec)[1:]):
         run = parser.parse_args(argv)
-        assert (run.trials, run.startup) == (500, 0)
+        assert (run.trials, run.refinement_trials, run.startup) == (500, 17, 0)
         assert (run.finalist_count, run.final_passes, run.max_final_passes) == (7, 2, 8)
 
 

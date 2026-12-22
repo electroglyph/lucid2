@@ -5,7 +5,7 @@ description: "Set the budget, interpret screening scores and compare finalists"
 
 ## Set the trial budget
 
-Use `--budget fast` for 20 trials, `balanced` for 45 (default) or `thorough` for 80. An explicit trial count overrides the preset. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. Rejected probes count toward startup effort so an unavailable fit cannot hold up refinement. Lucid2 uses the recorded balance scores to decide when to refine.
+For the base search, use `--budget fast` for 20 trials, `balanced` for 45 (default) or `thorough` for 80. An explicit trial count overrides the preset. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. Rejected probes count toward startup effort so an unavailable fit cannot hold up refinement. Lucid2 uses the recorded balance scores to decide when to refine.
 
 - **Leader**. Switch when the best score reaches the average that one additional perfect probe would produce. Rejected attempts count as effort with no gain in this estimate.
 - **Stalled**. Switch when the number of probes since the first occurrence of the best score reaches the number it took to find it.
@@ -15,7 +15,17 @@ These are scheduling heuristics. They leave the recorded scores unchanged. Refin
 
 During refinement, a window that exceeds the KL limit receives no reward for that attempt. The optimizer keeps the measured score and KL to learn from the miss. If every edit exceeds the limit, strength recovery can leave extra room below the estimated boundary for rounding. Packed attention redirection requires a window with a measured full-attention writer.
 
-For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the total. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
+For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the base budget. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
+
+## Additive refinement
+
+Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **100** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, each budget includes its previous attempts and can increase independently.
+
+Lucid2 first compares tied base leaders on the first round of paired draws when available. When the pool exceeds the finalist cap, it samples distinct fit, branch, basis and memory groups before revisiting siblings. Within one match of the best paired result, it favors memory-refined anchors and lower KL. A donor must add writer sites. Lucid2 ranks stock-fit donors using the strongest paired result from their family, including memory descendants, then considers other eligible donors. Only the donor's original weight change transfers.
+
+Lucid2 restores stock between fits and checks both deployed digests. It keeps the complete anchor, including its memory changes, and adds `gain × (donor − stock)` in FP32 before casting to the writer dtype. Shared sites receive the sum once. The first gain is one. Lucid2 halves it when the measured combined KL exceeds or equals the limit. Gain probes share one attempt. Duplicate or unusable pairs consume an attempt without generating responses. Search stops when the budget or candidate pairs run out.
+
+The method requires independently writable floating-point parameters. Packed codecs and fixed experimental designs skip this phase. The journal records `phase="composition"`, both trial numbers, component digests, gain probes and the final digest. Base proposals exclude composition observations. Synthetic tests check overlapping writers, native export and reload, frozen expert storage and independent budget extension. On a local NemoChonk checkpoint, the implementation reproduced all 94 tensors from an independent weight calculation and the replay digest after KL backtracking. The NemoChonk experiment used an exact published anchor and a locally fitted routed donor. Its improvement on repeated draws does not establish generalization.
 
 ## Stock principal search
 
@@ -53,11 +63,11 @@ Resume with the same limit and ordered controls. Use a fresh directory for studi
 
 ## How Lucid2 picks the winner
 
-Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 20. If three eligible edits score 8/8, only those three advance. Lower mean KL and then earlier trial number determine which ties fit under the cap. A sole leader wins immediately.
+Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 20. If three eligible edits score 8/8, only those three advance. When ties exceed the cap and at least two slots are available, up to half the slots are reserved for compositions and the rest for base edits. Spare slots transfer between groups. When the initial comparison is available, Lucid2 prioritizes repeatable base leaders and combinations supported by both families. Lower KL and earlier trial number break remaining ties. A sole leader wins immediately.
 
 Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 
-By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Only fresh draws count toward the final score. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. See [held-out evaluation](#held-out-evaluation) for a separate check.
+By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Final scores exclude screening draws. First-round paired draws used to choose donors are reused for the same edits. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. See [held-out evaluation](#held-out-evaluation) for a separate check.
 
 If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Each promotion doubles the cumulative pass count up to the configured maximum. The default sequence is 10, 20 and 40 passes. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
 
@@ -67,7 +77,7 @@ If a challenger in the top quarter (at least two candidates considered) is withi
 | `final_passes` | `--final-passes` | 10 |
 | `max_final_passes` | `--max-final-passes` | 40 |
 
-For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
+For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` allows 50 base trials plus the default additive refinement budget. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
 
 `ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. To rescore a larger pool, use the same work directory and screening budget and increase `finalist_count` (for example, from 10 to 50). Lucid2 reuses recorded paired passes and evaluates any missing passes for the expanded competition. The model still loads for calibration, evaluation and export. Use a new output path for the new winner. Earlier manifests remain replayable. Keep `final_passes` and `max_final_passes` unchanged, or omit them to inherit the journal settings. Omitting `finalist_count` retains the latest cap. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 

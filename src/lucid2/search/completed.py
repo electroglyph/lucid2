@@ -52,6 +52,7 @@ def completed_export(
     finalists,
     key,
     *,
+    refinement_trials=100,
     legacy,
     diagnostics,
     archive,
@@ -64,8 +65,9 @@ def completed_export(
     if (
         not decision
         or report["budget"] != budget
-        or len(report["trials"]) != budget
-        or decision.get("screened") != budget
+        or report.get("refinement_trials", 100) != refinement_trials
+        or sum(t.get("phase") != "composition" for t in report["trials"]) != budget
+        or decision.get("screened") != len(report["trials"])
         or report["max_kld"] != limit
         or metadata.get("base_model") != repo
         or not report["study"]

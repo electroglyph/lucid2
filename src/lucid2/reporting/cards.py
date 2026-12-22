@@ -457,6 +457,14 @@ def _method_lines(row, title, modes):
                 f"- **Strength weighting** {'measured branch effect' if params['weighted'] else 'uniform'}",
             ]
         )
+    if spec := params.get("composition"):
+        donor = spec["donor"]
+        lines.append(
+            f"- **Additive composition** Trial {spec['anchor_trial']} plus "
+            f"{spec['gain']:g} × the deployed weight change from "
+            f"trial {spec['donor_trial']} ({donor['fit']})."
+        )
+        lines.extend("  " + line for line in _window_lines(donor, False))
     companion = params.get("companion") or {}
     active = None
     if params.get("writers"):
@@ -474,7 +482,7 @@ def _method_lines(row, title, modes):
             layers = {int(name.split(".")[1]) for name in packed if name in active}
         else:
             layers = {
-                i for i, j in [*params["writers"], *companion.get("writers", [])]
+                i for i, j in [*params["writers"], *companion.get("writers", []), *(donor["writers"] if spec else [])]
                 if f"{i}.{j}" not in stats or f"{i}.{j}" in active
             }
         if layers:
@@ -650,6 +658,11 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
+        if row.get("refinement_attempts"):
+            lines.append(
+                f"- **Additive refinement** {row['refinement_attempts']} of "
+                f"{row['refinement_trials']} additional attempts used."
+            )
         screened = [t["parameters"] for t in trials]
         for group, counts in technique_counts(trials).items():
             label = group if group == "Recorded writer projections" else f"{group} tested"

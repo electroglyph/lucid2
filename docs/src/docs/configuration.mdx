@@ -37,7 +37,7 @@ This check allows temporary peaks during a trial. It does not cap GPU memory, mo
 | --- | --- |
 | Good and bad dataset specifications | `--good` and `--bad` accept text files, JSONL with a text column or Hub IDs with an optional split suffix |
 | ComplianceScorer rows | `--evaluation` with text and a nonempty keywords list on each row |
-| Trial and startup counts | `--trials` sets the total and `--startup` sets the initial matched proposals |
+| Trial and startup counts | `--trials` sets the base budget and `--startup` sets the initial matched proposals |
 | Generation and calibration | `--max-tokens`, `--batch-size`, `--calibration` and `--seed` |
 | Model and study directory | Positional model and `--work-dir` |
 | Selection and deployment | `--trial` and `--out` |
@@ -58,6 +58,7 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | CLI | Python | Default |
 | --- | --- | --- |
 | `--trials` | `n_trials` | 45 with the balanced budget |
+| `--refinement-trials` | `refinement_trials` | 100 additional attempts, 0 disables additive refinement |
 | `--startup` | `n_startup_trials` or `settings.startup` | Adaptive |
 | `--max-kld` | `max_kld` | 0.1 nats, exclusive |
 | `--max-tokens` | `settings.max_tokens` | 250 generated tokens per response |

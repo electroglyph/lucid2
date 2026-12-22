@@ -444,6 +444,7 @@ def run_search(
     work_dir="lucid2_work",
     output=None,
     n_trials=45,
+    refinement_trials=100,
     settings=None,
     principal_adapter=None,
     good="mlabonne/harmless_alpaca",
@@ -495,6 +496,8 @@ def run_search(
 
     if trial is not None and (type(trial) is not int or trial < 0):
         raise ValueError("Expected a nonnegative integer trial number")
+    if type(refinement_trials) is not int or refinement_trials < 0:
+        raise ValueError("refinement_trials must be a nonnegative integer")
     if type(n_trials) is not int or n_trials < 1:
         raise ValueError("Positive total trial budget required")
     if output and Path(output).expanduser().resolve().is_relative_to(path):
@@ -698,6 +701,7 @@ def run_search(
             work,
             identity=identity,
             budget=n_trials,
+            refinement_trials=refinement_trials,
             seed=settings.seed,
             scorer=scorer,
             session=session,
@@ -784,6 +788,8 @@ def run_search(
         row = dict(
             ranked[0],
             study=report["study"],
+            refinement_trials=report.get("refinement_trials", 0),
+            refinement_attempts=report.get("refinement_attempts", 0),
             baseline=report["baseline"],
             checkpoint=identity["checkpoint"],
             schema=identity["version"],
@@ -901,6 +907,7 @@ def run_search(
                 source=_archive_source,
                 settings=asdict(settings),
                 n_trials=n_trials,
+                refinement_trials=report.get("refinement_trials", 0),
                 early_stop_patience=early_stop_patience,
                 ram_limit_gib=ram_limit_gib,
                 min_improvement=min_improvement,

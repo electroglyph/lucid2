@@ -574,9 +574,19 @@ class Session:
             if hasattr(self.local, name):
                 getattr(self.local, name).clear()
 
+    @property
+    def supports_composition(self):
+        return self.codec is None
+
     def apply(self, p, *, value_updates=None):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
+        if "composition" in p:
+            from .composition import compose
+
+            if value_updates is not None:
+                raise ValueError("Cannot compose external value updates")
+            return compose(self, p)
         self.factors = {}
         self.writer_stats = {}
         fit = p["fit"]

@@ -318,7 +318,7 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
     argv.extend(["--budget",budget])
-    for key in ("batch_size","trials","startup","trial","finalist_count","final_passes","max_final_passes"):
+    for key in ("batch_size","trials","refinement_trials","startup","trial","finalist_count","final_passes","max_final_passes"):
         if payload.get(key) not in (None,""):
             argv.extend(["--"+key.replace("_","-"),_integer_arg(key, payload[key])])
     if payload.get("bad_file") or payload.get("good_file"):
@@ -402,7 +402,7 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         argv.extend(["--revision", revision])
     if dataset := _clean_str(payload.get("evaluation") or payload.get("dataset")):
         argv.extend(["--dataset", dataset])
-    for key in ("batch_size", "trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
+    for key in ("batch_size", "trials", "refinement_trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
     if controls := _clean_str(payload.get("kl_prompts")):

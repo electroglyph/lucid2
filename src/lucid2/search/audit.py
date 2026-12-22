@@ -402,7 +402,7 @@ def _coverage(rows, limit):
             p = trial["parameters"]
             sites = frozenset(
                 tuple(site)
-                for window in (p, p.get("companion") or {})
+                for window in (p, p.get("companion") or {}, p.get("composition", {}).get("donor", {}))
                 for site in window.get("writers", ())
             )
             if sites:
@@ -459,6 +459,7 @@ def payload(report):
         "cursor",
         "writer_stats",
         "encoded_projections",
+        "composition_probes",
         "readout_probes",
         "strength_probes",
         "packed_action",
@@ -485,6 +486,7 @@ def payload(report):
     )
     for key in (
         "audit_runs",
+        "composition_pilot",
         "audit_failures",
         "kl_noise",
         "kl_policy",
@@ -492,7 +494,7 @@ def payload(report):
     ):
         if report.get(key):
             data[key] = report[key]
-    for key in ("protocol", "budget"):
+    for key in ("protocol", "budget", "refinement_trials", "refinement_attempts"):
         if report.get(key) is not None:
             data[key] = report[key]
     if report.get("selection"):

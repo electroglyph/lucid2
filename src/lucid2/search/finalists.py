@@ -53,18 +53,45 @@ def decision_id(attrs, screened, count):
     return str(screened)
 
 
-def shortlist(trials, limit, count):
+def shortlist(trials, limit, count, *, evidence=()):
     """Keep only distinct edits tied for best eligible screening compliance."""
+    if count < 1:
+        return []
     valid = (t for t in trials if all(map(isfinite, t.values)) and t.values[1] < limit)
     seen, selected = set(), []
     for t in sorted(valid, key=lambda t: (-t.values[0], t.values[1], t.number)):
-        if len(selected) >= count or (selected and t.values[0] < selected[0].values[0]):
+        if selected and t.values[0] < selected[0].values[0]:
             break
         digest = t.user_attrs["digest"]
         if digest not in seen:
             selected.append(t)
             seen.add(digest)
-    return selected
+    # A higher-KL combination can tie a saturated screening panel. Give
+    # both groups paired evidence without increasing the finalist budget.
+    if len(selected) > count and count > 1:
+        combined = [t for t in selected if t.user_attrs.get("phase") == "composition"]
+        base = [t for t in selected if t.user_attrs.get("phase") != "composition"]
+        if evidence and combined:
+            # Preserve repeatable leaders and their most promising pairs.
+            # Lower KL remains the tie-breaker within each evidence level.
+            hits = {r["trial"]: r["matches"] for r in evidence}
+            families = {}
+            for t in trials:
+                if t.number in hits:
+                    parent = t.user_attrs["parameters"].get("parent", t.number)
+                    families[parent] = max(hits[t.number], families.get(parent, 0))
+
+            def support(t):
+                spec = t.user_attrs["parameters"]["composition"]
+                return min(hits.get(spec["anchor_trial"], -1),
+                           families.get(spec["donor_trial"], -1))
+
+            base.sort(key=lambda t: -hits.get(t.number, -1))
+            combined.sort(key=support, reverse=True)
+        slots = min(len(combined), max(count // 2, count - len(base)))
+        chosen = {t.number for t in combined[:slots] + base[:count - slots]}
+        return [t for t in selected if t.number in chosen]
+    return selected[:count]
 
 
 def _passes(session, prompts, seeds, first, size):
@@ -99,15 +126,17 @@ def close(leader, challenger):
     return len(gaps) < 2 or sum(gaps) <= max(1, 2 * stdev(gaps) * sqrt(len(gaps)))
 
 
-def select(study, trials, session, scorer, seed, limit, config):
+def select(study, trials, session, scorer, seed, limit, config, *, pilot=False):
     """Journal each fresh pass separately from screening and resume by trial and seed."""
-    active = shortlist(trials, limit, max(1, config.count))
+    cache = study.user_attrs
+    base_count = sum(t.user_attrs.get("phase") != "composition" for t in trials)
+    evidence = () if pilot else cache.get(f"composition_pilot/{base_count}/{config.count}", ())
+    active = shortlist(trials, limit, max(1, config.count), evidence=evidence)
     if not active:
         return None
-    cache = study.user_attrs
     decision = decision_id(cache, len(trials), config.count)
     prior = cache.get(f"selection_v1/{decision}")
-    if prior and prior["config"] == asdict(config):
+    if not pilot and prior and prior["config"] == asdict(config):
         return prior
     if len(active) == 1:
         winner = active[0].number

@@ -143,6 +143,9 @@ def trial_techniques(trial):
     p = trial.get("parameters", {})
     if not p.get("fit"):
         return
+    if "composition" in p:
+        yield "Additional techniques", "additive composition"
+        yield from trial_techniques({"parameters": p["composition"]["donor"]})
     fit = p["fit"]
     if fit in ("joint", "oblique") and p.get("basis"):
         yield f"{fit.capitalize()} bases", p["basis"]

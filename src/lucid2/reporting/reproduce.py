@@ -81,6 +81,7 @@ def build_reproduce_manifest(
             "kl_budget": float(cfg.search.kl_budget),
             "norm_preserving": bool(cfg.search.norm_preserving),
             "n_trials": int(cfg.search.n_trials),
+            "refinement_trials": int(cfg.search.refinement_trials),
         },
         "selected_trial": int(edit.trial),
         "trial_params": dict(trial_params) if trial_params is not None else {},
@@ -215,6 +216,7 @@ def reproduce_from_manifest(
     cfg.search.seed = int(search_m.get("seed", cfg.search.seed))
     cfg.search.kl_budget = float(search_m.get("kl_budget", cfg.search.kl_budget))
     cfg.search.norm_preserving = bool(search_m.get("norm_preserving", cfg.search.norm_preserving))
+    cfg.search.refinement_trials = int(search_m.get("refinement_trials", 0))
     if search_m.get("n_trials"):
         cfg.search.n_trials = int(search_m["n_trials"])
 

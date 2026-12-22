@@ -1108,13 +1108,17 @@ def scheduler(session, startup, seed, *, max_kld=None):
         plan.sort(key=lambda p: p["location"])
 
     def propose(trial, *, probe_kl=None):
-        done = [
-            t
-            for t in trial.study.get_trials(deepcopy=False)
-            if t.state.name == "COMPLETE"
-        ]
-        done = observations(done)
-        i = trial.number
+        # Keep the base startup cursor and sampler seed independent of
+        # composition attempts when the user extends the base budget.
+        history = trial.study.get_trials(deepcopy=False)
+        i = trial.number - sum(
+            t.user_attrs.get("phase") == "composition" for t in history
+        )
+        done = observations([
+            t for t in history
+            if t.state.name == "COMPLETE" and t.user_attrs.get("phase") != "composition"
+        ])
+        del history
         cursor = max((t.user_attrs.get("cursor", 0) for t in done), default=0)
         disabled = next(
             (

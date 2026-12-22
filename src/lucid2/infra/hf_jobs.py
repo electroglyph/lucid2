@@ -97,6 +97,7 @@ class HFJobSpec:
     kl_prompts: Optional[str] = None
     max_kld: float = DEFAULT_MAX_KLD
     n_trials: Optional[int] = None
+    refinement_trials: int = 100
     n_startup_trials: Optional[int] = None
     ram_limit_gib: Optional[float] = None
     min_improvement: Optional[float] = None
@@ -132,6 +133,8 @@ class HFJobSpec:
     def __post_init__(self) -> None:
         from lucid2.search.runner import Settings
 
+        if type(self.refinement_trials) is not int or self.refinement_trials < 0:
+            raise ValueError("refinement_trials must be a nonnegative integer")
         Settings.load(
             **{key: getattr(self, key) for key in JOB_SETTINGS},
             custom_code=self.custom_code,
@@ -199,6 +202,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.append("--private")
     if not spec.archive:
         args.append("--no-archive")
+    args.extend(["--refinement-trials", str(spec.refinement_trials)])
     if spec.n_trials is not None:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
@@ -540,6 +544,7 @@ def run_hf_job(
     timeout: str = DEFAULT_HF_JOB_TIMEOUT,
     budget: str = "balanced",
     n_trials: Optional[int] = None,
+    refinement_trials: int = 100,
     n_startup_trials: Optional[int] = None,
     ram_limit_gib: Optional[float] = None,
     min_improvement: Optional[float] = None,
@@ -598,6 +603,7 @@ def run_hf_job(
         timeout=timeout,
         budget=budget,
         n_trials=n_trials,
+        refinement_trials=refinement_trials,
         n_startup_trials=n_startup_trials,
         ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
