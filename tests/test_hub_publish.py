@@ -647,8 +647,18 @@ def test_local_base_model_cli_and_gui():
 def test_replay_with_local_override_recovers_archived_base_model(tmp_path):
     from lucid2.reporting.reproduce import replay_s3
 
-    manifest = dict(trial=2, study="study", digest="edit", score=1, parameters={}, settings={})
-    report = dict(study="study", trials=[manifest], baseline=0, metadata={}, max_kld=0.1)
+    from dataclasses import asdict
+    from lucid2.search.manifest import export_manifest
+
+    row = dict(trial=2, digest="edit", score=1.0, parameters={}, response_digest="measured")
+    settings = asdict(lucid2.S3Settings(batch_size=2))
+    settings.pop("system_prompt")
+    report = dict(
+        study="study", trials=[row], baseline=0, max_kld=0.1, selection=None,
+        budget=3, attempts=3, refinement_trials=0, refinement_attempts=0,
+        metadata=dict(checkpoint="stock", schema=3, draws=1, settings=settings),
+    )
+    manifest = export_manifest(report, row)
     archive = dict(format=1, source={"repo": "org/stock", "revision": "abc"}, settings={"system_prompt": ""})
     (tmp_path / "run.json").write_text(json.dumps(archive))
     for name in ("s3.json", "evaluation.jsonl", "good.jsonl", "bad.jsonl"):

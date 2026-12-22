@@ -19,6 +19,7 @@ from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select
+from .manifest import snapshot
 from .schedule import storage_policy
 from . import audit, holdout, kld
 
@@ -795,28 +796,22 @@ def run_study(
             if result is None:
                 return finish(None)
             decision = decision_id(attrs, len(completed), finalists.count)
-            # A larger budget can exhaust proposals without changing the
-            # finalist decision. Keep each exported pair for historical replay.
-            counts_key = f"refinement_v2/{decision}"
-            snapshots = attrs.get(counts_key, [])
-            snapshot = [requested_refinements, refined]
-            if snapshot not in snapshots:
-                # The same set of completed trials can have several budgets
-                # and tails of pruned refinements. Preserve each report boundary.
-                current = study.user_attrs
-                base = sum(t.user_attrs.get("phase") != "composition" for t in completed)
-                pilot = f"composition_pilot/{base}/{finalists.count}"
-                study.set_user_attr(
-                    f"screening_v1/{decision}/{requested_refinements}/{refined}",
-                    dict(
-                        attempts=len(study.get_trials(deepcopy=False)),
-                        settings={
-                            k: current.get(k)
-                            for k in ("budget", "kl_noise", "early_stop", pilot)
-                        },
-                    ),
-                )
-                study.set_user_attr(counts_key, [*snapshots, snapshot])
+            # More base or refinement attempts can be pruned without changing
+            # the decision. Keep the exact reporting boundary for each export.
+            current = study.user_attrs
+            base = sum(t.user_attrs.get("phase") != "composition" for t in completed)
+            pilot = f"composition_pilot/{base}/{finalists.count}"
+            boundary = dict(
+                attempts=len(study.get_trials(deepcopy=False)),
+                refinement_attempts=refined,
+                **{
+                    k: current.get(k)
+                    for k in ("budget", "refinement_trials", "kl_noise", "early_stop", pilot)
+                },
+            )
+            key = _screening_key(decision, boundary)
+            if key not in current:
+                study.set_user_attr(key, boundary)
             key = f"selection_v1/{decision}"
             if attrs.get(key) != result:
                 study.set_user_attr(key, result)
@@ -862,6 +857,33 @@ def ranking(directory, *, screened=None, finalist_count=None, refinement_snapsho
     )
 
 
+def _screening_key(decision, counts):
+    return f"screening_v2/{decision}:" + "/".join(map(str, snapshot(counts)))
+
+
+def _screening_boundary(attrs, decision, requested):
+    # A refinement pair alone identifies a result only if there is a single
+    # matching base budget and attempt count.
+    if requested is None:
+        requested = ()
+    elif (
+        not isinstance(requested, (list, tuple))
+        or len(requested) not in (2, 4)
+        or any(type(n) is not int or n < 0 for n in requested)
+    ):
+        raise ValueError("Invalid screening manifest counts")
+    prefix = f"screening_v2/{decision}:"
+    matches = [
+        value for key, value in attrs.items()
+        if key.startswith(prefix) and snapshot(value)[:len(requested)] == tuple(requested)
+    ]
+    if len(matches) > 1:
+        raise ValueError("Screening manifest is ambiguous. Include both budgets and attempt counts.")
+    if not matches:
+        raise ValueError("Screening manifest does not match the journal. Use the original release for older studies.")
+    return matches[0]
+
+
 def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None):
     trials = study.get_trials(deepcopy=False)
     completed = [t for t in trials if t.state.name == "COMPLETE"]
@@ -876,37 +898,30 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
     if finalist_count is None:
         finalist_count = attrs.get("paired_v1", {}).get("count")
     decision = decision_id(attrs, len(completed), finalist_count)
-    counts = {}
     if screened is not None:
-        snapshots = attrs.get(f"refinement_v2/{decision}")
-        boundary = None
-        if snapshots:
-            pair = (
-                snapshots[0]
-                if refinement_snapshot is None
-                else list(refinement_snapshot)
-            )
-            if any(type(n) is not int for n in pair) or pair not in snapshots:
-                raise ValueError("Refinement manifest does not match the journal")
-            counts = dict(refinement_trials=pair[0], refinement_attempts=pair[1])
-            boundary = attrs.get(f"screening_v1/{decision}/{pair[0]}/{pair[1]}")
-        else:
-            counts = attrs.get(f"refinement_v1/{decision}", {})
-        if boundary is not None:
-            attrs = {**attrs, **boundary["settings"]}
-            trials = trials[: boundary["attempts"]]
-        else:
-            # Older snapshots retained only the number of refinement attempts.
-            attempts = counts.get("refinement_attempts", 0)
-            refinement_ids = [
-                t.number for t in trials if t.user_attrs.get("phase") == "composition"
-            ]
-            end = completed[-1].number
-            if 0 < attempts <= len(refinement_ids):
-                end = max(end, refinement_ids[attempts - 1])
-            trials = trials[: end + 1]
+        boundary = _screening_boundary(attrs, decision, refinement_snapshot)
+        trials = trials[: boundary["attempts"]]
+        if (
+            len(trials) != boundary["attempts"]
+            or sum(t.state.name == "COMPLETE" for t in trials) != screened
+            or sum(t.user_attrs.get("phase") == "composition" for t in trials)
+            != boundary["refinement_attempts"]
+        ):
+            raise ValueError("Screening manifest does not match the journal")
+        attrs = {**attrs, **boundary}
     base_count = sum(t.user_attrs.get("phase") != "composition" for t in completed)
-    selection = attrs.get(f"selection_v1/{decision}")
+    counts = dict(
+        budget=attrs.get("budget"),
+        refinement_trials=attrs.get("refinement_trials"),
+        attempts=len(trials),
+        refinement_attempts=sum(t.user_attrs.get("phase") == "composition" for t in trials),
+    )
+    # A failed extension can leave an older decision with the same number
+    # of completed trials. Only expose it for the run that actually finished.
+    selection = (
+        attrs.get(f"selection_v1/{decision}")
+        if _screening_key(decision, counts) in attrs else None
+    )
     finals = selection["finalists"] if selection else []
     places = {r["trial"]: i for i, r in enumerate(finals)}
     rows = []
@@ -939,7 +954,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         else None,
         "composition_pilot": attrs.get(f"composition_pilot/{base_count}/{finalist_count}"),
         "selection": selection,
-        "validation": attrs.get(f"validation_v1/{decision}"),
+        "validation": attrs.get(f"validation_v1/{decision}") if selection else None,
         "holdout": attrs.get(f"holdout_v1/{selection['winner']}")
         if selection
         else None,
@@ -951,9 +966,6 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         "study": attrs.get("identity"),
         "protocol": attrs.get("protocol"),
         "projection_bindings": attrs.get("projection_bindings", {}),
-        "budget": attrs.get("budget"),
-        **({"refinement_trials": attrs["refinement_trials"]} if "refinement_trials" in attrs else {}),
-        "refinement_attempts": sum(t.user_attrs.get("phase") == "composition" for t in trials),
         **counts,
         "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in trials},

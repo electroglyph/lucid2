@@ -66,8 +66,9 @@ def completed_export(
     if (
         not decision
         or report["budget"] != budget
-        or report.get("refinement_trials", 100) != refinement_trials
-        or sum(t.get("phase") != "composition" for t in report["trials"]) != budget
+        or report.get("refinement_trials") != refinement_trials
+        or report["attempts"] - report["refinement_attempts"] != budget
+        or any(state in ("RUNNING", "WAITING") for state in report["states"].values())
         or decision.get("screened") != len(report["trials"])
         or report["max_kld"] != limit
         or metadata.get("base_model") != repo
@@ -79,21 +80,6 @@ def completed_export(
     winner = report["trials"][0]
     if not winner.get("eligible") or winner["trial"] != decision["winner"]:
         return None
-    # The exporter copies the winning trial verbatim, apart from its private audit.
-    # Check these values against the journal, including the response digest.
-    expected = {
-        **{k: v for k, v in winner.items() if k != "audit"},
-        **{k: metadata[k] for k in ("draws", "schema") if k in metadata},
-        "baseline": report["baseline"],
-        "study": report["study"],
-        "checkpoint": metadata["checkpoint"],
-        "base_model": repo,
-        "selection": decision,
-        "final": winner.get("final"),
-        "max_kld": limit,
-        "validation": report["validation"],
-        "holdout": report["holdout"],
-    }
     root = work / "exports"
     if root.is_symlink():
         return None
@@ -109,35 +95,19 @@ def completed_export(
         if (
             not isinstance(row, dict)
             or row.get("publication_key") != key
-            or not matches_study(row, metadata)
-            or any(row.get(k) != v for k, v in expected.items())
+            or row.get("base_model") != repo
+            or row.get("selection") != decision
+            or not matches_study(row, report, winner)
         ):
-            continue
-        if row.get("refinement_trials", 100) != refinement_trials or row.get(
-            "refinement_attempts", 0
-        ) != report.get("refinement_attempts", 0):
             continue
         if settings.lora and not (row.get("lora") or "lora_unavailable" in row):
             continue
-        # Earlier consolidated exports rejected all native projections.
-        # Replay the saved decision once with the new adapter exporter.
-        if (
-            settings.lora
-            and output is None
-            and "lora_unavailable" in row
-            and not row.get("native_adapter_attempted")
-            and (path / "consolidated.safetensors.index.json").is_file()
-        ):
+        native = (path / "consolidated.safetensors.index.json").is_file()
+        if native != bool(metadata.get("native_decode")):
             continue
         if diagnostics and not (path / "audit.json").is_file():
             continue
-        if not row.get("source_weight_format") or not row.get("response_digest"):
-            continue
-        if row.get("verification") != {
-            "rows": row.get("draws"),
-            "seed": settings.seed,
-            "response_digest": row["response_digest"],
-        }:
+        if not row.get("source_weight_format") or "verification" not in row:
             continue
         print(
             f"[lucid2] Finalists complete. Reusing verified trial #{winner['trial']} at {path}",
@@ -148,9 +118,7 @@ def completed_export(
             winner["trial"],
             row,
             path,
-            backend="consolidated"
-            if (path / "consolidated.safetensors.index.json").exists()
-            else "hf_torch",
+            backend="consolidated" if native else "hf_torch",
             archive_path=_archive(work, row) if archive else None,
         )
     return None

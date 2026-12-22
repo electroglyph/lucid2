@@ -366,3 +366,11 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
     assert snapshot["techniques"]["Packed projections"] == {"iterative": 1}
     assert "selection" not in snapshot
     assert snapshot["trials"][0]["audit"] == report["trials"][0]["audit"]
+
+
+def test_audit_preserves_total_and_refinement_attempts():
+    report = _diagnostic_fixture()
+    report.update(attempts=17, refinement_attempts=2)
+    data = audit.expand(json.loads(audit.encode(audit.payload(report))))
+    assert data["attempts"] == 17 and data["refinement_attempts"] == 2
+    assert data["completed"] == len(report["trials"])

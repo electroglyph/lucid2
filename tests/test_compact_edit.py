@@ -168,17 +168,12 @@ def test_stage_export_restores_even_when_optional_formats_are_incompatible(
             settings=NS(seed=0, compact_edit=True, lora=True, custom_code=False),
         ),
     )
-    row = {"checkpoint": "test", "digest": "ok", "parameters": {}, "hit_indices": [0]}
-    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
-
-    stage_export(
-        session,
-        source,
-        stage,
-        row,
-        ComplianceScorer([{"text": "test", "keywords": ["ok"]}]),
+    row = dict(
+        checkpoint="test", digest="ok", parameters={}, hit_indices=[0],
+        response_digest="measured",
     )
-    assert row["response_digest"]
+    stage_export(session, source, stage, row)
+    assert row["response_digest"] == "measured"
     session.restore.assert_called_once()
     assert "lora_unavailable" in row and (stage / "renamed.safetensors").exists()
     assert not (stage / NAME).exists() and not (stage / "lora").exists()
@@ -351,3 +346,23 @@ def test_compact_rejects_layout_changes_even_with_matching_hashes(tmp_path, dama
         pytest.raises(ValueError, match="layout|header"),
     ):
         reconstruct(z, src, tmp_path / "out.safetensors", entry)
+
+
+def test_stage_export_cannot_invent_unrecorded_screening_evidence(tmp_path):
+    from unittest.mock import Mock
+    from lucid2.search.runner import stage_export
+
+    session = NS(
+        apply=Mock(return_value="edit"),
+        restore=Mock(),
+        save=Mock(),
+        generate=Mock(return_value=["ok"]),
+        local=NS(settings=NS(seed=0, custom_code=False)),
+    )
+    row = dict(parameters={}, digest="edit", hit_indices=[0])
+    with pytest.raises(ValueError, match="screening response digest"):
+        stage_export(session, tmp_path, tmp_path / "stage", row)
+    session.generate.assert_not_called()
+    session.save.assert_not_called()
+    session.restore.assert_called_once()
+    assert "response_digest" not in row

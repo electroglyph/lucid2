@@ -263,7 +263,7 @@ def test_staged_model_contains_only_referenced_sources(nested_checkpoint, tmp_pa
     )
     row = dict(parameters={}, digest="ok", response_digest="measured")
     stage = tmp_path / "export"
-    stage_export(session, nested_checkpoint, stage, row, None)
+    stage_export(session, nested_checkpoint, stage, row)
     _assert_sources(stage)
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.infra.model_code import checkpoint_sources
-from .manifest import TEMPERATURE, TOP_P, generation_settings
+from .manifest import TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
 from . import audit, kld
 
@@ -368,21 +368,16 @@ def _load(path, settings, stack, ptq, native):
         return loaded
 
 
-def stage_export(session, source, stage, row, scorer, checks=None):
+def stage_export(session, source, stage, row, checks=None):
     try:
+        if not isinstance(row.get("response_digest"), str) or not row["response_digest"]:
+            raise ValueError("Missing screening response digest. Replay with the original release.")
         if replay(session, row) != row["digest"]:
             raise ValueError("Trial replay mismatch")
         if checks is not None:
             checks["replay"] = audit.observe(audit.edited_weights, session)
             checks["replay_digest_match"] = True
         settings = session.local.settings
-        if "response_digest" not in row:
-            responses = collect_responses(
-                session.generate(scorer.prompts, settings.seed)
-            )
-            if list(scorer.get_score(responses).hit_indices) != row["hit_indices"]:
-                raise ValueError("Screening generation mismatch")
-            row["response_digest"] = response_digest(responses)
         session.save(stage)
         if getattr(settings, "compact_edit", False):
             from lucid2.infra.compact import build, NAME
@@ -393,8 +388,6 @@ def stage_export(session, source, stage, row, scorer, checks=None):
                 (stage/NAME).unlink(missing_ok=True)
                 print(f"[lucid2] Compact edit unavailable: {exc}",flush=True)
         if getattr(settings, "lora", False):
-            if getattr(getattr(session.local, "model", None), "s3_native_adapter", False):
-                row["native_adapter_attempted"] = True
             row.pop("lora", None)
             row.pop("lora_unavailable", None)
             try:
@@ -771,41 +764,16 @@ def run_search(
                 raise ValueError("Trial is not complete")
         if not ranked:
             return RealignResult(work, None, None)
-        row = dict(
-            ranked[0],
-            study=report["study"],
-            refinement_trials=report.get("refinement_trials", 0),
-            refinement_attempts=report.get("refinement_attempts", 0),
-            baseline=report["baseline"],
-            checkpoint=identity["checkpoint"],
-            schema=identity["version"],
-            draws=len(scorer.prompts),
-            settings={
-                k: v for k, v in asdict(settings).items() if k != "system_prompt"
-            },
-            generation=generation_settings(dict(kernel_info, answer_prefix=prefix)),
-        )
+        row = export_manifest(report, ranked[0])
+        row["settings"]["lora"] = settings.lora
         if _publication_key:
             row["publication_key"] = _publication_key
         if base_model:
             row["base_model"] = base_model
-        row.pop("audit", None)
         if getattr(session,"modes",None):
             row["calibration_modes"]=list(session.modes)
         if nvfp4:
             row["nvfp4_backends"] = nvfp4
-        # Manual exports can fall outside the finalists or predate selection.
-        row["selection"] = report["selection"]
-        if (
-            report.get("validation")
-            and row["selection"]
-            and row["selection"]["winner"] == row["trial"]
-        ):
-            row["validation"] = report["validation"]
-        if report["holdout"] and report["holdout"]["trial"] == row["trial"]:
-            row["holdout"] = report["holdout"]
-        if report["max_kld"] is not None:
-            row["max_kld"] = report["max_kld"]
         print(
             f"[lucid2] Selected trial #{row['trial']} | {row['parameters']['fit']} | screening {row['score']:.2%}"
             + (f" | KL {row['mean_kl']:.5f}" if "mean_kl" in row else ""),
@@ -839,7 +807,7 @@ def run_search(
                     ):
                         row["source_weight_format"] = fingerprint(path)
                     checks = {} if diagnostics is not None else None
-                    stage_export(session, path, stage, row, scorer, checks)
+                    stage_export(session, path, stage, row, checks)
                     stack.close()
                     generate = type(session).generate_loaded
                     del propose, session, loaded

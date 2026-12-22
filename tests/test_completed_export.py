@@ -37,33 +37,47 @@ def completed(tmp_path):
         "winner": 419,
         "config": {"count": 20, "passes": 10, "maximum": 40},
         "screened": 500,
-        "finalists": [{"trial": 419, "digest": "419"}],
+        "finalists": [
+            dict(trial=419, digest="419", score=1.0, matches=80, draws=80, hits_by_seed=[8] * 10)
+        ],
     }
+    panel = dict(trial=419, stock=dict(score=0, draws=8), edited=dict(score=1, draws=8))
     settings = lucid2.S3Settings(seed=777, batch_size=80, lora=True)
     recorded = asdict(settings)
     recorded.pop("system_prompt")
     metadata = {
         "base_model": "org/source",
         "checkpoint": "stock",
+        "schema": 3,
         "draws": 8,
         "settings": recorded,
         "answer_prefix": "",
     }
     for key, value in {
         "selection_v1/500": selection,
+        "screening_v2/500:100/0/500/500": dict(
+            budget=500, attempts=500, refinement_trials=100, refinement_attempts=0,
+        ),
         "identity": "study",
         "metadata": metadata,
         "budget": 500,
+        "refinement_trials": 100,
+        "baseline": 0.0,
         "max_kld": 0.1,
         "validation_v1/500": {"done": True},
-        "holdout_v1/419": {"trial": 419},
+        "holdout_v1/419": panel,
     }.items():
         study.set_user_attr(key, value)
     export = tmp_path / "exports" / "saved"
     export.mkdir(parents=True)
     row = dict(
-        **metadata,
+        **{k: v for k, v in metadata.items() if k != "answer_prefix"},
         study="study",
+        baseline=0.0,
+        budget=500,
+        attempts=500,
+        refinement_trials=100,
+        refinement_attempts=0,
         publication_key=publication_key("org/source", None, settings, {}),
         selection=selection,
         trial=419,
@@ -80,7 +94,7 @@ def completed(tmp_path):
         balance=1 - 0.5 / 2**0.5,
         verification={"rows": 8, "seed": 777, "response_digest": "resp"},
         validation={"done": True},
-        holdout={"trial": 419},
+        holdout=panel,
         lora_unavailable="unsupported",
     )
     (export / "s3.json").write_text(json.dumps(row))
@@ -146,7 +160,7 @@ def test_resume_only_never_starts_over(tmp_path):
         "seed",
         "finalists",
         "expanded",
-        "legacy_native_adapter",
+        "wrong_backend",
         "score",
         "mean_kl",
         "parameters",
@@ -162,7 +176,7 @@ def test_resume_only_never_starts_over(tmp_path):
 )
 def test_stale_export_uses_normal_journal_resume(completed, change):
     export, options, row = completed
-    if change == "legacy_native_adapter":
+    if change == "wrong_backend":
         (export / "consolidated.safetensors.index.json").touch()
     elif change in ("refinement_budget", "refinement_attempts"):
         row.update(
@@ -334,3 +348,56 @@ def test_empty_journal_has_no_completed_upload(tmp_path):
         tmp_path, None, "org/source", 1, 0.1, lucid2.S3Settings(), {}, "key",
         diagnostics=False, archive=False,
     ) is None
+
+
+def test_publication_retry_counts_pruned_base_attempts(completed):
+    export, options, row = completed
+    optuna = pytest.importorskip("optuna")
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(options["work_dir"] / "s3.journal"))
+    )
+    study = optuna.load_study(storage=storage, study_name="s3")
+    study.add_trial(optuna.trial.create_trial(state=optuna.trial.TrialState.PRUNED))
+    study.set_user_attr("budget", 501)
+    study.set_user_attr(
+        "screening_v2/500:100/0/501/501",
+        dict(budget=501, attempts=501, refinement_trials=100, refinement_attempts=0),
+    )
+    options["n_trials"] = 501
+    row.update(budget=501, attempts=501)
+    (export / "s3.json").write_text(json.dumps(row))
+    with (
+        patch("lucid2.auto.resolve_hf_model_snapshot", side_effect=AssertionError("download")),
+        patch("lucid2.auto.run_search", side_effect=AssertionError("search")),
+        patch("lucid2.auto.push_model_to_hub", return_value="url") as upload,
+    ):
+        result = lucid2.realign("org/source", **options)
+        assert result.selected_trial == 419
+        upload.assert_called_once()
+
+
+@pytest.mark.parametrize("recorded_native", [False, True])
+def test_retry_requires_recorded_backend_even_without_lora(completed, recorded_native):
+    export, options, row = completed
+    optuna = pytest.importorskip("optuna")
+    options.update(settings=replace(options["settings"], lora=False), upload_lora=False)
+    row["settings"]["lora"] = False
+    row["publication_key"] = publication_key("org/source", None, options["settings"], {})
+    if recorded_native:
+        storage = optuna.storages.JournalStorage(
+            optuna.storages.journal.JournalFileBackend(str(options["work_dir"] / "s3.journal"))
+        )
+        journal = optuna.load_study(storage=storage, study_name="s3")
+        journal.set_user_attr("metadata", dict(journal.user_attrs["metadata"], native_decode=True))
+        row["generation"]["native_decode"] = True
+    else:
+        (export / "consolidated.safetensors.index.json").touch()
+    (export / "s3.json").write_text(json.dumps(row))
+    with (
+        patch("lucid2.auto.resolve_hf_model_snapshot", return_value=export.parent),
+        patch("lucid2.auto.run_search", return_value=lucid2.RealignResult(export.parent, None, None)) as search,
+        patch("lucid2.auto.push_model_to_hub") as upload,
+    ):
+        lucid2.realign("org/source", **options)
+        upload.assert_not_called()
+        search.assert_called_once()

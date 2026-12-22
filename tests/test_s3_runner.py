@@ -572,17 +572,25 @@ def test_manual_replay_after_kl_scale_changes(monkeypatch):
 
     def row(kls):
         trials = [NS(number=i, values=[0.75, kl], user_attrs={}) for i, kl in enumerate(kls)]
-        return dict(trial=0, score=0.75, digest="edit", parameters={},
+        return dict(trial=0, score=0.75, digest="edit", parameters={}, response_digest="measured",
                     balance=observations(trials)[0].value)
 
     original = row([0.01])
     resumed = row([0.01, 0.08])
     assert original["balance"] != resumed["balance"]
-    report = dict(study="study", trials=[resumed], baseline=0, metadata={}, max_kld=0.1,
-                  selection=None, validation=None)
+    from dataclasses import asdict
+    from lucid2.search.manifest import export_manifest
+
+    settings = asdict(S3Settings(batch_size=2))
+    settings.pop("system_prompt")
+    report = dict(
+        study="study", trials=[resumed], baseline=0, max_kld=0.1, selection=None,
+        budget=2, attempts=2, refinement_trials=0, refinement_attempts=0,
+        metadata=dict(checkpoint="stock", schema=3, draws=1, settings=settings),
+    )
     monkeypatch.setattr("lucid2.search.study.ranking", lambda *a, **kw: report)
     monkeypatch.setattr("lucid2.auto.realign", lambda *a, **kw: kw["trial"])
-    manifest = dict(original, study="study", settings={}, selection=None)
+    manifest = export_manifest(dict(report, budget=1, attempts=1), original)
     assert replay_s3(manifest, model="model", work_dir="work") == 0
 
 

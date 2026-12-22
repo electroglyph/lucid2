@@ -10,7 +10,7 @@ def replay_s3(
 ):
     """Verify the selected journal row before loading any model or exporting."""
     from lucid2.auto import is_hf_repo_id, realign
-    from lucid2.search.manifest import matches_study
+    from lucid2.search.manifest import matches_study, snapshot
     from lucid2.search.runner import Settings
     from lucid2.search.study import ranking
 
@@ -52,76 +52,15 @@ def replay_s3(
     if not isinstance(config, dict):
         raise ValueError("Invalid finalist configuration in manifest")
     count = config.get("count")
-    snapshot = None
-    if "refinement_trials" in manifest or "refinement_attempts" in manifest:
-        snapshot = (
-            manifest.get("refinement_trials"),
-            manifest.get("refinement_attempts"),
-        )
+    boundary = snapshot(manifest) if selection is not None else None
     report = ranking(
-        work_dir, screened=screened, finalist_count=count, refinement_snapshot=snapshot
+        work_dir, screened=screened, finalist_count=count, refinement_snapshot=boundary
     )
     recorded = next(
         (row for row in report["trials"] if row["trial"] == manifest["trial"]), None
     )
-    if (
-        not matches_study(manifest, report["metadata"])
-        or manifest["study"] != report["study"]
-        or recorded is None
-        or any(
-            recorded[k] != manifest.get(k) for k in ("parameters", "digest", "score")
-        )
-    ):
+    if recorded is None or not matches_study(manifest, report, recorded):
         raise ValueError("S³ manifest does not match this study")
-    metrics = (
-        "matches",
-        "hit_indices",
-        "response_lengths",
-        "mean_kl",
-        "kl_measurement",
-        "kl_by_prompt",
-        "eligible",
-        "hits_by_prompt",
-        "lucid2_version",
-    )
-    expected = {key: recorded.get(key) for key in metrics}
-    # Balance is scaled by the median KL of the screened population.
-    # Manual exports without a snapshot can outlive that population.
-    if screened is not None:
-        expected["balance"] = recorded.get("balance")
-    expected.update(
-        baseline=report["baseline"],
-        draws=report["metadata"].get("draws"),
-        checkpoint=report["metadata"].get("checkpoint"),
-        schema=report["metadata"].get("schema"),
-        max_kld=report["max_kld"],
-        validation=report["validation"]
-        if selection and selection.get("winner") == recorded["trial"]
-        else None,
-    )
-    if any(
-        key in manifest and manifest[key] != value for key, value in expected.items()
-    ):
-        raise ValueError("Evaluation manifest does not match the journal")
-    if selection is not None or "final" in manifest:
-        if selection != report["selection"] or manifest.get("final") != recorded.get(
-            "final"
-        ):
-            raise ValueError("Finalist manifest does not match the journal")
-    if "holdout" in manifest and (
-        manifest["holdout"] != report["holdout"]
-        or (report["holdout"] or {}).get("trial") != recorded["trial"]
-    ):
-        raise ValueError("Holdout manifest does not match the journal")
-    digest = manifest.get("response_digest")
-    if "response_digest" in recorded and digest != recorded["response_digest"]:
-        raise ValueError("Generation manifest does not match the journal")
-    if "verification" in manifest and manifest["verification"] != dict(
-        rows=report["metadata"]["draws"],
-        seed=report["metadata"]["settings"]["seed"],
-        response_digest=digest,
-    ):
-        raise ValueError("Export verification manifest does not match the journal")
     settings = dict(manifest["settings"])
     if settings.pop("custom_code", False) and not custom_code:
         raise ValueError("Replay requires explicit opt-in to model Python")
@@ -139,7 +78,7 @@ def replay_s3(
         settings=Settings(**settings, custom_code=custom_code),
         trial=recorded["trial"],
         _replay_screened=screened,
-        _replay_refinements=snapshot,
+        _replay_refinements=boundary,
         _replay_finalist_count=count,
         **kwargs,
     )

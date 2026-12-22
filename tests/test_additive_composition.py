@@ -160,6 +160,8 @@ def _composition_run(tmp_path, monkeypatch, crossover=False):
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: session.kl)
 
     def propose(t):
+        if getattr(session, "exhausted", False):
+            return None
         p = {
             "i": t.number,
             "fit": "regression",
@@ -1259,3 +1261,52 @@ def test_mixed_precision_identity_uses_only_deployed_storage(
         assert merged == full
         session.restore()
     assert not session.original and not codec.edited
+
+
+def test_replay_disambiguates_base_attempts_after_exhaustion(tmp_path, monkeypatch):
+    from lucid2.search import audit
+    from lucid2.search.study import ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    first = ranking(tmp_path)
+    session.exhausted = True
+    run(4, 0, diagnostics=lambda *a, **kw: None)
+    second = ranking(tmp_path)
+    run(4, 0, diagnostics=lambda *a, **kw: None)
+    third = ranking(tmp_path)
+    assert [len(r["states"]) for r in (first, second, third)] == [2, 3, 4]
+    assert first["selection"] == second["selection"] == third["selection"]
+    with pytest.raises(ValueError, match="ambiguous"):
+        ranking(tmp_path, screened=2, refinement_snapshot=(0, 0))
+    for capture in (first, second, third):
+        replay = ranking(
+            tmp_path, screened=2,
+            refinement_snapshot=(0, 0, capture["budget"], len(capture["states"])),
+        )
+        assert replay["states"] == capture["states"]
+        assert audit.payload(replay) == audit.payload(capture)
+    with pytest.raises(ValueError, match="manifest"):
+        ranking(tmp_path, screened=2, refinement_snapshot=(0, 0, 4, 2))
+
+
+def test_failed_extension_cannot_inherit_a_completed_selection(tmp_path, monkeypatch):
+    from lucid2.search.study import ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    original = ranking(tmp_path)
+    assert original["selection"]
+    with monkeypatch.context() as patch:
+        def fail(_):
+            raise KeyboardInterrupt
+        patch.setattr(session, "apply", fail)
+        with pytest.raises(KeyboardInterrupt):
+            run(3, 0)
+    unfinished = ranking(tmp_path)
+    assert unfinished["states"][2] == "FAIL"
+    assert unfinished["selection"] is None
+    assert all("final" not in t for t in unfinished["trials"])
+    assert ranking(tmp_path, screened=2, refinement_snapshot=(0, 0, 2, 2)) == original
+    run(3, 0)
+    assert ranking(tmp_path)["selection"] == original["selection"]

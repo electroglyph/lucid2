@@ -14,13 +14,31 @@ def replay_record():
     settings = asdict(S3Settings(batch_size=4))
     settings.pop("system_prompt")
     row = dict(
-        trial=1, digest="edit", score=1.0, parameters={"fit": "ridge"}, matches=2
+        trial=1,
+        digest="edit",
+        score=1.0,
+        parameters={"fit": "regression"},
+        matches=2,
+        response_digest="measured",
     )
-    metadata = dict(settings=settings, draws=2)
+    metadata = dict(
+        settings=settings, draws=2, checkpoint="stock", schema=3, answer_prefix=""
+    )
     report = dict(
-        study="study", trials=[row], baseline=0, metadata=metadata, max_kld=0.1
+        study="study",
+        trials=[row],
+        baseline=0,
+        metadata=metadata,
+        max_kld=0.1,
+        budget=2,
+        attempts=2,
+        refinement_trials=0,
+        refinement_attempts=0,
+        selection=None,
     )
-    manifest = dict(row, study="study", settings=dict(settings))
+    from lucid2.search.manifest import export_manifest
+
+    manifest = export_manifest(report, row)
     return manifest, report
 
 
@@ -107,7 +125,56 @@ def test_replay_verifies_generation_recipe(replay_record, name, value):
 
 def test_missing_generation_settings_cannot_bypass_replay_check(replay_record):
     manifest, report = replay_record
-    report["metadata"]["answer_prefix"] = "recorded"
+    del manifest["generation"]
+    with (
+        patch("lucid2.search.study.ranking", return_value=report),
+        patch("lucid2.auto.realign") as run,
+    ):
+        with pytest.raises(ValueError, match="manifest"):
+            replay_s3(manifest, model="org/model", work_dir="work")
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["packing", "writer", "nested_type", "score_key", "missing_digest", "digest_type"],
+)
+def test_replay_requires_exact_deployed_record(replay_record, change):
+    from copy import deepcopy
+
+    manifest, report = replay_record
+    row = report["trials"][0]
+    row.update(
+        response_digest="measured",
+        encoded_projections={"writer": "hybrid"},
+        writer_stats={"writer": {"rank": 1}},
+        parameters={"fit": "regression", "writers": [[0, 1]]},
+    )
+    manifest.update(deepcopy(row))
+    if change == "packing":
+        manifest["encoded_projections"]["writer"] = "stochastic"
+    elif change == "writer":
+        manifest["writer_stats"]["writer"]["rank"] = 3
+    elif change == "nested_type":
+        manifest["parameters"]["writers"][0][1] = True
+    elif change == "score_key":
+        del manifest["matches"]
+    elif change == "missing_digest":
+        del row["response_digest"]
+    else:
+        row["response_digest"] = manifest["response_digest"] = True
+    with (
+        patch("lucid2.search.study.ranking", return_value=report),
+        patch("lucid2.auto.realign") as run,
+    ):
+        with pytest.raises(ValueError, match="manifest"):
+            replay_s3(manifest, model="org/model", work_dir="work")
+        run.assert_not_called()
+
+
+def test_weight_export_needs_its_reload_verification(replay_record):
+    manifest, report = replay_record
+    manifest["source_weight_format"] = "layout"
     with (
         patch("lucid2.search.study.ranking", return_value=report),
         patch("lucid2.auto.realign") as run,
