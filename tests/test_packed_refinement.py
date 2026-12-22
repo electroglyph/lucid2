@@ -86,7 +86,8 @@ def test_projection_comparison_follows_measured_feasibility():
 
 
 def test_packed_pair_restores_both_writers_and_replays(monkeypatch):
-    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+    import torch
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession, writer_names
 
     session = PackedSession.__new__(PackedSession)
 
@@ -95,15 +96,18 @@ def test_packed_pair_restores_both_writers_and_replays(monkeypatch):
 
     matrices = {0: Matrix(), 4: Matrix()}
     session.writers = {i: NS(matrix=m) for i, m in matrices.items()}
+    session.local = NS(
+        model=NS(source=NS(meta={"qwen35.full_attention_interval": 4})),
+        branches={(i, 0): w for i, w in session.writers.items()},
+    )
     session.original, session.changes = {}, {}
 
-    def edit(p, digest):
+    def edit(p):
         i = p["writers"][0][0]
         matrix = matrices[i]
         session.original[matrix] = matrix.packed
         matrix.packed = p["projection"].encode()
-        session.changes[str(i)] = matrix.packed
-        digest.update(matrix.packed)
+        session.changes[writer_names(i, 4)[0]] = torch.tensor(list(matrix.packed))
 
     monkeypatch.setattr(session, "_edit_window", edit)
     params = trial(0, 0.9, 0.08, second=2.0).user_attrs["parameters"]
@@ -199,7 +203,7 @@ def test_pair_rolls_back_on_second_window_failure(monkeypatch):
     session.writers = {0: NS(matrix=m), 4: NS(matrix=Matrix())}
     session.original, session.changes = {}, {}
 
-    def edit(p, digest):
+    def edit(p):
         if p["writers"][0][0] == 4:
             raise RuntimeError("second writer failed")
         session.original[m] = m.packed
@@ -582,3 +586,128 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
     result = run("split", 6)
     assert result == run("whole", 6)
     assert any(action == "expand" for _, action, *_ in result)
+
+
+@pytest.mark.parametrize("zero", [0, 0.0])
+def test_expansion_recognizes_equivalent_rejected_defaults(zero):
+    from lucid2.search.packed import Expansion
+    from lucid2.search.schedule import locations
+
+    session = NS(
+        windows=[(9, [8, 9])],
+        writers=dict.fromkeys(range(10)),
+        x={(i, 0): True for i in range(10)},
+        eligible=set(),
+    )
+    plan = list(locations(session))
+    grid = Expansion(session, plan)
+    parent = Observation(0, {"parameters": plan[0], "mean_kl": 0.01}, 0.8, 0.1)
+    wider, _ = grid.propose([parent], 0.1)
+    parent.user_attrs["rejected"] = [dict(wider, input_protection=zero)]
+    middle, _ = grid.propose([parent], 0.1)
+    assert len(middle["writers"]) == 3
+    parent.user_attrs["rejected"] = [dict(wider, input_protection=0.5)]
+    assert grid.propose([parent], 0.1)[0] == wider
+
+
+def test_packed_expanded_and_composed_bytes_have_one_digest(monkeypatch):
+    import torch
+    from lucid2.modifiers.shared_subspace_steering.ptq import (
+        PackedSession,
+        writer_names,
+    )
+
+    session = PackedSession.__new__(PackedSession)
+    session.original, session.changes = {}, {}
+    session.writers = {}
+    for i in (9, 10):
+        matrix = torch.nn.Module()
+        matrix.packed = torch.zeros(1, dtype=torch.uint8)
+        matrix.signs = torch.ones(1)
+        session.writers[i] = NS(matrix=matrix)
+    session.local = NS(
+        model=NS(source=NS(meta={"qwen35.full_attention_interval": 4})),
+        branches={(i, 0): w for i, w in session.writers.items()},
+    )
+
+    def edit(p):
+        for i, j in p["writers"]:
+            name = writer_names(i, 4)[j]
+            matrix = session.writers[i].matrix
+            session.original[matrix] = matrix.packed
+            matrix.packed = torch.full_like(matrix.packed, i)
+            session.changes[name] = matrix.packed
+
+    monkeypatch.setattr(session, "_edit_window", edit)
+    anchor = {"fit": "regression", "writers": [[10, 0]]}
+    donor = dict(anchor, writers=[[9, 0]])
+    expanded = dict(anchor, writers=[[9, 0], [10, 0]])
+    direct = session.apply(expanded)
+    expected = dict(session.changes)
+    session.restore()
+    a = session.apply(anchor)
+    session.restore()
+    d = session.apply(donor)
+    session.restore()
+    combined = dict(
+        anchor,
+        composition={
+            "anchor_digest": a,
+            "donor_digest": d,
+            "donor": donor,
+            "gain": 1.0,
+        },
+    )
+    merged = session.apply(combined)
+    assert session.changes == expected
+    session.restore()
+    assert direct == merged
+    reverse = dict(expanded, writers=list(reversed(expanded["writers"])))
+    assert session.apply(reverse) == direct
+    session.restore()
+    session.legacy_digest_order = True
+    assert session.apply(expanded) == direct
+    session.restore()
+    import hashlib
+
+    legacy = hashlib.sha256()
+    for name in sorted(expected):
+        legacy.update(name.encode())
+        legacy.update(expected[name].numpy())
+    assert legacy.hexdigest() != direct
+    assert session.apply(combined) == legacy.hexdigest()
+    session.restore()
+
+
+@pytest.mark.parametrize("replay", ["first", "different"])
+def test_comparison_reports_only_verified_results(replay, capsys):
+    from comparison.bonsai import evaluate_case
+
+    digests = iter(["first", replay])
+    restores = []
+    session = NS(
+        generate=lambda *_: (),
+        apply=lambda _: next(digests),
+        restore=lambda: restores.append(True),
+    )
+    scorer = NS(prompts=(), get_score=lambda _: NS(value=0.5))
+    args = (
+        session,
+        scorer,
+        lambda: [0.0],
+        "case",
+        {"fit": "regression"},
+        [1, 2],
+        False,
+    )
+    if replay == "first":
+        evaluate_case(*args)
+        assert capsys.readouterr().out.splitlines() == [
+            "case 1 0.5 0.0 first",
+            "case 2 0.5 0.0 first",
+        ]
+    else:
+        with pytest.raises(RuntimeError, match="Digest changed"):
+            evaluate_case(*args)
+        assert not capsys.readouterr().out
+    assert len(restores) == 2

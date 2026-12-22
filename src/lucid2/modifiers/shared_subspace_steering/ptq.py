@@ -447,6 +447,22 @@ def _combine_blocks(stock, anchor, donor, gain):
 
 class PackedSession(Session):
     supports_composition = True
+    legacy_digest_order = False
+
+    def _changes_digest(self, *, composed=False):
+        # A disjoint composition can deploy exactly the same bytes as one
+        # wider window. Both paths must hash the same sequence of tensors.
+        if self.legacy_digest_order:
+            names = sorted(self.changes) if composed else self.changes
+        else:
+            interval = self.local.model.source.meta["qwen35.full_attention_interval"]
+            sites = {writer_names(i, interval)[j]: (i, j) for i, j in self.local.branches}
+            names = sorted(self.changes, key=sites.__getitem__)
+        digest = hashlib.sha256()
+        for name in names:
+            digest.update(name.encode())
+            digest.update(self.changes[name].numpy())
+        return digest.hexdigest()
 
     def capture_composition(self):
         interval = self.local.model.source.meta["qwen35.full_attention_interval"]
@@ -488,17 +504,13 @@ class PackedSession(Session):
                     self.changes[name] = updated
             if not changed or not self.changes:
                 return ""
-            digest = hashlib.sha256()
-            for name, packed in sorted(self.changes.items()):
-                digest.update(name.encode())
-                digest.update(packed.numpy())
             self.writer_stats["composition"] = {
                 "changed_writers": len(self.changes),
                 "layers": sorted({int(name.split(".")[1]) for name in self.changes}),
                 "donor_writers": len(donor),
                 "gain": gain,
             }
-            return digest.hexdigest()
+            return self._changes_digest(composed=True)
 
         return merge
 
@@ -604,18 +616,17 @@ class PackedSession(Session):
             ):
                 raise ValueError("Packed windows must be disjoint")
         self.projection_stats = {}
-        digest = hashlib.sha256()
         for window in windows:
             before = len(self.changes)
             if "_encoded_projections" in p:
                 window = dict(window, _encoded_projections=p["_encoded_projections"])
-            self._edit_window(window, digest)
+            self._edit_window(window)
             if len(self.changes) == before:
                 self.restore()
                 return ""
-        return digest.hexdigest()
+        return self._changes_digest()
 
-    def _edit_window(self, p, digest):
+    def _edit_window(self, p):
         from bonsai_trainer.codec import pack, unpack
 
         method = p.get("projection", "stochastic")
@@ -798,8 +809,6 @@ class PackedSession(Session):
             self.original[matrix] = matrix.packed
             matrix.packed = packed.to(device)
             self.changes[name] = packed
-            digest.update(name.encode())
-            digest.update(packed.numpy())
 
     def restore(self):
         for m, packed in self.original.items():

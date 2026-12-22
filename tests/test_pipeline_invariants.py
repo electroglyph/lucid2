@@ -245,7 +245,7 @@ def test_packed_companion_interrupt_restores_both_windows():
     for m, tensor in zip(matrices, stock, strict=True):
         m.packed = tensor
 
-    def edit_window(p, digest):
+    def edit_window(p):
         i = p["writers"][0][0]
         m = matrices[i]
         session.original[m] = m.packed

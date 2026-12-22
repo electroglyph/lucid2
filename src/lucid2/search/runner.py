@@ -607,6 +607,9 @@ def run_search(
                 for writer in loaded.branches.values():
                     writer.legacy_prefix = True
             session = PackedSession(loaded, g, b)
+            session.legacy_digest_order = trial is not None and not metadata.get(
+                "ptq_site_order"
+            )
             session.legacy_rounding = trial is not None and not metadata.get("ptq_scale_bounds")
             loaded.settings = settings
         else:
@@ -726,7 +729,11 @@ def run_search(
                 **kernel_info,
                 **principal_info,
                 **({"base_model": base_model} if base_model else {}),
-                **({"ptq_scale_bounds": 1, "ptq_stable_prefix": 1} if ptq else {}),
+                **(
+                    {"ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
+                    if ptq
+                    else {}
+                ),
                 "checkpoint": identity["checkpoint"],
                 "schema": identity["version"],
                 "answer_prefix": prefix,

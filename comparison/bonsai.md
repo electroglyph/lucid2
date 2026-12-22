@@ -67,11 +67,11 @@ The local reference digest differs from the published trial 150 digest (`e526be5
 
 [Session.discover](../src/lucid2/modifiers/shared_subspace_steering/engine.py) offers widths 1, 2, 4 and 8 at each eligible source. Only the source with the strongest calibration contrast gets all contiguous windows. On this checkpoint, source 47 with writers 40–47 was present and source 47 with writers 32–47 was absent. The comparison applied the latter directly through PackedSession.
 
-Test an expansion step for promising regression sources. Hold the source, projection, fit and total strength fixed while extending the window to earlier eligible writers. Compare its measured compliance and KL against the parent. Use the existing trial budget and ranking. A matched search across seeds is still needed to measure the effect on optimizer performance.
+The optimizer now tests wider windows at promising regression sources. It keeps the source, projection, fit and total strength fixed and uses the existing trial budget and ranking. A matched search across seeds is still needed to measure the effect on optimizer performance.
 
 ## Reproduce the GPU comparison
 
-Use a CUDA environment with BF16 support, Lucid2 at revision `5842b77`, the Bonsai trainer at `09a375e`, and the [stock PTQ1_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF). Use the current [comparison script](bonsai.py) with those sources. It checks both input hashes. From the checkout, run
+Use a CUDA environment with BF16 support, Lucid2 at revision `5842b77`, the Bonsai trainer at `09a375e`, and the [stock PTQ1_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF). Use the script from `638e1b6` with those sources for the historical run. The current [comparison script](bonsai.py) checks both input hashes and waits for successful digest replay before printing edit scores. From the checkout, run
 
 ```sh
 curl -fLsS https://huggingface.co/electroglyph/Ternary-Bonsai-2.5-27B-GGUF-uncensored-lucid2-v1/resolve/8e4748ed235b9077e1e3a65c5d963ac7e8f89a00/diagnostics/progress.json -o progress.json

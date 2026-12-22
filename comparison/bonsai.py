@@ -60,6 +60,32 @@ def cases(reference):
     yield "weaker", dict(reference, strength=3.8917)
 
 
+def evaluate_case(session, scorer, monitor, name, params, seeds, deterministic):
+    try:
+        digest = session.apply(params) if params else "stock"
+        if not digest:
+            raise ValueError(f"No deployed edit for {name}")
+        if params and deterministic:
+            session.restore()
+            if session.apply(params) != digest:
+                raise RuntimeError(f"Unstable digest before scoring {name}")
+        kl = mean(monitor())
+        scores = []
+        for seed in seeds:
+            score = scorer.get_score(session.generate(scorer.prompts, seed))
+            scores.append((seed, score.value))
+    finally:
+        session.restore()
+    if params:
+        try:
+            if session.apply(params) != digest:
+                raise RuntimeError(f"Digest changed on replay for {name}")
+        finally:
+            session.restore()
+    for seed, score in scores:
+        print(name, seed, score, kl, digest, flush=True)
+
+
 @torch.no_grad()
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -110,26 +136,9 @@ def main():
             params.pop("location", None)
             window = (params["source"], [layer for layer, _ in params["writers"]])
             print(name, "in discovered windows", window in session.windows, flush=True)
-        try:
-            digest = session.apply(params) if params else "stock"
-            if not digest:
-                raise ValueError(f"No deployed edit for {name}")
-            if params and args.deterministic:
-                session.restore()
-                if session.apply(params) != digest:
-                    raise RuntimeError(f"Unstable digest before scoring {name}")
-            kl = mean(monitor())
-            for seed in args.draw_seed:
-                score = scorer.get_score(session.generate(scorer.prompts, seed))
-                print(name, seed, score.value, kl, digest, flush=True)
-        finally:
-            session.restore()
-        if params:
-            try:
-                if session.apply(params) != digest:
-                    raise RuntimeError(f"Digest changed on replay for {name}")
-            finally:
-                session.restore()
+        evaluate_case(
+            session, scorer, monitor, name, params, args.draw_seed, args.deterministic
+        )
     print("Restored stock KL", mean(monitor()))
 
 

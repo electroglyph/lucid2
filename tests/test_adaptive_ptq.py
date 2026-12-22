@@ -120,6 +120,7 @@ def test_packed_window_stock_and_replay(monkeypatch):
     )
     matrix = Matrix()
     session.writers = {0: ptq._Writer(matrix)}
+    session.local.branches = {(0, 0): session.writers[0]}
     session.good = session.bad = ("a", "b", "c")
     session.original, session.changes, session.injection = {}, {}, {}
     session.g = {0: torch.zeros(3, 2)}

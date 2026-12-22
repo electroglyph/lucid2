@@ -21,7 +21,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 After startup, a packed search with KL controls can compare a single regression window with a wider one ending at the same source. The parent must have matched at least one phrase, stayed below the KL limit and used consecutive calibrated writers up to the source. Candidates compete by their measured compliance and KL balance. Pairing, projection comparisons, strength tuning and independent proposals still compete for the same base trials.
 
-The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. The optimizer can revisit completed extensions and tune their parameters later.
+The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. Omitting input protection and explicitly setting it to zero count as the same setting. The optimizer can revisit completed extensions and tune their parameters later.
 
 Start a fresh PTQ1_0 study for the updated protocol. Older journals remain available for digest-checked replay. No CLI option is required.
 

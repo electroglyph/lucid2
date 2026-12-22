@@ -33,9 +33,16 @@ def _key(p):
         "independent": False,
         "normalize": False,
     }
-    canonical = {**defaults, **p}
+
+    def normalize(window):
+        result = {**defaults, **window}
+        if result.get("input_protection") == 0:
+            del result["input_protection"]
+        return result
+
+    canonical = normalize(p)
     if "companion" in p:
-        canonical["companion"] = {**defaults, **p["companion"]}
+        canonical["companion"] = normalize(p["companion"])
     return json.dumps(canonical, sort_keys=True)
 
 
