@@ -384,12 +384,21 @@ def stage_export(session, source, stage, row, scorer, checks=None):
                 (stage/NAME).unlink(missing_ok=True)
                 print(f"[lucid2] Compact edit unavailable: {exc}",flush=True)
         if getattr(settings, "lora", False):
-            from lucid2.infra.lora import export_lora
-
+            row.pop("lora", None)
+            row.pop("lora_unavailable", None)
             try:
-                row["lora"] = export_lora(session, stage / "lora")
-            except ValueError as exc:
-                row["lora_unavailable"] = str(exc)
+                from lucid2.infra.lora import export_lora
+
+                with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+                    adapter = Path(tmp) / "lora"
+                    metadata = export_lora(session, adapter)
+                    adapter.rename(stage / "lora")
+                row["lora"] = metadata
+            except Exception as exc:
+                # Optional adapter failures must not discard the merged checkpoint.
+                row["lora_unavailable"] = (
+                    str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                )
                 print(f"[lucid2] LoRA unavailable: {exc}", flush=True)
         if settings.custom_code:
             for f in source.glob("*.py"):

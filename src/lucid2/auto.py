@@ -364,6 +364,7 @@ def realign(
 
     n_startup_trials overrides settings.startup within the total n_trials budget.
     require_lora=True requests adapter upload and prevents merged-only publication.
+    If required LoRA export fails, the result includes the saved export and no Hub URL.
     For local models, base_model="org/model" links the source on the model card.
     Supply kl_prompts to replace the built-in controls. Replay uses the recorded limit.
     A principal_adapter directory or Hub ID seeds rank-one writer refits.
@@ -432,11 +433,26 @@ def realign(
         **kwargs,
     )
     if push_to_hub and result.output:
+        def retry_command(include_lora):
+            import shlex
+
+            command = ["lucid2", "upload", str(result.output), push_to_hub]
+            if hub_private:
+                command.append("--private")
+            if include_lora:
+                command.append("--upload-lora")
+            if upload_diagnostics:
+                command.append("--upload-diagnostics")
+            return shlex.join(command)
+
         if require_lora and not (result.artifact or {}).get("lora"):
             reason = (result.artifact or {}).get("lora_unavailable", "No adapter was exported")
-            raise ValueError(
-                f"LoRA required for publication: {reason}. Export retained at {result.output}"
+            print(
+                f"[lucid2] Model upload skipped because require_lora=True. {reason}. "
+                f"To publish the saved merged model, run {retry_command(False)}",
+                flush=True,
             )
+            return result
         if upload_lora and result.artifact and "lora_unavailable" in result.artifact:
             print("[lucid2] Publishing the merged model without an adapter", flush=True)
             upload_lora = False
@@ -452,16 +468,7 @@ def realign(
                 upload_lora=upload_lora,
             )
         except (Exception, KeyboardInterrupt):
-            import shlex
-
-            command = ["lucid2", "upload", str(result.output), push_to_hub]
-            if hub_private:
-                command.append("--private")
-            if upload_lora:
-                command.append("--upload-lora")
-            if upload_diagnostics:
-                command.append("--upload-diagnostics")
-            print(f"[lucid2] Export retained. Retry with {shlex.join(command)}", flush=True)
+            print(f"[lucid2] Export retained. Retry with {retry_command(upload_lora)}", flush=True)
             raise
         print("[lucid2] Upload complete", flush=True)
     return result

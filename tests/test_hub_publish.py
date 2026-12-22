@@ -675,15 +675,19 @@ def test_replay_with_local_override_recovers_archived_base_model(tmp_path):
     assert run.call_args.kwargs["base_model"] == "org/stock"
 
 
-def test_require_lora_blocks_merged_only_publication(tmp_path):
+def test_require_lora_blocks_merged_only_publication(tmp_path, capsys):
     with (
         patch("lucid2.auto.run_search") as search,
         patch("lucid2.auto.push_model_to_hub") as push,
     ):
         search.return_value.output = tmp_path
         search.return_value.artifact = {"lora_unavailable": "unsupported fit"}
-        with pytest.raises(ValueError, match="unsupported fit"):
-            lucid2.realign(tmp_path, push_to_hub="org/model", require_lora=True)
+        result = lucid2.realign(tmp_path, push_to_hub="org/model", require_lora=True)
+        assert result is search.return_value
+        output = capsys.readouterr().out
+        assert "unsupported fit" in output
+        assert f"lucid2 upload {tmp_path} org/model" in output
+        assert "--upload-lora" not in output
         push.assert_not_called()
         assert search.call_args.kwargs["settings"].lora
         assert "require_lora" not in search.call_args.kwargs

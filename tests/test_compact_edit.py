@@ -127,7 +127,18 @@ def test_corrupt_delta_publishes_no_partial_files(tmp_path, damage):
     assert not (tmp_path / "dest").exists()
 
 
-def test_stage_export_restores_even_when_optional_formats_are_incompatible(tmp_path):
+@pytest.mark.parametrize("write_failure", [False, True])
+def test_stage_export_restores_even_when_optional_formats_are_incompatible(
+    tmp_path, monkeypatch, write_failure
+):
+    if write_failure:
+        def fail_write(session, directory):
+            directory.mkdir()
+            (directory / "adapter_model.safetensors").write_bytes(b"partial")
+            raise OSError("adapter write failed")
+
+        monkeypatch.setattr("lucid2.infra.lora.export_lora", fail_write)
+
     from unittest.mock import Mock
 
     from lucid2.search.runner import stage_export
