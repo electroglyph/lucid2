@@ -1221,7 +1221,7 @@ class Session:
         return deployed_digest(touched, self.original)
 
 
-def deployed_digest(touched, original):
+def deployed_digest(touched, original, *, deployed=None):
     """Use the same writer order and identifiers for direct and refined fits."""
     digest = hashlib.sha256()
     changed = False
@@ -1230,6 +1230,8 @@ def deployed_digest(touched, original):
         if torch.equal(data, original[w].contiguous().view(torch.uint8).cpu()):
             continue
         changed = True
+        if deployed is not None:
+            deployed.append(name)
         digest.update(f"{name}:".encode())
         digest.update(data.numpy())
     return digest.hexdigest() if changed else ""

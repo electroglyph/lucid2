@@ -111,8 +111,7 @@ def test_overlap_restore_and_replay(tmp_path):
         session.apply(params)
 
 
-@pytest.mark.parametrize("crossover", [False, True])
-def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
+def _composition_run(tmp_path, monkeypatch, crossover=False):
     optuna = pytest.importorskip("optuna")
     pytest.importorskip("torch")
     from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -131,6 +130,8 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
         def apply(self, p):
             assert self.edit is None
             c = p.get("composition")
+            if c and getattr(self, "unchanged", False):
+                return ""
             if c and crossover:
                 self.edit = (p["i"], c["transfers"][0]["trial"], c["gain"])
             else:
@@ -175,12 +176,13 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
         t.set_user_attr("digest", session.apply(p))
         return p
 
-    def run(budget, extra):
+    def run(budget, extra, diagnostics=None):
         return study.run_study(
             tmp_path,
             identity={"fixture": 1},
             budget=budget,
             refinement_trials=extra,
+            diagnostics=diagnostics,
             seed=42,
             applied=True,
             session=session,
@@ -191,6 +193,14 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
             finalists=Finalists(2, 2, 2),
         )
 
+    return session, run
+
+
+@pytest.mark.parametrize("crossover", [False, True])
+def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
+    from lucid2.search import study
+
+    session, run = _composition_run(tmp_path, monkeypatch, crossover)
     assert run(2, 0).number == 0
     assert run(2, 1).number == 2
     report = study.ranking(tmp_path)
@@ -343,9 +353,11 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
             if "composition" in p:
                 return super().apply(p)
             self.factors, self.writer_stats = {}, {}
+            self._touched = {}
             for name in p["sites"]:
                 m = getattr(model, name)
                 storage = m.s3_storage if kind == "q4" else m.weight
+                self._touched[storage] = "0.0" if name == "first" else "1.0"
                 self.original[storage] = storage.clone()
                 value = m.s3_project(m.weight.float() + p["change"])
                 storage.copy_(m.s3_deploy() if kind == "q4" else value)
@@ -400,6 +412,7 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
         digest = session.apply(params)
         assert digest
         if gain is not None:
+            assert session.writer_stats["composition"]["layers"] == [0, 1]
             assert torch.equal(model.first.weight, stock + 1 + 2 * gain)
             assert torch.equal(model.second.weight, stock + 2 * gain)
         out = tmp_path / "export"
@@ -506,6 +519,7 @@ def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident):
     digest = session.apply(params)
     assert digest
     assert session.writer_stats["composition"]["layers"] == [0]
+    assert set(session.writer_stats["composition"]["writers"]) == set(session.changes)
     out = tmp_path / "merged"
     session.save(out)
     saved = GGUF(out / "model.gguf")
@@ -974,3 +988,169 @@ def test_gain_acceleration_cannot_jump_past_only_feasible_deployment(unchanged):
     )
     assert result and attrs["digest"] == "feasible"
     assert attrs["composition"]["gain"] == 0.125
+
+
+@pytest.mark.parametrize("site_digest", [True, False])
+def test_composed_card_counts_only_deployed_writers(site_digest):
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.reporting.cards import _method_lines
+
+    class Fixture(Session):
+        def apply(self, p):
+            if "composition" in p:
+                return super().apply(p)
+            self.writer_stats, self.factors, self._touched = {}, {}, {}
+            for i, j in p["writers"]:
+                name = f"{i}.{j}"
+                if i == 3:
+                    self.writer_stats[name] = {"skipped": "No eligible direction"}
+                    continue
+                self.writer_stats[name] = {"clipped": i == 2}
+                w = self.local.model[i]
+                self._touched[w] = name
+                self.original[w] = w.clone()
+                w.fill_(p["shift"])
+            return str(p["shift"])
+
+    session = Fixture.__new__(Fixture)
+    weights = torch.nn.ParameterList([torch.zeros(1) for _ in range(4)])
+    session.local, session.original, session.codec = NS(model=weights), {}, None
+    donor = dict(fit="regression", writers=[[0, 0], [2, 0], [3, 0]], shift=-1)
+    params = dict(
+        fit="regression",
+        writers=[[0, 0], [1, 0]],
+        shift=1,
+        composition=dict(
+            anchor_digest="1",
+            donor_digest="-1",
+            donor=donor,
+            gain=1.0,
+            site_digest=site_digest,
+            anchor_trial=0,
+            donor_trial=1,
+        ),
+    )
+    digest = session.apply(params)
+    assert digest and [w.item() for w in weights] == [0, 1, -1, 0]
+    row = dict(trial=2, parameters=params, writer_stats=session.writer_stats)
+    lines = _method_lines(row, "Export", [])
+    assert "- **Edited layers** 1, 2" in lines
+    assert (
+        "- **Writer limits** Strength was clipped on 1 of 2 active projections."
+        in lines
+    )
+    session.restore()
+    assert all(w.item() == 0 for w in weights)
+    assert session.apply(params) == digest
+    session.restore()
+
+
+def test_legacy_refinement_summary_is_not_a_writer_on_cards():
+    from lucid2.reporting.cards import _method_lines
+
+    params = dict(
+        fit="regression",
+        writers=[[0, 0]],
+        composition=dict(
+            anchor_trial=0,
+            donor_trial=1,
+            gain=1,
+            donor=dict(fit="regression", writers=[[0, 0]]),
+        ),
+    )
+    stats = {"0.0": {"clipped": True}, "composition": {"changed_writers": 1}}
+    row = dict(trial=2, parameters=params, writer_stats=stats)
+    assert (
+        "- **Writer limits** Strength was clipped on 1 of 1 active projections."
+        in _method_lines(row, "Export", [])
+    )
+
+
+@pytest.mark.parametrize("interval", [1, 10])
+@pytest.mark.parametrize("pruned", [False, True])
+def test_refinement_only_resume_reports_every_attempt_and_final_selection(
+    tmp_path, monkeypatch, interval, pruned
+):
+    import json
+    from unittest.mock import Mock
+    from lucid2.infra.hub import PeriodicDiagnostics
+    from lucid2.search.study import ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    assert run(2, 0).number == 0
+    session.unchanged = pruned
+    upload = PeriodicDiagnostics("org/model", interval=interval)
+    upload.api = Mock()
+    winner = run(2, 1, diagnostics=upload)
+    report = ranking(tmp_path)
+    assert report["refinement_attempts"] == 1
+    assert upload.api.upload_file.called
+    data = json.loads(upload.api.upload_file.call_args.kwargs["path_or_fileobj"])
+    assert data["selection"]["winner"] == winner.number
+    assert set(report.get("audit_runs", {})) == {"2"}
+    assert data["refinement_attempts"] == 1
+    assert data["completed"] == len(data["trials"]) == (2 if pruned else 3)
+    rows = data["audit_failures"] if pruned else data["trials"]
+    trial = next(t for t in rows if t["trial"] == 2)
+    assert trial["audit"]["run_start"] == 2 and trial["audit"]["restore_completed"]
+    if pruned:
+        assert trial["state"] == "PRUNED" and trial["skip_reason"]
+        assert not trial["audit"]["interrupted"]
+
+    upload.api.reset_mock()
+    run(2, 2, diagnostics=upload)
+    report = ranking(tmp_path)
+    assert report["refinement_attempts"] == 2
+    assert set(report["audit_runs"]) == {"2", "3"}
+    rows = report["audit_failures"] if pruned else report["trials"]
+    assert next(t for t in rows if t["trial"] == 3)["audit"]["run_start"] == 3
+    assert upload.api.upload_file.called
+    upload.api.reset_mock()
+    run(2, 2, diagnostics=upload)
+    upload.api.upload_file.assert_not_called()
+
+
+def test_replayed_diagnostics_do_not_include_later_refinements_or_budget(
+    tmp_path, monkeypatch
+):
+    from lucid2.search import audit
+    from lucid2.search.study import ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    session.unchanged = True
+    run(2, 1, diagnostics=lambda *a, **kw: None)
+    captured = ranking(tmp_path)
+    assert set(captured["states"]) == {0, 1, 2}
+    assert captured["states"][2] == "PRUNED"
+    run(2, 2, diagnostics=lambda *a, **kw: None)
+    run(3, 2, diagnostics=lambda *a, **kw: None)
+    replay = ranking(tmp_path, screened=2, refinement_snapshot=(1, 1))
+    assert replay["states"] == captured["states"]
+    assert audit.payload(replay) == audit.payload(captured)
+
+
+def test_composed_recorded_projection_names_follow_deployment():
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    names = [f"blk.{i}.attn_output.weight" for i in range(3)]
+    donor = dict(
+        fit="regression",
+        writers=[[0, 0], [2, 0]],
+        _encoded_projections={names[0]: "cancelled", names[2]: "hybrid"},
+    )
+    params = dict(
+        fit="regression",
+        writers=[[0, 0], [1, 0]],
+        _encoded_projections={names[0]: "cancelled", names[1]: "stochastic"},
+        composition=dict(anchor_trial=0, donor_trial=1, gain=1, donor=donor),
+    )
+    stats = {"composition": {"writers": names[1:], "layers": [1, 2]}}
+    row = dict(trial=2, parameters=params, writer_stats=stats)
+    lines = _method_lines(row, "Export", [])
+    assert "- **Recorded writer projections** hybrid, stochastic" in lines
+    assert {
+        v for k, v in trial_techniques(row) if k == "Recorded writer projections"
+    } == {"hybrid", "stochastic"}

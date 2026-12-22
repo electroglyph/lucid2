@@ -3,6 +3,7 @@
 
 """Publish a selected Lucid2 export without exposing the study directory."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -258,12 +259,12 @@ class PeriodicDiagnostics:
         self.private = private
         self.token = token
         self.api = None
+        self._uploaded = None
 
     def __call__(self, study, completed, *, final=False):
-        if not self.interval or not completed:
-            return
-        # At the end, flush only a partial interval.
-        if final != bool(completed % self.interval):
+        if not self.interval or (
+            not final and (not completed or completed % self.interval)
+        ):
             return
         try:
             from huggingface_hub import HfApi
@@ -275,6 +276,11 @@ class PeriodicDiagnostics:
             payload["completed"] = completed
             payload["budget"] = study.user_attrs.get("budget")
             data = audit.encode(payload)
+            # A finalist decision or a pruned refinement can arrive at the
+            # same completed count. Only skip a successful identical upload.
+            digest = hashlib.sha256(data).digest()
+            if digest == self._uploaded:
+                return
             check_credentials(data, self.token)
             if self.api is None:
                 api = HfApi(token=self.token or os.environ.get("HF_TOKEN") or None)
@@ -298,6 +304,7 @@ class PeriodicDiagnostics:
                 repo_type="model",
                 commit_message=f"update lucid2 diagnostics after {completed} completed trials",
             )
+            self._uploaded = digest
             print(
                 f"[lucid2] Uploaded diagnostics for {completed} completed trials",
                 flush=True,

@@ -15,10 +15,22 @@ def _changed(stat):
     return not stat.get("skipped") and stat.get("deployed_relative_norm") != 0
 
 
+def _donor_row(row):
+    # Apply the same final deployment mask to both component recipes.
+    composition = row.get("writer_stats", {}).get("composition", {})
+    return {
+        "parameters": row["parameters"]["composition"]["donor"],
+        "writer_stats": {"composition": composition},
+    }
+
+
 def _recorded_projections(row):
     stats = row.get("writer_stats", {})
+    deployed = stats.get("composition", {}).get("writers")
     encoded = row.get("encoded_projections") or row.get("parameters", {}).get("_encoded_projections", {})
     for name, item in encoded.items():
+        if deployed is not None and name not in deployed:
+            continue
         if not _changed(stats.get(name, {})):
             continue
         if isinstance(item, dict):
@@ -152,7 +164,7 @@ def trial_techniques(trial):
         yield "Additional techniques", "principal move crossover"
     elif "composition" in p:
         yield "Additional techniques", "additive composition"
-        yield from trial_techniques({"parameters": p["composition"]["donor"]})
+        yield from trial_techniques(_donor_row(trial))
     fit = p["fit"]
     if fit in ("joint", "oblique") and p.get("basis"):
         yield f"{fit.capitalize()} bases", p["basis"]

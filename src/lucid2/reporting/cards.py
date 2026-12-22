@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -13,6 +12,7 @@ from lucid2.config import ProjectConfig
 from lucid2.edit.spec import EditSpec
 from lucid2.reporting.techniques import (
     _changed,
+    _donor_row,
     _healing,
     _principal_source,
     _projection_name,
@@ -489,17 +489,21 @@ def _method_lines(row, title, modes):
     active = None
     if params.get("writers"):
         stats = row.get("writer_stats", {})
+        composition = stats.get("composition", {})
         # Packed journals identify writers by tensor name instead of slot.
         packed = {
             name: stat for name, stat in stats.items()
             if re.fullmatch(r"blk\.\d+\..+\.weight", name)
         }
-        active = {
-            name: stat for name, stat in stats.items()
-            if _changed(stat)
-        }
-        if spec and "layers" in stats.get("composition", {}):
-            layers = set(stats["composition"]["layers"])
+        if "writers" in composition:
+            active = {name: stats.get(name, {}) for name in composition["writers"]}
+        else:
+            active = {
+                name: stat for name, stat in stats.items()
+                if name != "composition" and _changed(stat)
+            }
+        if spec and "layers" in composition:
+            layers = set(composition["layers"])
         elif packed:
             layers = {int(name.split(".")[1]) for name in packed if name in active}
         else:
@@ -541,7 +545,7 @@ def _method_lines(row, title, modes):
         lines.extend("  " + line for line in _window_lines(companion, True))
     selected = set(_recorded_projections(row))
     if spec and "donor" in spec:
-        selected.update(_recorded_projections({"parameters": donor}))
+        selected.update(_recorded_projections(_donor_row(row)))
     if selected:
         lines.append("- **Recorded writer projections** " + ", ".join(sorted(selected)))
     if "parent" in params:

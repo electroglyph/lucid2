@@ -292,6 +292,7 @@ class TrialAudit:
         self.time = monotonic()
         self.data = dict(
             run_start=start,
+            interrupted=False,
             before=observe(resources),
             caches_before=observe(caches, session),
         )
@@ -301,7 +302,6 @@ class TrialAudit:
         self.data[phase + "_seconds"] = round(monotonic() - self.time, 4)
 
     def restore(self, session, trial):
-        self.data["interrupted"] = sys.exc_info()[0] is not None
         snapshots = []
         self.data["restore_completed"] = False
         try:

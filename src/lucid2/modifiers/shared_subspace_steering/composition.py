@@ -28,6 +28,7 @@ def compose(session, params):
             raise ValueError("Invalid additive composition")
         if session.apply(donor) != spec["donor_digest"]:
             raise ValueError("Composition donor replay digest mismatch")
+        donor_stats = session.writer_stats.copy()
         capture = getattr(session, "capture_composition", None)
         merge = (
             capture()
@@ -39,7 +40,14 @@ def compose(session, params):
         session.restore()
         if session.apply(anchor) != spec["anchor_digest"]:
             raise ValueError("Composition anchor replay digest mismatch")
-        return merge(gain)
+        digest = merge(gain)
+        # Keep the anchor's fitting details on shared sites. Add statistics
+        # for donor-only sites when their update survived deployment.
+        stats = session.writer_stats
+        for name in stats.get("composition", {}).get("writers", ()):
+            if name not in stats or stats[name].get("skipped"):
+                stats[name] = donor_stats.get(name, {})
+        return digest
     except BaseException:
         session.restore()
         raise
@@ -137,8 +145,10 @@ def _crossover(session, anchor, spec):
 def _native_digest(session, touched, donor_count, gain):
     from .engine import deployed_digest
 
-    _record_stats(session, len(touched), donor_count, gain)
-    return deployed_digest(touched, session.original)
+    deployed = []
+    digest = deployed_digest(touched, session.original, deployed=deployed)
+    _record_stats(session, deployed, donor_count, gain)
+    return digest
 
 
 def _round(module, weight, target, basis=None, *, codec=None, policy=None):
@@ -154,7 +164,7 @@ def _round(module, weight, target, basis=None, *, codec=None, policy=None):
 
 
 def _capture(session, site_digest=False, policy=None):
-    sites = session._touched.copy() if site_digest and session.codec is None else {}
+    sites = getattr(session, "_touched", {}).copy()
     codec = session.codec
     bindings = {}
     if codec is None:
@@ -217,18 +227,19 @@ def _capture(session, site_digest=False, policy=None):
                     codec.edited.pop(key, None)
         if not changed:
             return ""
-        if sites:
+        session._touched = {
+            w: name
+            for w, name in (sites | getattr(session, "_touched", {})).items()
+            if w in session.original
+        }
+        if site_digest and sites and codec is None:
             # Reconstruct the direct fit's numeric layer/slot order, retaining
             # the anchor's memory writes after the residual writers.
             def order(item):
                 layer, slot = item[1].split(".", 1)
                 return (int(layer), int(slot)) if slot.isdigit() else (math.inf, 0)
 
-            touched = {
-                w: name
-                for w, name in sorted((sites | session._touched).items(), key=order)
-                if w in session.original
-            }
+            touched = dict(sorted(session._touched.items(), key=order))
             return _native_digest(session, touched, len(saved), gain)
         return _digest(session, len(saved), gain)
 
@@ -267,7 +278,8 @@ def _project(w, stock, donor, gain, codec, module, keys, policy):
 def _digest(session, donor_count, gain):
     digest = hashlib.sha256()
     remaining = set(session.original)
-    count = 0
+    deployed = []
+    sites = getattr(session, "_touched", {})
     model = session.local.model
     for named in (model.named_parameters, model.named_buffers):
         for name, w in named():
@@ -279,7 +291,7 @@ def _digest(session, donor_count, gain):
                 continue
             digest.update(f"{name}:".encode())
             digest.update(data.view(torch.uint8).numpy())
-            count += 1
+            deployed.append(sites.get(w))
     if remaining:
         raise IneligibleFit("Unmapped composition storage")
     if session.codec is not None:
@@ -287,13 +299,17 @@ def _digest(session, donor_count, gain):
         for key, tensor in sorted(session.codec.edited.items()):
             digest.update(f"{key}:".encode())
             digest.update(tensor.contiguous().view(torch.uint8).cpu().numpy())
-    _record_stats(session, count, donor_count, gain)
-    return digest.hexdigest() if count else ""
+    _record_stats(session, deployed, donor_count, gain)
+    return digest.hexdigest() if deployed else ""
 
 
-def _record_stats(session, count, donor_count, gain):
-    session.writer_stats["composition"] = {
-        "changed_writers": count,
+def _record_stats(session, deployed, donor_count, gain):
+    stats = {
+        "changed_writers": len(deployed),
         "donor_writers": donor_count,
         "gain": gain,
     }
+    if deployed and all(deployed):
+        stats["writers"] = deployed
+        stats["layers"] = sorted({int(name.split(".", 1)[0]) for name in deployed})
+    session.writer_stats["composition"] = stats

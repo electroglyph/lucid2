@@ -9,6 +9,7 @@ import json
 import math
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol
@@ -246,8 +247,23 @@ def run_study(
             study.set_user_attr("baseline_response_digest", response_digest(replies))
         return scorer.get_score(replies)
 
+    audit_start = None
+
     def objective(trial: Trial, refinement=None):
-        trace = audit.TrialAudit(session, started) if diagnostics is not None else None
+        nonlocal audit_start
+        if diagnostics is not None and audit_start is None:
+            # Number starts by journal trial, including prior refinement attempts.
+            audit_start = trial.number
+            study.set_user_attr(
+                f"audit_run/{audit_start}",
+                dict(
+                    audit.observe(audit.environment, session, seed, identity, scorer),
+                    before_baseline=pre_baseline,
+                ),
+            )
+        trace = (
+            audit.TrialAudit(session, audit_start) if diagnostics is not None else None
+        )
         try:
             measured = {}
             if refinement is not None:
@@ -323,6 +339,10 @@ def run_study(
                 trial.set_user_attr("mean_kl", mean)
                 return score.value, mean
             return score.value
+        except BaseException as exc:
+            if trace:
+                trace.data["interrupted"] = not isinstance(exc, optuna.TrialPruned)
+            raise
         finally:
             if trace:
                 trace.restore(session, trial)
@@ -535,12 +555,6 @@ def run_study(
                 flush=True,
             )
         if started < budget:
-            if diagnostics is not None:
-                study.set_user_attr(
-                    f"audit_run/{started}",
-                    dict(audit.observe(audit.environment, session, seed, identity, scorer),
-                         before_baseline=pre_baseline),
-                )
             if applied and kl_prompts:
                 print(
                     f"[lucid2] Measuring stock logits on {len(kl_prompts)} controls | KL limit {limit:g}",
@@ -700,7 +714,6 @@ def run_study(
 
             history = study.get_trials(deepcopy=False)
             completed = [t for t in history if t.state == TrialState.COMPLETE]
-            before_refinement = len(completed)
             seen = {t.user_attrs.get("digest") for t in completed}
             rejected = {}
             for t in history:
@@ -732,7 +745,7 @@ def run_study(
                     f"anchor #{spec['anchor_trial']} + {donors}",
                     flush=True,
                 )
-                study.optimize(lambda t: objective(t, params), n_trials=1)
+                study.optimize(partial(objective, refinement=params), n_trials=1)
                 last = study.get_trials(deepcopy=False)[-1]
                 if last.state == TrialState.COMPLETE:
                     completed.append(last)
@@ -743,15 +756,21 @@ def run_study(
                     )
                     if diagnostics is not None:
                         diagnostics(study, len(completed))
-            if diagnostics is not None and len(completed) > before_refinement:
-                diagnostics(study, len(completed), final=True)
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
+
+        def finish(winner):
+            # Failed and pruned attempts can change the report without adding
+            # a completed trial. Flush after recording the finalist decision.
+            if audit_start is not None:
+                diagnostics(study, len(completed), final=True)
+            return winner
+
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
             if result is None:
-                return None
+                return finish(None)
             decision = decision_id(attrs, len(completed), finalists.count)
             # A larger budget can exhaust proposals without changing the
             # finalist decision. Keep each exported pair for historical replay.
@@ -759,6 +778,21 @@ def run_study(
             snapshots = attrs.get(counts_key, [])
             snapshot = [requested_refinements, refined]
             if snapshot not in snapshots:
+                # The same set of completed trials can have several budgets
+                # and tails of pruned refinements. Preserve each report boundary.
+                current = study.user_attrs
+                base = sum(t.user_attrs.get("phase") != "composition" for t in completed)
+                pilot = f"composition_pilot/{base}/{finalists.count}"
+                study.set_user_attr(
+                    f"screening_v1/{decision}/{requested_refinements}/{refined}",
+                    dict(
+                        attempts=len(study.get_trials(deepcopy=False)),
+                        settings={
+                            k: current.get(k)
+                            for k in ("budget", "kl_noise", "early_stop", pilot)
+                        },
+                    ),
+                )
                 study.set_user_attr(counts_key, [*snapshots, snapshot])
             key = f"selection_v1/{decision}"
             if attrs.get(key) != result:
@@ -789,11 +823,11 @@ def run_study(
                         seed + (finalists.maximum + 2) * len(scorer.prompts),
                     ),
                 )
-            return winner
+            return finish(winner)
         leader = _leader(completed, limit)
         if leader is None:
-            return None
-        return next(t for t in completed if t.number == leader.number)
+            return finish(None)
+        return finish(next(t for t in completed if t.number == leader.number))
 
 
 def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None):
@@ -831,6 +865,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
     counts = {}
     if screened is not None:
         snapshots = attrs.get(f"refinement_v2/{decision}")
+        boundary = None
         if snapshots:
             pair = (
                 snapshots[0]
@@ -840,8 +875,22 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
             if any(type(n) is not int for n in pair) or pair not in snapshots:
                 raise ValueError("Refinement manifest does not match the journal")
             counts = dict(refinement_trials=pair[0], refinement_attempts=pair[1])
+            boundary = attrs.get(f"screening_v1/{decision}/{pair[0]}/{pair[1]}")
         else:
             counts = attrs.get(f"refinement_v1/{decision}", {})
+        if boundary is not None:
+            attrs = {**attrs, **boundary["settings"]}
+            trials = trials[: boundary["attempts"]]
+        else:
+            # Older snapshots retained only the number of refinement attempts.
+            attempts = counts.get("refinement_attempts", 0)
+            refinement_ids = [
+                t.number for t in trials if t.user_attrs.get("phase") == "composition"
+            ]
+            end = completed[-1].number
+            if 0 < attempts <= len(refinement_ids):
+                end = max(end, refinement_ids[attempts - 1])
+            trials = trials[: end + 1]
     base_count = sum(t.user_attrs.get("phase") != "composition" for t in completed)
     selection = attrs.get(f"selection_v1/{decision}")
     finals = selection["finalists"] if selection else []
@@ -856,7 +905,11 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         if trial.number in places:
             row["final"] = finals[places[trial.number]]
         rows.append(row)
-    runs = {k.split("/")[1]: v for k, v in attrs.items() if k.startswith("audit_run/")}
+    runs = {
+        str(t.number): attrs[key]
+        for t in trials
+        if (key := f"audit_run/{t.number}") in attrs
+    }
     failures = [
         {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit"),
          **{k: t.user_attrs[k] for k in ("phase", "composition", "composition_probes", "skip_reason")

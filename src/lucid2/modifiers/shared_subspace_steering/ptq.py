@@ -512,6 +512,7 @@ class PackedSession(Session):
                 return ""
             self.writer_stats["composition"] = {
                 "changed_writers": len(self.changes),
+                "writers": sorted(self.changes),
                 "layers": sorted({int(name.split(".")[1]) for name in self.changes}),
                 "donor_writers": len(donor),
                 "gain": gain,

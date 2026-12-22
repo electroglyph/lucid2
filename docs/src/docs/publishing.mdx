@@ -57,6 +57,7 @@ New repositories are public unless you request privacy. A private upload stops i
 - **[Healing](/projection#oblique-projection-and-healing)** shows the configured setting and its additional off-axis correction after input protection. Full input protection leaves no extra correction for healing.
 - **[Principal fitting](/projection#principal-fitting)** identifies stock calibration, a supplied LoRA or a scored source trial. Source trial healing belongs to the edit used to extract directions. The exported refit starts from stock and applies the extracted rank-one terms with its own strength and input protection.
 - **[Stock refinements](/projection#reading-a-stock-edit)** describe writer omissions, repeated visits, relative gains and adjustments to input or output factors when recorded. The sparse gate and output direction fields describe the fit before weight rounding. Active writers use zero-based `layer.slot` identifiers from writer statistics. Skipped writers can still appear in the trial’s requested writer list.
+- **Edited layers** for a composed edit come from the weights that changed after rounding. This includes donor-only changes and excludes canceled or skipped writers. The clipping counts use those same active projections. Older journals without a deployment list can report only the recorded statistics and requested sites.
 - **Screened settings** summarize the regression targets, preservation choices, stream input fits, writer groups, projection bases, redirection choices and packed methods present in completed trials. KL probes are measurements within a trial. They do not add compliance results to the screening table.
 - **Fitted writer ranks** reflect the writer statistics when available. They can differ from the requested rank. For packed edits, the card distinguishes the projection requested for each window from the recorded writer choices.
 
@@ -68,10 +69,10 @@ To include a PEFT adapter in the same repository, use `--upload-lora` or `upload
 
 ## Diagnostic uploads
 
-With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10 completed trials and after a partial interval at the end of screening. The final model includes `audit.json` with the screening history and export checks. You can also enable diagnostics during a local run and publish the resulting export later. Standalone uploads cannot reconstruct missing measurements.
+With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10 completed trials and after a partial interval at the end of screening. It checks again after selection, including when every refinement was pruned. An unchanged report uploads only once. The final model includes `audit.json` with the screening history and export checks. You can also enable diagnostics during a local run and publish the resulting export later. Standalone uploads cannot reconstruct missing measurements.
 
-- Compare `audit_runs` across starts and resumes for software versions, kernel configuration, seed, batch size and calibration hashes. Compare response digests only with the same scoring inputs and generation settings.
-- Each recorded trial includes elapsed times, host and device memory, allocator fragmentation where available, cache counts and tensor sizes, generation length summaries and stock restoration checks. `strength_parent` identifies the earlier edit behind a refinement. Interrupted trials appear in the next snapshot when the journal contains them.
+- Compare `audit_runs` across starts and resumes for software versions, kernel configuration, seed, batch size and calibration hashes. Each run is keyed by its first journal trial number, including refinement-only resumes. Compare response digests only with the same scoring inputs and generation settings.
+- Each recorded trial includes elapsed times, host and device memory, allocator fragmentation where available, cache counts and tensor sizes, generation length summaries and stock restoration checks. `strength_parent` identifies the earlier edit behind a refinement. Interrupted trials appear in the next snapshot when the journal contains them. A deliberate prune is recorded separately from an interruption.
 - `export.reload.match` compares SHA-256 hashes of the replayed and reloaded edited tensors. A null result means coverage was incomplete. The generation check is separate. Check `stock.mismatches` for failed restorations and `stock.checked` for how many tensors were compared.
 
 Diagnostics add synchronization, hashing and memory transfers. Cache sizes count logical tensor bytes and may count shared storage more than once. The audit and progress reports exclude raw prompts, generated text, per-row results and the journal. The separate `s3.json` replay manifest can contain per-row measurements. A failed progress upload leaves the search running.
@@ -80,7 +81,7 @@ Diagnostics add synchronization, hashing and memory transfers. Cache sizes count
 
 For PTQ1_0, `packed_action="expand"` identifies a completed window expansion and `packed_parents` names the parent trial. A fallback with `rejected_packed_action="expand"` does not count as a completed expansion. The model card lists expansion among tested techniques when it ran and identifies the parent when the exported trial itself was an expansion.
 
-The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank.
+The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank. New selection snapshots preserve the trial boundary, budget and KL noise measurements for historical replay. Earlier journals may lack the original budget or noise estimates.
 
 | Field | What it tells you |
 | --- | --- |
