@@ -1137,11 +1137,17 @@ def coverage_due(done, candidate, limit):
 
 def scheduler(session, startup, seed, *, max_kld=None):
     plan = list(locations(session))
-    expansion = None
-    if getattr(session, "projections", ()) and max_kld is not None:
-        from .packed import Expansion
+    packed = bool(getattr(session, "projections", ())) and max_kld is not None
+    if packed:
+        from .packed import Expansion, proposal_key as signature
 
         expansion = Expansion(session, plan)
+    else:
+        expansion = None
+
+        def signature(p):
+            return json.dumps(p, sort_keys=True)
+
     depth_shape = None
     visits = len(getattr(session, "trace", ()))
     if visits > 1 and any(p["fit"] in ("joint", "oblique") for p in plan):
@@ -1173,7 +1179,6 @@ def scheduler(session, startup, seed, *, max_kld=None):
             ),
             None,
         )
-        packed = bool(getattr(session, "projections", ())) and max_kld is not None
         adaptive = max_kld is not None and not packed
         continuing = False
         if startup is None:
@@ -1303,13 +1308,12 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     yield from draw()
                     return
 
-        def signature(p):
-            return json.dumps(p, sort_keys=True)
-
-        tried = {signature(t.user_attrs.get("parameters")) for t in done}
-        tried.update(
-            signature(p) for t in done for p in t.user_attrs.get("rejected", ())
-        )
+        tried = {
+            signature(p)
+            for t in done
+            for p in (t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ()))
+            if p is not None
+        }
         # Compare single removals at fixed settings. Reserve alternating
         # opportunities for other fits, with a fallback if the GP stalls.
         pending = [p for p in subsets if signature(p) not in tried]

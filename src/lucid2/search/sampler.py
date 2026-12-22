@@ -38,6 +38,15 @@ class S3Sampler(GPSampler):
 
 
 STRENGTH = FloatDistribution(0.5, 12.0, log=True)
+# Startup leaves these optional coordinates at their backend defaults.
+WINDOW_DEFAULTS = {
+    "input_protection": 0.0,
+    "geometry": "centroid",
+    "normalize": False,
+    "independent": False,
+    "local_fraction": 0.0,
+    "projection": "stochastic",
+}
 
 
 def joint_projections(projections):
@@ -482,7 +491,7 @@ def proposals(
         )
         for t in rows:
             p = {
-                "input_protection": 0.0,
+                **WINDOW_DEFAULTS,
                 "output_mix": 0.0,
                 "input_fit": "displacement",
                 "orientation": "contrast",
@@ -490,12 +499,7 @@ def proposals(
                 "guard": False,
                 "decay": 1.0,
                 "edge": 1.0,
-                "geometry": "centroid",
-                "normalize": False,
                 "sequential": False,
-                "independent": False,
-                "local_fraction": 0.0,
-                "projection": "stochastic",
                 **t.user_attrs["parameters"],
             }
             if windows and fit == "regression":

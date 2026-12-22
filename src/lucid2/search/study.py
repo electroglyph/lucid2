@@ -267,7 +267,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:
         bits.add(45)
-        enable(packed, 8, 10, 40)
+        enable(packed, 8, 10, 40, 49)
         enable(not packed, 7, 14, 15)
         enable(not packed and joint, 12)
     enable(applied and not kl, 48)

@@ -21,13 +21,15 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 After startup, a packed search with KL controls can compare a single regression window with a wider one ending at the same source. The parent must have matched at least one phrase, stayed below the KL limit and used consecutive calibrated writers up to the source. Candidates compete by their measured compliance and KL balance. Pairing, projection comparisons, strength tuning and independent proposals still compete for the same base trials.
 
-The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. Omitting input protection and explicitly setting it to zero count as the same setting. The optimizer can revisit completed extensions and tune their parameters later.
+The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. The optimizer can revisit completed extensions and tune their parameters later.
 
 For projection comparisons, Lucid2 groups single edits by fit, source and writer set. It divides the parent’s phrase match rate by the square root of the number of distinct methods attempted on that window. Above the KL limit it also scales the priority by the limit divided by measured KL. Rejected attempts count toward coverage. Strength retries with the same method do not add coverage.
 
+Before applying packed weights, the scheduler compares both completed and rejected proposals with the same defaults used by the optimizer. Omitting a setting and writing its default count as one proposal. This covers stochastic projection, centroid geometry, zero local fraction, zero input protection, disabled normalization and disabled independent axis gains. The check includes each window of a paired edit and preserves writer order. A repeated proposal still counts toward the duplicate rate and adds no new failure for that window.
+
 Within a window, the scheduler favors methods untried there, then uses results and uncertainty for that fit. The study seed breaks method ties. Each proposal changes only the projection. These priorities affect proposals only. Screening, finalist selection and the total trial budget stay the same.
 
-Start a fresh PTQ1_0 study for the updated protocol. See [export and replay](/export) for the required packing rules.
+Start a fresh PTQ1_0 study for the 0.12.25 proposal protocol. See [export and replay](/export) for the required packing rules.
 
 ## Additive refinement
 

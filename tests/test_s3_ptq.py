@@ -468,3 +468,55 @@ def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch,
     assert matrix.packed is stock and not s.changes
     assert replay(s, row) == digest
     s.restore()
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
+    from types import SimpleNamespace as NS
+
+    codec = pytest.importorskip("bonsai_trainer.codec")
+    pytest.importorskip("optuna")
+    from lucid2.modifiers.shared_subspace_steering.ptq import PackedSession
+    from lucid2.search.packed import proposal_key
+    from lucid2.search.sampler import WINDOW_DEFAULTS
+    from lucid2.search.schedule import locations
+
+    rng = torch.Generator().manual_seed(74)
+    codes = torch.randint(-1, 2, (8, 2, 128), generator=rng)
+    scales = torch.full((8, 2), 0.125, dtype=torch.float16)
+    blocks = codec.pack(codes, scales)
+    stock = torch.from_numpy(blocks.copy())
+    s = PackedSession.__new__(PackedSession)
+    s.windows = [(0, [0]), (1, [1])]
+    s.original, s.changes, s.x, s.g, s.b = {}, {}, {}, {}, {}
+    s.writers, s.injection, s.eligible = {}, {}, set()
+    s.good = s.bad = range(4)
+    source = NS(
+        meta={"qwen35.full_attention_interval": 4},
+        blocks=lambda _: blocks,
+        tensors={writer_names(i, 4)[0]: None for i in range(2)},
+    )
+    s.local = NS(model=NS(source=source), settings=NS(seed=7), branches={})
+    for i in range(2):
+        matrix = torch.nn.Module()
+        matrix.packed = stock.clone()
+        matrix.signs = torch.ones(1)
+        matrix.rotate = lambda x: x
+        s.local.branches[i, 0] = s.writers[i] = NS(matrix=matrix)
+        s.g[i] = torch.randn(4, 8, generator=rng)
+        s.b[i] = s.g[i] + torch.eye(8)[i]
+        s.x[i, 0] = torch.randn(8, 256, generator=rng)
+    left, right = locations(s)
+    implicit = dict(left, companion=right) if paired else left
+    explicit = dict(left, **WINDOW_DEFAULTS)
+    if paired:
+        explicit["companion"] = dict(right, **WINDOW_DEFAULTS)
+    assert proposal_key(implicit) == proposal_key(explicit)
+    digest = s.apply(implicit)
+    before = {k: v.clone() for k, v in s.changes.items()}
+    assert digest and len(before) == (2 if paired else 1)
+    s.restore()
+    assert s.apply(explicit) == digest
+    assert all(torch.equal(s.changes[k], v) for k, v in before.items())
+    s.restore()
+    assert all(torch.equal(w.matrix.packed, stock) for w in s.writers.values())

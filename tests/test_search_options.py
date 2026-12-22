@@ -1286,3 +1286,49 @@ def test_scheduler_records_storage_policy_for_direct_and_memory_replay():
     memory, _ = ask(session, [record(0, base)])
     assert memory["parent"] == 0 and memory["storage_policy"] == "exact"
     assert "storage_policy" not in ask(fixture(), [], startup=1)[0]
+
+
+@pytest.mark.parametrize("history", ["completed", "rejected", "same_trial"])
+@pytest.mark.parametrize("paired", [False, True])
+def test_packed_scheduler_skips_equivalent_defaults_before_application(
+    monkeypatch, history, paired
+):
+    from lucid2.search import packed
+
+    attempts = []
+    restored = []
+    session = fixture(
+        projections=("stochastic", "nearest"),
+        restore=lambda: restored.append(True),
+    )
+    base = next(schedule.locations(session))
+    if paired:
+        base = dict(base, writers=[[0, 0]], companion=dict(base, writers=[[1, 0]]))
+    defaults = dict(
+        projection="stochastic", geometry="centroid", normalize=False,
+        local_fraction=0.0, independent=False, input_protection=0,
+    )
+    repeated = dict(base)
+    if paired:
+        repeated["companion"] = dict(base["companion"], **defaults)
+    else:
+        repeated.update(defaults)
+    fresh = dict(repeated, input_protection=0.25)
+    prior = base if history == "completed" else dict(base, projection="nearest")
+    row = record(0, prior, rejected=[base] if history == "rejected" else [])
+    options = ([base] if history == "same_trial" else []) + [repeated, fresh]
+    monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter(options))
+    monkeypatch.setattr(packed, "candidate", lambda *a, **kw: (None, {}))
+
+    def apply(p):
+        attempts.append(p)
+        return "fresh" if p is fresh else repr(prior)
+
+    session.apply = apply
+    chosen, meta = ask(session, [row])
+    assert chosen == fresh and meta["digest"] == "fresh"
+    assert meta["proposal_attempts"] == len(options)
+    assert meta["duplicates"] == len(options) - 1
+    assert attempts == ([base, fresh] if history == "same_trial" else [fresh])
+    assert len(restored) == len(attempts) - 1
+    assert meta.get("rejected", []) == ([base] if history == "same_trial" else [])

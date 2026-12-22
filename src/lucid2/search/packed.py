@@ -9,7 +9,7 @@ from random import Random
 from statistics import median
 
 from .balance import confidence
-from .sampler import window_projections
+from .sampler import WINDOW_DEFAULTS, window_projections
 
 
 def _params(t):
@@ -25,21 +25,14 @@ def _value(t, limit):
     return t.score * limit / max(limit, _kl(t))
 
 
-def _key(p):
-    # Startup omits the default used by PackedSession._edit_window.
-    defaults = {
-        "projection": "stochastic",
-        "geometry": "centroid",
-        "local_fraction": 0.0,
-        "independent": False,
-        "normalize": False,
-    }
+def proposal_key(p):
+    """Compare singles and companions using PackedSession’s effective defaults."""
 
     def normalize(window):
-        result = {**defaults, **window}
-        if result.get("input_protection") == 0:
-            del result["input_protection"]
-        return result
+        return {
+            k: v for k, v in window.items()
+            if k not in WINDOW_DEFAULTS or v != WINDOW_DEFAULTS[k]
+        }
 
     canonical = normalize(p)
     if "companion" in p:
@@ -49,7 +42,9 @@ def _key(p):
 
 def _seen(done):
     return {
-        _key(p) for t in done for p in (_params(t), *t.user_attrs.get("rejected", ()))
+        proposal_key(p)
+        for t in done
+        for p in (_params(t), *t.user_attrs.get("rejected", ()))
     }
 
 
@@ -82,7 +77,7 @@ def combine(done, limit):
         )
         if best is None or priority > best:
             p = dict(_params(a), companion=_params(b))
-            if _key(p) not in seen:
+            if proposal_key(p) not in seen:
                 best, result = priority, (p, [a.number, b.number])
     return result
 
@@ -99,7 +94,7 @@ def _family(p):
     if "companion" in base:
         base["companion"] = dict(base["companion"])
         base["companion"].pop("strength")
-    return _key(base)
+    return proposal_key(base)
 
 
 def _extrapolate(family, leader, limit):
@@ -162,7 +157,7 @@ def tune(done, limit):
             p = dict(_params(parent), strength=values[0])
             if len(values) == 2:
                 p["companion"] = dict(p["companion"], strength=values[1])
-            if _key(p) not in seen:
+            if proposal_key(p) not in seen:
                 return p, [parent.number]
 
 
@@ -254,7 +249,7 @@ def compare_projection(done, methods, limit, *, attention_sites=None, seed=0):
             if method == base.get("projection", "stochastic"):
                 continue
             p = dict(base, projection=method)
-            if _key(p) not in seen:
+            if proposal_key(p) not in seen:
                 return p, [t.number]
 
 
@@ -299,7 +294,7 @@ class Expansion:
         settings.update(
             {k: v for k, v in p.items() if k not in ("writers", "location", "center")}
         )
-        return _key(settings)
+        return proposal_key(settings)
 
     def propose(self, done, limit):
         measured = defaultdict(set)

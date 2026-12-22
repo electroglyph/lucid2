@@ -315,7 +315,7 @@ def test_joint_bracket_ignores_off_axis_measurements():
 
 
 @pytest.mark.parametrize("packed", [True, False])
-def test_kl_refinement_protocol_resumes_and_allows_legacy_replay(tmp_path, packed):
+def test_kl_refinement_protocol_resumes_and_allows_digest_checked_replay(tmp_path, packed):
     import optuna
     from check_optimizer import (
         Landscape,
@@ -351,10 +351,11 @@ def test_kl_refinement_protocol_resumes_and_allows_legacy_replay(tmp_path, packe
         optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
-    assert bool(journal.user_attrs["protocol"] & 140737488355328) == packed
+    assert bool(journal.user_attrs["protocol"] & (1 << 47)) == packed
+    assert bool(journal.user_attrs["protocol"] & (1 << 49)) == packed
     journal.set_user_attr(
         "protocol",
-        journal.user_attrs["protocol"] - (140737488355328 if packed else 4096),
+        journal.user_attrs["protocol"] - (1 << (49 if packed else 12)),
     )
     with pytest.raises(ValueError, match="protocol"):
         run(3)
@@ -785,3 +786,37 @@ def test_projection_rewards_are_specific_to_the_fit():
     for seed in range(6):
         expected = compare_projection([leader], methods, 0.1, seed=seed)
         assert compare_projection([leader, other], methods, 0.1, seed=seed) == expected
+
+
+@pytest.mark.parametrize("zero", [0, 0.0])
+def test_projection_skip_recognizes_explicit_zero_for_local_fraction(zero):
+    base = trial(0, 0.75, 0.03, method="stochastic")
+    params = base.user_attrs["parameters"]
+    base.user_attrs["rejected"] = [dict(params, projection="nearest", local_fraction=zero)]
+    assert compare_projection([base], ("stochastic", "nearest"), 0.1) is None
+    base.user_attrs["rejected"][0]["local_fraction"] = 0.25
+    chosen, _ = compare_projection([base], ("stochastic", "nearest"), 0.1)
+    assert chosen["projection"] == "nearest"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"input_protection": 0.1},
+        {"geometry": "translation"},
+        {"local_fraction": 0.125},
+        {"independent": True},
+        {"normalize": True},
+        {"projection": "nearest"},
+        {"strength": 3.0},
+        {"writers": [[1, 0], [0, 0]]},
+    ],
+)
+def test_packed_proposal_key_retains_effective_window_changes(change):
+    from lucid2.search.packed import proposal_key
+
+    p = dict(fit="regression", strength=2.0, writers=[[0, 0], [1, 0]])
+    other = dict(p, writers=[[3, 0]])
+    changed = dict(p, **change)
+    assert proposal_key(p) != proposal_key(changed)
+    assert proposal_key(dict(other, companion=p)) != proposal_key(dict(other, companion=changed))
