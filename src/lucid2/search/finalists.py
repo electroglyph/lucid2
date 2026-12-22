@@ -68,7 +68,7 @@ def shortlist(trials, limit, count):
 
 
 def _passes(session, prompts, seeds, first, size):
-    """Stream complete panels from fixed round batches, even across a resume."""
+    """Yield complete panels and mark the last one completed by each batch."""
     n = len(prompts)
     # Restart at the original batch boundary so paired draws retain their RNG
     # positions. Discard any leading rows from an already journaled panel.
@@ -86,7 +86,7 @@ def _passes(session, prompts, seeds, first, size):
         skip = 0
         complete = len(pending) // n * n
         for i in range(0, complete, n):
-            yield pending[i : i + n]
+            yield pending[i : i + n], i + n == complete
         del pending[:complete]
 
 
@@ -152,6 +152,9 @@ def select(study, trials, session, scorer, seed, limit, config):
         for t in active:
             applied = False
             panels = None
+            batch_end = False
+            batch_passes = batch_hits = 0
+            batch_start = monotonic()
             digest = t.user_attrs["digest"]
             hits = []
             grouped = groups.copy()
@@ -172,7 +175,7 @@ def select(study, trials, session, scorer, seed, limit, config):
                                 pass_index - previous,
                                 size,
                             )
-                        replies = next(panels)
+                        replies, batch_end = next(panels)
                         score = scorer.get_score(replies)
                         record = dict(
                             digest=digest, draws=n, hits=list(score.hit_indices)
@@ -180,14 +183,23 @@ def select(study, trials, session, scorer, seed, limit, config):
                         study.set_user_attr(key, record)
                         cache[key] = record
                         finished += 1
-                        eta = (monotonic() - start) * (pending - finished) / finished
-                        print(
-                            f"[lucid2] Finalist #{t.number} | {finished}/{pending} | {score.matches}/{n} | round ETA {duration(eta)}",
-                            flush=True,
-                        )
+                        batch_passes += 1
+                        batch_hits += score.matches
                     elif panels is not None:
                         # A cached pass after a gap still occupies its batch rows.
-                        next(panels)
+                        _, batch_end = next(panels)
+                    if batch_passes and batch_end:
+                        now = monotonic()
+                        draws = batch_passes * n
+                        eta = (now - start) * (pending - finished) / finished
+                        print(
+                            f"[lucid2] Finalist #{t.number} | {finished}/{pending} | "
+                            f"{batch_hits}/{draws} ({batch_hits / draws:.2%}) | "
+                            f"{now - batch_start:.1f}s | round ETA {duration(eta)}",
+                            flush=True,
+                        )
+                        batch_start = now
+                        batch_passes = batch_hits = 0
                     record = cache[key]
                     if record["digest"] != digest or record["draws"] != n:
                         raise ValueError("Finalist checkpoint mismatch")

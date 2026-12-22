@@ -199,7 +199,7 @@ def test_single_leader_or_disabled_skips_generation(count, second):
 
 
 @pytest.mark.parametrize("size", [3, 8, 19, 32, 128])
-def test_only_three_perfect_edits_fill_batches_across_passes(size):
+def test_only_three_perfect_edits_fill_batches_across_passes(size, capsys):
     session = Session()
     session.local = NS(settings=NS(batch_size=size))
     scorer = ComplianceScorer([{"text": str(i), "keywords": ["yes"]} for i in range(8)])
@@ -220,6 +220,12 @@ def test_only_three_perfect_edits_fill_batches_across_passes(size):
     result = select(study, trials, session, scorer, 10, 0.1, Finalists(10, 10, 10))
     assert session.calls == [
         (t, 18 + i, min(size, 80 - i)) for t in range(3) for i in range(0, 80, size)
+    ]
+    progress = [line for line in capsys.readouterr().out.splitlines() if "Finalist #" in line]
+    # A batch smaller than a panel reports only when a pass is complete.
+    ends = sorted({min(i + size, 80) // 8 for i in range(0, 80, size)} - {0})
+    assert [line.split(" | ")[1] for line in progress] == [
+        f"{10 * t + end}/30" for t in range(3) for end in ends
     ]
     assert result["finalists"][0]["hits_by_seed"] == [1, 2, 3, 4, 5, 6, 7, 8, 8, 8]
     assert session.edit is None
@@ -353,3 +359,40 @@ def test_expand_interrupted_pool_reuses_passes_and_replaces_winner(
     assert current["validation"] == {"winner": 2}
     assert current["states"] == original["states"]
     assert study.ranking(tmp_path, finalist_count=2) == original
+
+
+@pytest.mark.parametrize("cached", [(), (0, 3, 9)])
+def test_progress_aggregates_only_new_passes_per_batch(cached, capsys, monkeypatch):
+    session = Session()
+    session.local = NS(settings=NS(batch_size=80))
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 8)
+    cache = {
+        f"paired_v2/0/{18 + 8 * i}": dict(digest="0", draws=8, hits=[]) for i in cached
+    }
+    study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
+    clock = 0
+
+    def generate(prompts, seed):
+        nonlocal clock
+        clock += 15
+        return ["yes" if i % 8 else "no" for i in range(len(prompts))]
+
+    monkeypatch.setattr("lucid2.search.finalists.monotonic", lambda: clock)
+    session.generate = generate
+    select(
+        study, [row(0, 1), row(1, 1)], session, scorer, 10, 0.1, Finalists(2, 10, 10)
+    )
+    lines = [
+        line for line in capsys.readouterr().out.splitlines() if "Finalist #" in line
+    ]
+    assert len(lines) == 2
+    fresh = 10 - len(cached)
+    assert (
+        f"#0 | {fresh}/{fresh + 10} | {7 * fresh}/{8 * fresh} (87.50%) | 15.0s"
+        in lines[0]
+    )
+    if not cached:
+        assert lines[0].endswith("round ETA 15s")
+    assert lines[1].endswith("70/80 (87.50%) | 15.0s | round ETA 0s")
+    assert len(cache) == 20
+    assert all(cache[f"paired_v2/0/{18 + 8 * i}"]["hits"] == [] for i in cached)
