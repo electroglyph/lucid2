@@ -18,6 +18,12 @@ Run `lucid2 run --help` for the full options. Legacy adapter and EditSpec comman
 
 Add `--upload-diagnostics` to publish compact screening progress, the final audit and the replay manifest. See [publishing](/publishing) for the notebook API and diagnostic contents.
 
+## Inspecting legacy directions
+
+Run `lucid2 basis directions.npz auto` on a saved direction file to see the selected capture range, rank and singular energy. Automatic selection considers even and odd capture points and ignores zero and nonfinite directions. Without separation scores it uses the available directions after the embedding. A fixed rank such as `svd:2:1-7` requires two independent directions. A local basis uses measured global directions to fill gaps in a layer and caps its rank at the measured global rank.
+
+Explicit candidates such as `points:1c,3t` require finite, nonzero directions for the named families. When post-normalization gains eliminate a candidate or make it dependent on prior candidates, its position remains in the adapter list with zero effect. Existing saved edits keep their recorded directions. Regenerate older rank-deficient adapter sets before compiling new edits from them.
+
 ## Recovery and publishing
 
 | Command | Action |

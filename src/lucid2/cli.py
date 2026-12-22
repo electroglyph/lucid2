@@ -931,7 +931,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("basis", help="Inspect SVD singular spectrum & basis summary for a spec")
     sp.add_argument("dirs")
-    sp.add_argument("spec")
+    sp.add_argument("spec", help="auto, local[:K[:window]], svd:K:lo-hi, or points:1c,3t. Fixed SVD rank must be supported by the measured directions.")
     sp.set_defaults(func=_cmd_basis)
 
     sp = sub.add_parser("adapters", help="Build rank-1 search LoRA adapters")

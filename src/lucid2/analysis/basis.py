@@ -11,7 +11,7 @@ Supports:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -100,6 +100,33 @@ def build_basis(dirs: DirectionSet, spec: str) -> BasisResult:
     return _build_points_basis(dirs, spec, raw)
 
 
+def _measured_svd(rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Keep only right singular vectors supported by the measured row span."""
+    _, singular, vectors = np.linalg.svd(rows, full_matrices=False)
+    if not len(singular) or singular[0] == 0:
+        raise ValueError("No nonzero direction vectors available")
+    threshold = np.finfo(singular.dtype).eps * max(rows.shape) * singular[0]
+    rank = int(np.count_nonzero(singular > threshold))
+    power = singular[:rank] ** 2
+    return power / power.sum(), vectors[:rank]
+
+
+def _direction_rows(dirs, families, points):
+    rows = np.concatenate([dirs.directions[f][points] for f in families]).astype(np.float64)
+    rows = rows[np.isfinite(rows).all(axis=1)]
+    norms = np.linalg.norm(rows, axis=1)
+    valid = norms > 1e-12
+    if not valid.any():
+        raise ValueError("No finite nonzero direction vectors found for selected points")
+    return rows[valid] / norms[valid, None]
+
+
+def _energy_rank(energy, threshold):
+    if not 0 < threshold <= 1:
+        raise ValueError(f"Energy threshold must be in (0, 1], got {threshold}")
+    return min(len(energy), int(np.searchsorted(np.cumsum(energy), threshold)) + 1)
+
+
 def auto_basis_spec(
     dirs: DirectionSet,
     *,
@@ -112,51 +139,40 @@ def auto_basis_spec(
     if not fams:
         fams = [dirs.families[0]]
 
-    n_points = dirs.n_points
-    odd_idx = np.arange(1, n_points, 2)
-    even_idx = np.arange(2, n_points, 2)
-    odd_finite = any(np.isfinite(dirs.separation[f][odd_idx]).any() for f in fams)
-    even_finite = len(even_idx) > 0 and any(np.isfinite(dirs.separation[f][even_idx]).any() for f in fams)
-    step = 1 if (odd_finite and even_finite) else 2
+    if max_k < 1:
+        raise ValueError("max_k must be positive")
+    combined = np.full(dirs.n_points, -np.inf, dtype=np.float64)
+    available = np.zeros(dirs.n_points, dtype=bool)
+    for family in fams:
+        valid = dirs.valid_points(family)
+        available |= valid
+        if family in dirs.separation:
+            scores = dirs.separation[family]
+            combined = np.maximum(combined, np.where(valid & np.isfinite(scores), scores, -np.inf))
 
-    combined = np.full(n_points, -np.inf, dtype=np.float64)
-    for f in fams:
-        s = dirs.separation[f].astype(np.float64)
-        s = np.where(np.isfinite(s), s, -np.inf)
-        combined = np.maximum(combined, s)
-    if n_points > 0:
-        combined[0] = -np.inf
-
-    candidate_pts = np.arange(1, n_points, step) if step == 2 else np.arange(1, n_points)
-    valid_pts = candidate_pts[np.isfinite(combined[candidate_pts])]
-    if len(valid_pts) == 0:
-        lo, hi = 1, max(1, n_points - 1)
-    else:
-        peak_val = float(combined[valid_pts].max())
-        cutoff = peak_val * min_sep_fraction if peak_val > 0 else -np.inf
+    # Skip the embedding and infer both the stride and its starting parity.
+    valid_pts = np.flatnonzero(np.isfinite(combined[1:])) + 1
+    if len(valid_pts):
+        peak = float(combined[valid_pts].max())
+        cutoff = peak * min_sep_fraction if peak > 0 else -np.inf
         strong = valid_pts[combined[valid_pts] >= cutoff]
-        if len(strong) == 0:
+        if not len(strong):
             strong = valid_pts
-        lo, hi = int(strong.min()), int(strong.max())
-        if step == 2 and lo % 2 == 0:
-            lo = min(lo + 1, hi)
-
-    rows = np.concatenate([dirs.directions[f][lo : hi + 1 : step] for f in fams], axis=0).astype(np.float64)
-    rows = rows[np.isfinite(rows).all(axis=1)]
-    if rows.shape[0] == 0:
-        k = 1
     else:
-        rows = rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-12)
-        _, sv, _ = np.linalg.svd(rows, full_matrices=False)
-        energy = (sv ** 2) / max(float((sv ** 2).sum()), 1e-30)
-        k = int(np.searchsorted(np.cumsum(energy), energy_threshold) + 1)
-        # Keep at least 2 candidates when multiple families disagree so search can pick k=1 or k>=2
-        if "chat" in dirs.directions and "think" in dirs.directions and len(valid_pts) > 0:
-            cos_vals = dirs.cosine("chat", "think")[valid_pts]
-            fin_cos = cos_vals[np.isfinite(cos_vals)]
-            if len(fin_cos) > 0 and float(np.median(fin_cos)) < 0.7:
-                k = max(k, 2)
-        k = max(1, min(k, max_k, rows.shape[0]))
+        strong = valid_pts = np.flatnonzero(available[1:]) + 1
+        if not len(strong):
+            raise ValueError("No finite nonzero direction vectors after the embedding")
+    lo, hi = int(strong[0]), int(strong[-1])
+    step = 2 if np.all(valid_pts % 2 == valid_pts[0] % 2) else 1
+    rows = _direction_rows(dirs, fams, slice(lo, hi + 1, step))
+    energy, _ = _measured_svd(rows)
+    k = _energy_rank(energy, energy_threshold)
+    if "chat" in fams and "think" in fams:
+        cos = dirs.cosine("chat", "think")[valid_pts]
+        finite = cos[np.isfinite(cos)]
+        if len(finite) and float(np.median(finite)) < 0.7:
+            k = max(k, 2)
+    k = min(k, max_k, len(energy))
 
     rng_str = f"{lo}-{hi}/{step}" if step > 1 else f"{lo}-{hi}"
     return f"svd:{k}:{rng_str}:{','.join(fams)}"
@@ -183,25 +199,15 @@ def _build_local_basis(dirs: DirectionSet, spec: str) -> BasisResult:
         if f not in dirs.directions:
             raise KeyError(f"Family '{f}' in spec '{spec}' not in DirectionSet {dirs.families}")
 
-    n_layer = max(1, (dirs.n_points - 1) // 2)
+    n_layer = max(1, dirs.n_points // 2)
     n_embd = dirs.n_embd
     if K is None:
         K = 2 if len(fams) >= 2 else 1
     K = max(1, min(K, n_embd))
 
-    # Build global reference SVD for sign alignment & fallback padding
-    all_rows = []
-    for f in fams:
-        arr = dirs.directions[f][1 : 2 * n_layer : 2].astype(np.float64)
-        valid = arr[np.isfinite(arr).all(axis=1)]
-        if len(valid) > 0:
-            all_rows.append(valid / np.maximum(np.linalg.norm(valid, axis=1, keepdims=True), 1e-12))
-    if not all_rows:
-        raise ValueError(f"No finite direction vectors found for local basis spec '{spec}'")
-    stacked = np.concatenate(all_rows, axis=0)
-    _, g_sv, g_vt = np.linalg.svd(stacked, full_matrices=False)
-    g_energy = (g_sv ** 2) / max(float((g_sv ** 2).sum()), 1e-30)
-
+    # Measured global directions supply any rank missing from local windows.
+    stacked = _direction_rows(dirs, fams, slice(1, 2 * n_layer, 2))
+    g_energy, g_vt = _measured_svd(stacked)
     K = min(K, g_vt.shape[0])
     global_Q = g_vt[:K].T.copy()  # (n_embd, K)
 
@@ -226,12 +232,8 @@ def _build_local_basis(dirs: DirectionSet, spec: str) -> BasisResult:
 
         cols: List[np.ndarray] = []
         if loc_rows:
-            M = np.stack(loc_rows, axis=0)
-            _, _, vt = np.linalg.svd(M, full_matrices=False)
-            for c_idx in range(min(K, vt.shape[0])):
-                vec = vt[c_idx].copy()
-                if float(np.linalg.norm(vec)) > 1e-10:
-                    cols.append(vec / float(np.linalg.norm(vec)))
+            _, vt = _measured_svd(np.stack(loc_rows))
+            cols.extend(vt[:K])
 
         # Pad remaining columns with Gram-Schmidt against global_Q so every layer has exact rank K
         for c_idx in range(K):
@@ -289,27 +291,15 @@ def _build_svd_basis(dirs: DirectionSet, spec: str) -> BasisResult:
     if lo < 0 or hi < lo or step < 1:
         raise ValueError(f"Invalid point range '{rng_token}' in spec '{spec}'")
 
-    rows = np.concatenate([dirs.directions[f][lo : hi + 1 : step] for f in fams], axis=0).astype(np.float64)
-    rows = rows[np.isfinite(rows).all(axis=1)]
-    if rows.shape[0] == 0:
-        raise ValueError(f"No finite direction vectors found for spec '{spec}'")
-
-    norms = np.linalg.norm(rows, axis=1, keepdims=True)
-    rows = rows / np.maximum(norms, 1e-12)
-    _, sv, Vt = np.linalg.svd(rows, full_matrices=False)
-    energy = (sv ** 2) / max(float((sv ** 2).sum()), 1e-30)
+    rows = _direction_rows(dirs, fams, slice(lo, hi + 1, step))
+    energy, Vt = _measured_svd(rows)
 
     if k_token.startswith("auto(") and k_token.endswith(")"):
-        thresh = float(k_token[5:-1])
-        if not (0.0 < thresh <= 1.0):
-            raise ValueError(f"auto() energy threshold must be in (0, 1], got {thresh}")
-        cum = np.cumsum(energy)
-        K = int(np.searchsorted(cum, thresh) + 1)
-        K = max(1, min(K, Vt.shape[0]))
+        K = _energy_rank(energy, float(k_token[5:-1]))
     else:
         K = int(k_token)
-        if K < 1 or K > Vt.shape[0]:
-            raise ValueError(f"Requested K={K} exceeds available singular vectors ({Vt.shape[0]})")
+        if not 1 <= K <= len(energy):
+            raise ValueError(f"Requested K={K} outside measured direction rank 1..{len(energy)}")
 
     basis = Vt[:K].T.copy()  # (n_embd, K), orthonormal columns
     return BasisResult(
@@ -329,13 +319,14 @@ def _build_points_basis(dirs: DirectionSet, full_spec: str, raw: str) -> BasisRe
     vecs: List[np.ndarray] = []
     fams_used: List[str] = []
     for tok in points:
-        fam = suf_map.get(tok[-1], "all")
+        default = "all" if "all" in dirs.directions else dirs.families[0]
+        fam = suf_map.get(tok[-1], default)
         if fam not in dirs.directions:
-            fam = dirs.families[0]
-        idx = int(tok.rstrip("ctn"))
-        v = dirs.directions[fam][idx].astype(np.float64)
-        v = v / max(float(np.linalg.norm(v)), 1e-12)
-        vecs.append(v)
+            raise ValueError(f"Missing direction family {fam} for point {tok}")
+        idx = int(tok[:-1] if tok[-1] in suf_map else tok)
+        if not 0 <= idx < dirs.n_points:
+            raise ValueError(f"Invalid capture point {tok}")
+        vecs.append(_direction_rows(dirs, [fam], slice(idx, idx + 1))[0])
         if fam not in fams_used:
             fams_used.append(fam)
     basis = np.stack(vecs, axis=1)
@@ -364,10 +355,26 @@ def gain_corrected_basis(Q: np.ndarray, gain: Optional[np.ndarray]) -> np.ndarra
     if g64.shape[0] != Q64.shape[0]:
         raise ValueError(f"Gain length {g64.shape[0]} does not match Q dim {Q64.shape[0]}")
     scaled = g64 * Q64
+    if not np.isfinite(scaled).all():
+        raise ValueError("Non-finite gain-corrected directions")
     P, R = np.linalg.qr(scaled, mode="reduced")
-    # Fix sign ambiguity so diagonal of R is non-negative (deterministic across BLAS builds)
-    signs = np.where(np.diag(R) < 0, -1.0, 1.0)
-    return P * signs[None, :]
+    # Every prefix is a possible edit. If a gain removes a candidate, a
+    # completion column from QR would suppress an unrelated direction.
+    tol = np.finfo(scaled.dtype).eps * max(scaled.shape) * np.linalg.norm(scaled, axis=0)
+    diag = np.diag(R)
+    if len(diag) == scaled.shape[1] and np.all(np.abs(diag) > tol):
+        return P * np.where(diag < 0, -1.0, 1.0)
+
+    # Keep the candidate positions and make dependent columns exact no-ops.
+    result = np.zeros_like(scaled)
+    for i, column in enumerate(scaled.T):
+        previous = result[:, :i]
+        residual = column - previous @ (previous.T @ column)
+        residual -= previous @ (previous.T @ residual)
+        norm = np.linalg.norm(residual)
+        if norm > tol[i]:
+            result[:, i] = residual / norm
+    return result
 
 
 def direction_stats_summary(

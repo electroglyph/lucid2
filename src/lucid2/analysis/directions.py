@@ -230,9 +230,15 @@ class DirectionSet:
             axis=-1,
         )
 
+    def valid_points(self, family: str) -> np.ndarray:
+        rows = self.directions[family].astype(np.float64)
+        return np.isfinite(rows).all(axis=1) & (np.linalg.norm(rows, axis=1) > 1e-12)
+
     def best_points(self, family: str, top_k: int = 5) -> List[Tuple[int, str, float]]:
-        sep = self.separation[family].astype(np.float64).copy()
-        sep = np.where(np.isfinite(sep), sep, -np.inf)
+        if family not in self.separation:
+            return []
+        sep = self.separation[family]
+        sep = np.where(self.valid_points(family) & np.isfinite(sep), sep, -np.inf)
         if len(sep) > 0:
             sep[0] = -np.inf  # skip embed/layer-0 input point
         order = np.argsort(-sep)[:top_k]
