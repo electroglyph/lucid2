@@ -13,7 +13,7 @@ These Triton kernels target compatible CUDA and ROCm installations. Unsupported 
 
 | Kernel | Supported operation and layout |
 | --- | --- |
-| [Cached depthwise convolution](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/conv_step.py) | Advances the cache by one token for 2–8 taps. Supports FP16/BF16 with optional bias and SiLU, plus independent FP32 updates without bias or activation. |
+| [Cached depthwise convolution](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/conv_step.py) | Advances the cache by one token for 2–8 taps. Supports BF16 and CUDA FP16 with optional bias and SiLU, plus independent FP32 updates without bias or activation. ROCm FP16 uses the original update. |
 | [Grouped gated delta](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/gated_delta.py) | Prefill with chunk size 64 and single-token decoding. Supports FP16/BF16 inputs, FP32 state, 32/64/128-wide keys and value widths divisible by 16. |
 | [Cached delta update](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/delta_kernel.py) | Alternate single-token path for matching 128-wide key and value heads. Fuses state decay, write and readout products. |
 | [RMS normalization](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/row_norm.py) | Weighted or unweighted last-axis normalization, including non-power-of-two widths from 16 to 8192. |
@@ -42,6 +42,8 @@ These operations belong to the checkpoint backend and run independently of `LUCI
 | [Recurrent gated delta projection](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/recurrent.py) | Updates cached state through multiple key/value writes per step and reads it with the current query in the consolidated CUDA decoder. |
 | [Routed MXFP4 projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/mxfp4.py) | Groups selected experts and projects directly from packed 4-bit values with one scale per 32 weights in the consolidated CUDA decoder. |
 
-**Hardware coverage.** CUDA checks include synthetic fixtures and local generation on Inkling-2-Mini and Pack-of-Pups. AMD checks include offline compilation for CDNA and RDNA targets. AMD runtime correctness and performance remain unverified. Native FP4 dispatch has fixture coverage only.
+**Convolution checks.** Layers that share a helper and layout share a rounding check. Lucid2 compares the output and the updated cache with nonzero synthetic inputs and weights, including a separate check for each batch shape. The FP32 prefill probe includes a position reset. A helper that treats the reset as a new segment keeps its original implementation.
 
-**Resume and replay.** Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when continuing a study. Studies using the previous delta kernel require the previous Lucid2 version for replay.
+**Hardware coverage.** CUDA checks include synthetic fixtures and local generation on Inkling-2-Mini and Pack-of-Pups. AMD runtime checks cover synthetic convolution, sparse selection, attention masks, grouped recurrence and hybrid generation on ROCm. The tests compare integer selections and cache shifts exactly and allow numerical tolerance for floating-point reductions. They do not establish speedups or equivalence on every checkpoint. Native FP4 dispatch has fixture coverage only.
+
+**Resume and replay.** Floating-point reductions can change logits and generated tokens. Keep the same software and kernel settings when continuing a study. Version 0.12.30 records `triton-v7` for the convolution helpers. Start a fresh study when this identifier changes. Keep the original release for replay of incompatible kernels.

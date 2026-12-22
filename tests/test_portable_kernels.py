@@ -863,3 +863,69 @@ def test_fused_silu_convolution_dispatch():
     assert torch.equal(run(x, state, w, activation="silu"), expected)
     assert torch.equal(state, ref)
     assert list(run._convolution_checks.values()) == [True]
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("zero", ["weight", "bias"])
+def test_convolution_rounding_probe_survives_zero_first_layer(zero):
+    from lucid2.modifiers.shared_subspace_steering.conv_step import step
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import checked_convolution
+
+    def fused(x, state, w, bias, activation):
+        state.copy_(torch.cat([state[..., 1:], x], -1))
+        y = (state.float() * w.float()).sum(-1, keepdim=True)
+        if bias is not None:
+            y = y + bias.float()[None, :, None]
+        return torch.nn.functional.silu(y).to(x.dtype)
+
+    run = checked_convolution(fused, step)
+    z = torch.arange(4 * 512 * 4, device="cuda").float().reshape(4, 512, 4)
+    x = z[..., -1:].cos().bfloat16().contiguous()
+    state = z.sin().bfloat16()
+    ref = state.clone()
+    w = torch.zeros_like(state[0])
+    bias = w.new_zeros(512) if zero == "bias" else None
+    assert torch.equal(run(x, state, w, bias, "silu"), fused(x, ref, w, bias, "silu"))
+    w.copy_(z[0].cos())
+    if bias is not None:
+        bias.copy_(z[0, :, 1].sin())
+    actual = run(x, state, w, bias, "silu")
+    expected = fused(x, ref, w, bias, "silu")
+    assert torch.equal(state, ref)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("stage", ["update", "prefill"])
+def test_convolution_probe_declines_fixed_channels_and_propagates_oom(stage):
+    from lucid2.modifiers.shared_subspace_steering import conv_step
+
+    conv = torch.nn.Conv1d(64, 64, 4, groups=64, bias=False, device="cuda")
+    check = getattr(conv_step, "matches_" + stage)
+
+    def fixed(x, *args, **kw):
+        if x.shape[1] != 64:
+            raise RuntimeError("fixed channel count")
+        return x
+
+    def oom(*args, **kw):
+        raise torch.OutOfMemoryError("fixture")
+
+    assert not check(fixed, conv)
+    with pytest.raises(torch.OutOfMemoryError):
+        check(oom, conv)
+
+
+@torch.no_grad()
+def test_prefill_probe_declines_position_sensitive_convolution():
+    from lucid2.modifiers.shared_subspace_steering.conv_step import matches_prefill
+
+    def segmented(x, w, *, position_ids):
+        y = torch.nn.functional.conv1d(
+            x, w[:, None], padding=w.shape[1] - 1, groups=w.shape[0]
+        )[..., :x.size(-1)]
+        # A position reset starts an independent segment without prior context.
+        return torch.where(position_ids[:, None] == 0, x * w[None, :, -1:], y)
+
+    conv = torch.nn.Conv1d(32, 32, 4, groups=32, bias=False, device="cuda")
+    assert not matches_prefill(segmented, conv)

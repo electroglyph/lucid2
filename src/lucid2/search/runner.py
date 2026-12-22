@@ -637,8 +637,10 @@ def run_search(
                     for (_, key), fn in loaded.decode_backends
                 }
             )
-            changed = {"causal_conv1d_update", "experts"}.intersection(operations)
-            revision = "triton-v6" if changed else "triton-v4"
+            if {"causal_conv1d_update", "causal_conv1d_fn"}.intersection(operations):
+                revision = "triton-v7"
+            else:
+                revision = "triton-v6" if "experts" in operations else "triton-v4"
             identity["decode"] = [revision, operations]
         if getattr(loaded.model, "_fused_expert_layers", ()):
             identity["packed_experts"] = (

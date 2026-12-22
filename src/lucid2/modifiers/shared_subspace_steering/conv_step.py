@@ -143,7 +143,9 @@ def matches_update(original, conv):
             actual = float_step(x, s, w)
             torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
             return torch.equal(ref, s)
-        except (AssertionError, TypeError, ValueError, NotImplementedError):
+        except torch.OutOfMemoryError:
+            raise
+        except (AssertionError, TypeError, ValueError, RuntimeError):
             return False
 
 
@@ -228,8 +230,14 @@ def matches_prefill(original, conv):
         .transpose(1, 2)
     )
     try:
-        expected = original(x, w, position_ids=torch.arange(11, device=device)[None])
+        # Test both a continuous sequence and a position reset. This kernel
+        # cannot implement an independent convolution at segment boundaries.
+        positions = torch.arange(11, device=device).expand(2, -1).clone()
+        positions[1, 5:] -= 5
+        expected = original(x, w, position_ids=positions)
         torch.testing.assert_close(float_prefill(x, w), expected, atol=1e-5, rtol=1e-5)
         return True
-    except (AssertionError, TypeError, ValueError, NotImplementedError):
+    except torch.OutOfMemoryError:
+        raise
+    except (AssertionError, TypeError, ValueError, RuntimeError):
         return False

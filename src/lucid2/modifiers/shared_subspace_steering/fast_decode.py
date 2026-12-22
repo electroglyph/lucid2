@@ -248,10 +248,21 @@ def checked_convolution(original, kernel):
             candidate = probe.sin().to(state)
             reference = candidate.clone()
             sample = probe[..., -1:].cos().to(x).contiguous()
-            result = kernel(sample, candidate, *args)
+            # Layers with the same layout share this choice. Zero or constant
+            # checkpoint weights can hide rounding before the activation.
+            def sample_like(t):
+                data = torch.arange(t.numel(), device=t.device).float()
+                return data.cos().reshape_as(t).to(t)
+
+            test_args = (
+                sample_like(weight),
+                None if bias is None else sample_like(bias),
+                activation,
+            )
+            result = kernel(sample, candidate, *test_args)
             if result is not None:
                 try:
-                    expected = original(sample, reference, *args)
+                    expected = original(sample, reference, *test_args)
                 except torch.OutOfMemoryError:
                     raise
                 except (RuntimeError, ValueError, TypeError, NotImplementedError):
@@ -262,7 +273,7 @@ def checked_convolution(original, kernel):
                         break
                     if variant is not kernel:
                         candidate = probe.sin().to(state)
-                        result = variant(sample, candidate, *args)
+                        result = variant(sample, candidate, *test_args)
                     if (
                         result is not None
                         and expected.dtype == result.dtype
