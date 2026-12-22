@@ -773,6 +773,9 @@ def _ranking(study, *, screened=None):
         "kl_policy": attrs.get("kl_policy"),
         "baseline": attrs.get("baseline"),
         "study": attrs.get("identity"),
+        "protocol": attrs.get("protocol"),
+        "projection_bindings": attrs.get("projection_bindings", {}),
+        "budget": attrs.get("budget"),
         "metadata": attrs.get("metadata", {}),
         "states": {t.number: t.state.name for t in trials},
         "trials": sorted(

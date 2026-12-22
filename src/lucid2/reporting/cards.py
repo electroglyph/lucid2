@@ -11,6 +11,17 @@ import numpy as np
 
 from lucid2.config import ProjectConfig
 from lucid2.edit.spec import EditSpec
+from lucid2.reporting.techniques import (
+    _changed,
+    _healing,
+    _principal_source,
+    _projection_name,
+    _recorded_projections,
+    _reported_window,
+    _stock_features,
+    _stock_settings,
+    technique_counts,
+)
 
 
 def base_model_id(value):
@@ -294,13 +305,6 @@ _FITS = {
 }
 
 
-def _healing(params):
-    """Additional off-axis coefficient in shared_subspace_steering.oblique.fit."""
-    if params["fit"] != "oblique" or "healing" not in params:
-        return None
-    return (1 - params.get("input_protection", 0.0)) * params["healing"]
-
-
 def _correction_lines(params, *, source=False):
     lines = []
     prefix = "Source trial " if source else ""
@@ -322,81 +326,6 @@ def _correction_lines(params, *, source=False):
         label = prefix + "healing" if source else "Healing"
         lines.append(f"- **{label}** {detail}")
     return lines
-
-
-def _changed(stat):
-    return not stat.get("skipped") and stat.get("deployed_relative_norm") != 0
-
-
-def _recorded_projections(row):
-    stats = row.get("writer_stats", {})
-    for name, item in (row.get("encoded_projections") or {}).items():
-        if not _changed(stats.get(name, {})):
-            continue
-        if isinstance(item, dict):
-            item = item["method"] + " (" + item["variant"] + ")"
-        yield item.replace("_", " ")
-
-
-def _reported_window(p):
-    """Include implicit startup settings used by the actual fit."""
-    if p["fit"] == "regression" and p.get("projection") != "attention_redirect":
-        return {"geometry": "centroid", "preservation": "balanced", **p}
-    if p["fit"] == "redirection":
-        return {"orientation": "contrast", "ranking": "power", **p}
-    return p
-
-
-def _projection_name(params, packed):
-    method = params.get("projection", "stochastic" if packed else "")
-    return method.replace("_", " ")
-
-
-def _principal_source(params):
-    if params["basis"] == "stock":
-        return "stock writer calibration"
-    if params["basis"] == "adapter":
-        return "supplied LoRA"
-    return f"{params['template']['fit']} trial"
-
-
-def _stock_settings(p, active=None):
-    """An omission can retain the parent's settings after losing a branch."""
-    if "writers" not in p:
-        return p
-    writers = {
-        (i, j) for i, j in p["writers"]
-        if active is None or f"{i}.{j}" in active
-    }
-    settings = p.copy()
-    if not any(j for _, j in writers):
-        settings.pop("branch_gain", None)
-    feed_forward = p.get("periodic_branch") == "feed_forward"
-    if not any(bool(j) == feed_forward for _, j in writers):
-        settings.pop("modulation", None)
-    settings["moves"] = [m for m in p.get("moves", ()) if tuple(m[:2]) in writers]
-    return settings
-
-
-def _stock_features(p):
-    """Name the refinements enabled on the selected writers."""
-    if p.get("all_visits"):
-        yield "all visits of reused writers"
-    if p.get("subset"):
-        yield "writer omission"
-    if p.get("output_mix"):
-        yield "residual contrast blending"
-    if p.get("modulation", 1) != 1:
-        branch = "feed-forward" if p.get("periodic_branch") == "feed_forward" else "attention"
-        yield f"periodic {branch} gains"
-    if p.get("branch_gain", 1) != 1:
-        yield "relative feed-forward gain"
-    moves = set()
-    for _, _, side, start, stop, amount in p.get("moves", ()):
-        if amount:
-            kind = "coordinate" if stop - start == 1 else "block"
-            moves.add(f"{side} {kind} adjustment")
-    yield from sorted(moves)
 
 
 def _stock_lines(p, active):
@@ -424,51 +353,6 @@ def _stock_lines(p, active):
     if p.get("branch_gain", 1) != 1:
         lines.append(f"- **Feed-forward gain** ×{p['branch_gain']:.6g} in addition to any periodic gain.")
     return lines
-
-
-def _tested_features(p):
-    """Report only techniques enabled for the screened window."""
-    fit = p["fit"]
-    if p.get("companion"):
-        yield "paired regression windows"
-    if "parent" in p:
-        yield "memory refinement"
-        if p.get("protect_read"):
-            yield "readout protection"
-        if p.get("balance"):
-            yield "reference drift weighting"
-    if p.get("projection") == "attention_redirect":
-        return
-    if p.get("input_protection"):
-        yield "input protection"
-    if fit == "principal" and p["basis"] == "stock":
-        if "column_fraction" in p:
-            yield "sparse gate fitting"
-        yield from _stock_features(_stock_settings(p))
-    if fit in ("suppression", "redirection"):
-        yield "column norm restoration"
-    if fit == "convolution":
-        yield "row norm restoration"
-    if fit == "regression":
-        for key, label in (
-            ("sequential", "sequential regression"), ("guard", "stream guard"),
-            ("local_fraction", "local energy allocation"), ("normalize", "writer effect balancing"),
-        ):
-            if p.get(key):
-                yield label
-        if p.get("independent") and p.get("rank", 2) > 1:
-            yield "independent direction gains"
-        if p.get("decay", 1) != 1 or p.get("edge", 1) != 1:
-            yield "layer strength tapering"
-    if fit in ("joint", "oblique"):
-        if p.get("weighted"):
-            yield "measured branch weighting"
-        if p.get("attenuation"):
-            yield "visit attenuation"
-        if p.get("protection"):
-            yield "reference PCA"
-        if _healing(p):
-            yield "oblique healing"
 
 
 def _window_lines(params, packed):
@@ -745,44 +629,9 @@ def _run_summary(row, table, trials=()):
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
         screened = [t["parameters"] for t in trials]
-        windows = []
-        for trial in trials:
-            params = trial["parameters"]
-            companion = params.get("companion")
-            windows.append((_reported_window(params), bool(companion or trial.get("encoded_projections"))))
-            if companion:
-                windows.append((_reported_window(companion), True))
-        for fit in ("joint", "oblique"):
-            bases = sorted({p["basis"] for p in screened if p["fit"] == fit and p.get("basis")})
-            if bases:
-                lines.append(f"- **{fit.capitalize()} bases tested** {', '.join(bases)}.")
-        sources = sorted({_principal_source(p) for p in screened if p["fit"] == "principal"})
-        if sources:
-            lines.append(f"- **Principal sources tested** {', '.join(sources)}.")
-        methods = {_projection_name(p, packed) for p, packed in windows} - {""}
-        if methods:
-            lines.append(f"- **Packed projections tested** {', '.join(sorted(methods))}.")
-        recorded = {name for t in trials for name in _recorded_projections(t)}
-        if recorded:
-            lines.append("- **Recorded writer projections** " + ", ".join(sorted(recorded)) + ".")
-        for key, label in (
-            ("geometry", "Regression targets"), ("preservation", "Regression preservation"),
-            ("input_fit", "Stream input fits"), ("branches", "Writer groups"),
-            ("orientation", "Redirection orientations"), ("ranking", "Redirection rankings"),
-        ):
-            values = {
-                p[key].replace("_", " ") for p, _ in windows
-                if key in p and p.get("projection") != "attention_redirect"
-            }
-            if values:
-                lines.append(f"- **{label} tested** {', '.join(sorted(values))}.")
-        techniques = {label for p, _ in windows for label in _tested_features(p)}
-        if any(t.get("strength_probes") for t in trials):
-            techniques.add("KL strength screening")
-        if any(t.get("readout_probes") for t in trials):
-            techniques.add("KL readout screening")
-        if techniques:
-            lines.append(f"- **Additional techniques tested** {', '.join(sorted(techniques))}.")
+        for group, counts in technique_counts(trials).items():
+            label = group if group == "Recorded writer projections" else f"{group} tested"
+            lines.append(f"- **{label}** {', '.join(sorted(counts))}.")
         if modes and any(p["fit"] in ("joint", "oblique") and p.get("modes") for p in screened):
             lines.append(
                 "- **Reasoning calibration** Projection trials tested additional modes "

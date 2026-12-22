@@ -4,6 +4,7 @@
 import hashlib
 import json
 import sys
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -375,7 +376,69 @@ def compare_reload(local, replay):
     )
 
 
+def _coverage(rows, limit):
+    """Summarize screening without using ranking order or paired scores."""
+    groups = defaultdict(list)
+    for row in rows:
+        fit = row.get("parameters", {}).get("fit")
+        if fit:
+            groups[fit].append(row)
+    result = {}
+    for fit, group in groups.items():
+        eligible = [
+            t
+            for t in group
+            if t.get(
+                "eligible", limit is None or t.get("mean_kl", float("inf")) < limit
+            )
+        ]
+        best = min(
+            eligible,
+            key=lambda t: (-t["score"], t.get("mean_kl", 0), t["trial"]),
+            default=None,
+        )
+        writer_sets = set()
+        for trial in group:
+            p = trial["parameters"]
+            sites = frozenset(
+                tuple(site)
+                for window in (p, p.get("companion") or {})
+                for site in window.get("writers", ())
+            )
+            if sites:
+                writer_sets.add(sites)
+        result[fit] = {
+            "writer_sets": len(writer_sets),
+            "completed": len(group),
+            "eligible": len(eligible),
+            "distinct": len({t["digest"] for t in group if t.get("digest")}),
+            "best_trial": best["trial"] if best else None,
+        }
+    return result
+
+
+def _selection(selection):
+    # Finalist records also contain per-prompt results. Copy only aggregate fields.
+    result = {
+        k: selection[k]
+        for k in ("protocol", "winner", "screened", "batch_size")
+        if k in selection
+    }
+    result["finalists"] = [
+        {
+            k: row[k]
+            for k in ("trial", "matches", "draws", "score", "mean_kl")
+            if k in row
+        }
+        for row in selection.get("finalists", ())
+    ]
+    result["passes"] = [r["passes"] for r in selection.get("rounds", ())]
+    return result
+
+
 def payload(report):
+    from lucid2.reporting.techniques import technique_counts
+
     fields = (
         "trial",
         "lucid2_version",
@@ -388,6 +451,12 @@ def payload(report):
         "parameters",
         "phase",
         "phase_reason",
+        "direction_probe",
+        "endpoint_parent",
+        "protection_parent",
+        "rejected_endpoint_parent",
+        "rejected_protection_parent",
+        "cursor",
         "writer_stats",
         "encoded_projections",
         "readout_probes",
@@ -408,7 +477,9 @@ def payload(report):
         for k in ("study", "baseline", "max_kld", "convergence", "early_stop")
     }
     data.update(
-        schema=1,
+        schema=2,
+        coverage=_coverage(report["trials"], report["max_kld"]),
+        techniques=technique_counts(report["trials"]),
         completed=len(report["trials"]),
         trials=[{k: t[k] for k in fields if k in t} for t in report["trials"]],
     )
@@ -421,11 +492,31 @@ def payload(report):
     ):
         if report.get(key):
             data[key] = report[key]
+    for key in ("protocol", "budget"):
+        if report.get(key) is not None:
+            data[key] = report[key]
+    if report.get("selection"):
+        data["selection"] = _selection(report["selection"])
     meta = report.get("metadata", {})
     data["architecture"] = {
         k: meta[k] for k in ("checkpoint", "plan_counts", "sites", "draws") if k in meta
     }
+    bindings = report.get("projection_bindings", {})
+    for key in (
+        "principal_plan",
+        "principal",
+        "readout",
+        "oblique",
+        "projections",
+        "modes",
+    ):
+        if bindings.get(key):
+            data["architecture"][key] = bindings[key]
     for source, trial in zip(report["trials"], data["trials"], strict=True):
+        if source.get("rejected"):
+            trial["rejected_by_fit"] = dict(
+                Counter(p["fit"] for p in source["rejected"] if "fit" in p)
+            )
         values = source.get("kl_by_prompt")
         if values:
             trial["kl_summary"] = {
@@ -434,3 +525,76 @@ def payload(report):
                 "max": max(values),
             }
     return data
+
+
+# Only resource and cache snapshots use shared metric names. Preserve trial
+# parameters, scores, writer statistics and restoration results as plain JSON.
+_SNAPSHOTS = (
+    "before",
+    "edited",
+    "generated",
+    "before_restore",
+    "after_restore",
+    "caches_before",
+    "caches_after",
+)
+
+
+def _snapshots(data, transform):
+    def convert(row):
+        audit = row.get("audit")
+        if not audit:
+            return row
+        metrics = dict(audit)
+        for key in _SNAPSHOTS:
+            if key in audit:
+                metrics[key] = transform(audit[key])
+        return dict(row, audit=metrics)
+
+    return {
+        key: [convert(row) for row in rows]
+        if key in ("trials", "audit_failures")
+        else rows
+        for key, rows in data.items()
+    }
+
+
+def encode(data):
+    """Serialize a public audit, sharing repeated telemetry keys across trials."""
+    layouts = {}
+
+    def pack(value):
+        if isinstance(value, list):
+            return [pack(v) for v in value]
+        if not isinstance(value, dict):
+            return value
+        if len(value) >= 2 and all(isinstance(v, (int, float)) for v in value.values()):
+            index = layouts.setdefault(tuple(value), len(layouts))
+            return {"$": [index, *value.values()]}
+        return {k: pack(v) for k, v in value.items()}
+
+    public = _snapshots(data, pack)
+    if layouts:
+        public["metric_keys"] = list(layouts)
+    return json.dumps(public, allow_nan=False, separators=(",", ":")).encode()
+
+
+def expand(data):
+    """Restore named metrics from a parsed progress or audit JSON document."""
+    layouts = data.get("metric_keys")
+    if not layouts:
+        return data
+
+    def unpack(value):
+        if isinstance(value, list):
+            return [unpack(v) for v in value]
+        if not isinstance(value, dict):
+            return value
+        if value.keys() == {"$"}:
+            index, *values = value["$"]
+            return dict(zip(layouts[index], values, strict=True))
+        return {k: unpack(v) for k, v in value.items()}
+
+    expanded = _snapshots(data, unpack)
+    del expanded["metric_keys"]
+    return expanded

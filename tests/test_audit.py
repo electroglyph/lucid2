@@ -198,3 +198,171 @@ def test_template_closed_thinking_is_reported_without_extra_prefix():
     local.batch([Prompt("", "fixture")])
     result = audit.environment(NS(local=local), 1, {}, NS(prompts=[], keywords=[]))
     assert result["closed_thinking"]
+
+
+def _diagnostic_fixture():
+    def row(i, fit, **options):
+        return {
+            "trial": i,
+            "score": 0.75,
+            "mean_kl": 0.05,
+            "eligible": True,
+            "digest": str(i),
+            "parameters": dict(fit=fit, writers=[[1, 0], [1, 1]], **options),
+            "audit": {
+                "before": {"host_bytes": i, "devices": [{"allocated": 12}]},
+                "caches_before": {
+                    str(k): {
+                        "entries": 1,
+                        "tensors": 2,
+                        "versions": i,
+                        "cpu_bytes": 432,
+                        "gpu_bytes": 123,
+                    }
+                    for k in range(20)
+                },
+            },
+        }
+
+    rows = [
+        row(
+            0,
+            "principal",
+            basis="stock",
+            subset=True,
+            period=2,
+            phase=0,
+            modulation=1.5,
+            branch_gain=0.8,
+            column_fraction=0.1,
+            all_visits=True,
+            moves=[[1, 1, "input", 1, 2, 0.1]],
+        ),
+        row(
+            1,
+            "regression",
+            projection="iterative",
+            companion={
+                "fit": "regression",
+                "projection": "conditional",
+                "writers": [[3, 0]],
+            },
+        ),
+        row(2, "joint", basis="agreement", branches="attention", modes=True),
+        row(3, "oblique", basis="shared", input_protection=0.5, healing=0.5),
+        row(4, "convolution"),
+        row(5, "suppression"),
+        row(6, "redirection"),
+        row(7, "principal", basis="trial", template={"fit": "joint"}),
+        row(8, "principal", basis="adapter", parent=7, protect_read=True),
+    ]
+    rows[0].update(
+        direction_probe=True,
+        strength_probes=[{"mean_kl": 0.05}],
+        rejected=[{"fit": "joint", "note": "private"}],
+        hits_by_prompt=["private"],
+    )
+    rows[1]["encoded_projections"] = {"w": {"method": "iterative", "variant": "base"}}
+    rows[8].update(eligible=False, mean_kl=0.14, score=1.0, digest="7")
+    return {
+        "study": "id",
+        "baseline": 0,
+        "max_kld": 0.1,
+        "convergence": {},
+        "early_stop": None,
+        "trials": rows,
+        "protocol": 42,
+        "budget": 20,
+        "selection": {
+            "protocol": "paired_v2",
+            "winner": 3,
+            "finalists": [
+                {
+                    "trial": 3,
+                    "score": 0.875,
+                    "matches": 7,
+                    "draws": 8,
+                    "hits_by_prompt": ["private"],
+                }
+            ],
+        },
+    }
+
+
+def test_diagnostic_coverage_and_selection():
+    report = _diagnostic_fixture()
+    data = audit.payload(report)
+    assert data["protocol"] == 42 and data["budget"] == 20
+    assert len(data["coverage"]) == 7
+    assert data["coverage"]["principal"] == {
+        "completed": 3,
+        "eligible": 2,
+        "distinct": 2,
+        "best_trial": 0,
+        "writer_sets": 1,
+    }
+    assert data["trials"][0]["direction_probe"]
+    assert data["trials"][0]["rejected_by_fit"] == {"joint": 1}
+    assert data["selection"]["winner"] == 3
+    assert data["selection"]["finalists"][0]["matches"] == 7
+    assert "private" not in json.dumps(data)
+    features = data["techniques"]
+    assert features["Principal sources"] == {
+        "stock writer calibration": 1,
+        "joint trial": 1,
+        "supplied LoRA": 1,
+    }
+    assert features["Packed projections"] == {"iterative": 1, "conditional": 1}
+    assert features["Recorded writer projections"] == {"iterative (base)": 1}
+    for feature in (
+        "periodic attention gains",
+        "writer omission",
+        "input coordinate adjustment",
+        "oblique healing",
+        "readout protection",
+        "KL strength screening",
+    ):
+        assert features["Additional techniques"][feature] == 1
+
+
+def test_compact_audit_roundtrip_without_mutation():
+    data = audit.payload(_diagnostic_fixture())
+    raw = json.dumps(data, separators=(",", ":"))
+    packed = audit.encode(data)
+    assert len(packed) < 0.75 * len(raw)
+    assert json.dumps(data, separators=(",", ":")) == raw
+    visible = json.loads(packed)
+    assert visible["trials"][0]["parameters"] == data["trials"][0]["parameters"]
+    assert audit.expand(visible) == data
+    assert audit.expand({"schema": 1, "trials": []}) == {"schema": 1, "trials": []}
+
+
+def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from lucid2.infra.hub import PeriodicDiagnostics
+
+    report = _diagnostic_fixture()
+    report.pop("selection")
+    report["projection_bindings"] = {
+        "principal_plan": "plan-id",
+        "unrelated": "private",
+    }
+    report["trials"][7]["parameters"]["writers"] = [[1, 1]]
+    report["trials"][8]["parameters"]["writers"].reverse()
+    report["trials"][1]["parameters"]["companion"]["projection"] = "iterative"
+    api = Mock()
+    monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
+    upload = PeriodicDiagnostics("org/model", interval=1)
+    upload.api = api
+    upload(NS(user_attrs={"budget": 20}), len(report["trials"]))
+    raw = api.upload_file.call_args.kwargs["path_or_fileobj"]
+    assert b"private" not in raw
+    snapshot = audit.expand(json.loads(raw))
+    assert snapshot["architecture"]["principal_plan"] == "plan-id"
+    assert snapshot["coverage"]["principal"]["writer_sets"] == 2
+    assert snapshot["techniques"]["Packed projections"] == {"iterative": 1}
+    assert "selection" not in snapshot
+    assert snapshot["trials"][0]["audit"] == report["trials"][0]["audit"]

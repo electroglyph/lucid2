@@ -843,12 +843,12 @@ def run_search(
                         checks.update(trial=row["trial"], generation=row["verification"])
                         data = audit.payload(report)
                         data["export"] = checks
-                        (stage / "audit.json").write_text(json.dumps(data, allow_nan=False))
+                        (stage / "audit.json").write_bytes(audit.encode(data))
                     from lucid2.reporting.cards import s3_card
 
                     if not base_model:
                         report_progress("No Hub ID for the base model. Use --base-model org/model to link it on upload.")
-                    (stage / "s3.json").write_text(json.dumps(row, indent=2))
+                    (stage / "s3.json").write_text(json.dumps(row, separators=(",", ":")))
                     (stage / "README.md").write_text(s3_card(row, report["trials"]))
                     stage.rename(out)
                 print("[lucid2] Export complete", flush=True)

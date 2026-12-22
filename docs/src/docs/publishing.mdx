@@ -68,6 +68,32 @@ With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10
 
 Diagnostics add synchronization, hashing and memory transfers. Cache sizes count logical tensor bytes and may count shared storage more than once. The audit and progress reports exclude raw prompts, generated text, per-row results and the journal. The separate `s3.json` replay manifest can contain per-row measurements. A failed progress upload leaves the search running.
 
+### Reading compact diagnostics
+
+The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank.
+
+| Field | What it tells you |
+| --- | --- |
+| `coverage` | Completed trials, KL-eligible trials, distinct recorded deployment digests and distinct requested writer sets per fit. A set includes both windows of a paired edit. Different omissions can share a location number. |
+| `coverage[fit].best_trial` | The eligible screening leader for that fit by phrase match rate, then lower KL, then earlier trial. A null value means no eligible trial. |
+| `techniques` | Counts of completed trials by technique, using the same names as the model card. A trial can use several techniques. Each choice counts once per trial, even across two windows. |
+| `architecture` | Recorded plan sizes, eligible projection sites, calibration modes and the ordered principal plan digest when available. Planned options may never reach screening. |
+| `trials[].rejected_by_fit` | Counts of rejected parameter proposals by fit. These differ from duplicate deployments and from completed trials. The journal retains the full rejected parameters. |
+| `selection` | Once available, the selection protocol, winner, round pass counts and aggregate finalist results. Screening progress can precede selection. Compare the winner with `export.trial` for manual exports. |
+
+Repeated resource and cache metrics share a `metric_keys` table. In a compact metric object, the first entry of `$` indexes that table and the remaining values follow its key order. Use `expand` to restore named metrics. It also accepts older uncompressed reports.
+
+```python
+import json
+from pathlib import Path
+
+from lucid2.search.audit import expand
+
+report = expand(json.loads(Path("audit.json").read_text()))
+print(report.get("coverage", {}))
+print(report.get("techniques", {}))
+```
+
 Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
 
 ## Retry a failed upload

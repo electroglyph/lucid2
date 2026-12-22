@@ -268,13 +268,13 @@ class PeriodicDiagnostics:
         try:
             from huggingface_hub import HfApi
 
-            from lucid2.search.audit import payload as audit_payload
+            from lucid2.search import audit
             from lucid2.search.study import _ranking
 
-            payload = audit_payload(_ranking(study))
+            payload = audit.payload(_ranking(study))
             payload["completed"] = completed
             payload["budget"] = study.user_attrs.get("budget")
-            data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+            data = audit.encode(payload)
             check_credentials(data, self.token)
             if self.api is None:
                 api = HfApi(token=self.token or os.environ.get("HF_TOKEN") or None)
