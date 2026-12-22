@@ -365,6 +365,8 @@ def run_study(
             protocol += 32
         if kl_prompts:
             protocol += 4
+            if applied:
+                protocol += 35184372088832  # Reuse over-limit KL on rounded gain retries.
             # Non-packed KL searches now revisit promising over-limit windows.
             if applied and not getattr(session, "projections", ()):
                 protocol += 32768  # Adaptive coverage and measured strength brackets.
@@ -557,10 +559,18 @@ def run_study(
                 attrs = t.user_attrs
                 params = attrs.get("parameters", {})
                 keys = ("mean_kl", "phase", "duplicates", "proposal_attempts")
+                labels = {
+                    k: params[k]
+                    for k in ("fit", "location", "branches", "basis")
+                    if k in params
+                }
+                if "template" in params:
+                    # Let summary exclude refits without retaining the source recipe.
+                    labels["template"] = True
                 return dict(
                     trial=t.number,
                     score=t.values[0],
-                    parameters={k: params[k] for k in ("fit", "location", "branches", "basis") if k in params},
+                    parameters=labels,
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 

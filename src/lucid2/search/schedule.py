@@ -9,6 +9,7 @@ from itertools import chain, islice, zip_longest
 from math import exp, isfinite, isqrt, sqrt
 
 from .balance import Observation, observations, confidence, uncertainty
+from .kld import MIN_GAIN, retry_scale, same_deployment
 
 
 def principal_locations(session):
@@ -532,7 +533,15 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
     return None
 
 
-def strength_retries(parent, p, limit, probes):
+def _retry_scale(root, measured, limit):
+    # Interpolate in sqrt(KL) and blend with bisection for strict progress,
+    # including when the two square roots round to the same number.
+    span = sqrt(measured) - root
+    fraction = (sqrt(limit) - root) / span if span else 0.5
+    return (fraction + 0.5) / 2
+
+
+def strength_retries(parent, p, limit, probes, check=None):
     """Backtrack only between identical fits with a measured feasible anchor."""
     if parent is None:
         # A stock transport at zero strength is exactly the original model.
@@ -543,46 +552,52 @@ def strength_retries(parent, p, limit, probes):
         low = base["strength"]
         if kl >= limit or p["strength"] <= low or dict(p, strength=low) != base:
             return
-        root = sqrt(max(0., kl))
+        root = sqrt(max(0.0, kl))
+
+    def same_at(ratio, digest):
+        strength = max(MIN_GAIN, low + (high - low) * ratio)
+        return (
+            check
+            and low < strength < high
+            and check(dict(p, strength=strength), digest)
+        )
+
     yield p
     while probes:
         high = probes[-1]["strength"]
         measured = probes[-1]["mean_kl"]
         if measured < limit:
             return
-        # Blend the estimated crossing with bisection for strict progress.
-        span = sqrt(measured) - root
-        fraction = (sqrt(limit) - root) / span if span else 0.5
-        strength = low + (high - low) * (fraction + .5) / 2
-        if not low < strength < high:
+        scale = _retry_scale(root, measured, limit)
+        strength = low + (high - low) * retry_scale(probes, scale, same_at)
+        if not low < strength < high or strength < MIN_GAIN:
             return
         yield dict(p, strength=strength)
 
 
-def fit_readout_gains(session, p, digest, base, limit, probe, seen):
-    """Backtrack on actual deployed KL along one parent's read/write direction."""
-    probes = []
-    while digest and digest not in seen:
-        kl = probe(digest)
-        probes.append(
-            {"read": p["read"], "write": p["write"], "mean_kl": kl, "digest": digest}
-        )
-        if kl < limit:
-            return p, digest, probes
-        # At zero gain we recover this parent. Blend interpolation in
-        # sqrt(KL) with bisection to make progress even at exact equality.
-        span = sqrt(kl) - sqrt(base)
-        fraction = (sqrt(limit) - sqrt(base)) / span if span else 0.5
-        scale = (fraction + 0.5) / 2
-        if len(probes) > 1 and kl >= probes[-2]["mean_kl"]:
+def _readout_retries(p, base, limit, probes, check):
+    """Backtrack toward a feasible parent along its read/write direction."""
+
+    def reduced(ratio):
+        return dict(p, read=p["read"] * ratio, write=p["write"] * ratio)
+
+    def same_at(ratio, digest):
+        ratio = max(ratio, MIN_GAIN / max(p["read"], p["write"]))
+        return check(reduced(ratio), digest)
+
+    while max(p["read"], p["write"]) >= MIN_GAIN:
+        yield p
+        kl = probes[-1]["mean_kl"]
+        scale = _retry_scale(sqrt(base), kl, limit)
+        if (
+            len(probes) > 1
+            and probes[-1]["digest"] != probes[-2]["digest"]
+            and kl >= probes[-2]["mean_kl"]
+        ):
             # Routing and rounding can make KL nonmonotonic. Skip one
             # intermediate scale instead of abandoning a feasible parent.
             scale *= scale
-        p = dict(p, read=p["read"] * scale, write=p["write"] * scale)
-        seen.add(digest)
-        session.restore()
-        digest = session.apply(p)
-    return p, None, probes
+        p = reduced(retry_scale(probes, scale, same_at))
 
 
 def saturated_single(p, completed):
@@ -1311,19 +1326,29 @@ def scheduler(session, startup, seed, *, max_kld=None):
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
         seen = {t.user_attrs["digest"] for t in done}
-        # Different parameters can round to the same rejected deployment.
+        # Rounding can map several gains to one over-limit deployment.
+        # Reuse its measured KL without treating it as a feasible endpoint.
+        misses = {}
         if max_kld is not None:
-            seen.update(
-                probe["digest"]
+            misses = {
+                probe["digest"]: probe["mean_kl"]
                 for t in done
                 for field in ("strength_probes", "readout_probes")
                 for probe in t.user_attrs.get(field, ())
                 if probe.get("digest") and probe["mean_kl"] >= max_kld
-            )
+            }
+            seen.update(misses)
         strength_history = []
+        readout_history = []
         duplicates = attempts = 0
         rejected = []
         parents = {t.number: t for t in done if isinstance(t, Observation)}
+
+        def check_plateau(candidate, digest):
+            nonlocal attempts
+            attempts += 1
+            return same_deployment(session, candidate, digest)
+
         for attempt, p in enumerate(candidates):
             if p.get("template_digest") in unavailable:
                 continue
@@ -1348,50 +1373,58 @@ def scheduler(session, startup, seed, *, max_kld=None):
                         parent = parents.get(strength_parent)
                     elif p is special and details.get("packed_action") == "tune":
                         parent = parents.get(details["packed_parents"][0])
-                    if parent is not None or (
+                    probes = []
+                    retries = ()
+                    readout = p.get("protect_read")
+                    if readout:
+                        base = parents[p["parent"]].user_attrs.get("mean_kl")
+                        if base is not None and base < max_kld:
+                            retries = _readout_retries(
+                                p, base, max_kld, probes, check_plateau
+                            )
+                    elif parent is not None or (
                         p.get("basis") == "stock" and "parent" not in p
                     ):
-                        probes = []
-                        for candidate in strength_retries(parent, p, max_kld, probes):
-                            if candidate is not p:
-                                key = signature(candidate)
-                                if key in tried:
-                                    break
-                                tried.add(key)
-                                rejected.append(candidate)
-                                attempts += 1
-                                if p is step:
-                                    step = candidate
-                                elif p is special:
-                                    special = candidate
-                                p = candidate
-                                digest = session.apply(p)
-                            if not digest or digest in seen:
-                                break
-                            measured = probe_kl(digest)
-                            reading = dict(strength=p["strength"], mean_kl=measured, digest=digest)
-                            probes.append(reading)
-                            strength_history.append(reading)
-                            if measured < max_kld:
-                                break
-                            seen.add(digest)
-                            session.restore()
-                            digest = None
-                if (
-                    probe_kl is not None
-                    and max_kld is not None
-                    and p.get("protect_read")
-                    and digest
-                    and digest not in seen
-                ):
-                    parent = next(t for t in done if t.number == p["parent"])
-                    base = parent.user_attrs.get("mean_kl")
-                    if base is not None and base < max_kld:
-                        p, digest, probes = fit_readout_gains(
-                            session, p, digest, base, max_kld, probe_kl, seen
+                        retries = strength_retries(
+                            parent, p, max_kld, probes, check_plateau
                         )
-                        attempts += len(probes) - 1 + int(not digest)
-                        trial.set_user_attr("readout_probes", probes)
+                    for candidate in retries:
+                        if candidate is not p:
+                            key = signature(candidate)
+                            if key in tried:
+                                break
+                            tried.add(key)
+                            if not readout:
+                                rejected.append(candidate)
+                            attempts += 1
+                            if p is step:
+                                step = candidate
+                            elif p is special:
+                                special = candidate
+                            p = candidate
+                            digest = session.apply(p)
+                        if not digest or (digest in seen and digest not in misses):
+                            break
+                        cached = digest in misses
+                        measured = misses[digest] if cached else probe_kl(digest)
+                        reading = dict(mean_kl=measured, digest=digest)
+                        if readout:
+                            reading.update(read=p["read"], write=p["write"])
+                            # Keep the original direction even when its first
+                            # measurement came from an earlier trial.
+                            if not cached or not probes:
+                                readout_history.append(reading)
+                        else:
+                            reading["strength"] = p["strength"]
+                            if not cached:
+                                strength_history.append(reading)
+                        probes.append(reading)
+                        if measured < max_kld:
+                            break
+                        misses[digest] = measured
+                        seen.add(digest)
+                        session.restore()
+                        digest = None
             except IneligibleFit as exc:
                 session.restore()
                 if isinstance(exc, UnavailableSource):
@@ -1441,6 +1474,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     trial.set_user_attr("direction_probe", True)
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
+                if readout_history:
+                    trial.set_user_attr("readout_probes", readout_history)
                 if strength_history:
                     trial.set_user_attr("strength_probes", strength_history)
                 trial.set_user_attr("duplicates", duplicates)

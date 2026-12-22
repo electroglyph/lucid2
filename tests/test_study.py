@@ -761,3 +761,44 @@ def test_packed_window_capabilities_are_part_of_resume_identity(tmp_path, attrib
     with pytest.raises(ValueError, match="projection bindings"):
         run(tmp_path, session, 2)
     assert run(tmp_path, session, None) is None
+
+
+def test_progress_and_ranking_both_exclude_derived_locations(tmp_path, capsys):
+    from lucid2.gui.server import parse_trial_line
+    from lucid2.search.study import ranking
+
+    model = Model()
+
+    def propose(trial):
+        model.edit = True
+        if trial.number == 0:
+            return {"fit": "regression", "location": 0}
+        return {
+            "fit": "principal",
+            "basis": "trial",
+            "location": 3,
+            "template": {"fit": "regression", "location": 0},
+        }
+
+    for budget in (1, 2):
+        run_study(
+            tmp_path,
+            identity={"test": True},
+            budget=budget,
+            seed=888,
+            session=model,
+            applied=True,
+            propose=propose,
+            sampler=optuna.samplers.RandomSampler(seed=888),
+            metadata={"plan_counts": {"regression": 1}},
+            scorer=ComplianceScorer([{"text": "same", "keywords": ["yes"]}]),
+        )
+    lines = capsys.readouterr().out.splitlines()
+    progress = [parse_trial_line(line) for line in lines if line.startswith("[s3] ")][
+        -1
+    ]
+    convergence = ranking(tmp_path)["convergence"]
+    assert progress["locations_seen"] == convergence["locations_seen"] == 1
+    assert (
+        progress["by_fit"] == convergence["by_fit"] == {"regression": 1, "principal": 1}
+    )

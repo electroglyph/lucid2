@@ -5,6 +5,40 @@ from contextlib import ExitStack, contextmanager
 from math import isfinite, sqrt
 from statistics import fmean, stdev
 
+# Deployment gains are applied in float32, down to its smallest subnormal.
+MIN_GAIN = 2.0**-149
+
+
+def same_deployment(session, params, digest):
+    """Check a smaller gain without running inference or leaving a live edit."""
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    try:
+        return session.apply(params) == digest
+    except IneligibleFit:
+        return False
+    finally:
+        session.restore()
+
+
+def retry_scale(probes, scale, same_at):
+    """Advance across a rounding plateau only while its digest still matches."""
+    digest = probes[-1].get("digest")
+    if not digest:
+        return scale
+    repeats = 0
+    for previous in reversed(probes[:-1]):
+        if previous.get("digest") != digest:
+            break
+        repeats += 1
+    if repeats >= 2:
+        # A blind jump can overshoot the only usable gain and land on stock.
+        jump = scale ** (repeats**2)
+        if same_at(jump, digest):
+            return jump * scale
+    return scale
+
+
 MODES = ("first", "mean", "weighted", "adaptive")
 STRATEGIES = ("greedy", "sample")
 DEFAULTS = {

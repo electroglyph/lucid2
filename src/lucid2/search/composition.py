@@ -6,6 +6,7 @@ from itertools import chain, takewhile, zip_longest
 from math import isfinite
 
 from .finalists import Finalists, select, shortlist
+from .kld import MIN_GAIN, retry_scale, same_deployment
 
 
 def pairs(trials, results, limit):
@@ -385,9 +386,12 @@ def deploy(session, trial, params, limit, measure, seen, rejected=None):
     # deployed sum, since rounding and KL do not commute with interpolation.
     if rejected is None:
         rejected = {}
-    # Writer arithmetic uses float32. Never attempt zero or a smaller
-    # coefficient than the smallest positive subnormal.
-    while spec["gain"] >= 2.0**-149:
+
+    def same_at(ratio, digest):
+        step = dict(spec, gain=max(MIN_GAIN, spec["gain"] * ratio))
+        return same_deployment(session, dict(params, composition=step), digest)
+
+    while spec["gain"] >= MIN_GAIN:
         gain = spec["gain"]
         try:
             digest = session.apply(params)
@@ -420,6 +424,6 @@ def deploy(session, trial, params, limit, measure, seen, rejected=None):
             session.restore()
         probes.append(probe)
         trial.set_user_attr("composition_probes", probes)
-        spec["gain"] = gain / 2
+        spec["gain"] = gain * retry_scale(probes, 0.5, same_at)
     trial.set_user_attr("skip_reason", "Composition gain exhausted float32 precision")
     return None

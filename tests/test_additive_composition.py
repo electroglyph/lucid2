@@ -919,3 +919,58 @@ def test_disjoint_full_gain_keeps_exact_donor_bytes():
     assert session.apply(params)
     assert weights[1].item() == 0.0  # Original FP32 subtraction on legacy replay
     session.restore()
+
+
+def test_stalled_composition_accelerates_retries_without_repeat_inference():
+    from lucid2.search.composition import deploy
+
+    attrs, gains = {}, []
+    readings = iter([(None, {"raw": 0.17})])
+
+    def apply(params):
+        gains.append(params["composition"]["gain"])
+        return "same"
+
+    session = NS(apply=apply, restore=lambda: None)
+    result = deploy(
+        session,
+        NS(set_user_attr=attrs.__setitem__),
+        {"composition": {"gain": 1.0}},
+        0.1,
+        lambda: next(readings),
+        set(),
+    )
+    assert result is None and attrs["skip_reason"]
+    assert gains[:3] == [1.0, 0.5, 0.25]
+    assert 3 < len(gains) < 32
+
+
+@pytest.mark.parametrize("unchanged", ["duplicate", "inactive", "empty"])
+def test_gain_acceleration_cannot_jump_past_only_feasible_deployment(unchanged):
+    from lucid2.search.composition import deploy
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    attrs = {}
+
+    def apply(params):
+        gain = params["composition"]["gain"]
+        if gain >= 0.25:
+            return "over"
+        if gain >= 0.125:
+            return "feasible"
+        if unchanged == "inactive":
+            raise IneligibleFit("Unchanged after rounding")
+        return "anchor" if unchanged == "duplicate" else ""
+
+    session = NS(apply=apply, restore=lambda: None, writer_stats={})
+    readings = iter([(None, {"raw": 0.18}), (None, {"raw": 0.04})])
+    result = deploy(
+        session,
+        NS(set_user_attr=attrs.__setitem__),
+        {"composition": {"gain": 1.0}},
+        0.1,
+        lambda: next(readings),
+        {"anchor"},
+    )
+    assert result and attrs["digest"] == "feasible"
+    assert attrs["composition"]["gain"] == 0.125

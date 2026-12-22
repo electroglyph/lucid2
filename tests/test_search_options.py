@@ -657,6 +657,33 @@ def test_protected_memory_stops_duplicating_rounded_edits():
     assert "parent" not in next_edit
     assert first in attrs["rejected"] and attrs["duplicates"] == 1
     assert attrs["digest"] == repr(next_edit)
+    # A constant rounded edit should not require an attempt per FP32 exponent.
+    assert attrs["proposal_attempts"] < 32
+
+
+def test_readout_equal_digest_preserves_the_next_adjacent_gain():
+    session = fixture(memory={0: object()}, readout_sites={0: 0})
+    parent = record(0, next(schedule.locations(session)))
+    parent.user_attrs["mean_kl"] = 0.0
+    attrs = {}
+
+    def apply(p):
+        if not p.get("protect_read"):
+            return "fallback"
+        if p["read"] > 0.6:
+            return "same"
+        return "viable" if p["read"] > 0.45 else ""
+
+    session.apply = apply
+    trial = NS(
+        number=1,
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda **kw: [parent]),
+    )
+    readings = iter([0.4, 0.04])
+    proposal = schedule.scheduler(session, 0, 123, max_kld=0.1)
+    p = proposal(trial, probe_kl=lambda digest: next(readings))
+    assert attrs["digest"] == "viable" and p["read"] == pytest.approx(2.15 / 4)
 
 
 def test_protected_memory_preserves_all_existing_directions_and_exhausts():
@@ -1094,3 +1121,133 @@ def test_resume_skips_known_infeasible_deployed_probe(field):
     p, attrs = ask(session, [parent])
     assert attrs["digest"] == repr(p)
     assert attrs["duplicates"] >= 1
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("axis", ["readout", "strength"])
+def test_rounded_gain_plateau_does_not_discard_a_distinct_feasible_step(axis, resumed):
+    # A saturating coordinate in a packed writer. A reduced gain can hit
+    # the same codes before the next distinct deployment falls below the limit.
+    readings, attempts, attrs = [], [], {}
+    active = None
+
+    def apply(p):
+        nonlocal active
+        assert active is None
+        if axis == "readout" and p.get("protect_read"):
+            gain = p["read"]
+        elif axis == "strength" and p.get("input_protection") == 1:
+            gain = p["strength"] - 1
+        else:
+            active = "fallback"
+            return active
+        attempts.append(gain)
+        code = round(min(2, gain * 4))
+        active = str(code)
+        return active
+
+    def restore():
+        nonlocal active
+        active = None
+
+    def measure(digest):
+        assert active == digest
+        readings.append(digest)
+        return {"2": 0.15, "1": 0.07, "0": 0.01}[digest]
+
+    if axis == "readout":
+        session = fixture(memory={0: object()}, readout_sites={0: 0})
+        history = [record(0, next(schedule.locations(session)))]
+    else:
+        session = fixture(joint={(0, 0): 1.0, (1, 0): 1.0}, injection={}, modes={})
+        base = next(p for p in schedule.locations(session) if p["fit"] == "joint")
+        history = [
+            record(0, base),
+            record(1, dict(base, input_protection=1.0), endpoint_parent=0),
+        ]
+        for t, quality in zip(history, ([0.9, 0.08], [0.8, 0.025]), strict=True):
+            t.values = quality
+            t.user_attrs["mean_kl"] = quality[1]
+
+    if resumed:
+        history[0].user_attrs["strength_probes"] = [
+            dict(digest="2", mean_kl=0.15, strength=2.0)
+        ]
+    session.apply, session.restore = apply, restore
+    trial = NS(
+        number=len(history),
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda **kw: history),
+    )
+    p = schedule.scheduler(session, 0, 123, max_kld=0.1)(trial, probe_kl=measure)
+    assert active == attrs["digest"] == "1"
+    assert len(attempts) >= 3 and attrs["proposal_attempts"] == len(attempts)
+    assert readings == (["1"] if resumed else ["2", "1"])
+    assert attrs[axis + "_probes"][-1]["digest"] == "1"
+    restore()
+    assert apply(p) == "1"
+
+
+def test_readout_rejection_after_kl_probe_preserves_its_measurement():
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    session = fixture(memory={0: object()}, readout_sites={0: 0})
+    parent = record(0, next(schedule.locations(session)))
+    attrs = {}
+
+    def apply(p):
+        if p.get("protect_read"):
+            if p["read"] < 2:
+                raise IneligibleFit("No readout change after rounding")
+            return "high"
+        return "fallback"
+
+    session.apply = apply
+    trial = NS(
+        number=1,
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda **kw: [parent]),
+    )
+    p = schedule.scheduler(session, 0, 123, max_kld=0.1)(trial, probe_kl=lambda _: 0.4)
+    assert not p.get("protect_read")
+    assert attrs["readout_probes"][0]["digest"] == "high"
+    assert attrs["readout_probes"][0]["mean_kl"] == 0.4
+    assert attrs["proposal_attempts"] == 3
+
+
+@pytest.mark.parametrize("rounded", ["inactive", "duplicate", "empty"])
+def test_stock_plateau_retries_do_not_jump_past_a_viable_gain(monkeypatch, rounded):
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    session = fixture()
+    base = dict(
+        next(schedule.locations(session)), fit="principal", basis="stock", strength=1.0
+    )
+    fallback = next(schedule.locations(session))
+    monkeypatch.setattr(schedule, "locations", lambda _: iter([base, fallback]))
+    attrs = {}
+
+    def apply(p):
+        if p["fit"] != "principal":
+            return "fallback"
+        if p["strength"] >= 0.25:
+            return "miss"
+        if p["strength"] >= 0.125:
+            return "feasible"
+        if rounded == "inactive":
+            raise IneligibleFit("Unchanged after rounding")
+        return "parent" if rounded == "duplicate" else ""
+
+    session.apply = apply
+    earlier = record(0, dict(fallback, strength=3))
+    earlier.user_attrs["digest"] = "parent"
+    trial = NS(
+        number=1,
+        set_user_attr=attrs.__setitem__,
+        study=NS(get_trials=lambda **kw: [earlier]),
+    )
+    p = schedule.scheduler(session, 2, 123, max_kld=0.1)(
+        trial, probe_kl=lambda digest: 0.4 if digest == "miss" else 0.04
+    )
+    assert p["fit"] == "principal" and attrs["digest"] == "feasible"
+    assert p["strength"] == pytest.approx(0.125)

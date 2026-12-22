@@ -23,7 +23,7 @@ def summary(rows, limit, metadata):
                     counts[p["basis"]] += 1
         # Refitted trials are derived from observations outside the startup grid.
         if "location" in p and "template" not in p:
-                locations.add((p["fit"], p["location"]))
+            locations.add((p["fit"], p["location"]))
         skipped = row.get("duplicates", 0)
         duplicates += skipped
         attempts += row.get("proposal_attempts", 1 + skipped)
