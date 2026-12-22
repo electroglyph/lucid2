@@ -17,7 +17,7 @@ from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.progress import duration, memory, memory_text
 from .balance import observations
 from .convergence import summary, plateau
-from .finalists import Finalists, select
+from .finalists import Finalists, decision_id, select
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -468,18 +468,15 @@ def run_study(
             if "holdout_panel" not in attrs:
                 study.set_user_attr("holdout_panel", panel_id)
         if finalists is not None:
-            if "paired_v1" in attrs and attrs["paired_v1"] != vars(finalists):
-                raise ValueError(
-                    "Incompatible finalist settings. Resume with the recorded settings."
-                )
-            if "paired_v1" not in attrs:
-                study.set_user_attr("paired_v1", vars(finalists))
+            finalists.check_resume(attrs.get("paired_v1"))
         if experiment is not None:
             experiment.start(study)
             budget += sum(t.state != TrialState.COMPLETE for t in study.trials)
             attrs = study.user_attrs
         if budget < attrs.get("budget", 0):
             raise ValueError("A resumed budget can only increase")
+        if finalists is not None and attrs.get("paired_v1") != vars(finalists):
+            study.set_user_attr("paired_v1", vars(finalists))
         study.set_user_attr("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
             study.tell(trial.number, state=TrialState.FAIL)
@@ -669,7 +666,8 @@ def run_study(
             result = select(study, completed, session, scorer, seed, limit, finalists)
             if result is None:
                 return None
-            key = f"selection_v1/{len(completed)}"
+            decision = decision_id(attrs, len(completed), finalists.count)
+            key = f"selection_v1/{decision}"
             if attrs.get(key) != result:
                 study.set_user_attr(key, result)
             winner = next(t for t in completed if t.number == result["winner"])
@@ -684,7 +682,7 @@ def run_study(
                     )
                     study.set_user_attr(key, evaluation)
             settings = getattr(getattr(session, "local", None), "settings", None)
-            key = f"validation_v1/{len(completed)}"
+            key = f"validation_v1/{decision}"
             if getattr(settings, "drift_tokens", None) is not None and key not in attrs:
                 from .verification import verify
 
@@ -705,7 +703,7 @@ def run_study(
         return next(t for t in completed if t.number == leader.number)
 
 
-def ranking(directory, *, screened=None):
+def ranking(directory, *, screened=None, finalist_count=None):
     import optuna
     from optuna.storages import JournalStorage
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
@@ -717,10 +715,10 @@ def ranking(directory, *, screened=None):
         JournalFileBackend(str(path), JournalFileOpenLock(str(path)))
     )
     study = optuna.load_study(study_name="s3", storage=storage)
-    return _ranking(study, screened=screened)
+    return _ranking(study, screened=screened, finalist_count=finalist_count)
 
 
-def _ranking(study, *, screened=None):
+def _ranking(study, *, screened=None, finalist_count=None):
     trials = study.get_trials(deepcopy=False)
     completed = [t for t in trials if t.state.name == "COMPLETE"]
     if screened is not None:
@@ -729,7 +727,10 @@ def _ranking(study, *, screened=None):
         completed = completed[:screened]
     attrs = study.user_attrs
     limit = attrs.get("max_kld")
-    selection = attrs.get(f"selection_v1/{len(completed)}")
+    if finalist_count is None:
+        finalist_count = attrs.get("paired_v1", {}).get("count")
+    decision = decision_id(attrs, len(completed), finalist_count)
+    selection = attrs.get(f"selection_v1/{decision}")
     finals = selection["finalists"] if selection else []
     places = {r["trial"]: i for i, r in enumerate(finals)}
     rows = []
@@ -755,11 +756,11 @@ def _ranking(study, *, screened=None):
         if (attrs.get("early_stop") or {}).get("completed") == len(completed)
         else None,
         "selection": selection,
-        "validation": attrs.get(f"validation_v1/{len(completed)}"),
+        "validation": attrs.get(f"validation_v1/{decision}"),
         "holdout": attrs.get(f"holdout_v1/{selection['winner']}")
         if selection
         else None,
-        "finalist_config": attrs.get("paired_v1"),
+        "finalist_config": (selection or {}).get("config", attrs.get("paired_v1")),
         "max_kld": limit,
         "kl_noise": attrs.get("kl_noise"),
         "kl_policy": attrs.get("kl_policy"),

@@ -419,7 +419,11 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
     if selection is not None and not isinstance(selection, dict):
         raise ValueError("Invalid finalist selection in manifest")
     screened = selection.get("screened") if selection is not None else None
-    report=ranking(work_dir, screened=screened)
+    config = (selection or {}).get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("Invalid finalist configuration in manifest")
+    count = config.get("count")
+    report = ranking(work_dir, screened=screened, finalist_count=count)
     recorded=next((row for row in report["trials"] if row["trial"]==manifest["trial"]),None)
     if (manifest["study"]!=report["study"] or recorded is None or
         any(recorded[k]!=manifest.get(k) for k in ("parameters","digest","score"))):
@@ -471,4 +475,5 @@ def replay_s3(manifest, *, model, work_dir, custom_code=False, system_prompt=Non
             report["metadata"].get("base_model") or manifest.get("base_model") or archived_repo
         )
     return realign(model,work_dir=work_dir,settings=Settings(**settings,custom_code=custom_code),
-                   trial=recorded["trial"],_replay_screened=screened,**kwargs)
+                   trial=recorded["trial"], _replay_screened=screened,
+                   _replay_finalist_count=count, **kwargs)

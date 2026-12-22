@@ -463,6 +463,7 @@ def run_search(
     trial=None,
     interactive=False,
     _replay_screened=None,
+    _replay_finalist_count=None,
     base_model=None,
     _archive_source=None,
     _publication_key=None,
@@ -521,10 +522,8 @@ def run_search(
     )
     options.update({k: v for k, v in overrides.items() if v is not None})
     finalists = Finalists(**options)
-    if trial is None and previous.get("finalist_config") not in (None, options):
-        raise ValueError(
-            "Incompatible finalist settings. Resume with the recorded settings."
-        )
+    if trial is None:
+        finalists.check_resume(previous.get("finalist_config"))
     if ptq:
         from importlib.util import find_spec
 
@@ -742,7 +741,11 @@ def run_search(
                 ],
             },
         )
-        report = ranking(work, screened=_replay_screened if trial is not None else None)
+        report = ranking(
+            work,
+            screened=_replay_screened if trial is not None else None,
+            finalist_count=_replay_finalist_count if trial is not None else None,
+        )
         if _experiment is not None:
             return report
         ranked = [r for r in report["trials"] if r.get("eligible", True)]

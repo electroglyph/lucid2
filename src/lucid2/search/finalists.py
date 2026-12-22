@@ -27,6 +27,31 @@ class Finalists:
                 "Require finalist_count >= 0 and 1 <= final_passes <= max_final_passes"
             )
 
+    def check_resume(self, previous):
+        if previous is None:
+            return
+        if (
+            self.count < previous["count"]
+            or self.passes != previous["passes"]
+            or self.maximum != previous["maximum"]
+        ):
+            raise ValueError(
+                "On resume, finalist_count can only increase. Keep final_passes "
+                "and max_final_passes unchanged to reuse paired generations."
+            )
+
+
+def decision_id(attrs, screened, count):
+    """Keep the original journal keys and isolate each expanded shortlist."""
+    original = attrs.get(f"selection_v1/{screened}")
+    if (
+        original
+        and count is not None
+        and original.get("config", {}).get("count") != count
+    ):
+        return f"{screened}/{count}"
+    return str(screened)
+
 
 def shortlist(trials, limit, count):
     """Keep only distinct edits tied for best eligible screening compliance."""
@@ -80,7 +105,8 @@ def select(study, trials, session, scorer, seed, limit, config):
     if not active:
         return None
     cache = study.user_attrs
-    prior = cache.get(f"selection_v1/{len(trials)}")
+    decision = decision_id(cache, len(trials), config.count)
+    prior = cache.get(f"selection_v1/{decision}")
     if prior and prior["config"] == asdict(config):
         return prior
     if len(active) == 1:

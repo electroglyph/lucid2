@@ -69,7 +69,7 @@ If a challenger in the top quarter (at least two candidates considered) is withi
 
 For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, max_final_passes=12)` runs 50 screening trials before the paired comparison. Setting the cap to zero or one skips paired passes and selects the screening leader. The GUI exposes the same settings.
 
-`ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. Resume with the same settings or omit the three overrides to reuse them. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
+`ranking(work_dir)["selection"]` records the winner, seeds and rounds. The selected artifact keeps screening `score` separate from `final.score`. Each completed pass is saved in the local journal. To rescore a larger pool, use the same work directory and screening budget and increase `finalist_count` (for example, from 10 to 50). Lucid2 reuses recorded paired passes and evaluates any missing passes for the expanded competition. The model still loads for calibration, evaluation and export. Use a new output path for the new winner. Earlier manifests remain replayable. Keep `final_passes` and `max_final_passes` unchanged, or omit them to inherit the journal settings. Omitting `finalist_count` retains the latest cap. Extending the trial budget rebuilds the shortlist and reuses matching passes. Explicit trial replay skips selection and still enforces the KL ceiling.
 
 ## KLD measurement
 

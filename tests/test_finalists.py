@@ -125,7 +125,7 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
         t.set_user_attr("digest", session.apply(params))
         return params
 
-    def run():
+    def run(count=2, passes=2):
         return study.run_study(
             tmp_path,
             identity={"fixture": 1},
@@ -137,7 +137,7 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
             propose=propose,
             sampler=optuna.samplers.RandomSampler(seed=10),
             kl_prompts=("control",),
-            finalists=Finalists(2, 2, 8),
+            finalists=Finalists(count, passes, 8),
         )
 
     session.fail = (1, 14)
@@ -155,6 +155,14 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
     assert report["trials"][0]["final"]["score"] == 14 / 16
     assert len(report["trials"]) == 2
     assert len(calls) == 19
+    assert run(count=50).number == 1
+    assert session.calls == calls
+    assert study.ranking(tmp_path)["selection"]["config"]["count"] == 50
+    assert study.ranking(tmp_path, finalist_count=2)["selection"] == report["selection"]
+    with pytest.raises(ValueError, match="finalist"):
+        run(count=50, passes=4)
+    with pytest.raises(ValueError, match="finalist"):
+        run(count=2)
 
 
 def test_top_quarter_and_lower_kl_breaks_tie():
@@ -281,3 +289,67 @@ def test_resume_cross_panel_batches_preserves_round_offsets():
     ]
     assert result["finalists"][0]["hits_by_seed"] == [1, 1, 0, 1, 1, 1] * 2
     assert run() == result and len(session.calls) == 14
+
+
+def test_expand_interrupted_pool_reuses_passes_and_replaces_winner(
+    tmp_path, monkeypatch
+):
+    optuna = pytest.importorskip("optuna")
+    from lucid2.search import study, verification
+
+    session = Session()
+    session.local = NS(settings=NS(drift_tokens=1))
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.01])
+    monkeypatch.setattr(
+        verification,
+        "verify",
+        lambda _session, _trials, result, *_: {"winner": result["winner"]},
+    )
+
+    def propose(t):
+        params = {"n": t.number, "fit": "regression"}
+        t.set_user_attr("digest", session.apply(params))
+        return params
+
+    generate = session.generate
+
+    def replies(prompts, seed):
+        answers = generate(prompts, seed)
+        if seed > 10 and session.edit == 2:
+            return ["yes", "yes"]
+        return answers
+
+    session.generate = replies
+
+    def run(count):
+        return study.run_study(
+            tmp_path,
+            identity={"fixture": 1},
+            budget=3,
+            seed=10,
+            session=session,
+            scorer=scorer,
+            applied=True,
+            propose=propose,
+            sampler=optuna.samplers.RandomSampler(seed=10),
+            kl_prompts=("control",),
+            finalists=Finalists(count, 2, 4),
+        )
+
+    assert run(2).number == 1
+    original = study.ranking(tmp_path)
+    session.calls.clear()
+    session.fail = (2, 14)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run(3)
+    assert session.edit is None
+    assert study.ranking(tmp_path)["finalist_config"]["count"] == 3
+    session.fail = None
+    assert run(3).number == 2
+    assert run(3).number == 2
+    assert session.calls == [(2, 12), (2, 14)]
+    current = study.ranking(tmp_path)
+    assert current["validation"] == {"winner": 2}
+    assert current["states"] == original["states"]
+    assert study.ranking(tmp_path, finalist_count=2) == original

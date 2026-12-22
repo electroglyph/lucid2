@@ -124,6 +124,7 @@ def test_resume_only_never_starts_over(tmp_path):
         "budget",
         "seed",
         "finalists",
+        "expanded",
     ],
 )
 def test_stale_export_uses_normal_journal_resume(completed, change):
@@ -132,6 +133,8 @@ def test_stale_export_uses_normal_journal_resume(completed, change):
         options["n_trials"] += 1
     elif change == "seed":
         options["settings"] = lucid2.S3Settings(seed=1)
+    elif change == "expanded":
+        options["finalist_count"] = 50
     elif change == "finalists":
         options["final_passes"] = 30
     else:

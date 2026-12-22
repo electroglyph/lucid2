@@ -300,6 +300,17 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert restored_run.artifact["digest"] == first.artifact["digest"]
     assert restored_run.archive_path is None
     assert realign(path, n_trials=2, archive=False, **kwargs).archive_path is None
+    expanded = realign(path, n_trials=2, finalist_count=50, archive=False, **kwargs)
+    assert expanded.artifact["selection"]["config"]["count"] == 50
+    assert len(ranking(work)["trials"]) == 2
+    assert (
+        replay_s3(archived.artifact, model=path, **kwargs).artifact["selection"]
+        == archived.artifact["selection"]
+    )
+    assert (
+        replay_s3(expanded.artifact, model=path, **kwargs).artifact["selection"]
+        == expanded.artifact["selection"]
+    )
     original = replay_s3(first.artifact, model=path, **kwargs)
     assert original.artifact["selection"] == first.artifact["selection"]
     with pytest.raises(ValueError, match="manifest"):
