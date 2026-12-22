@@ -114,14 +114,37 @@ def sites(session):
     return result
 
 
+def stock_inputs(session, i, j, *, all_visits):
+    """Keep the prompt axis intact until after the calibration split."""
+    x = session.x[i, j]
+    if all_visits:
+        visits = getattr(session, "visits", {}).get((i, j))
+        if visits is not None:
+            if (
+                visits.ndim != 3 or not visits.size(1)
+                or (visits.size(0), visits.size(2)) != x.shape
+            ):
+                raise IneligibleFit("Misaligned stock writer visits")
+            return visits
+    return x
+
+
 def sparse_stock(session, i, j, params):
     """Regress a sparse input gate for the writer's own mean output contrast."""
     w = session.writers[i][j].weight.float()
-    x = session.x[i, j].to(w)
-    n = len(session.g[i])
-    if not 0 < n < len(x) or session.g[i].shape[-1] != w.size(0):
+    # Earlier journals used only the final invocation of a reused writer.
+    rows = stock_inputs(session, i, j, all_visits=params.get("all_visits", False))
+    guards = getattr(session, "guards", {}).get((i, j))
+    return fit_stock(w, rows, session.g[i], session.b[i], guards, params)
+
+
+def fit_stock(w, rows, g, b, guards, params):
+    """Use the same gate solver for training folds and the deployed fit."""
+    if len(rows) != len(g) + len(b) or not len(g) or not len(b) or g.shape[-1] != w.size(0):
         raise IneligibleFit("Sparse principal fit requires aligned calibration groups")
-    contrast = session.g[i].mean(0) - session.b[i].mean(0)
+    x = rows.flatten(0, -2).to(w)
+    n = len(g) * (rows.size(1) if rows.ndim == 3 else 1)
+    contrast = g.mean(0) - b.mean(0)
     direction = contrast.reshape(-1, w.size(0)).mean(0).to(w)
     scores = (direction @ w).abs() * x[n:].square().mean(0).sqrt()
     if not scores.isfinite().all() or scores.max() <= 0:
@@ -129,7 +152,6 @@ def sparse_stock(session, i, j, params):
     count = max(1, round(params["column_fraction"] * x.size(1)))
     cols = scores.argsort(descending=True, stable=True)[:count]
     active = x[:, cols]
-    guards = getattr(session, "guards", {}).get((i, j))
     if guards is not None and len(guards):
         extra = guards.to(x)[:, cols] * math.sqrt(0.4 * n / len(guards))
         active = torch.cat((extra, active))

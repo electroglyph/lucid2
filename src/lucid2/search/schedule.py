@@ -31,6 +31,7 @@ def principal_locations(session):
     if basis == "stock":
         from .stock_windows import GATE, cycle_length, measure, patterns, ranked
 
+        visits = getattr(session, "visits", {})
         cycle = cycle_length(session)
         measurements = measure(session, sites)
         spans = ranked(list(spans), measurements, cycle)
@@ -41,6 +42,8 @@ def principal_locations(session):
         )
         if basis == "stock":
             base.update(GATE)
+            if visits and any(site in visits for site in available):
+                base["all_visits"] = True
             if any(j == 0 for _, j in available) and any(j != 0 for _, j in available):
                 base["branch_gain"] = 1.0
             variants = iter(patterns(available, measurements, cycle))
@@ -1292,6 +1295,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 for probe in t.user_attrs.get(field, ())
                 if probe.get("digest") and probe["mean_kl"] >= max_kld
             )
+        strength_history = []
         duplicates = attempts = 0
         rejected = []
         parents = {t.number: t for t in done if isinstance(t, Observation)}
@@ -1340,20 +1344,14 @@ def scheduler(session, startup, seed, *, max_kld=None):
                             if not digest or digest in seen:
                                 break
                             measured = probe_kl(digest)
-                            probes.append(
-                                dict(
-                                    strength=p["strength"],
-                                    mean_kl=measured,
-                                    digest=digest,
-                                )
-                            )
+                            reading = dict(strength=p["strength"], mean_kl=measured, digest=digest)
+                            probes.append(reading)
+                            strength_history.append(reading)
                             if measured < max_kld:
                                 break
                             seen.add(digest)
                             session.restore()
                             digest = None
-                        if probes:
-                            trial.set_user_attr("strength_probes", probes)
                 if (
                     probe_kl is not None
                     and max_kld is not None
@@ -1418,6 +1416,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     trial.set_user_attr("direction_probe", True)
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
+                if strength_history:
+                    trial.set_user_attr("strength_probes", strength_history)
                 trial.set_user_attr("duplicates", duplicates)
                 trial.set_user_attr("proposal_attempts", attempts)
                 if rejected[:-1]:

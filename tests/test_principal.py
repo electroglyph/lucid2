@@ -1168,3 +1168,135 @@ def test_periodic_search_handles_missing_phases_and_one_sided_subsets():
     assert list(gain_coordinates(p)) == ["branch_gain"]
     p["writers"] = [(5, 1)]
     assert not list(gain_coordinates(p))
+
+
+def test_reused_stock_writer_fits_earlier_visits_and_holds_out_whole_rows():
+    from lucid2.search.schedule import principal_locations
+    from lucid2.search.stock_windows import measure
+
+    s = discovery_fixture()
+    site = (0, 0)
+    s.principal_sites = {site}
+    s.b[0].fill_(1.)
+    first = s.x[site].clone()
+    last = s.x[site].zero_()
+    s.visits[site] = torch.stack([first, last], dim=1)
+    # Only the first invocation separates the groups. Swapping visit order
+    # must preserve the held-out measurement and the fitted writer.
+    measured = measure(s, [site])
+    assert site in measured and measured[site][1] == 0
+    plan = next(principal_locations(s))
+    digest = s.apply(plan)
+    assert digest
+    s.restore()
+    s.visits[site] = s.visits[site].flip(1)
+    s.x[site] = first
+    assert measure(s, [site]) == measured
+    assert s.apply(plan) == digest
+    s.restore()
+
+
+def test_stock_probe_history_survives_rounded_retry_and_resume(monkeypatch, tmp_path):
+    import optuna
+
+    from lucid2.search import schedule
+
+    s = sample()
+    plan = [p for p in schedule.locations(s) if p["fit"] == "principal"]
+    monkeypatch.setattr(schedule, "locations", lambda session: iter(plan))
+    # An infeasible first deployment rounds to itself on backtracking.
+    # A later window also rounds to it on the next trial.
+    deployments = iter(["high", "high", "ok", "high", "fresh"])
+    s.apply = lambda p: next(deployments)
+
+    def resume():
+        backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "probes.journal"))
+        return optuna.create_study(
+            study_name="probes", storage=optuna.storages.JournalStorage(backend),
+            load_if_exists=True, directions=["maximize", "minimize"],
+        )
+
+    study = resume()
+    measured = []
+
+    def probe(digest):
+        measured.append(digest)
+        return .2 if digest == "high" else .05
+
+    first = study.ask()
+    p = schedule.scheduler(s, None, 888, max_kld=.1)(first, probe_kl=probe)
+    first.set_user_attr("parameters", p)
+    first.set_user_attr("mean_kl", .05)
+    study.tell(first, [0., .05])
+    assert [v["digest"] for v in first.user_attrs["strength_probes"]] == ["high", "ok"]
+    second = resume().ask()
+    schedule.scheduler(s, None, 888, max_kld=.1)(second, probe_kl=probe)
+    assert measured == ["high", "ok", "fresh"]
+    assert second.user_attrs["digest"] == "fresh"
+
+
+def test_stock_optimizer_anchors_to_the_exact_omission(monkeypatch):
+    from lucid2.search import sampler, schedule
+    from lucid2.search.balance import Observation
+
+    s = discovery_fixture()
+    base = dict(next(schedule.principal_locations(s)), location=0)
+    row = Observation(0, {"parameters": base, "mean_kl": .05}, .5, .2)
+    selected, sibling, *_ = schedule.stock_subsets([row], .1)
+    rows = [
+        Observation(i, {"parameters": p, "mean_kl": .05}, score, .2)
+        for i, (p, score) in enumerate([(selected, .5), (sibling, 1.)])
+    ]
+    anchors = []
+
+    def record(params, leader, space, evidence):
+        anchors.append((leader["writers"], evidence))
+        return params
+
+    monkeypatch.setattr(sampler, "regularize", record)
+    next(sampler.proposals([selected], rows, 7, max_kld=.1))
+    assert anchors == [(selected["writers"], 1)]
+
+
+def test_stock_replay_preserves_last_visit_and_rejects_misaligned_visits():
+    from lucid2.search.schedule import principal_locations
+    from lucid2.search.stock_windows import measure
+
+    s = discovery_fixture()
+    site = (0, 0)
+    s.principal_sites = {site}
+    legacy = next(principal_locations(s))
+    assert "all_visits" not in legacy
+    digest = s.apply(legacy)
+    s.restore()
+    last = s.x[site]
+    s.visits[site] = torch.stack([last.roll(1, dims=1), last], dim=1)
+    assert s.apply(legacy) == digest
+    s.restore()
+    current = next(principal_locations(s))
+    assert s.apply(current) != digest
+    s.restore()
+    s.visits[site] = s.visits[site][:-1]
+    assert measure(s, [site]) == {}
+    with pytest.raises(IneligibleFit):
+        s.apply(current)
+    assert not s.original
+
+
+def test_reused_gate_matches_explicit_expansion_of_every_invocation():
+    from lucid2.search.stock_windows import GATE
+
+    s = sample()
+    gen = torch.Generator().manual_seed(418)
+    x = torch.randn(8, 3, 9, generator=gen)
+    s.visits[0, 0] = x
+    s.x[0, 0] = x[:, -1]
+    s.guards = {(0, 0): torch.randn(8, 9, generator=gen)}
+    actual = principal.sparse_stock(s, 0, 0, dict(GATE, all_visits=True))
+    # Independent construction with three consecutive rows per prompt.
+    s.x[0, 0] = torch.cat(list(x))
+    s.g[0] = s.g[0].repeat_interleave(3, 0)
+    s.b[0] = s.b[0].repeat_interleave(3, 0)
+    expected = principal.sparse_stock(s, 0, 0, GATE)
+    for value, reference in zip(actual, expected):
+        torch.testing.assert_close(value, reference)

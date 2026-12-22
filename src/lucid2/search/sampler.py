@@ -559,6 +559,7 @@ def proposals(
                     local = [
                         t for t in anchors
                         if t.user_attrs["parameters"]["location"] == base["location"]
+                        and t.user_attrs["parameters"]["writers"] == base["writers"]
                     ]
                     if local:
                         anchors = local

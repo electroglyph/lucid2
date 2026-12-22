@@ -3,11 +3,10 @@
 
 from math import isfinite, isqrt
 from statistics import median
-from types import SimpleNamespace
 
 import torch
 
-from lucid2.modifiers.shared_subspace_steering.principal import sparse_stock
+from lucid2.modifiers.shared_subspace_steering.principal import fit_stock, stock_inputs
 from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
 GATE = {
@@ -69,27 +68,24 @@ def measure(session, sites):
         if min(n, len(b)) < 4:
             continue
         w = session.writers[i][j].weight.float()
-        x = session.x[i, j].to(w)
+        try:
+            x = stock_inputs(session, i, j, all_visits=True).to(w)
+        except IneligibleFit:
+            continue
         if len(x) != n + len(b) or g.shape[-1] != w.size(0):
             continue
-        y = x @ w.T
-        gap = (y[:n].mean(0) - y[n:].mean(0)).norm()
-        relative = float(gap / y[n:].norm(dim=1).mean().clamp_min(1e-12))
+        y = (x @ w.T).reshape(len(x), -1, w.size(0))
+        gap = (y[:n].flatten(0, 1).mean(0) - y[n:].flatten(0, 1).mean(0)).norm()
+        relative = float(gap / y[n:].norm(dim=-1).mean().clamp_min(1e-12))
         guards = getattr(session, "guards", {}).get((i, j))
         drift = []
         for a, z, ref, target in folds(n, len(b)):
             train = torch.cat((a, z + n))
-            subset = SimpleNamespace(
-                writers=session.writers,
-                x={(i, j): x[train]},
-                g={i: g[a]},
-                b={i: b[z]},
-                guards={(i, j): guards[train]}
-                if guards is not None and len(guards) == len(x)
-                else {},
+            guard = (
+                guards[train] if guards is not None and len(guards) == len(x) else None
             )
             try:
-                _, c = sparse_stock(subset, i, j, GATE)
+                _, c = fit_stock(w, x[train], g[a], b[z], guard, GATE)
             except IneligibleFit:
                 break
             response = x @ c.flatten()
