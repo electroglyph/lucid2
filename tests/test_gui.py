@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import threading
 import unittest
 import urllib.error
@@ -17,7 +16,6 @@ from lucid2.gui import (
     build_run_argv,
     detect_environment,
     format_cli_preview,
-    load_pareto_summary,
     parse_trial_line,
 )
 
@@ -83,15 +81,9 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIn("--dry-run", cmd)
 
     def test_parse_trial_line(self) -> None:
-        line = "[lucid2] trial  11 (12/20)  score=0.9510  kl=0.0640  ref=0  think=0  k=3  (11.3s)"
-        rec = parse_trial_line(line)
-        assert rec is not None
-        self.assertEqual(rec["trial"], 11)
-        self.assertEqual(rec["index"], 12)
-        self.assertEqual(rec["total"], 20)
-        self.assertAlmostEqual(rec["score"], 0.9510)
-        self.assertAlmostEqual(rec["kl"], 0.0640)
-        self.assertEqual(rec["k"], 3)
+        trial = dict(trial=11, total=20, score=0.95, mean_kl=0.064, matches=19, fit="ridge")
+        self.assertEqual(parse_trial_line("[s3] " + json.dumps(trial)), trial)
+        self.assertIsNone(parse_trial_line("[s3] {}"))
         self.assertIsNone(parse_trial_line("random log line"))
 
     def test_detect_environment_shape(self) -> None:
@@ -100,28 +92,7 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIn("packages", env)
         self.assertIn("hf_flavors", env)
         self.assertTrue(len(env["hf_flavors"]) >= 5)
-        self.assertTrue(len(env["starter_models"]) >= 3)
-
-    def test_load_pareto_summary(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            wdir = Path(td)
-            (wdir / "search").mkdir()
-            rows = [
-                {"trial": 0, "score": 0.60, "kl": 0.01, "refusals": 14, "refusals_think": 4, "params": {"k": 1}, "secs": 10.0},
-                {"trial": 1, "score": 0.05, "kl": 0.05, "refusals": 1, "refusals_think": 0, "params": {"k": 2}, "secs": 10.5},
-                {"trial": 2, "score": 0.30, "kl": 0.07, "refusals": 6, "refusals_think": 2, "params": {"k": 3}, "secs": 11.0},
-                {"trial": 3, "score": 0.02, "kl": 0.25, "refusals": 0, "refusals_think": 0, "params": {"k": 5}, "secs": 11.2},
-            ]
-            (wdir / "search" / "trials.jsonl").write_text(
-                "\n".join(json.dumps(r) for r in rows) + "\n",
-                encoding="utf-8",
-            )
-            summary = load_pareto_summary(str(wdir), kl_budget=0.08)
-            self.assertEqual(summary["n_trials"], 4)
-            self.assertEqual(summary["recommended_trial"], 1)
-            front_ids = {t["trial"] for t in summary["trials"] if t["on_front"]}
-            self.assertEqual(front_ids, {0, 1, 3})
-
+        self.assertEqual({x["n_trials"] for x in env["budgets"]}, {20, 45, 80})
 
 class TestGuiServerHTTP(unittest.TestCase):
     def setUp(self) -> None:

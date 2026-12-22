@@ -25,27 +25,27 @@ DEFAULT_LUCID2_PACKAGE = "lucid2-toolkit"
 class HFJobFlavorInfo:
     name: str
     gpu: str
-    vram_gb: int
+    vram_gb: int  # Capacity per GPU. A study runs on one device.
     recommended_for: str
 
 
 HF_JOB_FLAVORS: Tuple[HFJobFlavorInfo, ...] = (
-    HFJobFlavorInfo("t4-small", "1x T4", 16, "Up to 3B bf16, or 7B with --load-in-4bit"),
-    HFJobFlavorInfo("l4x1", "1x L4", 24, "Up to 8B bf16, or 14B with --load-in-4bit"),
-    HFJobFlavorInfo("a10g-small", "1x A10G", 24, "Up to 8B bf16, or 14B with --load-in-4bit"),
-    HFJobFlavorInfo("a10g-large", "1x A10G (high RAM)", 24, "Up to 8B bf16, or 14B with --load-in-4bit"),
-    HFJobFlavorInfo("l40sx1", "1x L40S", 48, "Up to 20B bf16, or 32B with --load-in-4bit"),
-    HFJobFlavorInfo("a100-large", "1x A100 80GB", 80, "Default: up to 32B bf16, or 70B with --load-in-4bit"),
-    HFJobFlavorInfo("l40sx4", "4x L40S", 192, "Up to 70B bf16"),
-    HFJobFlavorInfo("a100x4", "4x A100 80GB", 320, "70B-120B bf16 / large MoEs"),
-    HFJobFlavorInfo("a100x8", "8x A100 80GB", 640, "Large MoEs (200B+ bf16 or 400B+ FP8)"),
-    HFJobFlavorInfo("h200x8", "8x H200 141GB", 1128, "Frontier MoEs (400B-1T FP8/NVFP4)"),
+    HFJobFlavorInfo("t4-small", "1x T4", 16, "Up to 3B bf16"),
+    HFJobFlavorInfo("l4x1", "1x L4", 24, "Up to 8B bf16"),
+    HFJobFlavorInfo("a10g-small", "1x A10G", 24, "Up to 8B bf16"),
+    HFJobFlavorInfo("a10g-large", "1x A10G (high RAM)", 24, "Up to 8B bf16"),
+    HFJobFlavorInfo("l40sx1", "1x L40S", 48, "Up to 20B bf16"),
+    HFJobFlavorInfo("a100-large", "1x A100 80GB", 80, "Default for studies up to 32B bf16"),
+    HFJobFlavorInfo("l40sx4", "4x L40S", 48, "Only one GPU is used per study"),
+    HFJobFlavorInfo("a100x4", "4x A100 80GB", 80, "Only one GPU is used per study"),
+    HFJobFlavorInfo("a100x8", "8x A100 80GB", 80, "Only one GPU is used per study"),
+    HFJobFlavorInfo("h200x8", "8x H200 141GB", 141, "Only one GPU is used per study"),
 )
 
 
 def format_hf_flavors_table() -> str:
     lines = [
-        f"{'flavor':14s} {'gpu':18s} {'vram':>8s}  recommended for",
+        f"{'flavor':14s} {'gpu':18s} {'per GPU':>8s}  recommended for",
         "-" * 78,
     ]
     for f in HF_JOB_FLAVORS:
@@ -71,19 +71,14 @@ JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, "system_prompt")
 
 @dataclass
 class HFJobSpec:
-    """Configuration for a remote Hugging Face Jobs abliteration run."""
+    """Configuration for a remote S³ study on Hugging Face Jobs."""
 
     source_model: str
     dest_repo: str
     flavor: str = DEFAULT_HF_JOB_FLAVOR
     timeout: str = DEFAULT_HF_JOB_TIMEOUT
     budget: str = "balanced"
-    task: str = "refusal"
-    backend: str = "auto"
-    include_cn: bool = False
-    load_in_4bit: bool = False
     batch_size: int = 0
-    winsorize: Optional[float] = None
     dataset: Optional[str] = None
     revision: Optional[str] = None
     private: bool = False
@@ -147,7 +142,6 @@ class HFJobSpec:
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
         validate_max_kld(self.max_kld)
         kld.policy(self)
-        _resolved_job_backend(self)
 
 
 @dataclass
@@ -160,12 +154,6 @@ class HFJobHandle:
     source_model: str
     dest_repo: str
     raw: Any = None
-
-
-def _resolved_job_backend(spec: HFJobSpec) -> str:
-    if spec.backend not in ("auto","hf_torch") or spec.load_in_4bit or spec.include_cn or spec.winsorize is not None or spec.task!="refusal":
-        raise ValueError("S³ jobs require dense Transformers and ComplianceScorer")
-    return "hf_torch"
 
 
 def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
@@ -282,7 +270,6 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
         "mistral-common",
         "protobuf",
         "pillow",
-        "matplotlib>=3.7",
     ])
     return pkgs
 
@@ -555,12 +542,7 @@ def run_hf_job(
     finalist_count: Optional[int] = None,
     final_passes: Optional[int] = None,
     max_final_passes: Optional[int] = None,
-    task: str = "refusal",
-    backend: str = "auto",
-    include_cn: bool = False,
-    load_in_4bit: bool = False,
     batch_size: int = 0,
-    winsorize: Optional[float] = None,
     dataset: Optional[str] = None,
     max_kld: float = DEFAULT_MAX_KLD,
     kl_prompts: Optional[str] = None,
@@ -614,12 +596,7 @@ def run_hf_job(
         finalist_count=finalist_count,
         final_passes=final_passes,
         max_final_passes=max_final_passes,
-        task=task,
-        backend=backend,
-        include_cn=include_cn,
-        load_in_4bit=load_in_4bit,
         batch_size=batch_size,
-        winsorize=winsorize,
         dataset=dataset,
         kl_prompts=kl_prompts,
         kl_mode=kl_mode,

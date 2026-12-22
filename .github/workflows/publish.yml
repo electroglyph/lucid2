@@ -85,7 +85,7 @@ jobs:
           from importlib.resources import files
           import lucid2
           assert lucid2.__version__ == os.environ["EXPECTED_VERSION"]
-          for asset in ("gui/index.html", "capture/cpp/ablate-capture.cpp"):
+          for asset in ("gui/index.html", "search/controls.txt"):
               assert files("lucid2").joinpath(asset).is_file(), asset
           PY
           lucid2 run --help

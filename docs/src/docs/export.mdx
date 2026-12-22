@@ -41,15 +41,18 @@ Every changed weight must map to an independent floating-point linear module wit
 
 Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated execution, late-window replay and adapter export. LFM2.5-350M exercised resume, export, reload and reconstruction. A small synthetic Llama model verified PEFT loading and merging. These checks do not measure answer quality.
 
-## Replaying a legacy EditSpec
-
-`lucid2 make-edit` compiles the directions in adapter order with the same four-decimal strengths used by legacy adapter requests. A manifest that declares a gains file needs that file. Explicitly disabling gain correction in the manifest prevents reuse of a stale gain file. `EditSpec.save` and `DirectionSet.save` return the actual path, including the `.npz` extension.
-
-New `EditSpec` files record a version 2 fingerprint that includes the tensor shapes. Loading checks any recorded fingerprint. Earlier files with version 1 fingerprints or without fingerprints remain readable. Historical version 1 reproduction manifests retain their original projection and scale conventions. An edit fingerprint covers the numerical edit. The S³ journal separately records a digest of deployed weights.
-
-Use a work directory and a new output path outside the source checkpoint for `lucid2 reproduce reproduce.json`. Directory exports are staged before replacement. An existing nonempty destination is preserved. Local historical replay reports whether the edit matched. Publication requires a matching recorded fingerprint and the original weight layout.
-
 ## Reproduce a study
+
+`lucid2 reproduce` reads the exported `s3.json` and checks the selected trial against `s3.journal` before loading weights. In Python, pass the parsed JSON object to `replay_s3`. Keep the original work directory or restore it from the study archive.
+
+```python
+import json
+from pathlib import Path
+from lucid2 import replay_s3
+
+record = json.loads(Path("best/s3.json").read_text(encoding="utf-8"))
+result = replay_s3(record, model="./model", work_dir="study", output="rebuilt")
+```
 
 Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
 

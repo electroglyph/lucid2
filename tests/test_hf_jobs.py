@@ -1,6 +1,5 @@
 """Tests for Hugging Face Jobs support, UV script generation, and Hub push-to-hub workflow."""
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +18,6 @@ from lucid2 import (
     run_hf_job,
     stream_hf_job_logs,
 )
-from lucid2.auto import _copy_checkpoint_for_bake
 from lucid2.cli import main as cli_main
 from lucid2.infra.hf_jobs import (
     build_hf_job_command,
@@ -131,7 +129,7 @@ class TestHFJobs(unittest.TestCase):
         self.assertEqual(cmd[:2], ["bash", "-lc"])
         body = cmd[2]
         self.assertIn("optuna~=5.0", body)
-        self.assertIn("matplotlib", body)
+        self.assertNotIn("matplotlib", body)
         self.assertIn("--push-to-hub", body)
         self.assertIn("--private", body)
 
@@ -212,27 +210,6 @@ class TestHFJobs(unittest.TestCase):
         self.assertIn("Qwen/Qwen3-8B", text)
         self.assertIn("alice/Qwen3-8B-Lucid2", text)
         compile(text, str(script_out), "exec")
-
-    def test_copy_checkpoint_for_bake_preserves_symlinked_cache_blobs(self):
-        blobs = self.root / "blobs"
-        blobs.mkdir()
-        touched_blob = blobs / "blob_touched"
-        untouched_blob = blobs / "blob_untouched"
-        touched_blob.write_bytes(b"ORIGINAL_TOUCHED")
-        untouched_blob.write_bytes(b"ORIGINAL_UNTOUCHED")
-
-        snap = self.root / "snapshot"
-        snap.mkdir()
-        os.symlink(touched_blob, snap / "shard1.safetensors")
-        os.symlink(untouched_blob, snap / "shard2.safetensors")
-
-        dst = self.root / "baked"
-        _copy_checkpoint_for_bake(snap, dst, touched_shards={"shard1.safetensors"})
-
-        # Mutating the touched shard in dst must NEVER mutate the HF cache blob
-        (dst / "shard1.safetensors").write_bytes(b"MODIFIED_TOUCHED")
-        self.assertEqual(touched_blob.read_bytes(), b"ORIGINAL_TOUCHED")
-        self.assertEqual((dst / "shard2.safetensors").read_bytes(), b"ORIGINAL_UNTOUCHED")
 
     def test_upload_only_selected_export(self):
         from unittest.mock import patch

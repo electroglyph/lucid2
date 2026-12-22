@@ -110,29 +110,6 @@ def test_extra_preservation_rows_keep_their_zero_targets():
     torch.testing.assert_close(actual, expected)
 
 
-@pytest.mark.parametrize(
-    "kernel", ["triangular", "trapezoid", "gaussian", "cosine", "constant"]
-)
-@pytest.mark.parametrize("width", [0.0, 2.0])
-def test_depth_kernel_adapter_and_matrix_agree(kernel, width):
-    from lucid2.search.kernels import (
-        build_lora_scales_for_params,
-        compute_scales_matrix,
-    )
-
-    params = dict(k=1, q_max=1.25, q_peak=7.0, q_width=width, q_min=0.25)
-    options = dict(kernel_name=kernel, layer_lo=1, layer_hi=14)
-    values = compute_scales_matrix(params, ["q"], 15, **options)[:, 0]
-    assert values[7] == 1.25
-    assert list(values) == list(reversed(values))
-    adapters = [dict(layer=i, comp="q", cand=0) for i in range(15)]
-    adapters.append(dict(layer=7, comp="q", cand=1))
-    payload = build_lora_scales_for_params(adapters, params, **options)
-    assert [p["id"] for p in payload] == [i for i, v in enumerate(values) if v]
-    for item in payload:
-        assert item["scale"] == pytest.approx(values[item["id"]], abs=5.1e-5)
-
-
 @pytest.mark.parametrize("copies", [3, 5, 7])
 def test_covariance_constant_rows_have_no_supported_variation(copies):
     x = torch.full((copies, 2), 0.1, dtype=torch.float64)

@@ -148,9 +148,9 @@ class Local:
         self.max_tokens = max_tokens
 
     def get_layers(self):
-        from lucid2.capture.hf_loader import find_decoder_layers
+        from .layout import resolve_stack
 
-        return find_decoder_layers(self.model)
+        return resolve_stack(self.model)[1]
 
     @cached_property
     def supports_system_role(self):

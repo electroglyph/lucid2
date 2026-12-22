@@ -105,15 +105,9 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the changes with the edit seed and keeps the longest prefix that fits. New studies sum only the shuffled change costs in a fixed order on the CPU in double precision. This avoids a variable GPU reduction order at the cutoff. It adds a host transfer for clipped writes.
 
-### Rounding saved edits
+### GGUF format checks
 
-The NumPy E4M3 encoder and the optional `ml_dtypes` path round midpoint values to the even code and preserve signed zero. UE8M0 scale conversion rounds up to the next representable power of two and saturates at the largest finite scale. The BF16 and codebook paths use the same row-wise error diffusion rule. They compare squared errors in double precision so that very small or large finite weights can still be rounded correctly.
-
-### Patching a GGUF shard with a saved edit
-
-`patch_gguf_shard` applies an existing `EditSpec` directly to F32, F16 and BF16 matrices or to supported packed blocks. The NumPy path shares its decoder with the patcher for Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4, Q1_0 and Q2_0. It preserves block headers and keeps the original codes where the represented weight stays the same. Synthetic byte fixtures cover these layouts. Running a search on a packed model also requires an inference backend for that model.
-
-The reader follows the [GGML type IDs](https://github.com/ggml-org/llama.cpp/blob/master/ggml/include/ggml.h#L239-L242). Type 41 means Q1_0 and type 42 means Q2_0. Regenerate any older Q2_0 file incorrectly labeled 41 from a verified source before patching it. Lucid2 checks tensor extents and the declared alignment before patching or publishing. Patches use a temporary copy beside the destination and replace the file only after the entire shard succeeds. Allow free space for one additional shard, including for in-place edits.
+The upload verifier reads tensor offsets, shapes, block sizes and alignment. It can check more layouts than the S³ editor can modify. Direct GGUF editing uses the PTQ1_0 backend. Other packed formats need their own reader, writer and replay checks.
 
 ## Adaptive PTQ1_0 edits
 
@@ -149,7 +143,7 @@ Earlier searches also covered Spark-X2.6-4B and Trinity Nano Preview.
 - **Muse Glimmer** passed a local text inference, edit, restore, replay and reload smoke test with matching generation. A separate synthetic text-only model checks the same loader without a vision encoder.
 - **NemoChonk** tests use a five-layer hybrid decoder for cache and export checks. CUDA tests compare MXFP4 routing and projection with unpacked weights. A separate run on the full 95B-A7B Preview checkpoint verified a protected recurrent readout edit after native export and reload. All bytes outside the edited projections and their scale tensors matched the source.
 - **Qwen4** tests cover protected memory readouts, fused recurrent projections, caches and weight restoration in two-layer text and multimodal fixtures. A separate run on the full 35B-A3B checkpoint verified that value edits kept the query and key rows byte-identical in all 30 fused recurrent layers.
-- **FP8, NVFP4 and MXFP8** tests cover applying edits and converting weights back to their storage formats.
+- **NVFP4** tests cover requantizing edits and reloading weights. Mixed expert bank tests check that frozen FP8 and MXFP8 tensors retain their storage layout.
 
 Lucid2 currently runs a study on one device.
 

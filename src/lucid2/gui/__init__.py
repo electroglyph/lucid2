@@ -6,8 +6,6 @@ from lucid2.gui.server import (
     build_run_argv,
     detect_environment,
     format_cli_preview,
-    inspect_model_target,
-    load_pareto_summary,
     parse_trial_line,
     serve_gui,
 )
@@ -18,8 +16,6 @@ __all__ = [
     "build_run_argv",
     "detect_environment",
     "format_cli_preview",
-    "inspect_model_target",
-    "load_pareto_summary",
     "parse_trial_line",
     "serve_gui",
 ]

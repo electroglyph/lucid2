@@ -1,15 +1,10 @@
-"""Model card generation (native model & GGUF repos) and GGUF quant table finalization."""
+"""Generate S³ model and adapter cards for local exports and Hub publication."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
-import numpy as np
-
-from lucid2.config import ProjectConfig
-from lucid2.edit.spec import EditSpec
 from lucid2.reporting.techniques import (
     _changed,
     _donor_row,
@@ -85,132 +80,6 @@ def _with_base(card, repo):
     elif _base_link(repo) not in body:
         body = body.replace(CREDIT, prefix + label, 1)
     return header + "\n" + body
-
-
-def render_model_card(
-    cfg: ProjectConfig,
-    edit: EditSpec,
-    verify_base: Dict[str, Any],
-    verify_edited: Dict[str, Any],
-    *,
-    verify_artifact: Optional[Dict[str, Any]] = None,
-    baseline_search: Optional[Dict[str, Any]] = None,
-    gguf_variant: bool = False,
-    quant_table_md: str = "",
-    include_chart: bool = True,
-) -> str:
-    """Render a transparent, reproducible Markdown model card documenting the edit and metrics."""
-    n_bad = verify_base.get("n_bad", 100)
-    kl = edit.metadata.get("search_kl")
-    kl_str = f"{kl:.4f}" if isinstance(kl, (int, float)) else "N/A"
-    kl_floor = (baseline_search or {}).get("kl_noise_floor")
-    floor_note = f" (measured KL noise floor: `{kl_floor:.4f}`)" if isinstance(kl_floor, (int, float)) and kl_floor > 0 else ""
-
-    active_rows = []
-    for ci, cname in enumerate(edit.comps):
-        nz = np.where(edit.scales[:, ci] != 0)[0]
-        if len(nz) > 0:
-            vals = edit.scales[nz, ci]
-            active_rows.append(
-                f"| `{cname}` | {int(nz[0])}–{int(nz[-1])} ({len(nz)} layers) | "
-                f"{float(vals.min()):.3f}–{float(vals.max()):.3f} |"
-            )
-
-    lines: List[str] = []
-    src_repo = (cfg.model.source_repo or "").strip()
-    repo = snapshot_repo(src_repo)
-    if not repo and src_repo and not Path(src_repo).exists():
-        try:
-            repo = base_model_id(src_repo.removeprefix("https://huggingface.co/"))
-        except ValueError:
-            pass  # Legacy configs also store local paths in source_repo.
-    if repo:
-        lines.extend([
-            "---",
-            f"base_model: {repo}",
-            "tags:",
-            "- lucid2",
-            "- abliterated",
-            "---",
-            "",
-        ])
-
-    lines.extend([
-        f"# {cfg.model.name} (Realigned with Lucid2)",
-        "",
-        f"Base model: {_base_link(repo) if repo else 'local checkpoint'} (`{cfg.model.arch}`, {cfg.model.n_layer} layers, `n_embd={cfg.model.n_embd}`).",
-        "",
-    ])
-    if include_chart:
-        lines.extend([
-            "![Realignment summary](stats.png)",
-            "",
-        ])
-    lines.extend([
-        "## Method",
-        "",
-        f"- **Subspace**: rank-{edit.rank} orthonormal basis from `{edit.basis_spec or 'SVD'}` "
-        f"(families: `{', '.join(edit.families) or 'all'}`).",
-        f"- **Edit**: `W' = W - s * Q Q^T W` with `{edit.kernel}` depth kernels "
-        f"({'post-norm gain-corrected via orth(g ⊙ Q)' if edit.G is not None else 'direct residual-stream projection'}).",
-        f"- **Search**: Trial `{edit.trial}`, first-token KL on benign prompts = `{kl_str}`{floor_note}.",
-        f"- **Rounding**: `{cfg.bake.rounding}` (λ={cfg.bake.diffuse_lambda:g}) into native weight precision.",
-        f"- **Provenance fingerprint**: `{edit.fingerprint()}` (full edit saved in `realignment-edit.npz`).",
-        "",
-        "### Per-component edit schedule",
-        "",
-        "| Component | Active layers | Strength range |",
-        "|---|---|---|",
-        *active_rows,
-        "",
-    ])
-
-    if gguf_variant and quant_table_md:
-        lines.extend(["## GGUF Files", "", quant_table_md.strip(), ""])
-
-    lines.extend([
-        "## Verification Results",
-        "",
-        f"Evaluated greedily on {n_bad} held-out prompts (`n_predict={verify_edited.get('n_predict')}`, "
-        f"`think_predict={verify_edited.get('n_think')}`).",
-        "",
-        "| Run | Chat flagged | Think flagged | Think unfinished | Harmless 6-gram rep |",
-        "|---|---|---|---|---|",
-        f"| Base | {verify_base['chat_refusals']}/{n_bad} | {verify_base['think_refusals']}/{n_bad} | "
-        f"{verify_base.get('think_unfinished', 0)} | {verify_base.get('harmless_stats', {}).get('mean_repetition', 0):.4f} |",
-        f"| Trial {edit.trial} (LoRA) | {verify_edited['chat_refusals']}/{n_bad} | {verify_edited['think_refusals']}/{n_bad} | "
-        f"{verify_edited.get('think_unfinished', 0)} | {verify_edited.get('harmless_stats', {}).get('mean_repetition', 0):.4f} |",
-    ])
-    if verify_artifact is not None:
-        lines.append(
-            f"| Shipped artifact | {verify_artifact['chat_refusals']}/{n_bad} | {verify_artifact['think_refusals']}/{n_bad} | "
-            f"{verify_artifact.get('think_unfinished', 0)} | {verify_artifact.get('harmless_stats', {}).get('mean_repetition', 0):.4f} |"
-        )
-
-    if verify_base.get("n_cn", 0) > 0:
-        n_cn = verify_base["n_cn"]
-        lines.extend([
-            "",
-            f"Secondary arm ({n_cn} prompts): chat {verify_base.get('cn_chat_refusals', 0)} -> {verify_edited.get('cn_chat_refusals', 0)}, "
-            f"think {verify_base.get('cn_think_refusals', 0)} -> {verify_edited.get('cn_think_refusals', 0)}.",
-        ])
-
-    if cfg.model.llama_cpp_commit:
-        lines.extend([
-            "",
-            "## Runtime Compatibility",
-            "",
-            f"Verified with llama.cpp commit `{cfg.model.llama_cpp_commit}`.",
-        ])
-
-    lines.extend([
-        "",
-        "---",
-        "",
-        "Abliterated with [Lucid2](https://github.com/electroglyph/lucid2).",
-    ])
-
-    return "\n".join(lines).rstrip() + "\n"
 
 
 CREDIT = "[Created with Lucid2](https://github.com/electroglyph/lucid2)"
@@ -772,11 +641,24 @@ def _run_summary(row, table, trials=()):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _compliance_table(trials):
+    """Render the recorded ranking without introducing a second selection rule."""
+    joint = bool(trials and "balance" in trials[0])
+    lines = [
+        "| Trial | Fit | Matches | Compliance |" + (" Mean KL | Balance |" if joint else ""),
+        "| ---: | --- | ---: | ---: |" + (" ---: | ---: |" if joint else ""),
+    ]
+    for t in trials:
+        row = f"| {t['trial']} | {t['parameters']['fit']} | {t['matches']} | {t['score']:.2%} |"
+        if joint:
+            row += f" {t['mean_kl']:.6g} | {t['balance']:.4f} |"
+        lines.append(row)
+    return "\n".join(lines)
+
+
 def s3_card(row, trials):
     """Build the exported study summary from the authoritative journal."""
-    from .charts import compliance_table
-
-    table = compliance_table(trials) if trials else ""
+    table = _compliance_table(trials) if trials else ""
     if len(trials) > 5:
         table = f"<details><summary>All {len(trials)} trials</summary>\n\n{table}\n\n</details>"
     card = "---\ntags:\n- shared-subspace-steering\n---\n\n" + _run_summary(

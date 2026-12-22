@@ -14,15 +14,9 @@ description: "Search, replay and inspect compliance trials"
 | `lucid2 gui` | Start the local study interface |
 | `lucid2 hf-job SOURCE DEST --dry-run` | Preview a remote run without submitting it |
 
-Run `lucid2 run --help` for the full options. Legacy adapter and EditSpec commands operate on earlier artifacts. They do not read S³ journals.
+Run `lucid2 run --help` for all study options. The CLI, GUI, Python API and remote jobs use the same S³ search and journal.
 
 Add `--upload-diagnostics` to publish compact screening progress, the final audit and the replay manifest. See [publishing](/publishing) for the notebook API and diagnostic contents.
-
-## Inspecting legacy directions
-
-Run `lucid2 basis directions.npz auto` on a saved direction file to see the selected capture range, rank and singular energy. Automatic selection considers even and odd capture points and ignores zero and nonfinite directions. Without separation scores it uses the available directions after the embedding. A fixed rank such as `svd:2:1-7` requires two independent directions. A local basis uses measured global directions to fill gaps in a layer and caps its rank at the measured global rank.
-
-Explicit candidates such as `points:1c,3t` require finite, nonzero directions for the named families. When post-normalization gains eliminate a candidate or make it dependent on prior candidates, its position remains in the adapter list with zero effect. Existing saved edits keep their recorded directions. Regenerate older rank-deficient adapter sets before compiling new edits from them.
 
 ## Recovery and publishing
 
@@ -40,4 +34,4 @@ lucid2 hf-job run org/base org/steered --trials 12 --private --dry-run
 lucid2 hf-job flavors
 ```
 
-Use Hub IDs accessible to the worker. Review the preview, then remove `--dry-run` to submit a paid job. Include `--archive-repo org/studies` to retain the study after the worker exits. Keep `--private` to require private destinations. Check `lucid2 hf-job run --help` for remote options. Use the job ID with `lucid2 hf-job status ID`, `lucid2 hf-job logs ID --follow` or `lucid2 hf-job cancel ID`.
+The flavors table reports memory per GPU. Each study runs on one GPU. Use Hub IDs accessible to the worker. Review the preview, then remove `--dry-run` to submit a paid job. Include `--archive-repo org/studies` to retain the study after the worker exits. Keep `--private` to require private destinations. Check `lucid2 hf-job run --help` for remote options. Use the job ID with `lucid2 hf-job status ID`, `lucid2 hf-job logs ID --follow` or `lucid2 hf-job cancel ID`.

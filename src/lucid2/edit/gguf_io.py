@@ -1,9 +1,4 @@
-"""Lightweight, zero-dependency GGUF v3 binary header reader, LoRA writer, and dequantizer.
-
-Seamlessly interoperates with `gguf-py` when installed for exotic ggml quant types, while
-supporting F32, F16, BF16, Q8_0, Q4_0, Q4_K, IQ4_NL, IQ4_XS, Q1_0, Q2_0, MXFP4, and NVFP4 natively
-in pure NumPy so adapters, LoRAs, inspection, and codebook patching work everywhere.
-"""
+"""Read GGUF tensor layouts and write GGUF files from encoded blocks."""
 
 from __future__ import annotations
 
@@ -12,10 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Mapping, Sequence, Tuple
 
-import numpy as np
-
-from .dtypes import bf16_bytes_to_f32
-from .gguf_blocks import CODEBOOKS, QUANT_SIZES, GGMLType
+from .gguf_blocks import GGMLType, QUANT_SIZES
 
 try:
     import gguf as _gguf
@@ -205,59 +197,12 @@ def read_gguf_header(path: str | Path, *, require_sizes: bool = False) -> GGUFHe
     return GGUFHeader(version=version, alignment=alignment, kv=kv, tensors=tensors, data_start=data_start)
 
 
-def iter_gguf_files(path: str | Path) -> List[Path]:
-    p = Path(path)
-    if p.is_file():
-        return [p]
-    files = sorted(p.glob("*.gguf"))
-    if not files:
-        raise FileNotFoundError(f"No .gguf files found in {p}")
-    return files
-
-
 def read_gguf_tensor_raw(path: str | Path, hdr: GGUFHeader, name: str) -> bytes:
     info = hdr.tensors[name]
     with open(path, "rb") as f:
         f.seek(hdr.data_start + info.offset)
         return _read_exact(f, info.n_bytes)
 
-
-# ---- Native Pure-NumPy Dequantizers ----
-
-def dequantize_gguf_tensor(raw: bytes, qtype: int, ne: Sequence[int]) -> np.ndarray:
-    """Dequantize a GGUF tensor into float32 with NumPy row-major shape `tuple(reversed(ne))`."""
-    np_shape = tuple(int(d) for d in reversed(ne))
-    if qtype == int(GGMLType.F32):
-        return np.frombuffer(raw, dtype=np.float32).reshape(np_shape).copy()
-    if qtype == int(GGMLType.F16):
-        return np.frombuffer(raw, dtype=np.float16).reshape(np_shape).astype(np.float32)
-    if qtype == int(GGMLType.BF16):
-        return bf16_bytes_to_f32(raw, np_shape)
-    if qtype in CODEBOOKS:
-        elements, size = quant_block_size(qtype)
-        if len(raw) != tensor_nbytes(ne, qtype):
-            raise ValueError("GGUF tensor length does not match its shape")
-        blocks = np.frombuffer(raw, dtype=np.uint8).reshape(-1, size)
-        out = np.empty((len(blocks), elements), dtype=np.float32)
-        # Bound temporary code and scale arrays even for a large expert bank.
-        step = max(1, (1 << 20) // elements)
-        spec = CODEBOOKS[qtype]
-        for start in range(0, len(blocks), step):
-            part = slice(start, start + step)
-            out[part] = spec.decode(blocks[part])[0]
-        return out.reshape(np_shape)
-
-    if _gguf is not None:
-        qt = _gguf.GGMLQuantizationType(qtype)
-        W = _gguf.quants.dequantize(np.frombuffer(raw, dtype=np.uint8), qt)
-        return W.reshape(np_shape).astype(np.float32)
-
-    raise NotImplementedError(
-        f"Dequantization of {quant_type_name(qtype)} requires optional package 'gguf' (pip install 'lucid2-toolkit[gguf]')"
-    )
-
-
-# ---- Native Pure-Python GGUF v3 Writer ----
 
 def _pack_str(s: str) -> bytes:
     b = s.encode("utf-8")
@@ -337,25 +282,3 @@ def write_gguf(
             f.write(raw)
             cur += len(raw)
     return p
-
-
-def write_lora_gguf(
-    path: str | Path,
-    *,
-    arch: str,
-    tensors: Mapping[str, np.ndarray],
-    alpha: float = 0.0,
-) -> Path:
-    """Write a llama.cpp-compatible LoRA adapter GGUF (F32 tensors, `alpha = 0.0` for raw scale)."""
-    kv: Dict[str, Tuple[int, Any]] = {
-        "general.architecture": (8, arch),
-        "general.type": (8, "adapter"),
-        "adapter.type": (8, "lora"),
-        "adapter.lora.alpha": (6, float(alpha)),
-    }
-    raw_tensors: Dict[str, Tuple[int, Sequence[int], bytes]] = {}
-    for name, arr in tensors.items():
-        a = np.ascontiguousarray(arr, dtype=np.float32)
-        ne = list(reversed(a.shape))  # ggml innermost-first order
-        raw_tensors[name] = (int(GGMLType.F32), ne, a.tobytes())
-    return write_gguf(path, kv, raw_tensors)

@@ -263,16 +263,6 @@ def test_rejected_packed_tune_falls_back_to_optimizer():
     assert attrs["packed_action"] == "optimizer"
 
 
-def test_historical_pareto_tolerances_and_knee():
-    from lucid2.search.optimizer import TrialRecord, select_pareto_knee
-
-    assert TrialRecord(1, {}, 0.5, 0.1, 0, 0, 0, 0, 1, 2, []).to_dict()["trial"] == 1
-    assert select_pareto_knee([]) is None
-    rows = [dict(score=0.9, kl=0.01), dict(score=0.5, kl=0.5), dict(score=0.1, kl=1)]
-    assert select_pareto_knee(rows) == rows[1]
-    assert select_pareto_knee(rows[1:]) == rows[1]
-
-
 def test_memory_without_regression_parent_returns_to_gp():
     session = fixture(memory={0: 1}, eligible={(0, 0)})
     base = list(schedule.locations(session))[1]

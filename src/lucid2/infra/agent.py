@@ -9,14 +9,13 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import shlex
 import signal
 import subprocess
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 CHUNK_SIZE = 1 << 20
 

@@ -5,7 +5,6 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from lucid2.capture.hf_loader import find_decoder_layers
 from lucid2.modifiers.shared_subspace_steering.layout import (
     STACKS,
     checkpoint_writers,
@@ -23,7 +22,7 @@ def test_live_and_offline_inventory_agree_for_renamed_mixed_stack(path):
         root = getattr(root, name)
     layers = [NS(), NS(), NS()]
     setattr(root, path.split(".")[-1], layers)
-    assert find_decoder_layers(model) is layers
+    assert resolve_stack(model)[1] is layers
     assert resolve_stack(model)[0] is root
     names = ["self_attn.o_proj", "conv.out_proj", "linear_attn.out_proj"]
     keys = {i: f"{path}.{i}.{k}.weight" for i, k in enumerate(names)}

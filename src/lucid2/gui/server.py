@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 import platform
-import re
 import secrets
 import shlex
 import shutil
@@ -22,40 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from lucid2.auto import BUDGET_PRESETS, is_hf_repo_id
+from lucid2.auto import BUDGET_PRESETS
 from lucid2.infra.hf_jobs import DEFAULT_HF_JOB_FLAVOR, DEFAULT_HF_JOB_TIMEOUT, HF_JOB_FLAVORS
-from lucid2.presets.models import inspect_path, resolve_preset_for_arch
-from lucid2.presets.tasks import TASKS
-from lucid2.search.optimizer import compute_pareto_front, select_pareto_knee
-
-_TRIAL_RE = re.compile(
-    r"\[lucid2\]\s+trial\s+(?P<trial>\d+)\s+\((?P<idx>\d+)/(?P<total>\d+)\)\s+"
-    r"score=(?P<score>-?\d+(?:\.\d+)?)\s+kl=(?P<kl>-?\d+(?:\.\d+)?)\s+"
-    r"ref=(?P<ref>\d+)\s+think=(?P<think>\d+)\s+k=(?P<k>\d+)\s+\((?P<secs>\d+(?:\.\d+)?)s\)"
-)
-
-STARTER_MODELS: Tuple[Dict[str, str], ...] = (
-    {
-        "id": "Qwen/Qwen3-4B",
-        "label": "Qwen3-4B",
-        "note": "Fastest starter. Fits in 12 GB BF16 or free Colab T4.",
-    },
-    {
-        "id": "Qwen/Qwen3-8B",
-        "label": "Qwen3-8B",
-        "note": "Great all-rounder. 24 GB BF16, or 12-16 GB with 4-bit search.",
-    },
-    {
-        "id": "Qwen/Qwen3-14B",
-        "label": "Qwen3-14B",
-        "note": "Fits 24 GB with 4-bit search, or L40S / A100 in BF16.",
-    },
-    {
-        "id": "google/gemma-3-12b-it",
-        "label": "Gemma 3 12B",
-        "note": "Gated repo (needs HF login). Uses sandwich post-norms.",
-    },
-)
 
 
 def _has_module(name: str) -> bool:
@@ -154,21 +121,14 @@ def _detect_hf_logged_in() -> bool:
 
 
 def detect_environment() -> Dict[str, Any]:
-    """Probe local GPU, installed extras, llama.cpp binaries, and HF token without heavy imports."""
+    """Probe local GPUs, installed S³ dependencies and Hub login without heavy imports."""
     gpus = _detect_nvidia_gpus()
     apple_ram = _detect_apple_silicon_ram_gb()
     packages = {
         "optuna": _has_module("optuna"),
         "torch": _has_module("torch"),
-        "vllm": _has_module("vllm"),
-        "bitsandbytes": _has_module("bitsandbytes"),
         "gguf": _has_module("gguf"),
         "huggingface_hub": _has_module("huggingface_hub"),
-        "matplotlib": _has_module("matplotlib"),
-    }
-    binaries = {
-        "llama_server": bool(shutil.which("llama-server")),
-        "llama_ablate_capture": bool(shutil.which("llama-ablate-capture")),
     }
     hf_logged_in = _detect_hf_logged_in()
 
@@ -184,15 +144,12 @@ def detect_environment() -> Dict[str, Any]:
         memory = "GB GPU memory, ROCm" if has_rocm else "GB VRAM"
         gpu_desc = f"{count}{gpus[0]['name']} ({total_vram_gb:.0f} {memory})"
         recommended_mode = "local"
-        recommend_4bit = False
     elif is_apple_silicon:
         gpu_desc = f"Apple Silicon ({apple_ram:.0f} GB unified memory)"
-        recommended_mode = "local" if (apple_ram >= 16.0 and (packages["torch"] or binaries["llama_server"])) else "hf_job"
-        recommend_4bit = False
+        recommended_mode = "local" if (apple_ram >= 16.0 and packages["torch"]) else "hf_job"
     else:
         gpu_desc = "No local GPU detected"
         recommended_mode = "hf_job"
-        recommend_4bit = False
 
     missing_install: Optional[str] = None
     if not (packages["torch"] and packages["optuna"]):
@@ -208,28 +165,10 @@ def detect_environment() -> Dict[str, Any]:
         "apple_silicon_ram_gb": apple_ram,
         "hardware_summary": gpu_desc,
         "recommended_mode": recommended_mode,
-        "recommend_4bit": recommend_4bit,
         "missing_install": missing_install,
         "packages": packages,
-        "binaries": binaries,
         "hf_logged_in": hf_logged_in,
-        "starter_models": list(STARTER_MODELS),
-        "budgets": [
-            {
-                "id": k,
-                "n_trials": v["n_trials"],
-                "search_n": v["search_n"],
-                "think_n": v["think_n"],
-            }
-            for k, v in BUDGET_PRESETS.items()
-        ],
-        "tasks": [
-            {
-                "id": name,
-                "description": preset.description,
-            }
-            for name, preset in TASKS.items()
-        ],
+        "budgets": [dict(id=name, **preset) for name, preset in BUDGET_PRESETS.items()],
         "hf_flavors": [
             {
                 "name": f.name,
@@ -278,10 +217,27 @@ def _append_search_options(argv, payload):
         if payload.get(key) not in (None, ""):
             prefix = "--" if _bool(payload[key]) else "--no-"
             argv.append(prefix + key.replace("_", "-"))
-    for key in JOB_NUMBERS:
+    for key in (
+        *JOB_NUMBERS,
+        "batch_size",
+        "trials",
+        "refinement_trials",
+        "startup",
+        "finalist_count",
+        "final_passes",
+        "max_final_passes",
+        "diagnostics_interval",
+        "early_stop_patience",
+    ):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
-    for key in ("good", "bad", "principal_adapter"):
+    for key in ("ram_limit_gib", "min_improvement"):
+        if payload.get(key) not in (None, ""):
+            argv.extend(["--" + key.replace("_", "-"), str(float(payload[key]))])
+    for key in ("private", "upload_lora", "upload_diagnostics", "no_archive"):
+        if _bool(payload.get(key)):
+            argv.append("--" + key.replace("_", "-"))
+    for key in ("good", "bad", "principal_adapter", "holdout", "archive_repo", "revision", "kl_prompts"):
         if value := _clean_str(payload.get(key)):
             argv.extend(["--" + key.replace("_", "-"), value])
     if payload.get("system_prompt") is not None:
@@ -318,36 +274,17 @@ def build_run_argv(payload: Mapping[str, Any]) -> Tuple[List[str], str, List[str
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS: raise ValueError("Unknown budget")
     argv.extend(["--budget",budget])
-    for key in ("batch_size","trials","refinement_trials","startup","trial","finalist_count","final_passes","max_final_passes"):
-        if payload.get(key) not in (None,""):
-            argv.extend(["--"+key.replace("_","-"),_integer_arg(key, payload[key])])
     if payload.get("bad_file") or payload.get("good_file"):
         raise ValueError("Use good and bad dataset fields")
-    if payload.get("early_stop_patience") not in (None, ""):
-        argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
-    if payload.get("ram_limit_gib") not in (None, ""):
-        argv.extend(["--ram-limit-gib", str(float(payload["ram_limit_gib"]))])
-    if payload.get("min_improvement") not in (None, ""):
-        argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
-    if payload.get("holdout") not in (None, ""):
-        argv.extend(["--holdout", str(payload["holdout"])])
-    if _bool(payload.get("no_archive")):
-        argv.append("--no-archive")
-    if payload.get("archive_repo") not in (None, ""):
-        argv.extend(["--archive-repo", str(payload["archive_repo"])])
     _append_search_options(argv, payload)
-    if payload.get("diagnostics_interval") not in (None, ""):
-        argv.extend(["--diagnostics-interval", str(int(payload["diagnostics_interval"]))])
-    for key in ("evaluation","kl_prompts","push_to_hub","revision","base_model"):
-        value=_clean_str(payload.get(key))
-        if value:
-            if key=="push_to_hub" and "/" not in value: raise ValueError("Invalid repository")
-            argv.extend(["--"+key.replace("_","-"),value])
-    for key in ("private","upload_lora","upload_diagnostics","load_in_4bit","include_cn"):
-        if _bool(payload.get(key)):
-            if key in ("load_in_4bit","include_cn"): raise ValueError("Unsupported S³ option")
-            argv.append("--"+key.replace("_","-"))
-    return argv,work_dir,warnings
+    if payload.get("trial") not in (None, ""):
+        argv.extend(["--trial", _integer_arg("trial", payload["trial"])])
+    for key in ("evaluation", "push_to_hub", "base_model"):
+        if value := _clean_str(payload.get(key)):
+            if key == "push_to_hub" and "/" not in value:
+                raise ValueError("Invalid repository")
+            argv.extend(["--" + key.replace("_", "-"), value])
+    return argv, work_dir, warnings
 
 
 def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> Tuple[List[str], List[str]]:
@@ -364,10 +301,6 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
     budget = _clean_str(payload.get("budget")) or "balanced"
     if budget not in BUDGET_PRESETS:
         raise ValueError(f"Unsupported budget: {budget}")
-    task = _clean_str(payload.get("task")) or "refusal"
-    if task not in TASKS.names():
-        raise ValueError(f"Unsupported task: {task}")
-
     argv: List[str] = [
         sys.executable,
         "-m",
@@ -383,37 +316,9 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
         "--budget",
         budget,
     ]
-    if task!="refusal" or _bool(payload.get("load_in_4bit")) or _bool(payload.get("include_cn")):
-        raise ValueError("Unsupported S³ job options")
-    if payload.get("early_stop_patience") not in (None, ""):
-        argv.extend(["--early-stop-patience", str(int(payload["early_stop_patience"]))])
-    if payload.get("ram_limit_gib") not in (None, ""):
-        argv.extend(["--ram-limit-gib", str(float(payload["ram_limit_gib"]))])
-    if payload.get("min_improvement") not in (None, ""):
-        argv.extend(["--min-improvement", str(float(payload["min_improvement"]))])
-    if payload.get("holdout") not in (None, ""):
-        argv.extend(["--holdout", str(payload["holdout"])])
-    if _bool(payload.get("no_archive")):
-        argv.append("--no-archive")
-    if payload.get("archive_repo") not in (None, ""):
-        argv.extend(["--archive-repo", str(payload["archive_repo"])])
     _append_search_options(argv, payload)
-    if revision := _clean_str(payload.get("revision")):
-        argv.extend(["--revision", revision])
     if dataset := _clean_str(payload.get("evaluation") or payload.get("dataset")):
         argv.extend(["--dataset", dataset])
-    for key in ("batch_size", "trials", "refinement_trials", "startup", "finalist_count", "final_passes", "max_final_passes", "diagnostics_interval"):
-        if payload.get(key) not in (None, ""):
-            argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
-    if controls := _clean_str(payload.get("kl_prompts")):
-        argv.extend(["--kl-prompts", controls])
-    if _bool(payload.get("upload_lora")):
-        argv.append("--upload-lora")
-    if _bool(payload.get("upload_diagnostics")):
-        argv.append("--upload-diagnostics")
-    if _bool(payload.get("private")):
-        argv.append("--private")
-
     namespace = _clean_str(payload.get("namespace"))
     if namespace:
         argv.extend(["--namespace", namespace])
@@ -430,44 +335,32 @@ def build_hf_job_argv(payload: Mapping[str, Any], *, dry_run: bool = False) -> T
 
 
 def parse_trial_line(line: str) -> Optional[Dict[str, Any]]:
-    """Extract structured trial metrics from a `[lucid2] trial ...` progress line."""
-    if line.startswith("[s3] "):
-        try:
-            fields=json.loads(line[5:])
-            if isinstance(fields,dict) and {"total","trial","score","matches","fit"}<=fields.keys(): return fields
-        except ValueError:
-            return None
-    m = _TRIAL_RE.search(line)
-    if not m:
+    """Extract structured S³ screening progress."""
+    if not line.startswith("[s3] "):
         return None
-    return {
-        "trial": int(m.group("trial")),
-        "index": int(m.group("idx")),
-        "total": int(m.group("total")),
-        "score": float(m.group("score")),
-        "kl": float(m.group("kl")),
-        "refusals": int(m.group("ref")),
-        "refusals_think": int(m.group("think")),
-        "k": int(m.group("k")),
-        "secs": float(m.group("secs")),
-    }
+    try:
+        fields = json.loads(line[5:])
+    except ValueError:
+        return None
+    required = {"total", "trial", "score", "matches", "fit"}
+    if isinstance(fields, dict) and required <= fields.keys():
+        return fields
+    return None
 
 
 def detect_phase_from_line(line: str, current: str) -> str:
     low = line.lower()
     if "hf job" in low and ("submitted" in low or "dashboard" in low):
         return "Running on Hugging Face cloud GPU"
-    if "captur" in low and ("acts" in low or "prompts" in low or "hook" in low):
-        return "Measuring refusal patterns"
-    if "preflight" in low or "vllm hooked" in low:
-        return "Checking model hooks"
-    if "[lucid2] trial" in low:
+    if "calibrating model" in low or "measuring stock" in low:
+        return "Measuring stock behavior"
+    if low.startswith("[s3] ") or "additive refinement" in low:
         return "Finding the best edit"
-    if "verify" in low or "chat flagged" in low:
-        return "Verifying on full test set"
-    if "baking" in low or "baked " in low or "patched " in low:
+    if "replaying selected edit" in low:
         return "Saving final weights"
-    if "pushed to hub" in low or "uploading" in low:
+    if "reloading staged export" in low:
+        return "Verifying the exported model"
+    if "uploading" in low:
         return "Uploading to Hugging Face"
     return current
 
@@ -478,151 +371,15 @@ def phase_to_stage(phase: str, status: str) -> int:
     if status == "idle":
         return -1
     p = phase.lower()
-    if "saving" in p or "uploading" in p or "baked" in p:
+    if "saving" in p or "uploading" in p:
         return 4
     if "verif" in p:
         return 3
     if "finding" in p or "trial" in p:
         return 2
-    if "measur" in p or "captur" in p or "hook" in p:
+    if "measur" in p:
         return 1
     return 0
-
-
-def estimate_model_billions(model_str: str) -> Optional[float]:
-    m = re.search(r"(?:^|[-_/])(\d+(?:\.\d+)?)\s*[bB](?:$|[-_/.])", model_str)
-    if m:
-        try:
-            return float(m.group(1))
-        except ValueError:
-            return None
-    return None
-
-
-def inspect_model_target(target: str, *, hf_token: Optional[str] = None) -> Dict[str, Any]:
-    """Inspect a local path (GGUF or safetensors) or lightweight HF Hub repo config."""
-    raw = target.strip()
-    if not raw:
-        raise ValueError("Enter a model path or Hugging Face repo ID first.")
-
-    p = Path(raw).expanduser()
-    if p.exists():
-        rep = inspect_path(p)
-        return {
-            "mode": "local",
-            "source_kind": rep.source_kind,
-            "path": rep.path,
-            "arch": rep.arch,
-            "n_layer": rep.n_layer,
-            "n_embd": rep.n_embd,
-            "sandwich_norms": rep.has_sandwich_norms,
-            "suggested_preset": rep.suggested_preset or "generic",
-            "has_chat_template": rep.has_chat_template,
-            "quant_dtypes": rep.quant_dtypes,
-            "detected_components": list(rep.detected_components.keys()),
-            "warnings": rep.warnings,
-        }
-
-    if is_hf_repo_id(raw):
-        if not _has_module("huggingface_hub"):
-            raise ValueError(
-                f"'{raw}' looks like a Hugging Face repo ID, but `huggingface_hub` is not installed. "
-                'Install it with: pip install "lucid2-toolkit[all]"'
-            )
-        from huggingface_hub import hf_hub_download
-
-        tok = hf_token or os.environ.get("HF_TOKEN") or None
-        cfg_path = hf_hub_download(raw, "config.json", token=tok)
-        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
-        text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
-        arch = str(cfg.get("model_type") or text_cfg.get("model_type") or "unknown")
-        n_layer = int(cfg.get("num_hidden_layers") or text_cfg.get("num_hidden_layers") or cfg.get("n_layer") or 0)
-        n_embd = int(cfg.get("hidden_size") or text_cfg.get("hidden_size") or cfg.get("d_model") or 0)
-
-        has_template = False
-        try:
-            tok_cfg_path = hf_hub_download(raw, "tokenizer_config.json", token=tok)
-            tok_cfg = json.loads(Path(tok_cfg_path).read_text(encoding="utf-8"))
-            has_template = bool(tok_cfg.get("chat_template"))
-        except Exception:
-            has_template = False
-
-        preset = resolve_preset_for_arch(arch) or "generic"
-        warnings: List[str] = []
-        if not has_template:
-            warnings.append("No chat_template found in tokenizer_config.json. Make sure this is an instruct/chat model.")
-        return {
-            "mode": "hub_metadata",
-            "source_kind": "huggingface_hub",
-            "path": raw,
-            "arch": arch,
-            "n_layer": n_layer,
-            "n_embd": n_embd,
-            "sandwich_norms": preset in ("gemma", "gemma4", "cohere"),
-            "suggested_preset": preset,
-            "has_chat_template": has_template,
-            "quant_dtypes": [],
-            "detected_components": ["(verified on download)"],
-            "warnings": warnings,
-        }
-
-    raise ValueError(f"Path not found: {raw}")
-
-
-def load_pareto_summary(work_dir: str, *, kl_budget: float = 0.08) -> Dict[str, Any]:
-    """Read `<work_dir>/search/trials.jsonl` and return structured Pareto frontier data."""
-    wdir = Path(work_dir).expanduser()
-    trials_path = wdir / "search" / "trials.jsonl"
-    if not trials_path.is_file():
-        raise FileNotFoundError(f"No trials.jsonl found at {trials_path}")
-
-    trials: List[Dict[str, Any]] = []
-    for raw in trials_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        trials.append(json.loads(line))
-
-    if not trials:
-        raise ValueError(f"{trials_path} has no completed trials yet.")
-
-    front = compute_pareto_front(trials)
-    front_ids = {int(t["trial"]) for t in front}
-    knee = select_pareto_knee(trials, kl_budget=kl_budget)
-    rec_id = int(knee["trial"]) if knee is not None else None
-
-    rows: List[Dict[str, Any]] = []
-    for t in trials:
-        tid = int(t["trial"])
-        rows.append(
-            {
-                "trial": tid,
-                "score": round(float(t.get("score", 0.0)), 4),
-                "kl": round(float(t.get("kl", 0.0)), 4),
-                "refusals": int(t.get("refusals", 0)),
-                "refusals_think": int(t.get("refusals_think", 0)),
-                "k": int(t.get("params", {}).get("k", 1)),
-                "secs": round(float(t.get("secs", 0.0)), 1),
-                "on_front": tid in front_ids,
-                "recommended": tid == rec_id,
-            }
-        )
-
-    stats_candidates = [wdir / "stats.png", wdir.with_suffix("") / "stats.png"]
-    stats_path = next((str(p) for p in stats_candidates if p.is_file()), None)
-
-    return {
-        "work_dir": str(wdir),
-        "trials_path": str(trials_path),
-        "n_trials": len(rows),
-        "n_front": len(front_ids),
-        "kl_budget": kl_budget,
-        "recommended_trial": rec_id,
-        "has_dirs": (wdir / "dirs.npz").is_file(),
-        "has_adapters": (wdir / "adapters" / "index.json").is_file(),
-        "stats_png": stats_path,
-        "trials": rows,
-    }
 
 
 def list_local_entries(path_str: str) -> Dict[str, Any]:
@@ -646,7 +403,7 @@ def list_local_entries(path_str: str) -> Dict[str, Any]:
             continue
         if entry.is_dir():
             is_ckpt = (entry / "config.json").is_file() or any(entry.glob("*.safetensors"))
-            is_work = (entry / "search" / "trials.jsonl").is_file()
+            is_work = (entry / "s3.journal").is_file()
             dirs.append(
                 {
                     "name": entry.name,
@@ -792,14 +549,6 @@ class JobManager:
                 end = self._finished_at if self._finished_at is not None else time.time()
                 elapsed = round(max(0.0, end - self._started_at), 1)
 
-            stats_png = None
-            for cand_root in (self._output_path, self._work_dir):
-                if cand_root:
-                    p = Path(cand_root).expanduser()
-                    if p.is_dir() and (p / "stats.png").is_file():
-                        stats_png = str(p / "stats.png")
-                        break
-
             return {
                 "status": self._status,
                 "kind": self._kind,
@@ -815,7 +564,6 @@ class JobManager:
                 "lines": new_lines,
                 "trials": list(self._trials),
                 "total_trials": self._total_trials,
-                "stats_png": stats_png,
             }
 
 
@@ -867,8 +615,8 @@ class Lucid2GuiServer:
                     raise ValueError("Expected JSON object.")
                 return data
 
-            def _check_token(self, query_token: Optional[str] = None) -> bool:
-                tok = self.headers.get("X-Lucid2-Token") or query_token or ""
+            def _check_token(self) -> bool:
+                tok = self.headers.get("X-Lucid2-Token") or ""
                 if not secrets.compare_digest(tok, parent.token):
                     self._send_json({"error": "Invalid or missing session token."}, HTTPStatus.FORBIDDEN)
                     return False
@@ -907,24 +655,6 @@ class Lucid2GuiServer:
                     except Exception as exc: self._send_json({"error":str(exc)},HTTPStatus.BAD_REQUEST)
                     return
 
-                if route == "/api/artifact":
-                    qtok = (qs.get("token") or [""])[0]
-                    if not self._check_token(query_token=qtok):
-                        return
-                    raw_path = (qs.get("path") or [""])[0]
-                    p = Path(raw_path).expanduser()
-                    if p.name != "stats.png" or not p.is_file():
-                        self._send_json({"error": "Artifact not found."}, HTTPStatus.NOT_FOUND)
-                        return
-                    data = p.read_bytes()
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "image/png")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(data)
-                    return
-
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
             def do_POST(self) -> None:
@@ -939,14 +669,6 @@ class Lucid2GuiServer:
                     return
 
                 try:
-                    if route == "/api/inspect":
-                        res = inspect_model_target(
-                            _clean_str(body.get("model")),
-                            hf_token=_clean_str(body.get("hf_token")) or None,
-                        )
-                        self._send_json(res)
-                        return
-
                     if route == "/api/browse":
                         res = list_local_entries(_clean_str(body.get("path")))
                         self._send_json(res)

@@ -9,7 +9,7 @@ A packed model can require more memory than its on-disk size. Fractional Q4 expa
 
 ## Device and disk planning
 
-S³ runs on one device. The legacy `plan-split` command estimates a llama.cpp GGUF layer split. It cannot distribute an S³ study across GPUs.
+Choose a device that fits the entire study. On Hugging Face Jobs, `lucid2 hf-job flavors` shows memory per GPU, including for workers with multiple GPUs.
 
 - Check [backend requirements](/formats-and-baking#optional-backends) before sizing the device. Include working copies of editable projections, captured inputs and the generation cache.
 - Reserve temporary disk for stock logits when using continuation [KL measurements](/search#kld-measurement). Longer prefixes, larger vocabularies and more controls increase usage.

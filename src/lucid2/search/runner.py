@@ -68,11 +68,13 @@ class Settings:
 
     @classmethod
     def load(cls, path=None, **overrides):
-        from lucid2.config import tomllib
-
         values = {}
         if path:
-            data = tomllib.loads(Path(path).read_text())
+            try:
+                import tomllib
+            except ModuleNotFoundError:  # Python 3.10
+                import tomli as tomllib
+            data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
             if set(data) != {"modifier"} or set(data["modifier"]) != {
                 "shared_subspace_steering"
             }:

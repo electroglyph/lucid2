@@ -42,7 +42,7 @@ This check allows temporary peaks during a trial. It does not cap GPU memory, mo
 | Model and study directory | Positional model and `--work-dir` |
 | Selection and deployment | `--trial` and `--out` |
 
-Start a new study when moving from config.default.toml, config.liber.toml or config.raven.toml. Copy the inputs and settings in the table. Omit legacy modifier, judge, adapter, sampler and objective fields. Earlier journals and trial IDs are specific to their original implementations. Keep the original revision to reproduce them.
+When moving from the pre-S³ pipeline, start a fresh study with the inputs and settings above. Earlier trial IDs, `EditSpec` files and `reproduce.json` manifests require the original release. Current studies use `s3.journal` and `s3.json`.
 
 ## Python and CLI settings
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.12.18"
+version = "0.12.19"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,19 +28,11 @@ Issues = "https://github.com/electroglyph/lucid2/issues"
 [project.optional-dependencies]
 search = ["optuna~=5.0", "filelock>=3.12", "scipy>=1.11"]
 gguf = ["gguf>=0.14"]
-fp8 = ["ml_dtypes>=0.4"]
-yaml = ["pyyaml>=6.0"]
-plot = ["matplotlib>=3.7"]
 hf = ["huggingface_hub>=0.34"]
 torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4", "accelerate>=0.34", "datasets>=3"]
-vllm = ["vllm>=0.6", "torch>=2.2", "transformers>=4.45", "safetensors>=0.4", "accelerate>=0.34", "datasets>=3"]
-bnb = ["bitsandbytes>=0.43"]
 all = [
     "optuna~=5.0", "filelock>=3.12", "scipy>=1.11",
     "gguf>=0.14",
-    "ml_dtypes>=0.4",
-    "pyyaml>=6.0",
-    "matplotlib>=3.7",
     "huggingface_hub>=0.34",
 ]
 dev = [
@@ -54,7 +46,7 @@ lucid2 = "lucid2.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lucid2 = ["capture/cpp/*", "gui/*", "search/controls.txt"]
+lucid2 = ["gui/index.html", "search/controls.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

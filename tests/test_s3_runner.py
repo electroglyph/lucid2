@@ -520,16 +520,6 @@ def test_explicit_startup_overrides_only_startup(tmp_path, monkeypatch):
     assert realign(tmp_path, n_startup_trials=0)["settings"].startup == 0
 
 
-def test_evaluate_cli_only_passes_evaluation_options():
-    from unittest.mock import patch
-    from lucid2.cli import main
-
-    with patch("lucid2.cli.evaluate_models", autospec=True) as evaluate:
-        evaluate.return_value.format_table.return_value = "ok"
-        assert main(["evaluate", "base", "edited"]) == 0
-        evaluate.assert_called_once()
-
-
 def test_auto_batch_uses_free_vram_and_respects_panel_size(monkeypatch):
     torch = pytest.importorskip("torch")
     from lucid2.search.runner import auto_batch_size

@@ -196,7 +196,7 @@ def test_single_gguf_diagnostics_require_export_manifest(tmp_path, hub):
     lucid2.push_model_to_hub(model, "org/model", api=hub)
     assert set(hub.files) == {"model.gguf", "README.md"}
     lucid2.push_model_to_hub(model, "org/model", api=hub, upload_diagnostics=True)
-    assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "stats.png", "lucid2-edit.zip"}
+    assert set(hub.files) == {"model.gguf", "README.md", "s3.json", "lucid2-edit.zip"}
 
 
 def test_local_job_uses_bundled_cli(tmp_path):
@@ -416,7 +416,7 @@ def test_adapter_requires_model_destination_and_compatible_options(tmp_path,hub)
     hub.create_repo.assert_not_called()
 
 
-def test_upload_options_do_not_change_legacy_commands(tmp_path):
+def test_upload_options_reach_current_commands(tmp_path):
     from lucid2.cli import main
     from lucid2.search.runner import RealignResult
 
@@ -430,11 +430,11 @@ def test_upload_options_do_not_change_legacy_commands(tmp_path):
     with patch("lucid2.infra.reproduction.publish") as publish:
         main(["upload", "bundle.zip", "org/archive", "--archive"])
         publish.assert_called_once()
-    manifest = tmp_path / "legacy.json"
+    manifest = tmp_path / "s3.json"
     manifest.write_text("{}")
-    with patch("lucid2.cli.reproduce_from_manifest") as legacy:
-        main(["reproduce", str(manifest)])
-        assert "upload_lora" not in legacy.call_args.kwargs
+    with patch("lucid2.cli.replay_s3", return_value=RealignResult(tmp_path, 1, {"trial": 1})) as replay:
+        assert main(["reproduce", str(manifest), "--upload-lora"]) == 0
+        assert replay.call_args.kwargs["upload_lora"]
 
 
 def test_failed_adapter_upload_retains_retry_flag_without_diagnostics(tmp_path, capsys):
@@ -551,7 +551,7 @@ def test_interrupted_publication_retries_cleanly(tmp_path, hub):
     assert hub.files[model.name] == original
 
 
-@pytest.mark.parametrize("name", ["s3.json", "reproduce.json", "config.json"])
+@pytest.mark.parametrize("name", ["s3.json", "audit.json", "config.json"])
 def test_staged_metadata_cannot_publish_credentials(tmp_path, hub, name):
     secret = "hf_" + "X" * 32
     write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
@@ -631,25 +631,6 @@ def test_base_model_snapshot_and_existing_header(tmp_path):
     assert updated.count("base_model: org/corrected") == 1
     assert updated.count("[org/corrected](https://huggingface.co/org/corrected)") == 1
     assert "tags: [local]" in updated
-
-
-def test_legacy_model_card_links_only_public_ids(tmp_path):
-    from lucid2.reporting.cards import render_model_card
-
-    cfg = SimpleNamespace(
-        model=SimpleNamespace(name="Example", source_repo="org/stock", arch="test",
-                              n_layer=2, n_embd=4, llama_cpp_commit=None),
-        bake=SimpleNamespace(rounding="nearest", diffuse_lambda=1),
-    )
-    edit = SimpleNamespace(metadata={}, comps=[], rank=1, basis_spec="SVD",
-                           families=[], kernel="test", G=None, trial=0, fingerprint=lambda: "abc")
-    result = dict(chat_refusals=0, think_refusals=0)
-    card = render_model_card(cfg, edit, result, result, gguf_variant=True)
-    assert "[org/stock](https://huggingface.co/org/stock)" in card
-    assert "base_model: org/stock" in card
-    cfg.model.source_repo = str(tmp_path)
-    local = render_model_card(cfg, edit, result, result)
-    assert "base_model:" not in local and str(tmp_path) not in local
 
 
 def test_local_base_model_cli_and_gui():
@@ -895,3 +876,19 @@ def test_retry_removes_retired_table_only_from_generated_card():
     tail = "## Screening trials\n\nResults\n"
     assert upload_card(CREDIT + "\n\n" + section + tail) == CREDIT + "\n\n" + tail
     assert section in upload_card("# Custom card\n\n" + section + tail)
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_opt_in_diagnostics_exclude_stale_sidecars(tmp_path, hub, single):
+    source = tmp_path
+    if single:
+        source = write_gguf(tmp_path / "model.gguf", {}, {"w": (0, [1], bytes(4))})
+    else:
+        write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, source)
+    for name in ("reproduce.json", "realignment-edit.npz", "stats.png"):
+        (tmp_path / name).write_text("unrelated private inputs")
+    (tmp_path / "audit.json").write_text("{}")
+    lucid2.push_model_to_hub(source, "org/model", api=hub, upload_diagnostics=True)
+    assert {"s3.json", "audit.json"} <= hub.files.keys()
+    assert not any(b"private inputs" in data for data in hub.files.values())
