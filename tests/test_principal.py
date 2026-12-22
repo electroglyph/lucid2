@@ -742,7 +742,7 @@ def test_stock_optimizer_keeps_gate_parameters_local():
     draws = list(sampler.proposals([*choices, trial], history, 42, max_kld=0.1))
     assert {p["basis"] for p in draws} == {"stock", "trial"}
     for p in draws:
-        for name in ("column_fraction", "gate_ridge", "reference_weight"):
+        for name in ("column_fraction", "gate_ridge", "reference_weight", "output_mix"):
             assert (name in p) == (p["basis"] == "stock")
 
 
@@ -829,7 +829,7 @@ def test_discover_hidden_stock_edit(tmp_path, seed, missing):
     s.restore()
 
 
-def test_stock_gate_cannot_reverse_only_part_of_a_column():
+def test_mean_axis_alone_cannot_reverse_only_part_of_a_column():
     """A rank-one target can still be unreachable with a fixed output axis."""
     from lucid2.search.schedule import principal_locations
 
@@ -854,3 +854,79 @@ def test_stock_gate_cannot_reverse_only_part_of_a_column():
         params = dict(base, column_fraction=fraction)
         u, c = principal.sparse_stock(s, 0, 0, params)
         assert not incompatible_columns(torch.addmm(w, u, c)).any()
+
+
+def test_stock_direction_can_change_row_signs():
+    from lucid2.search.schedule import principal_locations
+
+    s = discovery_fixture()
+    s.x[0, 0][4:, 1] = 1
+    s.b[0][:] = torch.tensor([1., -1., 0., 0.])
+    p = next(principal_locations(s))
+    u, c = principal.sparse_stock(s, 0, 0, dict(p, output_mix=1.0))
+    assert u[0] < 0 < u[1]
+    assert torch.count_nonzero(c) == 1
+
+
+def test_stock_block_moves_reach_both_factors_and_replay():
+    from lucid2.search.schedule import principal_locations
+
+    s = discovery_fixture()
+    p = next(principal_locations(s))
+    moves = [[0, 0, "output", 1, 2, 0.5], [0, 0, "input", 2, 4, -0.25]]
+    q = dict(p, moves=moves)
+    digest = s.apply(q)
+    u, c = s.factors[s.writers[0][0].weight]
+    torch.testing.assert_close(u.flatten(), torch.tensor([-1., .5, 0., 0.]))
+    torch.testing.assert_close(c.flatten(), torch.tensor([.3, 0., -.25, -.25]))
+    s.restore()
+    assert s.apply(q) == digest
+    s.restore()
+    for move in ([0, 0, "output", 2, 5, .1], [0, 0, "bad", 1, 2, .1],
+                 [0, 0, "input", 1, 2, float("nan")], [20, 1, "input", 0, 1, .2]):
+        with pytest.raises(ValueError, match="move"):
+            s.apply(dict(p, moves=[move]))
+        assert not s.original
+
+
+@pytest.mark.parametrize("gate", [0.5, -0.5])
+def test_blind_stock_search_reverses_rows_and_changes_gate(gate):
+    """An independently constructed target needs both a new output and a new input."""
+    import optuna
+    from lucid2.search.schedule import scheduler
+
+    s = discovery_fixture()
+    s.windows = [(0, [0])]
+    s.principal_sites = {(0, 0)}
+    w = s.writers[0][0].weight
+    target = torch.eye(4)
+    target[:, 0] += torch.tensor([-.5, .5, 0., 0.]) * .3
+    target[:, 1] += torch.tensor([-.5, .5, 0., 0.]) * gate
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    pick = scheduler(s, None, 888, max_kld=.1)
+    for step in range(50):
+        trial = study.ask()
+        p = pick(trial, probe_kl=lambda digest: .05)
+        assert p
+        trial.set_user_attr("parameters", p)
+        trial.set_user_attr("mean_kl", .05)
+        distance = float((w - target).norm())
+        study.tell(trial, [1 / (1 + distance), .05])
+        s.restore()
+        if distance == 0:
+            break
+    assert distance == 0
+    assert s.apply(p) == trial.user_attrs["digest"]
+    assert torch.equal(w, target)
+    s.restore()
+
+
+def test_direction_probe_skips_ineligible_writer():
+    from lucid2.search.schedule import principal_locations
+
+    s = discovery_fixture()
+    s.x[0, 0].zero_()
+    p = next(principal_locations(s))
+    with pytest.raises(IneligibleFit, match="move"):
+        s.apply(dict(p, moves=[[0, 0, "input", 0, 1, .25]]))
+    assert not s.original

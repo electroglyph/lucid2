@@ -4,7 +4,7 @@
 
 import json
 from collections import Counter, defaultdict
-from itertools import chain, zip_longest
+from itertools import chain, islice, zip_longest
 from math import exp, isfinite, isqrt, sqrt
 
 from .balance import Observation, observations, confidence, uncertainty
@@ -32,12 +32,12 @@ def principal_locations(session):
             strength=1.0, input_protection=0.0,
         )
         if basis == "stock":
-            base.update(column_fraction=0.075, gate_ridge=0.035, reference_weight=64.0)
+            base.update(output_mix=0.0, column_fraction=0.075, gate_ridge=0.035, reference_weight=64.0)
         yield base
 
 
-def stock_subsets(done, max_kld):
-    """Let the optimizer remove individual writers within a promising span."""
+def stock_leader(done, max_kld, *, minimum=1):
+    """Find a feasible stock parent using the recorded measurements."""
     source = None
     best = (0, -float("inf"))
     for trial in done:
@@ -45,18 +45,68 @@ def stock_subsets(done, max_kld):
         if p.get("basis") != "stock" or p["fit"] != "principal" or "parent" in p:
             continue
         kl = trial.user_attrs.get("mean_kl", 0)
-        if len(p["writers"]) < 2 or (max_kld is not None and kl >= max_kld):
+        if len(p["writers"]) < minimum or (max_kld is not None and kl >= max_kld):
             continue
         score = trial.score if isinstance(trial, Observation) else trial.value
         if score > 0 and (score, -kl) > best:
             best = score, -kl
             source = p
+    return source
+
+
+def stock_subsets(done, max_kld):
+    """Let the optimizer remove individual writers within a promising span."""
+    source = stock_leader(done, max_kld, minimum=2)
     if source is None:
         return
     writers = source["writers"]
-    for i in range(len(writers)):
-        yield dict(source, writers=writers[:i] + writers[i + 1:], subset=True)
+    for i, site in enumerate(writers):
+        candidate = dict(source, writers=writers[:i] + writers[i + 1:], subset=True)
+        if "moves" in source:
+            candidate["moves"] = [m for m in source["moves"] if m[:2] != list(site)]
+        yield candidate
 
+
+def stock_directions(session, source):
+    """Probe residual alignment, then refine both factors from coarse blocks to coordinates."""
+    if source is None:
+        return
+    for mix in (0.25, 1.0):
+        yield dict(source, output_mix=mix)
+    sites = [
+        (i, j, session.writers[i][j].weight.shape)
+        for i, j in source["writers"]
+    ]
+    previous = source.get("moves", [])
+    if previous:
+        # Continue a successful move and bracket its amplitude on either side.
+        *prefix, last = previous
+        for gain in (2.0, 0.5, 1.5):
+            yield dict(source, moves=[*prefix, [*last[:-1], gain * last[-1]]])
+    # All widths eventually reach individual coordinates, including odd tails.
+    depth = max((max(shape) - 1).bit_length() for _, _, shape in sites)
+    for level in range(1, depth + 1):
+        for i, j, shape in sites:
+            for side, size in zip(("output", "input"), shape):
+                if 2 ** (level - 1) >= size:
+                    continue
+                width = (size + 2**level - 1) // 2**level
+                for start in range(0, size, width):
+                    stop = min(start + width, size)
+                    step = 0.5 / sqrt(max(1, (stop - start) / 2))
+                    for amount in (step, -step):
+                        move = [i, j, side, start, stop, amount]
+                        yield dict(source, moves=[*previous, move])
+    # Refine each coordinate on successively finer float32 grids. Generation
+    # stays lazy: the scheduler requests only the next untried moves.
+    for exponent in range(2, 150):
+        step = 2.0 ** -exponent
+        for i, j, shape in sites:
+            for side, size in zip(("output", "input"), shape):
+                for index in range(size):
+                    for amount in (step, -step):
+                        move = [i, j, side, index, index + 1, amount]
+                        yield dict(source, moves=[*previous, move])
 
 def principal_trials(session, done, offset, *, max_kld=None):
     """Start with each family's leader and expand to measured alternatives."""
@@ -1182,12 +1232,28 @@ def scheduler(session, startup, seed, *, max_kld=None):
         # opportunities for other fits, with a fallback if the GP stalls.
         pending = [p for p in subsets if signature(p) not in tried]
         matched = (
-            pending and not planned
+            pending and not planned and not done[-1].user_attrs.get("direction_probe")
             and not done[-1].user_attrs.get("parameters", {}).get("subset")
         )
+        # Try a matched direction change between omission probes. Bound retries
+        # even when every coordinate rounds to the same stored weights.
+        leader = stock_leader(done, max_kld)
+        directions = (
+            p for p in stock_directions(session, leader) if signature(p) not in tried
+        )
+        # Opposite moves can cancel or round to an earlier deployment. Let
+        # each failed attempt expose another pair before declaring a stall.
+        current_rotation = None
+
+        def rotations():
+            nonlocal current_rotation
+            for current_rotation in islice(directions, 2 * (len(done) + 1)):
+                yield current_rotation
+
+        rotate = leader is not None and not planned and not done[-1].user_attrs.get("direction_probe")
         candidates = chain(
-            options, pending if matched else (), refinements(), plan,
-            () if matched else pending,
+            options, pending if matched else (), rotations() if rotate else (),
+            refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
         seen = {t.user_attrs["digest"] for t in done}
         # Different parameters can round to the same rejected deployment.
@@ -1217,6 +1283,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
             if getattr(session, "injection", None) and saturated_single(p, done):
                 duplicates += 1
                 continue
+            direction_probe = p is current_rotation
             try:
                 digest = session.apply(p)
                 if probe_kl is not None and max_kld is not None:
@@ -1320,6 +1387,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     "phase_reason",
                     "exhausted" if count and attempt >= count else reason,
                 )
+                if direction_probe:
+                    trial.set_user_attr("direction_probe", True)
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 trial.set_user_attr("duplicates", duplicates)

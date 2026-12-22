@@ -199,6 +199,7 @@ def stream_space(space, base, *, attention_sites=None):
             active.pop(name, None)
     if base["fit"] == "principal" and base["basis"] == "stock":
         active.update(
+            output_mix=FloatDistribution(0.0, 1.0),
             column_fraction=FloatDistribution(0.01, 1.0, log=True),
             gate_ridge=FloatDistribution(0.001, 1.0, log=True),
             reference_weight=FloatDistribution(1.0, 256.0, log=True),
@@ -443,6 +444,7 @@ def proposals(
         for t in history[fit]:
             p = {
                 "input_protection": 0.0,
+                "output_mix": 0.0,
                 "input_fit": "displacement",
                 "orientation": "contrast",
                 "ranking": "power",

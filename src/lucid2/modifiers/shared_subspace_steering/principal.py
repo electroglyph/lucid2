@@ -150,7 +150,39 @@ def sparse_stock(session, i, j, params):
     c[cols] = gate / gate.norm()
     if (x[n:] @ c).mean() <= 1e-10:
         raise IneligibleFit("No positive target activation")
-    return (shift / shift.norm())[:, None].contiguous(), (c * w.norm() * 0.15)[None]
+    axis = shift / shift.norm()
+    mix = params.get("output_mix", 0.0)
+    if mix:
+        axis = (1 - mix) * axis + mix * (direction / direction.norm())
+        if axis.norm() < 1e-9:
+            raise IneligibleFit("Principal output directions cancel")
+        axis = axis / axis.norm()
+    return axis[:, None].contiguous(), (c * w.norm() * 0.15)[None]
+
+
+def apply_moves(factors, moves):
+    """Accumulate block offsets before rounding each factor once."""
+    changed = {}
+    for i, j, side, start, stop, amount in moves:
+        if (i, j) not in factors or side not in ("output", "input"):
+            raise ValueError("Unknown principal move target")
+        key = i, j, side
+        if key not in changed:
+            changed[key] = factors[i, j][int(side == "input")].double().flatten()
+        vector = changed[key]
+        if not (type(start) is int and type(stop) is int
+                and 0 <= start < stop <= vector.numel() and math.isfinite(amount)):
+            raise ValueError("Invalid principal block move")
+        vector[start:stop] += amount
+    for (i, j, side), vector in changed.items():
+        values = vector.float()
+        if not values.isfinite().all():
+            raise ValueError("Nonfinite principal move")
+        u, c = factors[i, j]
+        if side == "output":
+            factors[i, j] = values[:, None], c
+        else:
+            factors[i, j] = u, values[None]
 
 
 def prepare(session, params, writers):
@@ -165,7 +197,8 @@ def prepare(session, params, writers):
         if "template" in params or "template_digest" in params:
             raise ValueError("Unexpected template for stock principal fit")
         if not (
-            0 < params["column_fraction"] <= 1
+            0 <= params.get("output_mix", 0.0) <= 1
+            and 0 < params["column_fraction"] <= 1
             and 0 < params["gate_ridge"] < math.inf
             and 0 < params["reference_weight"] < math.inf
         ):
@@ -179,6 +212,11 @@ def prepare(session, params, writers):
             result[i, j] = u.cpu(), c.cpu()
         if not result:
             raise IneligibleFit("No eligible stock principal directions")
+        moves = params.get("moves", ())
+        skipped = set(writers) - result.keys()
+        if any(tuple(move[:2]) in skipped for move in moves):
+            raise IneligibleFit("Principal move needs an inactive writer")
+        apply_moves(result, moves)
         return result
     if params["basis"] == "adapter":
         factors = session.principal_factors
