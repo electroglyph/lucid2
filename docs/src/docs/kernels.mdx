@@ -47,7 +47,9 @@ These operations belong to the checkpoint backend. Only the rotated ternary text
 
 After prefill and any initial batch expansion, the decoder can cache decoded tiles for the rest of that generation. The cache uses at most a quarter of free GPU memory, capped at 4 GiB. Packed weight mutations invalidate entries. Attention buffers grow in chunks and reset when the batch is reordered.
 
-The new reduction order can change sampled tokens. Start a fresh PTQ1_0 study or use the original Lucid2 version to resume or replay a previous study. CUDA checks covered individual Bonsai projections with synthetic inputs and synthetic recurrent states. Full checkpoint generation speed and ROCm execution remain unverified for this implementation.
+From 0.12.53, first-token KL and teacher-forced checks use the generation decoder. Calibration still uses the trainer backbone to capture layer inputs. Both fused and tiled products accumulate in FP32 and round the output once to BF16. Older PyTorch builds without FP32 matrix output support expand tiled operands to FP32, which can use more workspace.
+
+Start a fresh PTQ1_0 study for 0.12.53. Use the original Lucid2 version to resume or replay a previous study. CUDA checks on Ternary-Bonsai-2.5-27B covered stock generation, control logits, a controlled packed edit, restoration, GGUF export and reload. Synthetic tests cover padding, reordered batches and recurrent state updates. ROCm execution remains unverified.
 
 ### Rotated projection precision
 

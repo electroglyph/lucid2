@@ -621,7 +621,7 @@ def test_incompatible_packed_studies_stop_before_loading(tmp_path, monkeypatch, 
     source = tmp_path / "weights.gguf"
     source.touch()
     (tmp_path / "s3.journal").write_text("record")
-    metadata = dict(ptq_decode=2, ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1)
+    metadata = dict(ptq_decode=3, ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1)
     del metadata[missing]
     monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
     monkeypatch.setattr(runner, "rows", lambda *a, **kw: pytest.fail("loaded inputs"))

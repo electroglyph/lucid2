@@ -93,11 +93,27 @@ class _Bonsai:
             rows.append(self.tokens[key])
         return rows
 
+    @torch.no_grad()
+    def first_token_logits(self, prompts):
+        # Calibration needs trainer hooks. KL needs the generation arithmetic.
+        from .ptq_decode import Decoder
+
+        return Decoder(self.model).forward(self.sequences(prompts))
+
+    @torch.no_grad()
     def teacher_logits(self, row, tokens):
         import torch
         from bonsai_trainer.graph import rms
 
         ids = self.sequences([row])[0]
+        if ids.is_cuda:
+            from .ptq_decode import Decoder
+
+            decoder = Decoder(self.model)
+            outputs = [decoder.forward([ids])]
+            for token in tokens[:-1].to(ids).split(1):
+                outputs.append(decoder.forward([token]))
+            return torch.cat(outputs)
         ids = torch.cat([ids, tokens[:-1].to(ids)])
         hidden = self.model._backbone(ids, torch.arange(len(ids), device=ids.device))
         return self.model.lm_head(

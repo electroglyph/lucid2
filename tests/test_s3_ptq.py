@@ -66,7 +66,12 @@ def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_decode_unpack_matches_codec_and_original_linear():
+@pytest.mark.parametrize("legacy", [False, True])
+def test_decode_unpack_matches_codec_and_fp64_linear(monkeypatch, legacy):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ptq_kernels
+    if legacy:
+        monkeypatch.setattr(ptq_kernels, "_MM_OUT_DTYPE", False)
     pytest.importorskip("triton")
     kernels = pytest.importorskip("bonsai_trainer.kernels")
     from types import SimpleNamespace as NS
@@ -93,22 +98,10 @@ def test_decode_unpack_matches_codec_and_original_linear():
     )
     x = torch.randn((40, 1, 384), device="cuda", generator=generator)
     for _ in range(2):
-        original = torch.cat(
-            [
-                torch.nn.functional.linear(
-                    x.bfloat16(), kernels.dequant(m.packed[a:b], torch.bfloat16)
-                )
-                for a, b in m.tiles()
-            ],
-            dim=-1,
-        )
         actual = linear(m, x, rotated=True)
-        if hasattr(torch.ops.aten.mm, "dtype"):
-            # The new path rounds at the output instead of at partial sums.
-            ref = (x.bfloat16().double() @ kernels.dequant(m.packed, torch.bfloat16).double().T).bfloat16().float()
-            assert (actual - ref).norm() < 0.0005 * ref.norm()
-        else:
-            assert torch.equal(actual, original.float())
+        decoded = kernels.dequant(m.packed, torch.bfloat16)
+        ref = (x.bfloat16().double() @ decoded.double().T).bfloat16().float()
+        assert (actual - ref).norm() < 0.0005 * ref.norm()
         m.packed = blocks.flip(0)
 
 
@@ -613,7 +606,7 @@ def test_ptq_dispatch_reads_live_weights(monkeypatch):
     cache = kernels.TileCache(16 << 20)
     x = torch.randn(80, 1024, device="cuda").bfloat16()
     for count in (16, 80):
-        def run():
+        def run(count=count):
             return kernels.linear(matrix, x[:count], rotated=True, cache=cache)
 
         stock = run()
@@ -622,3 +615,102 @@ def test_ptq_dispatch_reads_live_weights(monkeypatch):
         matrix.packed = b
         assert torch.equal(run(), stock)
     assert fused.call_count == (3 if torch.cuda.get_device_capability()[0] >= 8 else 0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_logical_views_and_odd_storage():
+    pytest.importorskip("triton")
+    from types import SimpleNamespace
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import packed_mm, rotate, scan, unpack
+
+    torch.manual_seed(92)
+    def rand(*size):
+        return torch.randn(*size, device="cuda")
+
+    b = torch.randint(256, (17, 4, 28), device="cuda", dtype=torch.uint8)
+    b[..., 26:] = rand(17, 4, 1).abs().half().view(torch.uint8)
+    x = rand(3, 512).bfloat16()
+    assert torch.equal(packed_mm(b, x._neg_view()), packed_mm(b, -x))
+    m = SimpleNamespace(block_size=512, signs=rand(512))
+    assert torch.equal(rotate(m, x._neg_view()), rotate(m, -x))
+    args = (rand(2, 4, 16, 128), rand(2, 3, 4, 128), rand(2, 3, 4, 128),
+            rand(2, 3, 4, 16), rand(2, 3, 4), rand(2, 3, 4))
+    lengths = torch.tensor([3, 1], device="cuda")
+    actual = scan(*(v._neg_view() for v in args), lengths)
+    expected = scan(*(-v for v in args), lengths)
+    for a, e in zip(actual, expected, strict=True):
+        assert torch.equal(a, e)
+    odd = torch.empty(b.numel() + 1, device=b.device, dtype=b.dtype)[1:].view_as(b)
+    odd.copy_(b)
+    assert torch.equal(unpack(odd), unpack(b))
+    assert torch.equal(packed_mm(odd, x), packed_mm(b, x))
+
+
+def test_ptq_first_token_monitor_uses_generation_decoder(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    from lucid2.modifiers.shared_subspace_steering.ptq import _Bonsai
+    from lucid2.search.study import first_token_monitor
+
+    class Decoder:
+        def __init__(self, model):
+            self.model = model
+
+        def forward(self, rows):
+            return self.model.values
+
+    monkeypatch.setitem(sys.modules, "lucid2.modifiers.shared_subspace_steering.ptq_decode", NS(Decoder=Decoder))
+    local = _Bonsai.__new__(_Bonsai)
+    local.model = NS(values=torch.zeros(2, 2))
+    local.settings = NS(system_prompt=None, batch_size=2)
+    local.sequences = lambda rows: rows
+    local.get_logits = lambda rows: pytest.fail("used calibration backbone")
+    measure = first_token_monitor(local, [None, None])
+    local.model.values = torch.tensor([[0., 0.], [1., 0.]])
+    assert measure() == pytest.approx([0., 0.12011450695827755])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_first_use_matches_resident_and_teacher(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering import ptq, ptq_decode, ptq_kernels
+
+    torch.manual_seed(18)
+    b = torch.randint(256, (2048, 8, 28), device="cuda", dtype=torch.uint8)
+    b[..., 26:] = torch.rand(2048, 8, 1, device="cuda").half().view(torch.uint8)
+    matrix = NS(
+        packed=None, resident=True, rows=2048, width=1024, compute_dtype=torch.bfloat16,
+        shadows=None, scales=None, tiles=lambda: [(0, 2048)],
+    )
+
+    def load(start, end, device):
+        matrix.packed = b
+        return b[start:end]
+
+    matrix._packed_slice = load
+    x = torch.randn(8, 1024, device="cuda")
+    cold = ptq_kernels.linear(matrix, x, rotated=True)
+    assert torch.equal(cold, ptq_kernels.linear(matrix, x, rotated=True))
+    with pytest.raises(ValueError, match="product"):
+        ptq_kernels.packed_mm(b, x[:, :-1].bfloat16())
+
+    class Decoder:
+        def __init__(self, model):
+            self.seen = None
+
+        def forward(self, rows):
+            assert len(rows) == 1
+            self.seen = rows[0] if self.seen is None else torch.cat((self.seen, rows[0]))
+            return torch.stack((self.seen[-1], self.seen.sum()))[None]
+
+    monkeypatch.setattr(ptq_decode, "Decoder", Decoder)
+    local = ptq._Bonsai.__new__(ptq._Bonsai)
+    local.sequences = lambda rows: [torch.tensor([5, 4], device="cuda")]
+    local.model = None
+    assert local.teacher_logits(None, torch.tensor([6, 7, 8])).tolist() == [
+        [4, 9], [6, 15], [7, 22]
+    ]
