@@ -591,6 +591,7 @@ class Session:
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
         self.readout_cache.clear()
+        getattr(getattr(self.local, "model", None), "_rotated_cache", {}).clear()
         for name in ("cache", "tokens"):
             if hasattr(self.local, name):
                 getattr(self.local, name).clear()

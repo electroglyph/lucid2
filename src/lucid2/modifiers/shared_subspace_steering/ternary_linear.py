@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rotated linear and embedding weights with bounded decode workspace."""
 
+import math
 import os
 from functools import lru_cache
+from weakref import WeakKeyDictionary
 
 import torch
 from torch import nn
@@ -10,6 +12,7 @@ from torch.nn import functional as F
 
 from . import ternary_codec as codec
 from .packed_linear import FrozenLinearFunction
+from .projection import tensor_stamp
 
 
 @lru_cache(None)
@@ -69,10 +72,76 @@ class RotatedEmbedding(nn.Module):
         return self.embed_norm(x.view(*ids.shape, -1))
 
 
+class DecodedCache:
+    """Share a bounded, lazy cache of decoded tiles across one model."""
+
+    def __init__(self, device, limit, reserve):
+        self.device = device
+        self.limit = limit
+        self.reserve = reserve
+        self.entries = WeakKeyDictionary()
+
+    def blocks(self, layer, storage):
+        sources = (layer.q, layer.s) if layer.bits else (storage, layer.r)
+        sources = (*sources, layer.d)
+        if layer.d.device != self.device or any(t.is_inference() for t in sources):
+            self.entries.pop(layer, None)
+            return layer.blocks(storage)
+
+        stamp = (layer.backend, *(tensor_stamp(t) for t in sources))
+        previous = self.entries.get(layer)
+        if previous is not None:
+            if previous[0] == stamp:
+                return previous[1]
+            del self.entries[layer], previous
+
+        size = 2 * layer.out_features * layer.in_features
+        if size + sum(entry[2] for entry in self.entries.values()) > self.limit:
+            return layer.blocks(storage)
+        if self.device.type == "cuda" and (
+            torch.cuda.mem_get_info(self.device)[0] < self.reserve + size
+        ):
+            return layer.blocks(storage)
+        try:
+            tiles = tuple(layer.blocks(storage))
+        except torch.OutOfMemoryError:
+            self.entries.clear()
+        else:
+            self.entries[layer] = (stamp, tiles, size)
+            return tiles
+        # Retry on the bounded streaming path after releasing the exception.
+        return layer.blocks(storage)
+
+
+def enable_cache(model, device):
+    if device.type != "cuda":
+        return
+    value = os.getenv("LUCID2_ROTATED_CACHE_GIB")
+    free = torch.cuda.mem_get_info(device)[0]
+    limit = free // 2
+    if value is not None:
+        gib = float(value)
+        if not math.isfinite(gib) or gib < 0:
+            raise ValueError("LUCID2_ROTATED_CACHE_GIB must be nonnegative and finite")
+        limit = int(min(free, gib * (1 << 30)))
+    if limit:
+        cache = DecodedCache(device, limit, free // 4)
+        for layer in model.modules():
+            if isinstance(layer, RotatedLinear):
+                layer.cache = cache
+        model._rotated_cache = cache.entries
+
+
 class RotatedLinear(nn.Linear):
     """Only q, g and s are edited. The row and rotation factors stay frozen."""
 
     s3_decoded_dtype = torch.bfloat16
+    cache = None
+
+    def _apply(self, fn, recurse=True):
+        if self.cache is not None:
+            self.cache.entries.pop(self, None)
+        return super()._apply(fn, recurse=recurse)
 
     def __init__(self, original, parts, device):
         nn.Module.__init__(self)
@@ -163,7 +232,13 @@ class RotatedLinear(nn.Linear):
             q, g, s = self.parts(self.s3_storage)
             return self.backend.matvec(x, q, g, s, self.r, self.d, 0)
         result, chunks = None, []
-        for rows, w in self.blocks(getattr(self, "s3_storage", None)):
+        storage = getattr(self, "s3_storage", None)
+        blocks = (
+            self.blocks(storage)
+            if self.cache is None
+            else self.cache.blocks(self, storage)
+        )
+        for rows, w in blocks:
             if transpose:
                 if w.size(0) == self.out_features:
                     return x @ w

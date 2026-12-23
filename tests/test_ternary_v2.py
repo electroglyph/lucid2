@@ -772,3 +772,119 @@ def test_rotated_gradient_preserves_small_terms_across_tiles():
     w(x).backward(grad)
     row = w.weight[4096:4097]
     assert row.any() and torch.equal(x.grad, row)
+
+
+@pytest.mark.parametrize("bits", [0, 4, 8])
+def test_rotated_cache_tracks_packed_inputs_and_restore(bits):
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import (
+        DecodedCache,
+        RotatedLinear,
+    )
+
+    layer = RotatedLinear(
+        torch.nn.Linear(512, 8, bias=False, device="meta"), _parts(8, 512, bits), "cpu"
+    )
+    x = torch.randn(8, 512, dtype=torch.bfloat16)
+    expected = layer(x)
+    size = 2 * 8 * 512
+    cache = layer.cache = DecodedCache(x.device, size, 0)
+    with torch.inference_mode():
+        assert torch.equal(layer(x), expected)
+    first = cache.entries[layer]
+    assert torch.equal(layer(x), expected)
+    assert cache.entries[layer] is first
+    sources = (layer.q, layer.s) if bits else (layer.s3_storage, layer.r)
+    for tensor in (*sources, layer.d):
+        before = tensor.clone()
+        tensor.zero_()
+        changed = layer(x)
+        assert torch.equal(changed, x @ layer.weight.T)
+        assert not torch.equal(changed, expected)
+        tensor.copy_(before)
+        assert torch.equal(layer(x), expected)
+    layer.to_empty(device="meta")
+    assert not cache.entries
+
+
+def test_rotated_cache_budget_cleanup_and_retry(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering import engine, ternary_linear as tl
+    from lucid2.search import audit
+
+    def layer():
+        return tl.RotatedLinear(
+            torch.nn.Linear(512, 8, bias=False, device="meta"), _parts(8, 512), "cpu"
+        )
+
+    a, b = layer(), layer()
+    x = torch.randn(8, 512, dtype=torch.bfloat16)
+    size = 2 * 8 * 512
+    cache = a.cache = b.cache = tl.DecodedCache(x.device, size, 0)
+    session = engine.Session.__new__(engine.Session)
+    session.local = NS(model=NS(_rotated_cache=cache.entries))
+    expected = a(x)
+    b(x)
+    assert list(cache.entries) == [a]
+    assert audit.caches(session)["model._rotated_cache"]["cpu_bytes"] == size
+    session.release_caches()
+    assert not cache.entries
+    b(x)
+    original = a.blocks
+    attempts = []
+
+    def fail_once(storage):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise torch.OutOfMemoryError
+        return original(storage)
+
+    cache.limit *= 2
+    monkeypatch.setattr(a, "blocks", fail_once)
+    assert torch.equal(a(x), expected)
+    assert len(attempts) == 2 and not cache.entries
+    with torch.inference_mode():
+        a.d = a.d.clone()
+    assert torch.equal(a(x), expected)
+    assert not cache.entries
+
+
+@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_two_vectors_match_independent_matvecs(bits):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    parts = {k: v.cuda() for k, v in _parts(37, 6656, bits).items()}
+    args = (*(parts.get(k) for k in "qgsrd"), bits)
+    x = torch.randn(2, 1, 13312, device="cuda", dtype=torch.bfloat16)[..., ::2]
+    separate = torch.cat([tk.matvec(row, *args) for row in x.split(1)])
+    assert torch.equal(tk.matvec(x, *args), separate)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_archive_cache_dispatch(archive, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import ternary_archive as ta
+
+    monkeypatch.setenv("LUCID2_ROTATED_CACHE_GIB", "0")
+    streaming, _ = ta.load(archive, "cuda")
+    assert not hasattr(streaming, "_rotated_cache")
+    monkeypatch.setenv("LUCID2_ROTATED_CACHE_GIB", "0.0625")
+    model, _ = ta.load(archive, "cuda")
+    x = torch.randn(2, 4, 512, dtype=torch.bfloat16, device="cuda")
+    with torch.inference_mode():
+        expected = streaming(inputs_embeds=x, use_cache=False).logits
+        actual = model(inputs_embeds=x, use_cache=False).logits
+        assert torch.equal(actual, expected)
+        entries = model._rotated_cache
+        assert entries and sum(e[2] for e in entries.values()) <= 64 << 20
+        writer = model.model.language_model.layers[0].mlp.down_proj
+        before = writer(x)
+        original = writer.s3_storage.clone()
+        model.s3_codec.record = True
+        writer.s3_project(-writer.weight)
+        writer.s3_storage.copy_(writer.s3_deploy())
+        assert torch.equal(writer(x), -before)
+        writer.s3_storage.copy_(original)
+        assert torch.equal(writer(x), before)
+    model.to_empty(device="meta")
+    assert not entries

@@ -5,6 +5,8 @@ description: "Plan for calibration, edits and export"
 
 The runner requires resident writers on one device. Reduce `--batch-size` to lower temporary activation and generation memory. Reduce `--calibration` for smaller input captures. Both settings affect study identity.
 
+For rotated ternary archives, [decoded weight caching](/kernels#rotated-weight-cache) defaults to half the GPU memory free after loading. Set `LUCID2_ROTATED_CACHE_GIB=4` to cap it at 4 GiB or `LUCID2_ROTATED_CACHE_GIB=0` to stream all tiles.
+
 A packed model can require more memory than its on-disk size. Fractional Q4 expansion also needs temporary storage. Set `TMPDIR` to a filesystem with enough room. Leave room beside the destination for the staged export. The export is published by renaming the staged directory after verification.
 
 ## Device and disk planning

@@ -18,7 +18,7 @@ from lucid2.infra.weight_format import fingerprint
 
 from . import ternary_codec
 from .layout import resolve_stack
-from .ternary_linear import RotatedEmbedding, RotatedLinear
+from .ternary_linear import RotatedEmbedding, RotatedLinear, enable_cache
 
 
 def _weights(root, shards, prefix):
@@ -234,7 +234,9 @@ def load(root, device=None):
         model.generation_config = GenerationConfig.from_pretrained(
             root, local_files_only=True
         )
-    return model.to(device).eval(), AutoTokenizer.from_pretrained(
+    model.to(device).eval()
+    enable_cache(model, next(iter(codec.modules.values())).d.device)
+    return model, AutoTokenizer.from_pretrained(
         root, local_files_only=True
     )
 

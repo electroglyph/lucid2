@@ -206,7 +206,7 @@ def caches(session):
             ),
         ),
         (local, ("cache", "tokens", "past_key_values")),
-        (getattr(local, "model", None), ("_cache", "past_key_values")),
+        (getattr(local, "model", None), ("_cache", "_rotated_cache", "past_key_values")),
     ):
         for name in names:
             value = getattr(obj, "__dict__", {}).get(name)

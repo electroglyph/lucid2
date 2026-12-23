@@ -7,7 +7,19 @@ import triton.language as tl
 
 
 @triton.jit
-def _decode(Q, G, S, R, D, OUT, start, width: tl.constexpr, bits: tl.constexpr, X=None):
+def _decode(
+    Q,
+    G,
+    S,
+    R,
+    D,
+    OUT,
+    start,
+    width: tl.constexpr,
+    bits: tl.constexpr,
+    X=None,
+    B: tl.constexpr = 1,
+):
     i = tl.arange(0, 512)
     pos = tl.program_id(0) * 512 + i
     col = pos % width
@@ -49,10 +61,11 @@ def _decode(Q, G, S, R, D, OUT, start, width: tl.constexpr, bits: tl.constexpr, 
     else:
         # Accumulate one partial dot product per rotation tile. Cast weights
         # exactly as in the expanded BF16 path before applying the input.
-        row = tl.program_id(1)
-        inputs = tl.load(X + row * width + col).to(tl.float32)
-        partial = tl.sum(inputs * y.to(tl.bfloat16).to(tl.float32), 0)
-        tl.store(OUT + row * tl.num_programs(0) + tl.program_id(0), partial)
+        # Reuse the same rotated tile for each input vector.
+        for row in tl.static_range(B):
+            inputs = tl.load(X + row * width + col).to(tl.float32)
+            partial = tl.sum(inputs * y.to(tl.bfloat16).to(tl.float32), 0)
+            tl.store(OUT + row * tl.num_programs(0) + tl.program_id(0), partial)
 
 
 def decode(q, g, s, r, d, offset, bits):
@@ -71,7 +84,7 @@ def matvec(x, q, g, s, r, d, bits):
         (batch, len(s), len(d) // 512), device=x.device, dtype=torch.float32
     )
     with torch.cuda.device(x.device):
-        _decode[(partials.numel() // batch, batch)](
-            q, g, s, r, d, partials, 0, len(d), bits, x.contiguous(), num_warps=4
+        _decode[(partials.numel() // batch,)](
+            q, g, s, r, d, partials, 0, len(d), bits, x.contiguous(), batch, num_warps=4
         )
     return partials.sum(-1).to(x.dtype).view(*x.shape[:-1], len(s))
