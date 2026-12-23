@@ -1263,6 +1263,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         # Keep the base startup cursor and sampler seed independent of
         # composition attempts when the user extends the base budget.
         history = trial.study.get_trials(deepcopy=False)
+        # Separate optimizer histories, but never rescore the same deployed
+        # weights just because the fit or phase changed.
+        seen = {
+            t.user_attrs["digest"] for t in history
+            if t.state.name == "COMPLETE" and t.user_attrs.get("digest")
+        }
         offset = 0 if token_phase else prefix
         if offset:
             history = [t for t in history if t.number >= offset]
@@ -1447,7 +1453,6 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
-        seen = {t.user_attrs["digest"] for t in done}
         # Rounding can map several gains to one over-limit deployment.
         # Reuse its measured KL without treating it as a feasible endpoint.
         misses = {}
@@ -1618,7 +1623,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             session.restore()
         record_attempts(rejected)
         trial.set_user_attr("cursor", cursor + count)
-        trial.set_user_attr("skip_reason", "No distinct base edit available")
+        phase = "SPARROW" if token_phase else "base"
+        trial.set_user_attr("skip_reason", f"No distinct {phase} edit available")
         return None
 
     propose.centered_regression = next(

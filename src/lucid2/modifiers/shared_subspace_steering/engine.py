@@ -8,6 +8,7 @@ from copy import deepcopy
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
+from itertools import chain
 from math import gcd
 from typing import NamedTuple
 
@@ -1064,7 +1065,8 @@ class Session:
             # Token capture runs the live decoder, including upstream layers
             # outside the selected window. Last-token calibration alone cannot
             # establish that these inputs are unchanged.
-            for t in self.local.model.parameters():
+            model = self.local.model
+            for t in chain(model.parameters(), model.buffers()):
                 if t.is_inference():
                     self._fit_cache, self._fit_versions = {}, {}
                     return {}

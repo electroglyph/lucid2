@@ -1361,3 +1361,31 @@ def test_sparrow_pair_resume_tracks_requested_gain_and_preserves_other_methods()
         saved = dict(initial[i], gain=.03125)
         history.append(NS(state=NS(name=state), user_attrs={"composition": saved}))
     assert proposals() == initial[2:]
+
+
+def test_sparrow_backtracked_gains_are_not_scheduled_again():
+    from lucid2.search.composition import candidates
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(2)]
+    trials[1].user_attrs["parameters"]["fit"] = "sparrow"
+    for t in trials:
+        t.user_attrs["matches"] = 10 - t.number
+    history = []
+    study = NS(get_trials=lambda **kwargs: history)
+
+    def choices():
+        return candidates(study, trials, NS(), None, 888, .1, Finalists(1, 1, 1))
+
+    active = choices()
+    spec = next(active)["composition"]
+    assert spec["gain"] == .5
+    spec["gain"] = .125
+    history.append(NS(state=NS(name="COMPLETE"), user_attrs={
+        "composition": spec,
+        "composition_probes": [{"gain": g} for g in (.5, .25, .125)],
+    }))
+    remaining = list(active)
+    assert remaining == list(choices())
+    assert [(p["composition"]["anchor_trial"], p["composition"]["gain"]) for p in remaining] == [
+        (1, .5), (1, .125), (1, .25), (0, 1.),
+    ]

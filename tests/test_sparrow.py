@@ -506,3 +506,53 @@ def test_exact_stream_cancellation_is_unreachable():
     factors = torch.tensor([[1., -1.], [0., 0.]])
     with pytest.raises(IneligibleFit, match="Unreachable"):
         sparrow.projection((axis, {0: factors}, {}), 0, torch.eye(2), 1.)
+
+
+def test_base_search_skips_sparrow_storage_collision(monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    first = study.ask()
+    first.set_user_attr("parameters", params(s))
+    first.set_user_attr("digest", "rounded")
+    first.set_user_attr("mean_kl", .02)
+    first.set_user_attr("cursor", 999)
+    study.tell(first, [1., .02])
+    tried = []
+
+    def deploy(p):
+        tried.append(p)
+        return "rounded" if len(tried) == 1 else "unique"
+
+    monkeypatch.setattr(s, "apply", deploy)
+    trial = study.ask()
+    proposal = scheduler(s, 3, 19, sparrow_trials=1)(trial)
+    assert trial.user_attrs["digest"] == "unique"
+    assert trial.user_attrs["duplicates"] == 1
+    assert trial.user_attrs["cursor"] == 2
+    assert proposal == tried[1] and all(p["fit"] != "sparrow" for p in tried)
+
+
+def test_cache_tracks_decoder_buffers(monkeypatch):
+    s = fixture(monkeypatch)
+    block = s.local.model[0]
+    block.register_buffer("gain", torch.tensor(1.))
+    block.register_forward_hook(lambda module, args, output: output * module.gain)
+    p = params(s)
+    s.apply(p)
+    s.restore()
+    block.gain.mul_(.5)
+    changed = s.apply(p)
+    s.restore()
+    s.release_caches()
+    assert changed == s.apply(p)
+    s.restore()
+
+
+def test_pruned_sparrow_identifies_its_phase(monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    monkeypatch.setattr(s, "apply", lambda p: "")
+    trial = optuna.create_study().ask()
+    assert scheduler(s, 2, 19, sparrow_trials=1)(trial) is None
+    assert "SPARROW" in trial.user_attrs["skip_reason"]

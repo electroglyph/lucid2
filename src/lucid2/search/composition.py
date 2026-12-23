@@ -335,12 +335,20 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             f"composition_pilot/{len(base)}/{config.count}",
             [{k: r[k] for k in ("trial", "matches", "draws")} for r in results],
         )
-    seen = {
-        _identity(c)
-        for t in study.get_trials(deepcopy=False)
-        if t.state.name in ("COMPLETE", "PRUNED")
-        and (c := t.user_attrs.get("composition"))
-    }
+    seen = set()
+
+    def remember(trial):
+        spec = trial.user_attrs.get("composition")
+        if not spec or trial.state.name not in ("COMPLETE", "PRUNED"):
+            return
+        key = _identity(spec)
+        seen.add(key)
+        if "requested_gain" in spec:
+            for probe in trial.user_attrs.get("composition_probes", ()):
+                seen.add((*key[:2], probe["gain"]))
+
+    for trial in study.get_trials(deepcopy=False):
+        remember(trial)
 
     principal = chain(
         _crossovers(base, results, limit),
@@ -355,6 +363,11 @@ def candidates(study, trials, session, scorer, seed, limit, config):
             if key not in seen:
                 seen.add(key)
                 yield params
+                # deploy mutates gain on backtracking. Account for every
+                # intervening probe just as we would on journal resume.
+                spec = params["composition"]
+                if "requested_gain" in spec and spec["requested_gain"] != spec["gain"]:
+                    remember(study.get_trials(deepcopy=False)[-1])
 
 
 def _additive(base, results, limit):

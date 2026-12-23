@@ -748,11 +748,12 @@ def run_study(
                 if started < prefix:
                     print(f"[lucid2] SPARROW first | {started}/{prefix} attempts used", flush=True)
                     study.optimize(objective, n_trials=prefix - started, callbacks=[progress])
-                if prefix:
-                    print(f"[lucid2] Normal search | {max(0, started - prefix)}/{budget - prefix} attempts used", flush=True)
-                study.optimize(
-                    objective, n_trials=budget - max(started, prefix), callbacks=[progress]
-                )
+                if budget > prefix:
+                    if prefix:
+                        print(f"[lucid2] Normal search | {max(0, started - prefix)}/{budget - prefix} attempts used", flush=True)
+                    study.optimize(
+                        objective, n_trials=budget - max(started, prefix), callbacks=[progress]
+                    )
             if audit_start is not None and refined < refinement_trials:
                 diagnostics(study, prior_compositions + len(screening), final=True)
         if refined < refinement_trials:

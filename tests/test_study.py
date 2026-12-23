@@ -984,7 +984,7 @@ def test_packed_fit_protocol_allows_replay_and_matching_resume(tmp_path, feature
     assert audit_study(fresh, propose=propose, budget=2).number == 1
 
 
-def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path):
+def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path, capsys):
     seen = []
 
     def propose(t):
@@ -996,6 +996,7 @@ def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path):
     propose.sparrow_plan = "fixture"
     propose.sparrow_trials = 3
     audit_study(tmp_path, propose=propose, budget=0)
+    assert "Normal search" not in capsys.readouterr().out
     assert seen == list(range(3))
     audit_study(tmp_path, propose=propose, budget=2)
     assert seen == list(range(5))
