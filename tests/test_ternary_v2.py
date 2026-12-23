@@ -752,3 +752,23 @@ def test_rotated_bindings_follow_each_block(archive):
     removed = "model.language_model.layers.1.self_attn.o_proj"
     assert set(updated.s3_codec.modules) == set(original.s3_codec.modules) - {removed}
     assert type(updated.get_submodule(removed)) is torch.nn.Linear
+
+
+def test_rotated_gradient_preserves_small_terms_across_tiles():
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import RotatedLinear
+
+    # Three CPU tiles with identical decoded rows. The large contributions
+    # cancel, leaving exactly one copy of the middle row.
+    n = 12288
+    parts = {
+        "q": torch.full((n, 256), 0x88, dtype=torch.uint8),
+        "s": torch.ones(n, 8, dtype=torch.float16),
+        "d": torch.ones(512, dtype=torch.float16),
+    }
+    w = RotatedLinear(torch.nn.Linear(512, n, bias=False, device="meta"), parts, "cpu")
+    x = torch.zeros(1, 512, dtype=torch.bfloat16, requires_grad=True)
+    grad = torch.zeros(1, n, dtype=x.dtype)
+    grad[0, 0], grad[0, 4096], grad[0, 8192] = 512, 1, -512
+    w(x).backward(grad)
+    row = w.weight[4096:4097]
+    assert row.any() and torch.equal(x.grad, row)

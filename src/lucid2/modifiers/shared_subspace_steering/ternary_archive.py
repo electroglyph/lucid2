@@ -41,7 +41,7 @@ def _weights(root, shards, prefix):
 
 
 class Archive:
-    storage_version = "glimmer-ternary-v2-projection-v2"
+    storage_version = "glimmer-ternary-v2-projection-v3"
 
     def __init__(self, root, shards, locations):
         self.source = root

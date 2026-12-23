@@ -165,14 +165,18 @@ class RotatedLinear(nn.Linear):
         result, chunks = None, []
         for rows, w in self.blocks(getattr(self, "s3_storage", None)):
             if transpose:
-                part = x[..., rows] @ w
-                result = part if result is None else result + part
+                if w.size(0) == self.out_features:
+                    return x @ w
+                # A vocabulary projection can span hundreds of tiles. Round
+                # the input gradient only once, after summing every tile.
+                part = x[..., rows].float() @ w.float()
+                result = part if result is None else result.add_(part)
             else:
                 chunks.append(
                     F.linear(x, w, None if self.bias is None else self.bias[rows])
                 )
         if transpose:
-            return result
+            return result.to(x.dtype)
         return chunks[0] if len(chunks) == 1 else torch.cat(chunks, -1)
 
     def forward(self, x):
