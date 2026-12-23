@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 FORMAT = "glimmer-ternary-v2"
@@ -21,12 +22,24 @@ ASSETS = {
     "codec.py",
     "unpack.py",
     "chat.py",
-    "dflash_mlx.py",
     "fa.py",
     "packed_ops.py",
-    "puli_mlx.py",
     "streaming.py",
 }
+
+
+def assets(root):
+    """Include named MLX entry points only when declared in the archive checksums."""
+    sums = root / "SHA256SUMS"
+    if not sums.is_file():
+        return ASSETS
+    return ASSETS | {
+        name
+        for line in sums.read_text().splitlines()
+        if re.fullmatch(
+            r"[a-zA-Z][a-zA-Z0-9_]*_mlx\.py", name := line.partition("  ")[2]
+        )
+    }
 
 
 def supports(root):
@@ -42,6 +55,23 @@ def packed_files(meta):
     count = meta.get("layers")
     if type(count) is not int or count < 1:
         raise ValueError("Invalid ternary layer count")
+    if "files" in meta:
+        files = meta["files"]
+        if (
+            not isinstance(files, list)
+            or not files
+            or any(
+                not isinstance(name, str)
+                or not re.fullmatch(
+                    r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(st|safetensors)", name
+                )
+                for name in files
+            )
+            or len(set(files)) != len(files)
+            or len({Path(name).suffix for name in files}) != 1
+        ):
+            raise ValueError("Invalid ternary shard list")
+        return set(files)
     return {"embedding.st", "head.st", "scales.st"} | {
         f"layer-{i:02}.st" for i in range(count)
     }
@@ -57,9 +87,10 @@ def verify(root):
         "tokenizer.json",
         "tokenizer_config.json",
     }
+    allowed = assets(root)
     required.update(
         name
-        for name in ASSETS
+        for name in allowed
         if (root / name).is_file() and not name.startswith("LICENSE")
     )
     checks = {}
@@ -67,7 +98,7 @@ def verify(root):
         value, name = line.split("  ", 1)
         if name == "README.md":
             continue
-        if name in checks or (name not in required and name not in ASSETS):
+        if name in checks or (name not in required and name not in allowed):
             raise ValueError(f"Unexpected ternary checksum entry: {name}")
         checks[name] = value
     if missing := required - checks.keys():
@@ -86,9 +117,9 @@ def checksum(path):
     return h.hexdigest()
 
 
-def write_checksums(root):
+def write_checksums(root, *, source=None):
     files = packed_files(json.loads((root / "pack.json").read_bytes()))
-    files.update(name for name in ASSETS if (root / name).is_file())
+    files.update(name for name in assets(source or root) if (root / name).is_file())
     (root / "SHA256SUMS").write_text(
         "".join(f"{checksum(root / name)}  {name}\n" for name in sorted(files))
     )

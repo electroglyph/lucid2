@@ -192,6 +192,11 @@ def archive(tmp_path):
     save_file(head, root / "head.st")
     (root / "codec.py").write_text("raise RuntimeError('must never execute')\n")
     ternary.write_checksums(root)
+    entry = root / "alternate_mlx.py"
+    entry.write_text("raise RuntimeError('must never execute')\n")
+    (root / "private_mlx.py").write_text("unlisted")
+    with (root / "SHA256SUMS").open("a") as sums:
+        sums.write(f"{ternary.checksum(entry)}  {entry.name}\n")
     return root
 
 
@@ -281,6 +286,8 @@ def test_tiny_archive_incremental_and_reload(archive, tmp_path):
         staged = Path(folder_path)
         assert checkpoint_id(staged) == checkpoint_id(stage)
         assert (staged / "codec.py").read_bytes() == (archive / "codec.py").read_bytes()
+        assert (staged / "alternate_mlx.py").is_file()
+        assert not (staged / "private_mlx.py").exists()
         assert "s3.json" not in {p.name for p in staged.iterdir()}
 
     api.upload_folder.side_effect = check_upload
@@ -381,6 +388,7 @@ def test_card_identifies_rotated_exports_only():
     assert "glimmer-ternary-v2" not in s3_card(row, [])
     row["generation"] = {"ternary_decode": "cpu-torch-v1"}
     assert "glimmer-ternary-v2" in s3_card(row, [])
+    assert "original `.st`" not in s3_card(row, [])
 
 
 def test_dispatch_and_renaming(archive, monkeypatch):
@@ -638,3 +646,109 @@ def test_ternary_rounding_improves_deployed_weights():
     actual = tc.decode(*tc.fit(target, **parts), parts["r"], parts["d"])
     assert not torch.equal(w, actual)
     assert ((target - actual).norm(dim=1) <= (target - w).norm(dim=1)).all()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [[], ["../a.st"], ["a.st", "a.st"], ["a.st", "b.safetensors"], ["code.py"], "a.st"],
+)
+def test_invalid_rotated_shards(files):
+    from lucid2.infra import ternary
+
+    with pytest.raises(ValueError, match="shard"):
+        ternary.packed_files({"format": ternary.FORMAT, "layers": 1, "files": files})
+
+
+def test_causal_rotated_archive(tmp_path):
+    pytest.importorskip("accelerate")
+    tf = pytest.importorskip("transformers")
+    from tokenizers import Tokenizer, models
+
+    from lucid2.infra import ternary
+    from lucid2.modifiers.shared_subspace_steering import engine, ternary_archive
+
+    torch.manual_seed(12)
+    root = tmp_path / "alternate"
+    root.mkdir()
+    cfg = tf.LlamaConfig(
+        vocab_size=32,
+        hidden_size=512,
+        intermediate_size=512,
+        num_hidden_layers=1,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        attention_bias=True,
+        tie_word_embeddings=False,
+    )
+    cfg.save_pretrained(root)
+    tf.PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel({"x": 0}, unk_token="x"))
+    ).save_pretrained(root)
+    with torch.device("meta"):
+        skeleton = tf.AutoModelForCausalLM.from_config(cfg, dtype=torch.bfloat16)
+    shards = [{}, {}]
+    for key, param in skeleton.named_parameters():
+        if param.ndim == 1:
+            shards[0][key] = torch.ones_like(param, device="cpu")
+            continue
+        bits = (
+            3
+            if key.endswith("embed_tokens.weight")
+            else 4
+            if key == "lm_head.weight"
+            else 0
+        )
+        for part, value in _parts(*param.shape, bits).items():
+            shards[int(part == "q")][key + "." + part] = value
+    files = ["layer-data.safetensors", "codes.safetensors"]
+    for shard, name in zip(shards, files, strict=True):
+        save_file(shard, root / name)
+    (root / "pack.json").write_text(
+        json.dumps(
+            {"format": ternary.FORMAT, "modality": "text", "layers": 1, "files": files}
+        )
+    )
+    ternary.write_checksums(root)
+    model, _ = ternary_archive.load(root, "cpu")
+    writers = engine.inventory(model.model.layers)
+    assert len(writers[0]) == 2
+    embedding = model.get_input_embeddings()
+    x = embedding(torch.arange(4)[None])
+    assert torch.isfinite(model(inputs_embeds=x).logits).all()
+    writer = model.model.layers[0].self_attn.o_proj
+    assert writer.bias.eq(1).all()
+    codec = model.s3_codec
+    codec.record = True
+    stock = writer.s3_storage.clone()
+    target = writer.s3_project(-writer.weight)
+    writer.s3_storage.copy_(writer.s3_deploy())
+    dest = tmp_path / "export"
+    codec.export(dest, model, {writer.s3_storage: stock})
+    ternary.verify(dest)
+    restored, _ = ternary_archive.load(dest, "cpu")
+    assert torch.equal(restored.model.layers[0].self_attn.o_proj.weight, target)
+
+
+def test_rotated_bindings_follow_each_block(archive):
+    from safetensors.torch import load_file
+
+    from lucid2.infra import ternary
+    from lucid2.modifiers.shared_subspace_steering import ternary_archive
+
+    original, _ = ternary_archive.load(archive, "cpu")
+    # Replace a single packed output with an ordinary BF16 linear weight.
+    key = "self_attn.o_proj.weight"
+    layer = load_file(archive / "layer-01.st")
+    scales = load_file(archive / "scales.st")
+    for part in "qgr":
+        layer.pop(f"{key}.{part}")
+    for part in "ds":
+        scales.pop(f"1.{key}.{part}")
+    layer[key] = torch.eye(512, dtype=torch.bfloat16)
+    save_file(layer, archive / "layer-01.st")
+    save_file(scales, archive / "scales.st")
+    ternary.write_checksums(archive)
+    updated, _ = ternary_archive.load(archive, "cpu")
+    removed = "model.language_model.layers.1.self_attn.o_proj"
+    assert set(updated.s3_codec.modules) == set(original.s3_codec.modules) - {removed}
+    assert type(updated.get_submodule(removed)) is torch.nn.Linear

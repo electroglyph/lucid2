@@ -25,7 +25,9 @@ def _weights(root, shards, prefix):
     weights, locations = {}, {}
     for shard in sorted(shards):
         for key, value in load_file(root / shard).items():
-            if shard == "scales.st":
+            if prefix is None:
+                full = key
+            elif shard == "scales.st":
                 full = f"{prefix}.{key}"
             elif shard.startswith("layer-"):
                 full = f"{prefix}.{int(shard[6:-3])}.{key}"
@@ -157,7 +159,7 @@ class Archive:
         if output.resolve().is_relative_to(self.source.resolve()) or output.exists():
             raise ValueError("Use a new directory outside the source checkpoint")
         output.mkdir(parents=True)
-        for name in self.shards | ternary.ASSETS:
+        for name in self.shards | ternary.assets(self.source):
             if (self.source / name).is_file():
                 shutil.copyfile(self.source / name, output / name)
         for key, value in self.edited.items():
@@ -177,13 +179,14 @@ class Archive:
                     )
         if fingerprint(output) != fingerprint(self.source):
             raise ValueError("Rotated export changed the checkpoint layout")
-        ternary.write_checksums(output)
+        ternary.write_checksums(output, source=self.source)
 
 
 def load(root, device=None):
     from accelerate import init_empty_weights
     from transformers import (
         AutoConfig,
+        AutoModelForCausalLM,
         AutoModelForImageTextToText,
         AutoTokenizer,
         GenerationConfig,
@@ -194,10 +197,6 @@ def load(root, device=None):
     if meta.get("format") != ternary.FORMAT or meta.get("modality") != "text":
         raise ValueError("Unsupported rotated archive format or modality")
     config = AutoConfig.from_pretrained(root, local_files_only=True)
-    if meta.get("layers") != getattr(
-        getattr(config, "text_config", None), "num_hidden_layers", None
-    ):
-        raise ValueError("Ternary layer count differs from the decoder configuration")
     shards = ternary.packed_files(meta)
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     size = sum((root / name).stat().st_size for name in shards)
@@ -205,15 +204,43 @@ def load(root, device=None):
         raise ValueError(
             f"Rotated weights alone require {size / (1 << 30):.2f} GiB free GPU memory"
         )
+    multimodal = getattr(config, "vision_config", None) is not None
+    factory = AutoModelForImageTextToText if multimodal else AutoModelForCausalLM
     with init_empty_weights():
-        model = AutoModelForImageTextToText.from_config(config, dtype=torch.bfloat16)
+        model = factory.from_config(config, dtype=torch.bfloat16)
     language, layers = resolve_stack(model)
-    prefix = next(n for n, m in model.named_modules() if m is layers)
-    for name in ("vision_tower", "vision_adapter", "vision_projection"):
-        if hasattr(model.model, name):
-            setattr(model.model, name, None)
+    if len(layers) != meta["layers"]:
+        raise ValueError("Ternary layer count differs from the decoder configuration")
+    if multimodal:
+        # Text archives omit the vision branches of the enclosing model.
+        parent = model
+        path = next(n for n, m in model.named_modules() if m is language)
+        for child in path.split(".") if path else ():
+            for name in ("vision_tower", "vision_adapter", "vision_projection"):
+                if name != child and isinstance(getattr(parent, name, None), nn.Module):
+                    setattr(parent, name, None)
+            parent = getattr(parent, child)
+    prefix = None
+    if "files" not in meta:
+        prefix = next(n for n, m in model.named_modules() if m is layers)
     weights, locations = _weights(root, shards, prefix)
     codec = Archive(root, shards, locations)
+    _bind_weights(model, weights, codec, device)
+    backend = "triton" if any(m.backend for m in codec.modules.values()) else "torch"
+    platform = "rocm" if device.type == "cuda" and torch.version.hip else device.type
+    codec.ternary_decode = f"{platform}-{backend}-v1"
+    model.s3_codec = codec
+    if (root / "generation_config.json").exists():
+        model.generation_config = GenerationConfig.from_pretrained(
+            root, local_files_only=True
+        )
+    return model.to(device).eval(), AutoTokenizer.from_pretrained(
+        root, local_files_only=True
+    )
+
+
+def _bind_weights(model, weights, codec, device):
+    embedding = model.get_input_embeddings()
     for key, param in list(model.named_parameters(remove_duplicate=False)):
         name, _, attr = key.rpartition(".")
         module = model.get_submodule(name)
@@ -232,9 +259,17 @@ def load(root, device=None):
         }
         if "q" not in parts or attr != "weight":
             raise ValueError(f"Missing packed parameter {key}")
-        if module is language.embed_tokens and hasattr(module, "embed_norm"):
+        if (
+            module is embedding
+            and isinstance(module, nn.Embedding)
+            and module.max_norm is None
+            and (
+                type(module) is nn.Embedding
+                or isinstance(getattr(module, "embed_norm", None), nn.Module)
+            )
+        ):
             replacement = RotatedEmbedding(module, parts, device)
-        elif type(module) is nn.Linear and module.bias is None:
+        elif type(module) is nn.Linear:
             replacement = RotatedLinear(module, parts, device)
             if not replacement.bits:
                 codec.bind(name, replacement, parts)
@@ -245,14 +280,3 @@ def load(root, device=None):
         raise ValueError(f"Unmapped packed component {next(iter(weights))}")
     if not codec.modules:
         raise ValueError("No editable rotated ternary projections")
-    backend = "triton" if any(m.backend for m in codec.modules.values()) else "torch"
-    platform = "rocm" if device.type == "cuda" and torch.version.hip else device.type
-    codec.ternary_decode = f"{platform}-{backend}-v1"
-    model.s3_codec = codec
-    if (root / "generation_config.json").exists():
-        model.generation_config = GenerationConfig.from_pretrained(
-            root, local_files_only=True
-        )
-    return model.to(device).eval(), AutoTokenizer.from_pretrained(
-        root, local_files_only=True
-    )

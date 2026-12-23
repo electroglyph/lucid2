@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .packed_linear import FrozenLinearFunction
+
 
 def decode(codes, scale, offset):
     if codes.is_cuda and not torch.version.hip:
@@ -20,19 +22,6 @@ def decode(codes, scale, offset):
         .flatten(1)
         .bfloat16()
     )
-
-
-class _Linear(torch.autograd.Function):
-    """Recompute frozen weights during redirection instead of retaining all layers."""
-
-    @staticmethod
-    def forward(ctx, x, module):
-        ctx.module = module
-        return module.multiply(x)
-
-    @staticmethod
-    def backward(ctx, grad):
-        return ctx.module.multiply(grad, transpose=True), None
 
 
 class FractionalLinear(nn.Linear):
@@ -63,7 +52,9 @@ class FractionalLinear(nn.Linear):
         ).to(device)
 
     def parts(self, storage=None):
-        codes, s, o = (self.s3_storage if storage is None else storage).split(self.sizes)
+        codes, s, o = (self.s3_storage if storage is None else storage).split(
+            self.sizes
+        )
         n = self.out_features
         return (
             codes.view(n, -1),
@@ -100,7 +91,7 @@ class FractionalLinear(nn.Linear):
 
     def forward(self, x):
         if torch.is_grad_enabled() and x.requires_grad:
-            return _Linear.apply(x, self)
+            return FrozenLinearFunction.apply(x, self)
         return self.multiply(x)
 
 

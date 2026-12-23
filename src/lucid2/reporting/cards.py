@@ -580,7 +580,7 @@ def _run_summary(row, table, trials=()):
     if row.get("generation", {}).get("ternary_decode"):
         lines.append(
             "- **Weight format** Text-only `glimmer-ternary-v2`. Lucid2 scored the "
-            "packed edit and preserved the original `.st` shard layout."
+            "packed edit and preserved the original shard layout."
         )
     if row.get("generation", {}).get("enable_thinking") is False:
         lines.append(

@@ -16,14 +16,7 @@ from torch import nn
 
 from lucid2.infra.weight_format import packed_lookup_bytes
 
-
-def trits(data, start, count):
-    # Five values share a byte. Expert and embedding boundaries can split it.
-    offset = start % 5
-    raw = data[start // 5 : (start + count + 4) // 5]
-    powers = torch.tensor([1, 3, 9, 27, 81], dtype=torch.uint8, device=data.device)
-    digits = (raw[:, None] // powers % 3).flatten()
-    return digits[offset : offset + count].to(torch.int8) - 1
+from .ternary_packing import trits
 
 
 class ExpertWeights:

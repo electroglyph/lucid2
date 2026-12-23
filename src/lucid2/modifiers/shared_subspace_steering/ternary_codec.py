@@ -4,9 +4,8 @@
 from functools import lru_cache
 
 import torch
-from torch.nn import functional as F
 
-from .packed_moe import trits
+from .ternary_packing import pack_trits, trits
 
 
 @lru_cache(maxsize=1)
@@ -31,17 +30,6 @@ def rotate(x):
         y = torch.stack((a + b, a - b), 1)
         width *= 2
     return y.view_as(x) * (512**-0.5)
-
-
-def pack_trits(values, original):
-    digits = (values.flatten() + 1).byte()
-    tail = digits.numel() % 5
-    packed = F.pad(digits, (0, (-digits.numel()) % 5)).view(-1, 5)
-    result = (packed * digits.new_tensor([1, 3, 9, 27, 81])).sum(1).byte()
-    if tail:
-        # The last byte may contain unused high digits.
-        result[-1] += original[-1] // (3**tail) * (3**tail)
-    return result
 
 
 def _gains(indices):

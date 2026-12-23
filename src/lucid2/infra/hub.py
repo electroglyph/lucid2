@@ -124,7 +124,7 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
             meta = json.loads(pack.read_text())
             declared.update(ternary.packed_files(meta))
             if meta.get("format") == ternary.FORMAT:
-                code.update(source / n for n in ternary.ASSETS if (source / n).is_file())
+                code.update(source / n for n in ternary.assets(source) if (source / n).is_file())
                 files.update(code)
             declared.update(meta.get("lookup", {}).values())
         declared = {Path(name).as_posix() for name in declared}

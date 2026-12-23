@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from . import ternary_codec as codec
-from .q4_linear import _Linear
+from .packed_linear import FrozenLinearFunction
 
 
 @lru_cache(None)
@@ -59,14 +59,14 @@ class RotatedEmbedding(nn.Module):
     def __init__(self, original, parts, device):
         super().__init__()
         validate(parts, original.weight.shape, 3)
-        self.norm = original.embed_norm
+        self.embed_norm = getattr(original, "embed_norm", nn.Identity())
         for name, value in parts.items():
             self.register_buffer(name, value.to(device))
 
     def forward(self, ids):
         rows = ids.reshape(-1)
         x = codec.decode_table(self.q[rows], self.s[rows], self.d, 3)
-        return self.norm(x.view(*ids.shape, -1))
+        return self.embed_norm(x.view(*ids.shape, -1))
 
 
 class RotatedLinear(nn.Linear):
@@ -177,5 +177,5 @@ class RotatedLinear(nn.Linear):
 
     def forward(self, x):
         if torch.is_grad_enabled() and x.requires_grad:
-            return _Linear.apply(x, self)
+            return FrozenLinearFunction.apply(x, self)
         return self.multiply(x)
