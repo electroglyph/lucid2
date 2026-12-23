@@ -39,7 +39,7 @@ def _weights(root, shards, prefix):
 
 
 class Archive:
-    storage_version = "glimmer-ternary-v2-projection-v1"
+    storage_version = "glimmer-ternary-v2-projection-v2"
 
     def __init__(self, root, shards, locations):
         self.source = root
@@ -85,6 +85,9 @@ class Archive:
             )
         )
 
+    def refit_writer(self, name, writer):
+        return self.modules.get(name) is writer and self.stock_writer(name, writer)
+
     def project_refinement(self, module, target, *, rows=None):
         (name,) = module.s3_project.args
         return self.project(name, target, rows=rows, anchor=True)
@@ -105,6 +108,7 @@ class Archive:
             raise ValueError("Nonfinite rotated projection target")
         device = target.device
         d = src["d"].to(device)
+        decoder = self.modules[name].decode_ternary
         outputs = [torch.empty_like(x) for x in (q, g, s)]
         # Multiples of five rows keep flat base-3 byte boundaries aligned.
         step = max(1, (1 << 20) // (5 * width)) * 5
@@ -117,10 +121,8 @@ class Archive:
             parts = q[qs].to(device), g[sl].to(device), s[sl].to(device)
             if rows is not None and start < n - rows:
                 values = values.clone()
-                values[: n - rows - start] = ternary_codec.decode(*parts, r, d)[
-                    : n - rows - start
-                ]
-            fitted = ternary_codec.fit(values, *parts, r, d)
+                values[: n - rows - start] = decoder(*parts, r, d)[: n - rows - start]
+            fitted = ternary_codec.fit(values, *parts, r, d, decoder=decoder)
             for tensor, span, fitted_part in zip(
                 outputs, (qs, sl, sl), fitted, strict=True
             ):

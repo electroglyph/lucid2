@@ -58,9 +58,12 @@ def test_exact_storage_and_projection():
     target[0].neg_()
     target[1].mul_(1.5)
     target[2, :128].zero_()
+    changed_g = g.clone()
+    changed_g[3] ^= 0x55
+    target[3] = tc.decode(q, changed_g, s, r, d)[3]
     update = tc.fit(target, q, g, s, r, d)
     actual = tc.decode(*update, r, d)
-    assert torch.equal(actual[3:], w[3:])
+    assert torch.equal(actual[4:], w[4:])
     assert torch.equal(actual[0], -w[0])
     assert (actual - target).norm() < (w - target).norm() / 3
     assert all(not torch.equal(a, b) for a, b in zip(update, stock, strict=True))
@@ -438,3 +441,200 @@ def test_packed_decoder_accelerator(archive):
     result = writer.s3_project(target)
     writer.s3_storage.copy_(writer.s3_deploy())
     assert torch.equal(result, writer.weight) and torch.equal(target, result)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_measured_ternary_fits(archive, tmp_path, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    from types import SimpleNamespace
+
+    from lucid2.infra.principal import attach
+    from lucid2.modifiers.shared_subspace_steering import (
+        engine,
+        principal,
+        ternary_archive,
+    )
+    from lucid2.search.schedule import locations, principal_trials
+    from lucid2.search.stock_windows import GATE
+
+    model, _ = ternary_archive.load(archive, device=device)
+    s = engine.Session.__new__(engine.Session)
+    s.local = SimpleNamespace(model=model)
+    s.codec = model.s3_codec
+    s.codec.record = True
+    s.writers = engine.inventory(model.model.language_model.layers)
+    s.original, s.injection = {}, {}
+    s.visits = {}
+    s.good = range(8)
+    s.g = {0: torch.randn(8, 512)}
+    s.b = {0: torch.randn(8, 512)}
+    s.x = {(0, j): torch.randn(16, 512) for j in range(2)}
+    from lucid2.modifiers.shared_subspace_steering.joint import active_paths
+
+    decoder = model.model.language_model
+    s.local.get_layers = lambda: decoder.layers
+    s.local.get_logits = lambda x: decoder(inputs_embeds=x, use_cache=False)
+    measured = active_paths(
+        s.local, s.writers, torch.randn(2, 3, 512, device=device, dtype=torch.bfloat16)
+    )
+    assert set(measured) == {(i, j) for i in range(2) for j in range(2)}
+    s.joint = s.oblique_sites = {k: measured[k] for k in s.x}
+    s.joint_cache = {}
+    s.eligible = set(s.x)
+    s.specs = {
+        0: {j: {"kind": "norm", "taps": [torch.randn(512).tolist()]} for j in range(2)}
+    }
+    s.d = torch.nn.functional.normalize(torch.randn(2, 512))
+    s.gradients = {0: torch.randn(512)}
+    s.principal_sites = principal.sites(s)
+    s.stock_sites = principal.stock_sites(s)
+    assert s.stock_sites == set(s.x)
+    writers = [[0, 0], [0, 1]]
+    stock = [m.s3_storage.clone() for m in s.writers[0]]
+
+    def run(p):
+        digest = s.apply(p)
+        assert digest and len(s.original) == len(p["writers"])
+        s.restore()
+        assert all(
+            torch.equal(w, m.s3_storage)
+            for w, m in zip(stock, s.writers[0], strict=True)
+        )
+        assert s.apply(p) == digest
+        s.restore()
+        return digest
+
+    for fit in ("suppression", "redirection"):
+        run(
+            {
+                "fit": fit,
+                "writers": writers,
+                "gamma": float(fit == "redirection"),
+                "fraction": 0.25,
+                "preserve": 1.0,
+            }
+        )
+    joint = {
+        "fit": "joint",
+        "source": 0,
+        "writers": writers,
+        "rank": 3,
+        "strength": 1.0,
+        "basis": "local",
+        "modes": False,
+        "weighted": True,
+        "protection": 0.1,
+    }
+    run(dict(fit="principal", basis="stock", writers=writers, strength=1.0, **GATE))
+    run(joint)
+    source = dict(joint, fit="oblique", covariance_ridge=0.1, healing=1.0)
+    digest = run(source)
+    assert s.principal_sites == set(s.x)
+    s.windows = [(0, [0])]
+    s.oblique = True
+    s.modes = {}
+    proposals = list(locations(s))
+    assert {p["fit"] for p in proposals} == {
+        "regression",
+        "oblique",
+        "joint",
+        "suppression",
+        "redirection",
+        "principal",
+    }
+    assert all(p["storage_policy"] == "exact" for p in proposals)
+    trial = SimpleNamespace(
+        number=0,
+        value=1.0,
+        user_attrs={
+            "parameters": source,
+            "digest": digest,
+            "writer_stats": s.writer_stats,
+        },
+    )
+    (refit,) = principal_trials(s, [trial], 1)
+    anchor = run(refit)
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    with pytest.raises(IneligibleFit, match="Unchanged"):
+        s.apply(
+            dict(
+                refit,
+                composition={
+                    "anchor_digest": anchor,
+                    "gain": 0.5,
+                    "transfers": [{"move": [0, 1, "output", 0, 16, 0.0]}],
+                },
+            )
+        )
+    assert not s.original and not s.codec.edited
+    run(
+        dict(
+            refit,
+            composition={
+                "anchor_digest": anchor,
+                "gain": 0.5,
+                "transfers": [{"move": [0, 1, "input", 0, 2, 0.5]}],
+            },
+        )
+    )
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "r": 1, "lora_alpha": 1})
+    )
+    name = s.writers[0][1].s3_project.args[0]
+    save_file(
+        {
+            name + ".lora_B.weight": torch.randn(512, 1) * 0.01,
+            name + ".lora_A.weight": torch.randn(1, 512),
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    work = tmp_path / "study"
+    key = attach(s, work, adapter)
+    params = {
+        "fit": "principal",
+        "basis": "adapter",
+        "writers": [[0, 1]],
+        "strength": 1.0,
+    }
+    assert next(locations(s))["basis"] == "adapter"
+    expected = run(params)
+    s.principal_factors = {}
+    attach(s, work, expected=key)
+    assert run(params) == expected
+    s.writers[0][1].s3_storage[0] ^= 1
+    assert principal.sites(s) == {(0, 0)}
+
+
+def test_rotated_attention_cycle(archive):
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering import engine, ternary_archive
+    from lucid2.search.stock_windows import cycle_length
+
+    model, _ = ternary_archive.load(archive, device="cpu")
+    layers = list(model.model.language_model.layers) * 2
+    writers = engine.inventory(layers[:2])
+    session = SimpleNamespace(
+        writers={i: writers[i % 2] for i in range(4)},
+        principal_sites=set(),
+        local=SimpleNamespace(get_layers=lambda: layers),
+    )
+    assert cycle_length(session) == 2
+    layers[0].self_attn.sliding_window = None
+    assert cycle_length(session) == 1
+
+
+def test_ternary_rounding_improves_deployed_weights():
+    from lucid2.modifiers.shared_subspace_steering import ternary_codec as tc
+
+    torch.manual_seed(12)
+    parts = _parts(32, 512)
+    w = tc.decode(**parts)
+    target = w.float() + 0.002 * torch.randn_like(w.float())
+    actual = tc.decode(*tc.fit(target, **parts), parts["r"], parts["d"])
+    assert not torch.equal(w, actual)
+    assert ((target - actual).norm(dim=1) <= (target - w).norm(dim=1)).all()

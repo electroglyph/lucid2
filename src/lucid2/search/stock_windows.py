@@ -39,7 +39,7 @@ def cycle_length(session):
         if layers is not None:
             for module in layers[i].modules():
                 if any(child is writer for child in module.children()):
-                    parent = type(module)
+                    parent = (type(module), getattr(module, "sliding_window", None))
                     break
         storage = getattr(writer, "s3_storage", None)
         shape = tuple(storage.shape) if storage is not None else writer_shape(writer)

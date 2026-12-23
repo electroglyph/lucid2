@@ -78,18 +78,26 @@ def extract(weight, delta):
 
 
 def sites(session):
-    """Only independently stored, active, unencoded linear outputs qualify."""
+    """Refit active independent writers with recoverable stock and deployed weights."""
     result = set()
     codec = getattr(session, "codec", None)
     # Frozen expert banks and mixed checkpoints can keep individual writers dense.
     names = {}
+    refit = getattr(codec, "refit_writer", None)
     if codec is not None:
         formats = getattr(codec, "formats", {})
         names = {m: name for name, m in session.local.model.named_modules()
-                 if formats.get(name) == "dense"}
+                 if (callable(refit) and hasattr(m, "s3_storage")) or formats.get(name) == "dense"}
     for i, j in getattr(session, "oblique_sites", ()):
         module = session.writers[i][j]
         project = getattr(module, "s3_project", None)
+        if callable(refit) and module in names and hasattr(module, "s3_storage"):
+            x = session.x[i, j]
+            if (x.ndim == 2 and x.size(1) == module.in_features
+                    and min(module.in_features, module.out_features) > 1
+                    and refit(names[module], module)):
+                result.add((i, j))
+            continue
         if codec is not None:
             if (module not in names or getattr(project, "func", None) != getattr(codec, "project", None)
                     or getattr(project, "args", ()) != (names[module],)):
@@ -322,10 +330,16 @@ def prepare(session, params, writers):
         if not digest or digest != params["template_digest"]:
             raise ValueError("Principal source trial digest mismatch")
         for i, j in writers:
-            w = session.writers[i][j].weight
-            if w not in session.original:
+            module = session.writers[i][j]
+            storage = getattr(module, "s3_storage", None)
+            key = module.weight if storage is None else storage
+            if key not in session.original:
                 continue
-            original = session.original[w].to(w.device).float()
+            original = session.original[key].to(key.device)
+            if storage is not None:
+                original = module.decode_storage(original)
+            original = original.float()
+            w = module.weight
             try:
                 u, c = extract(original, w.float() - original)
             except IneligibleFit:

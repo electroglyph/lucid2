@@ -84,11 +84,11 @@ def decode_table(q, s, d, bits):
     return (rotate((x * s.float().unsqueeze(-1)).flatten(1)) * d.float()).bfloat16()
 
 
-def fit(target, q, g, s, r, d):
+def fit(target, q, g, s, r, d, *, decoder=decode):
     """Compare exact scale, gain and trit choices, retaining stock on ties."""
     t, idx, sc = unpack(q, g, s, r)
     raw = _raw(t, idx, sc)
-    original = (rotate(raw.flatten(1)) * d.float()).bfloat16()
+    original = decoder(q, g, s, r, d)
     # Fit the requested change relative to the deployed BF16 baseline.
     delta = rotate((target.float() - original.float()) / d.float())
     goal = raw + delta.view_as(raw)
@@ -132,4 +132,27 @@ def fit(target, q, g, s, r, d):
     a, b, c, e = best_idx.view(len(g), -1, 4).unbind(-1)
     out_g = a | b << 2 | c << 4 | e << 6
     out_q = pack_trits(best_t, q)
-    return out_q, out_g, best_s
+
+    # Rotation mixes four groups, and the per-column multiplier changes the
+    # distance metric. Compare the actual deployed BF16 values per full tile.
+    def error(values):
+        return (target.float() - values).view(-1, 512).square().sum(1)
+
+    def select(mask, left, right):
+        return torch.where(
+            mask[:, None], left.view(len(mask), -1), right.view(len(mask), -1)
+        ).view_as(left)
+
+    # A conservative step along the physical error gradient can recover a
+    # scale-only edit when dividing by small rotation factors overcorrects.
+    diag = d.float()
+    bound = diag.view(-1, 512).square().amax(1, keepdim=True)
+    correction = ((target.float() - original.float()) * diag).view(-1, len(bound), 512)
+    goal = raw + rotate((correction / bound).flatten(1)).view_as(raw)
+    scales = refit(t, idx)
+    scale_error = error(decoder(q, g, scales, r, d))
+    full_error = error(decoder(out_q, out_g, best_s, r, d))
+    base_error = error(original)
+    full = full_error < torch.minimum(scale_error, base_error)
+    best_s = select(full, best_s, select(scale_error < base_error, scales, s))
+    return pack_trits(select(full, best_t, t), q), select(full, out_g, g), best_s

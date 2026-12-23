@@ -25,7 +25,7 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 | `convolution` | Finds the dominant singular direction after depthwise mixing, suppresses or reflects it, then restores each weight row’s norm. | A compatible depthwise filter can reintroduce the direction. |
 | `joint` | Projects selected writers along a common set of directions. Compares attention, feed-forward, shared and routed branches separately or together, with optional weighting by measured effect. | At least two writers pass the branch probes. A trial can select a subset. |
 | `oblique` | Uses reference output covariance to find a projection that limits disturbance on reference examples. Can restore part of the remaining disturbance through an orthogonal correction. | One measured writer can suffice if its reference inputs align and usable output dimensions remain outside the steering subspace. |
-| `principal` | Fits a rank-one update per writer from stock calibration, a scored trial or a supplied LoRA. | An active linear writer has independent storage and aligned calibration inputs. Stock fits can also use supported encoded weights. Joint writer probing must be enabled. |
+| `principal` | Fits a rank-one update per writer from stock calibration, a scored trial or a supplied LoRA. | An active linear writer has independent storage and aligned calibration inputs. Stock fits can use supported encoded weights. Rotated ternary writers also support trial and adapter refits. Joint writer probing must be enabled. |
 
 ### Principal fitting
 

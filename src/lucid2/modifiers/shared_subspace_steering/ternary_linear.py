@@ -104,6 +104,11 @@ class RotatedLinear(nn.Linear):
         q, g, s = storage.split(self.sizes)
         return q, g.view(self.out_features, -1), s.view(self.out_features, -1)
 
+    def decode_ternary(self, q, g, s, r, d, offset=0):
+        if self.backend and d.is_cuda:
+            return self.backend.decode(q, g, s, r, d, offset, 0)
+        return codec.decode(q, g, s, r, d, offset)
+
     def blocks(self, storage):
         fast = self.backend.decode if self.backend and self.d.is_cuda else None
         if not self.bits:
@@ -130,7 +135,7 @@ class RotatedLinear(nn.Linear):
                     self.d,
                     start * self.in_features,
                 )
-                w = fast(*args, 0) if fast else codec.decode(*args)
+                w = self.decode_ternary(*args)
             yield rows, w
 
     def decode_storage(self, storage):

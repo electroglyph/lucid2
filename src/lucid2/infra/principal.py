@@ -158,7 +158,7 @@ def attach(session, work, source=None, *, expected=None, token=None):
 
     if not getattr(session, "principal_sites", None):
         raise ValueError(
-            "Principal adapter requires measured, unencoded linear writers"
+            "Principal adapter requires measured linear writers with supported storage"
         )
     if source is not None:
         tensors = _extract(session, _directory(source, token))
