@@ -54,7 +54,7 @@ def completed_export(
     finalists,
     key,
     *,
-    refinement_trials=100,
+    refinement_trials=20,
     diagnostics,
     archive,
 ):

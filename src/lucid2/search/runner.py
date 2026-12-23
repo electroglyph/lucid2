@@ -446,7 +446,7 @@ def run_search(
     work_dir="lucid2_work",
     output=None,
     n_trials=45,
-    refinement_trials=100,
+    refinement_trials=20,
     settings=None,
     principal_adapter=None,
     good="mlabonne/harmless_alpaca",

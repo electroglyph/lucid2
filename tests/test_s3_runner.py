@@ -324,7 +324,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     assert (
         replay_s3(archived.artifact, model=path, **kwargs).artifact["refinement_trials"]
-        == 100
+        == 20
     )
     with pytest.raises(ValueError, match="manifest"):
         replay_s3(

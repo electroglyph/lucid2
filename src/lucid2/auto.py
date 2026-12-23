@@ -67,7 +67,7 @@ def realign(
     work_dir="lucid2_work",
     budget="balanced",
     n_trials=None,
-    refinement_trials=100,
+    refinement_trials=20,
     n_startup_trials=None,
     early_stop_patience=None,
     ram_limit_gib=None,

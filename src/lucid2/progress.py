@@ -1,7 +1,6 @@
 """Live generation feedback without inspecting prompts or synchronizing the GPU."""
 
 from pathlib import Path
-from threading import Event, Thread
 from time import monotonic
 
 
@@ -23,29 +22,12 @@ def report(line):
 
 
 def generation_batches(total, size, *, interval=15):
-    """Report the current batch even when a backend blocks until generation ends."""
-    done = Event()
+    """Report slow generation once, after all batches finish."""
     started = monotonic()
-    current = 0
-
-    def heartbeat():
-        while not done.wait(interval):
-            first = current
-            report(
-                f"Generating rows {first + 1}-{min(total, first + size)}/{total} | "
-                f"{first} completed | elapsed {duration(monotonic() - started)}"
-            )
-
-    worker = Thread(target=heartbeat, daemon=True)
-    worker.start()
-    try:
-        for current in range(0, total, size):
-            yield current
-    finally:
-        done.set()
-        worker.join()
-    if monotonic() - started >= interval:
-        report(f"Generated {total}/{total} rows in {duration(monotonic() - started)}")
+    yield from range(0, total, size)
+    elapsed = monotonic() - started
+    if elapsed >= interval:
+        report(f"Generated {total}/{total} rows in {duration(elapsed)}")
 
 
 def linux_memory(proc=Path("/proc/self"), root=Path("/sys/fs/cgroup")):

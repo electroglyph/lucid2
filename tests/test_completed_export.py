@@ -55,13 +55,13 @@ def completed(tmp_path):
     }
     for key, value in {
         "selection_v1/500": selection,
-        "screening_v2/500:100/0/500/500": dict(
-            budget=500, attempts=500, refinement_trials=100, refinement_attempts=0,
+        "screening_v2/500:20/0/500/500": dict(
+            budget=500, attempts=500, refinement_trials=20, refinement_attempts=0,
         ),
         "identity": "study",
         "metadata": metadata,
         "budget": 500,
-        "refinement_trials": 100,
+        "refinement_trials": 20,
         "baseline": 0.0,
         "max_kld": 0.1,
         "validation_v1/500": {"done": True},
@@ -76,7 +76,7 @@ def completed(tmp_path):
         baseline=0.0,
         budget=500,
         attempts=500,
-        refinement_trials=100,
+        refinement_trials=20,
         refinement_attempts=0,
         publication_key=publication_key("org/source", None, settings, {}),
         selection=selection,
@@ -180,7 +180,7 @@ def test_stale_export_uses_normal_journal_resume(completed, change):
         (export / "consolidated.safetensors.index.json").touch()
     elif change in ("refinement_budget", "refinement_attempts"):
         row.update(
-            refinement_trials=10 if change == "refinement_budget" else 100,
+            refinement_trials=10 if change == "refinement_budget" else 20,
             refinement_attempts=int(change == "refinement_attempts"),
         )
         (export / "s3.json").write_text(json.dumps(row))
@@ -360,8 +360,8 @@ def test_publication_retry_counts_pruned_base_attempts(completed):
     study.add_trial(optuna.trial.create_trial(state=optuna.trial.TrialState.PRUNED))
     study.set_user_attr("budget", 501)
     study.set_user_attr(
-        "screening_v2/500:100/0/501/501",
-        dict(budget=501, attempts=501, refinement_trials=100, refinement_attempts=0),
+        "screening_v2/500:20/0/501/501",
+        dict(budget=501, attempts=501, refinement_trials=20, refinement_attempts=0),
     )
     options["n_trials"] = 501
     row.update(budget=501, attempts=501)

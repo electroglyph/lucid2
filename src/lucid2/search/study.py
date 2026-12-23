@@ -317,7 +317,7 @@ def run_study(
     min_improvement=None,
     ram_limit_gib=None,
     diagnostics=None,
-    refinement_trials=100,
+    refinement_trials=20,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
 

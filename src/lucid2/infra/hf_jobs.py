@@ -96,7 +96,7 @@ class HFJobSpec:
     kl_prompts: Optional[str] = None
     max_kld: float = DEFAULT_MAX_KLD
     n_trials: Optional[int] = None
-    refinement_trials: int = 100
+    refinement_trials: int = 20
     n_startup_trials: Optional[int] = None
     ram_limit_gib: Optional[float] = None
     min_improvement: Optional[float] = None
@@ -559,7 +559,7 @@ def run_hf_job(
     timeout: str = DEFAULT_HF_JOB_TIMEOUT,
     budget: str = "balanced",
     n_trials: Optional[int] = None,
-    refinement_trials: int = 100,
+    refinement_trials: int = 20,
     n_startup_trials: Optional[int] = None,
     ram_limit_gib: Optional[float] = None,
     min_improvement: Optional[float] = None,

@@ -1,23 +1,28 @@
-from threading import Event
+def test_slow_generation_only_reports_completion(monkeypatch):
+    from threading import Thread
 
-
-def test_live_batch_heartbeat_and_cleanup(monkeypatch):
     from lucid2 import progress
 
-    seen = Event()
     lines = []
+    monkeypatch.setattr(progress, "report", lines.append)
+    monkeypatch.setattr(progress, "monotonic", iter([0, 45]).__next__)
 
-    def report(line):
-        lines.append(line)
-        seen.set()
+    def unexpected_heartbeat(self):
+        raise AssertionError("generation started a background thread")
 
-    monkeypatch.setattr(progress, "report", report)
-    batches = progress.generation_batches(3, 2, interval=0.01)
+    monkeypatch.setattr(Thread, "start", unexpected_heartbeat)
+    batches = progress.generation_batches(3, 2)
     assert next(batches) == 0
-    assert seen.wait(2)
-    assert "1-2/3" in lines[0]
+    assert not lines
     assert list(batches) == [2]
-    assert "3/3" in lines[-1]
+    assert lines == ["Generated 3/3 rows in 45s"]
+
+
+def test_default_refinement_budget():
+    from inspect import signature
+    from lucid2 import realign
+
+    assert signature(realign).parameters["refinement_trials"].default == 20
 
 
 def test_memory_reports_process_and_allocator_without_initializing_cuda(monkeypatch):

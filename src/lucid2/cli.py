@@ -529,8 +529,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--refinement-trials",
             type=int,
-            default=100,
-            help="Additional additive refinement attempts (default 100, 0 disables)",
+            default=20,
+            help="Additional additive refinement attempts (default 20, 0 disables)",
         )
         command.add_argument(
             "--early-stop-patience",
