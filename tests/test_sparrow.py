@@ -1267,3 +1267,39 @@ def test_skipped_writer_does_not_guide_window_or_donor(packed):
     assert shared_window(plan, [local], [anchor], None, coverage=True) == (plan[2], 0)
     first = next(pairs([anchor, same, extra], [dict(trial=0, matches=8)], .1))
     assert first == (anchor, extra)
+
+
+def test_interleaved_resume_after_unmapped_stream_probe(tmp_path):
+    optuna = pytest.importorskip("optuna")
+    from lucid2.search.balance import observations
+    from lucid2.search.schedule import shared_window, stream_probe
+    from lucid2.search.study import _open_study
+
+    base = dict(fit="regression", writers=[[2, 0], [3, 0]], source=3,
+                rank=4, strength=1., location=0)
+    next_source = dict(base, source=5, writers=[[5, 0]], rank=2, location=1)
+    plan = [base, next_source]
+    study = _open_study(tmp_path, directions=["maximize", "minimize"])
+
+    def record(p, score, phase):
+        t = study.ask()
+        t.set_user_attr("parameters", p)
+        t.set_user_attr("phase", phase)
+        t.set_user_attr("mean_kl", .02)
+        t.set_user_attr("sparrow_attempt", p["fit"] == "sparrow")
+        study.tell(t, [score, .02])
+
+    record(base, .2, "startup")
+    record(dict(base, strength=2.), .4, "refinement")
+    probe = stream_probe(observations(study.trials), plan, .1)
+    assert "location" not in probe
+    record(probe, .8, "refinement")
+    record(dict(next_source, fit="sparrow"), .95, "startup")
+    study.tell(study.ask(), state=optuna.trial.TrialState.FAIL)
+    reopened = _open_study(tmp_path, directions=["maximize", "minimize"])
+    done = observations(reopened.get_trials(states=(optuna.trial.TrialState.COMPLETE,)))
+    assert shared_window(plan, done[:3], done[3:], .1, coverage=True) == (next_source, 3)
+    # The off-grid result can still guide the other search by its deployed sites.
+    token = dict(base, fit="sparrow")
+    assert shared_window([done[3].user_attrs["parameters"], token], done[3:], done[:3],
+                         .1, coverage=True) == (token, 2)
