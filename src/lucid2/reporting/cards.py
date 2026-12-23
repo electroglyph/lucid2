@@ -314,6 +314,8 @@ def _sparrow_lines(params, capture):
             f"- **Calibration positions** {capture['active']} of {capture['positions']} "
             "requested a nonzero change."
         )
+        if linear := capture.get("linear_attention_writers"):
+            lines.append("- **Linear attention output layers** " + ", ".join(map(str, linear)))
         if normalized := capture.get("normalized_writers"):
             lines.append(
                 "- **Attention outputs followed by token-local normalization** "

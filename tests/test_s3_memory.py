@@ -367,13 +367,13 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
     assert session.memory_cache[0] == {"parent": 2}
 
 
-def fused_session(multimodal):
+def fused_session(multimodal, *, sparrow=False):
     from lucid2 import S3Settings
     from lucid2.modifiers.shared_subspace_steering.engine import Session
 
     wrapper = fused_wrapper(multimodal)
     wrapper.batch_size = 2
-    wrapper.settings = S3Settings(batch_size=2, max_tokens=4)
+    wrapper.settings = S3Settings(batch_size=2, max_tokens=4, sparrow=sparrow)
     wrapper.batch = lambda rows: {
         "input_ids": torch.stack([r.user for r in rows]),
         "attention_mask": torch.ones(len(rows), 6, dtype=torch.long),
@@ -786,3 +786,60 @@ def test_incomplete_fused_head_metadata_keeps_other_layers_available(invalid):
         get_layers=lambda: [NS(linear_attn=module), NS(self_attn=separate)],
     )
     assert delta_writers(model) == {1: separate}
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+@torch.no_grad()
+def test_sparrow_mixed_attention_replay(multimodal, tmp_path):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.reporting.techniques import trial_techniques
+    from lucid2.search.replay import replay
+    from lucid2.search.schedule import locations
+
+    s = fused_session(multimodal, sparrow=True)
+    assert s.sparrow_sites == (0, 1)
+    model = s.local.model
+    stock = {name: w.clone() for name, w in model.named_parameters()}
+    windows = [p for p in locations(s) if p["fit"] == "sparrow"]
+    for sites in ([[0, 0]], [[1, 0], [0, 0]], [[1, 0]]):
+        p = next(p for p in windows if p["writers"] == sites)
+        digest = s.apply(p)
+        assert digest
+        changed = {id(w) for name, w in model.named_parameters() if not torch.equal(w, stock[name])}
+        assert changed == {id(s.writers[i][j].weight) for i, j in sites}
+        if len(sites) == 2:
+            model.save_pretrained(tmp_path)
+            clone = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
+            ids = torch.stack(s.good[:2])
+            full = model(input_ids=ids, use_cache=False).logits[:, -1]
+            torch.testing.assert_close(clone(input_ids=ids, use_cache=False).logits[:, -1], full)
+            cache = clone(input_ids=ids[:, :-1], use_cache=True).past_key_values
+            step = clone(input_ids=ids[:, -1:], cache=cache, use_cache=True)
+            torch.testing.assert_close(step.logits[:, -1], full, atol=1e-5, rtol=1e-4)
+        row = dict(trial=0, parameters=p, sparrow_stats=s.sparrow_stats)
+        linear = [0, 0] in sites
+        assert ("Linear attention" in "\n".join(_method_lines(row, "Edit", []))) == linear
+        assert (("Additional techniques", "linear attention output fitting") in set(trial_techniques(row))) == linear
+        s.restore()
+        s.release_caches()
+        assert replay(s, row) == digest
+        s.restore()
+        assert all(torch.equal(w, stock[name]) for name, w in model.named_parameters())
+    # The same two-layer window only selected full attention in older journals.
+    legacy = dict(next(p for p in windows if len(p["writers"]) == 2), writers=[[1, 0]], passes=1)
+    assert replay(s, {"parameters": legacy})
+    s.restore()
+    model.config.model_type = "renamed"
+    assert sparrow.sites(s) == (0, 1)
+    block = s.local.get_layers()[0]
+    block.conv = block.linear_attn
+    del block.linear_attn
+    assert sparrow.sites(s) == (1,)
+    block.linear_attn = block.conv
+    del block.conv
+    s.visits[0, 0] = torch.empty(1)
+    assert sparrow.sites(s) == (1,)
+    del s.visits[0, 0]
+    del s.oblique_sites[0, 0]
+    assert sparrow.sites(s) == (1,)

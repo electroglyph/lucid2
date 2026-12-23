@@ -531,8 +531,9 @@ def payload(report):
         for key in ("sparrow_stats", "donor_sparrow_stats"):
             if stats := source.get(key):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
-                if normalized := stats.get("normalized_writers"):
-                    trial[key]["normalized_writers"] = normalized
+                for field in ("normalized_writers", "linear_attention_writers"):
+                    if stats.get(field):
+                        trial[key][field] = stats[field]
         if source.get("rejected"):
             trial["rejected_by_fit"] = dict(
                 Counter(p["fit"] for p in source["rejected"] if "fit" in p)

@@ -179,6 +179,8 @@ def trial_techniques(trial):
         yield "Refinements", "principal direction probe"
     if trial.get("composition_probes"):
         yield "Refinements", "composition gain screening"
+    if trial.get("sparrow_stats", {}).get("linear_attention_writers"):
+        yield "Additional techniques", "linear attention output fitting"
     if trial.get("sparrow_stats", {}).get("normalized_writers"):
         yield "Additional techniques", "token-local normalization"
     if p.get("fit") == "sparrow" and p.get("passes", 1) > 1:

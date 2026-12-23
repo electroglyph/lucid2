@@ -388,7 +388,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     report["projection_bindings"] = {"sparrow_plan": "windows"}
     row["sparrow_stats"] = dict(
         capture_digest="private", positions=32, active=8, residual_ratio=0.25,
-        normalized_writers=[1],
+        normalized_writers=[1], linear_attention_writers=[1],
     )
     row["donor_sparrow_stats"] = dict(row["sparrow_stats"], active=3)
     api = Mock()
@@ -401,7 +401,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"
     assert data["trials"][0]["sparrow_stats"] == dict(
-        positions=32, active=8, residual_ratio=0.25, normalized_writers=[1]
+        positions=32, active=8, residual_ratio=0.25, normalized_writers=[1], linear_attention_writers=[1]
     )
     assert data["trials"][0]["donor_sparrow_stats"]["active"] == 3
+    assert data["trials"][0]["donor_sparrow_stats"]["linear_attention_writers"] == [1]
     assert data["coverage"]["sparrow"]["completed"] == 1

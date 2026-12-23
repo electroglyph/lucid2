@@ -18,6 +18,16 @@ MAX_ROWS = 40_000
 CACHE_BYTES = 1 << 30
 
 
+def _attention_branch(layer, writer):
+    for branch, attr in WRITER_PATHS:
+        if branch == "conv":
+            continue
+        output = getattr(getattr(layer, branch, None), attr, None)
+        if output is writer or getattr(output, "linear", None) is writer:
+            return branch
+    return None
+
+
 def sites(session):
     """Only measured attention outputs with one aligned invocation."""
     if not getattr(session.local.settings, "sparrow", False):
@@ -39,13 +49,8 @@ def sites(session):
             spec.get("pointwise") and math.isfinite(spec.get("probed_ratio", math.nan))
         ):
             continue
-        for branch, attr in WRITER_PATHS:
-            if branch not in ("attn", "self_attn"):
-                continue
-            output = getattr(getattr(layers[i], branch, None), attr, None)
-            if output is group[0] or getattr(output, "linear", None) is group[0]:
-                result.append(i)
-                break
+        if _attention_branch(layers[i], group[0]) is not None:
+            result.append(i)
     return tuple(result)
 
 
@@ -114,13 +119,21 @@ def _normalized(session, i):
     return getattr(session, "specs", {}).get(i, {}).get(0, {}).get("kind") == "norm"
 
 
+def _linear_attention(session, i):
+    if hasattr(session, "sparrow_matrices"):
+        return False
+    return _attention_branch(session.local.get_layers()[i], session.writers[i][0]) == "linear_attn"
+
+
 def _valid_window(session, p):
     sites = getattr(session, "sparrow_sites", ())
     if p["writers"] == window(sites, p["source"], p["span"]):
         return True
-    # Older journals omitted every normalized writer. Preserve exactly that
-    # selection on mixed decoders without permitting arbitrary subsets.
-    legacy = tuple(i for i in sites if not _normalized(session, i))
+    # Reconstruct each historical selection rule exactly for replay.
+    full = tuple(i for i in sites if not _linear_attention(session, i))
+    if p["writers"] == window(full, p["source"], p["span"]):
+        return True
+    legacy = tuple(i for i in full if not _normalized(session, i))
     return p["writers"] == window(legacy, p["source"], p["span"])
 
 
@@ -457,6 +470,9 @@ def prepare(session, p, cache):
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
+    linear = [i for i, _ in p["writers"] if _linear_attention(session, i)]
+    if linear:
+        stats["linear_attention_writers"] = linear
     normalized = [i for i, _ in p["writers"] if _normalized(session, i)]
     if normalized:
         stats["normalized_writers"] = normalized
