@@ -31,12 +31,14 @@ def _decode(
         j = start + pos
         byte = tl.load(Q + j // 5).to(tl.int32)
         rem = j % 5
-        power = tl.where(
+        # ceil(2**16 / 3**rem) gives the exact integer quotient for
+        # every byte. Avoid a variable integer division per weight.
+        reciprocal = tl.where(
             rem < 2,
-            tl.where(rem == 0, 1, 3),
-            tl.where(rem == 2, 9, tl.where(rem == 3, 27, 81)),
+            tl.where(rem == 0, 65536, 21846),
+            tl.where(rem == 2, 7282, tl.where(rem == 3, 2428, 810)),
         )
-        trit = byte // power % 3 - 1
+        trit = ((byte * reciprocal) >> 16) % 3 - 1
         group = tl.load(G + pos // 64).to(tl.int32)
         idx = (group >> (2 * ((pos // 16) % 4))) & 3
         gain = tl.where(
@@ -48,7 +50,17 @@ def _decode(
         )
         x = trit.to(tl.float32) * gain * scale
     else:
-        if bits == 4:
+        if bits == 3:
+            # Eight codes occupy three bytes. Read the complete group so
+            # the last code never needs a byte beyond the end of the row.
+            base = Q + (pos // 8) * 3
+            word = (
+                tl.load(base).to(tl.int32)
+                | (tl.load(base + 1).to(tl.int32) << 8)
+                | (tl.load(base + 2).to(tl.int32) << 16)
+            )
+            code = ((word >> (3 * (pos % 8))) & 7).to(tl.float32) - 3.5
+        elif bits == 4:
             byte = tl.load(Q + pos // 2).to(tl.int32)
             code = ((byte >> (4 * (pos % 2))) & 15).to(tl.float32) - 7.5
         else:
@@ -89,7 +101,7 @@ def decode(q, g, s, r, d, offset, bits):
             len(d),
             bits,
             WIDE=offset + out.numel() > 2**31,
-            num_warps=4,
+            num_warps=1 if torch.version.hip else 4,
         )
     return out
 

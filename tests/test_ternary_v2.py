@@ -999,3 +999,36 @@ def test_rotated_batched_precision():
         actual = layer.multiply(grad, transpose=True)
     ref = (grad.double() @ layer.weight.double()).bfloat16()
     assert (actual.double() - ref).norm() / ref.double().norm() < 0.0005
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_embedding_accelerated_and_fallback(monkeypatch):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import RotatedEmbedding
+
+    torch.manual_seed(73)
+    base = torch.nn.Embedding(37, 6656, device="meta")
+    parts = _parts(37, 6656, 3)
+    parts["s"].uniform_(0, 1)
+    ids = torch.tensor([[36, 1], [0, 36], [7, 19]], device="cuda").T
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    fast = RotatedEmbedding(base, parts, "cuda")
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
+    reference = RotatedEmbedding(base, parts, "cuda")
+    assert fast.backend and reference.backend is None
+    assert torch.equal(fast(ids), reference(ids))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_decode_every_ternary_byte():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_codec as tc
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    # Unit scales isolate extraction of all five digits, including tile boundaries.
+    parts = _parts(5, 512)
+    parts["q"] = (torch.arange(512) % 243).byte()
+    parts["s"].fill_(128)
+    parts["r"].fill_(1)
+    args = tuple(parts[k].cuda() for k in "qgsrd")
+    assert torch.equal(tk.decode(*args, 0, 0), tc.decode(*args))

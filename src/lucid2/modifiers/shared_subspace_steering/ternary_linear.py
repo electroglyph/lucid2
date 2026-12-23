@@ -28,6 +28,15 @@ def _accelerator():
     return ternary_kernel
 
 
+def _backend(device):
+    if (
+        torch.device(device).type == "cuda"
+        and os.environ.get("LUCID2_TRITON_DECODE", "1") == "1"
+    ):
+        return _accelerator()
+    return None
+
+
 def validate(parts, shape, bits):
     n, k = shape
     expected = {
@@ -62,13 +71,18 @@ class RotatedEmbedding(nn.Module):
     def __init__(self, original, parts, device):
         super().__init__()
         validate(parts, original.weight.shape, 3)
+        self.backend = _backend(device)
         self.embed_norm = getattr(original, "embed_norm", nn.Identity())
         for name, value in parts.items():
             self.register_buffer(name, value.to(device))
 
     def forward(self, ids):
         rows = ids.reshape(-1)
-        x = codec.decode_table(self.q[rows], self.s[rows], self.d, 3)
+        q, s = self.q[rows], self.s[rows]
+        if self.backend and q.is_cuda and rows.numel():
+            x = self.backend.decode(q, None, s, None, self.d, 0, 3)
+        else:
+            x = codec.decode_table(q, s, self.d, 3)
         return self.embed_norm(x.view(*ids.shape, -1))
 
 
@@ -159,12 +173,7 @@ class RotatedLinear(nn.Linear):
         self.in_features = original.in_features
         self.out_features = original.out_features
         self.bias = original.bias
-        self.backend = (
-            _accelerator()
-            if torch.device(device).type == "cuda"
-            and os.environ.get("LUCID2_TRITON_DECODE", "1") == "1"
-            else None
-        )
+        self.backend = _backend(device)
         self.bits = 0 if "g" in parts else (8 if parts["q"].dtype == torch.int8 else 4)
         validate(parts, original.weight.shape, self.bits)
         self.register_buffer("d", parts["d"].to(device))
