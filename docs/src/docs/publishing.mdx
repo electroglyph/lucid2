@@ -54,8 +54,12 @@ Lucid2 stages Python modules declared in the model, tokenizer or processor `auto
 
 ### Reading the model card
 
+The opening tables show KLD in nats for the export. Screening gives each control prompt equal weight. Multi-token measurements compare the two next-token distributions after the same stock prefix. In weighted mode the first position gets the configured weight and each subsequent position gets weight 1. Adaptive mode reports the initial check and any continuation recheck separately. The raw screening result determines eligibility.
+
+The continuation check pools token positions after selection. Its mean, first and later token averages, 95th percentile and maximum appear when available. Expand the KLD table for individual trial scores, probe measurements and the export’s per-control values. Control text stays private.
+
 - **Winning method** describes the selected trial. If you export a different trial, **Exported method** describes the weights you shipped. The headline metrics follow the export.
-- **Run methodology** lists techniques tested across completed trials. For example, a run can test healing and export a regression edit.
+- **Run methodology** lists techniques tested across completed trials. The screening table identifies each trial’s phase, techniques and refinements, including recorded parent trials. For example, a run can test healing and export a regression edit.
 - **[Healing](/projection#oblique-projection-and-healing)** shows the configured setting and its additional off-axis correction after input protection. Full input protection leaves no extra correction for healing.
 - **[Principal fitting](/projection#principal-fitting)** identifies stock calibration, a supplied LoRA or a scored source trial. Source trial healing belongs to the edit used to extract directions. The exported refit starts from stock and applies the extracted rank-one terms with its own strength and input protection.
 - **[Stock refinements](/projection#reading-a-stock-edit)** describe writer omissions, repeated visits, relative gains and adjustments to input or output factors when recorded. The sparse gate and output direction fields describe the fit before weight rounding. Active writers use zero-based `layer.slot` identifiers from writer statistics. Skipped writers can still appear in the trial’s requested writer list. In schema 2, `parameters.reused_writers` lists repeated writers in a stock proposal as layer and slot pairs. Intersect those pairs with active writers to identify deployed reuse.

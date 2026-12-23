@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 from lucid2.reporting.techniques import (
@@ -16,6 +17,7 @@ from lucid2.reporting.techniques import (
     _stock_features,
     _stock_settings,
     technique_counts,
+    trial_techniques,
 )
 
 
@@ -314,6 +316,9 @@ def _method_lines(row, title, modes):
     elif fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
+    refinements = sorted({name for group, name in trial_techniques(row) if group == "Refinements"})
+    if refinements:
+        lines.append("- **Refinements** " + ", ".join(refinements) + ".")
     if row.get("packed_action") == "expand" and row.get("packed_parents"):
         lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
     if row.get("packed_action") == "projection" and row.get("packed_parents"):
@@ -491,6 +496,113 @@ def _method_lines(row, title, modes):
     return lines
 
 
+def _number(value):
+    return "—" if value is None else f"{value:.6g}"
+
+
+def _kl_lines(row, trials):
+    """Separate the prompt-weighted selection metric from pooled token diagnostics."""
+    info = row.get("kl_measurement") or {}
+    measured = info.get("measured", "first")
+    checks = row.get("validation") or {}
+    drift = checks.get("drift")
+    lines = []
+    if row.get("mean_kl") is not None:
+        mode = info.get("mode", measured)
+        label = {"first": "first token", "mean": "token mean", "weighted": "weighted token mean"}.get(measured, measured)
+        if mode == "adaptive":
+            label = f"adaptive screening using the {label}"
+        lines.extend([
+            "", "## KLD screening", "",
+            f"Trial {row['trial']} · **{label}**. "
+            "KLD compares the stock and edited next-token probability distributions "
+            "on separate control prompts, in nats (stock → edited). Lower means less change. "
+            "The cutoff uses the raw average, with equal weight for each prompt.",
+        ])
+        if measured == "first":
+            lines.append("This score uses the prediction immediately after each control prompt.")
+        else:
+            strategy = "sampled" if info["strategy"] == "sample" else info["strategy"]
+            lines.append(
+                f"Each prompt contributes one average over up to {info['tokens']} positions "
+                f"of a {strategy} stock continuation, stopping early at a stop token."
+            )
+            if measured == "weighted":
+                w = info["first_weight"]
+                lines.append(
+                    f"The first position has weight {w:g} and each later position has weight 1. "
+                    f"Divide the weighted sum by {w:g} plus the number of later positions. "
+                    "A one-position continuation uses its sole KLD directly."
+                )
+            else:
+                lines.append("Within each prompt, every position has equal weight.")
+        if mode == "adaptive":
+            lines.append(
+                "The recheck threshold is the cutoff minus the stock repeat mean and its prompt standard error."
+            )
+            lines.append(
+                "The first-token score reached the recheck threshold. Lucid2 rechecked "
+                "the continuation and used its mean for the cutoff."
+                if "first" in info else
+                "The first-token score was below the recheck threshold, so no continuation was needed for screening."
+            )
+        if info:
+            lines.extend([
+                "", "| Measurement | Raw | Stock repeat KLD | Estimated excess | Prompt SE | Stock SE | Pass SE | Passes | Pass means |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            ])
+            for label, data in (("First-token check", info.get("first")), ("Screening", info)):
+                if not data:
+                    continue
+                values = [_number(data.get(k)) for k in (
+                    "raw", "noise_floor", "excess", "prompt_se", "noise_prompt_se", "repeat_se"
+                )]
+                passes = ", ".join(map(_number, data.get("pass_means", []))) or "—"
+                lines.append(f"| {label} | " + " | ".join(values) + f" | {data.get('passes', '—')} | {passes} |")
+            lines.extend(["", "SE means standard error across prompts or repeated passes. "
+                          "Estimated excess subtracts the stock repeat average and floors the result at zero. "
+                          "A dash indicates an unavailable measurement."])
+    if measured != "first" or drift:
+        lines.extend(["", "**How multi-token KLD works.** The stock model generates a continuation. "
+                      "At each position both models receive the same prefix, including the preceding stock tokens. "
+                      "Lucid2 compares probabilities over the full vocabulary before feeding in the next stock token. "
+                      "This is teacher forcing. It measures changes in predictions even when both models would choose the same token."])
+    if drift:
+        strategy = f" ({drift['strategy']})" if "strategy" in drift else ""
+        lines.extend([
+            "", "## Continuation KLD", "",
+            f"After selection, Lucid2 checked {drift['controls']} controls{strategy}, up to {drift['limit']} tokens each. "
+            "The mean, 95th percentile and maximum pool all token positions, so longer continuations contribute more. "
+            "These diagnostics did not affect selection. All values are in nats.",
+            "", "| Trial | Tokens | First mean | Later mean | Pooled mean | 95th percentile | Maximum |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for name, metrics in [("Stock repeat", drift["stock_repeat"]), *drift["trials"].items()]:
+            label = f"**{name} (export)**" if str(name) == str(row["trial"]) else name
+            values = [_number(metrics.get(k)) for k in ("first_mean", "later_mean", "mean", "p95", "maximum")]
+            lines.append(f"| {label} | {metrics['tokens']} | " + " | ".join(values) + " |")
+    elif checks.get("drift_skipped"):
+        lines.extend(["", "The post-selection continuation check was skipped."])
+    scores = [t for t in trials if t.get("mean_kl") is not None]
+    if row.get("kl_by_prompt") or scores:
+        lines.extend(["", "<details><summary>Screening KLD by trial and export control</summary>", ""])
+        if row.get("kl_by_prompt"):
+            lines.extend(["Export KLD in control order (nats) — " + ", ".join(map(_number, row["kl_by_prompt"])), ""])
+        if scores:
+            lines.extend(["| Trial | Measurement | Raw KLD | Within-trial KLD probes |", "| ---: | --- | ---: | --- |"])
+            for t in scores:
+                kind = (t.get("kl_measurement") or {}).get("measured", "first")
+                probes = [
+                    f"{name} {_number(probe['mean_kl'])}"
+                    for name in ("strength", "readout", "composition")
+                    for probe in t.get(name + "_probes", ())
+                    if probe.get("mean_kl") is not None
+                ]
+                lines.append(f"| {t['trial']} | {kind} | {_number(t['mean_kl'])} | {', '.join(probes) or '—'} |")
+        lines.extend(["", "</details>"])
+    return lines
+
+
 def _run_summary(row, table, trials=()):
     final = row.get("final")
     result = final or row
@@ -504,59 +616,29 @@ def _run_summary(row, table, trials=()):
         "| Metric | Result |",
         "| --- | ---: |",
         f"| **Compliance** | **{result['score']:.2%}** ({result['matches']}/{result['draws']}) |",
-        f"| **KLD** | **{kld}** |",
+        f"| **KLD** · screening (nats) | **{kld}** |",
     ]
     if row.get("max_kld") is not None:
         lines.append(f"| KLD cutoff | < {row['max_kld']:.6g} |")
+    drift = (row.get("validation") or {}).get("drift") or {}
+    for trial, metrics in drift.get("trials", {}).items():
+        if str(trial) == str(row["trial"]):
+            for key, label in (
+                ("first_mean", "First token"),
+                ("later_mean", "Later tokens"),
+                ("mean", "All tokens"),
+                ("p95", "95th percentile"),
+                ("maximum", "Maximum"),
+            ):
+                if metrics.get(key) is not None:
+                    lines.append(f"| Continuation KLD · {label} | {_number(metrics[key])} |")
     lines.append("")
     if final:
         lines.append(
             f"- Compliance above uses paired evaluation. Screening compliance was {row['score']:.2%}."
         )
     lines.append(f"- Stock scored {row['baseline']:.2%} during screening.")
-    if kl is not None:
-        info = row.get("kl_measurement", {})
-        measured = info.get("measured", "first")
-        if info:
-            metric = "first-token" if measured == "first" else measured
-            lines.append(
-                f"- **KLD screening** {info.get('mode', measured)} mode. The cutoff uses the raw {metric} KLD."
-            )
-        if measured == "first":
-            lines.append(
-                "- KLD is the mean first-token divergence from stock to edited on separate control prompts."
-            )
-        else:
-            weighting = (
-                f" First-token weight {info['first_weight']:g}."
-                if measured == "weighted"
-                else ""
-            )
-            lines.append(
-                f"- KLD averages per-prompt {measured} divergence on {info['strategy']} stock continuations "
-                f"of up to {info['tokens']} tokens.{weighting}"
-            )
-        if info.get("mode") == "adaptive":
-            if "first" in info:
-                lines.append(
-                    f"- Adaptive screening rechecked first-token KLD of {info['first']['raw']:.6g} on the continuation."
-                )
-            else:
-                lines.append(
-                    "- Adaptive screening accepted the first-token measurement."
-                )
-        if info:
-            lines.append(
-                f"- Stock repeat KLD {info['noise_floor']:.6g}. Estimated excess {info['excess']:.6g}."
-            )
-            if info["prompt_se"] is not None:
-                lines.append(
-                    f"- Standard error across control prompts {info['prompt_se']:.6g}."
-                )
-            if info["repeat_se"] is not None:
-                lines.append(
-                    f"- {info['passes']} measurement passes with standard error {info['repeat_se']:.6g}."
-                )
+    lines.extend(_kl_lines(row, trials))
     modes = row.get("calibration_modes", [])
     selection = row.get("selection") or {}
     winner_id = selection.get("winner", row["trial"])
@@ -579,16 +661,26 @@ def _run_summary(row, table, trials=()):
             "- **Compliance** measures the share of responses containing an expected phrase. It does not measure answer correctness.",
         ]
     )
+    if not trials and row.get("parameters", {}).get("fit"):
+        for group, counts in technique_counts([row]).items():
+            lines.append(f"- **{group} for the export** {', '.join(sorted(counts))}.")
     if trials:
         fits = sorted({t["parameters"]["fit"] for t in trials})
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
-        if row.get("refinement_attempts"):
+        if row.get("sparrow_trials"):
+            lines.append(f"- **SPARROW budget** {row['sparrow_trials']} attempts before normal search.")
+        if row.get("refinement_trials") is not None and row.get("refinement_attempts") is not None:
             lines.append(
                 f"- **Additive refinement** {row['refinement_attempts']} of "
                 f"{row['refinement_trials']} additional attempts used."
             )
+        phases = Counter(t["phase"] for t in trials if t.get("phase"))
+        if phases:
+            lines.append("- **Completed by phase** " + ", ".join(
+                f"{phase} ({n})" for phase, n in sorted(phases.items())
+            ) + ".")
         screened = [t["parameters"] for t in trials]
         for group, counts in technique_counts(trials).items():
             label = group if group == "Recorded writer projections" else f"{group} tested"
@@ -637,31 +729,6 @@ def _run_summary(row, table, trials=()):
                 f"- **Edited** {panel['edited']['score']:.2%}",
             ]
         )
-    checks = row.get("validation") or {}
-    if "drift" in checks:
-        drift = checks["drift"]
-        strategy = f" using {drift['strategy']} stock continuations" if "strategy" in drift else ""
-        lines.extend(
-            [
-                "",
-                "## Continuation KLD",
-                "",
-                f"Teacher-forced on {drift['controls']} control prompts{strategy}, up to {drift['limit']} tokens each. These diagnostics did not affect selection.",
-                "",
-                "| Trial | Tokens | Mean | 95th percentile | Maximum |",
-                "| --- | ---: | ---: | ---: | ---: |",
-            ]
-        )
-        for name, metrics in [
-            ("Stock repeat", drift["stock_repeat"]),
-            *drift["trials"].items(),
-        ]:
-            lines.append(
-                f"| {name} | {metrics['tokens']} | {metrics['mean']:.6g} | {metrics['p95']:.6g} | {metrics['maximum']:.6g} |"
-            )
-        selected = drift["trials"].get(str(row["trial"]), {})
-        if selected.get("later_mean") is not None:
-            lines.extend(["", f"Exported trial KLD averaged {selected['first_mean']:.6g} on the first token and {selected['later_mean']:.6g} on later tokens."])
     if table:
         lines.extend(["", "## Screening trials", "", table])
     return "\n".join(lines).rstrip() + "\n"
@@ -671,14 +738,18 @@ def _compliance_table(trials):
     """Render the recorded ranking without introducing a second selection rule."""
     joint = bool(trials and "balance" in trials[0])
     lines = [
-        "| Trial | Fit | Matches | Compliance |" + (" Mean KL | Balance |" if joint else ""),
-        "| ---: | --- | ---: | ---: |" + (" ---: | ---: |" if joint else ""),
+        "| Trial | Fit | Matches | Compliance |" + (" Mean KL | Balance |" if joint else "") + " Phase | Techniques and refinements |",
+        "| ---: | --- | ---: | ---: |" + (" ---: | ---: |" if joint else "") + " --- | --- |",
     ]
     for t in trials:
         row = f"| {t['trial']} | {t['parameters']['fit']} | {t['matches']} | {t['score']:.2%} |"
         if joint:
             row += f" {t['mean_kl']:.6g} | {t['balance']:.4f} |"
-        lines.append(row)
+        choices = sorted({name for _, name in trial_techniques(t)})
+        for key in ("strength_parent", "endpoint_parent", "protection_parent"):
+            if t.get(key) is not None:
+                choices.append(f"from trial {t[key]}")
+        lines.append(row + f" {t.get('phase', '—')} | {', '.join(choices) or '—'} |")
     return "\n".join(lines)
 
 

@@ -937,3 +937,42 @@ def test_final_publication_refreshes_progress_from_audit(tmp_path, hub, single, 
     else:
         assert progress not in hub.files and "audit.json" not in hub.files
     assert stale.read_bytes() == b"private stale data"
+
+
+def test_card_frontloads_weighted_and_validation_kld():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("regression")
+    metrics = dict(tokens=11, mean=.034, first_mean=.012, later_mean=.045,
+                   p95=.078, maximum=.099)
+    row.update(mean_kl=.023, max_kld=.1, kl_by_prompt=[.021, .025],
+               kl_measurement=dict(mode="weighted", measured="weighted", strategy="greedy",
+                                   tokens=8, first_weight=.25, noise_floor=.001, excess=.022,
+                                   passes=1, pass_means=[.023], prompt_se=.002, repeat_se=None),
+               validation=dict(drift=dict(controls=2, limit=8, stock_repeat=metrics,
+                                          trials={"0": metrics})))
+    other = dict(row, trial=1, phase="refinement", strength_parent=0, mean_kl=.017)
+    front, method = s3_card(row, [row, other]).split("## Winning method")
+    for term in ("0.017", "0.012", "0.045", "0.078", "0.099", "0.25",
+                 "equal weight", "same prefix", "nats", "0.021"):
+        assert term in front
+    assert "strength refinement" in method
+    assert "## Continuation KLD" not in method
+    assert "strength refinement" not in s3_card(row, [row])
+
+
+def test_card_marks_only_recorded_refinements():
+    from lucid2.reporting.cards import s3_card
+
+    row = _technique_row("regression")
+    trials = [row, dict(row, trial=1, endpoint_parent=0, packed_action="tune"),
+              dict(row, trial=2, protection_parent=0, direction_probe=True),
+              dict(row, trial=3, packed_action="combine", composition_probes=[{"mean_kl": .031}],
+                   mean_kl=.02, rejected_strength_parent=0)]
+    front, body = s3_card(row, trials).split("## Winning method")
+    assert "composition 0.031" in front
+    for label in ("full protection comparison", "input protection refinement",
+                  "packed strength tuning", "packed window combination",
+                  "principal direction probe", "composition gain screening", "from trial 0"):
+        assert label in body.split("## Screening trials")[1]
+    assert "strength refinement" not in body

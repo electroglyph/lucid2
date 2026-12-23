@@ -167,7 +167,26 @@ def trial_techniques(trial):
     p = trial.get("parameters", {})
     if not p.get("fit"):
         return
-    if trial.get("packed_action") == "expand":
+    for key, label in (
+        ("strength_parent", "strength refinement"),
+        ("protection_parent", "input protection refinement"),
+        ("endpoint_parent", "full protection comparison"),
+    ):
+        if trial.get(key) is not None:
+            yield "Refinements", label
+    if trial.get("direction_probe"):
+        yield "Refinements", "principal direction probe"
+    if trial.get("composition_probes"):
+        yield "Refinements", "composition gain screening"
+    if trial.get("sparrow_stats", {}).get("normalized_writers"):
+        yield "Additional techniques", "token-local normalization"
+    if p.get("fit") == "sparrow" and p.get("passes", 1) > 1:
+        yield "Refinements", "second backfitting pass"
+    if trial.get("packed_action") == "tune":
+        yield "Refinements", "packed strength tuning"
+    elif trial.get("packed_action") == "combine":
+        yield "Refinements", "packed window combination"
+    elif trial.get("packed_action") == "expand":
         yield "Additional techniques", "packed window expansion"
     elif trial.get("packed_action") == "projection":
         yield "Additional techniques", "packed projection comparison"
