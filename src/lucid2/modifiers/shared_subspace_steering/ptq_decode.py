@@ -7,7 +7,18 @@ from bonsai_trainer.graph import rms, rope
 from bonsai_trainer.weights import fwht
 from torch.nn import functional as F
 
-from .ptq_kernels import linear, rotate
+from .ptq_kernels import TileCache, linear, rotate, scan
+
+
+def append_kv(buffer, previous, token):
+    """Grow a private attention buffer geometrically and append the new rows."""
+    end = previous.size(2) + token.size(2)
+    if buffer is None or buffer.size(2) < end:
+        b, h, n, d = previous.shape
+        buffer = previous.new_empty((b, h, max(end, n + min(n, 128)), d))
+        buffer[:, :, :n].copy_(previous)
+    buffer[:, :, previous.size(2):end].copy_(token)
+    return buffer
 
 
 class Decoder:
@@ -16,6 +27,11 @@ class Decoder:
         self.cache = {}
         self.mask = None
         self.positions = None
+        self.tiles = None
+        self.buffers = {}
+
+    def linear(self, matrix, x, *, rotated=False):
+        return linear(matrix, x, rotated=rotated, cache=self.tiles)
 
     def forward(self, sequences, keep=None):
         model = self.model
@@ -31,12 +47,17 @@ class Decoder:
             prefill = True
         else:
             if index is not None:
+                self.buffers.clear()
                 self.mask = self.mask.index_select(0, index)
                 self.positions = self.positions.index_select(0, index)
             positions = self.positions[:, None]
             self.positions = self.positions + 1
             self.mask = F.pad(self.mask, (0, 1), value=True)
             prefill = False
+            if self.tiles is None and device.type == "cuda" and index is None:
+                # Only cache after prefill has allocated the recurrent states.
+                free = torch.cuda.mem_get_info(device)[0]
+                self.tiles = TileCache(min(free // 4, 4 << 30))
         angles = positions[..., None] * model.rope_freq
         for i, block in enumerate(model.layers):
             state = self.cache.get(i)
@@ -52,29 +73,38 @@ class Decoder:
             rotated = rotate(
                 block.ffn_up, rms(x, block.post_attention_norm, model.spec.eps)
             )
-            x = x + linear(
+            x = x + self.linear(
                 block.ffn_down,
-                F.silu(linear(block.ffn_gate, rotated, rotated=True))
-                * linear(block.ffn_up, rotated, rotated=True),
+                F.silu(self.linear(block.ffn_gate, rotated, rotated=True))
+                * self.linear(block.ffn_up, rotated, rotated=True),
             )
         last = x[torch.arange(batch, device=device), lengths - 1]
-        return linear(model.lm_head, rms(last, model.final_norm, model.spec.eps))
+        return self.linear(model.lm_head, rms(last, model.final_norm, model.spec.eps))
 
     def attention(self, block, h, angles, state):
         s = block.spec
         b, t, _ = h.shape
         rotated = rotate(block.q, h)
         q, gate = (
-            linear(block.q, rotated, rotated=True)
+            self.linear(block.q, rotated, rotated=True)
             .reshape(b, t, s.heads, 2 * s.head_dim)
             .chunk(2, -1)
         )
-        k = linear(block.k, rotated, rotated=True).reshape(b, t, s.kv_heads, s.head_dim)
-        v = linear(block.v, rotated, rotated=True).reshape_as(k).transpose(1, 2)
+        k = self.linear(block.k, rotated, rotated=True).reshape(
+            b, t, s.kv_heads, s.head_dim
+        )
+        v = self.linear(block.v, rotated, rotated=True).reshape_as(k).transpose(1, 2)
         q = torch.vmap(rope)(rms(q, block.q_norm, s.eps), angles).transpose(1, 2)
         k = torch.vmap(rope)(rms(k, block.k_norm, s.eps), angles).transpose(1, 2)
         if state is not None:
-            k, v = torch.cat((state[0], k), 2), torch.cat((state[1], v), 2)
+            buffers = self.buffers.get(id(block), (None, None))
+            buffers = tuple(
+                append_kv(buf, prior, token)
+                for buf, prior, token in zip(buffers, state, (k, v), strict=True)
+            )
+            self.buffers[id(block)] = buffers
+            end = state[0].size(2) + t
+            k, v = (buf[:, :, :end] for buf in buffers)
         # Right padding follows all real prefill queries. Mask gaps on later steps.
         mask = None if state is None else self.mask[:, None, None, :]
         result = F.scaled_dot_product_attention(
@@ -85,7 +115,7 @@ class Decoder:
             is_causal=state is None,
             enable_gqa=s.heads != s.kv_heads,
         )
-        return linear(
+        return self.linear(
             block.attn_output, (result.transpose(1, 2) * gate.sigmoid()).flatten(2)
         ), (k, v)
 
@@ -93,8 +123,8 @@ class Decoder:
         s = block.spec
         b, t, _ = h.shape
         rotated = rotate(block.qkv, h)
-        raw = linear(block.qkv, rotated, rotated=True)
-        z = linear(block.z, rotated, rotated=True).reshape(b, t, s.value_heads, -1)
+        raw = self.linear(block.qkv, rotated, rotated=True)
+        z = self.linear(block.z, rotated, rotated=True).reshape(b, t, s.value_heads, -1)
         beta = F.linear(h, block.beta).sigmoid()
         decay = (F.softplus(F.linear(h, block.alpha) + block.dt) * block.decay).exp()
         n = s.conv - 1
@@ -120,26 +150,34 @@ class Decoder:
 
         q, k = normalize(q), normalize(k)
         v = v.reshape_as(z)
-        out = []
-        for j in range(t):
-            decayed = memory * decay[:, j, :, None, None]
-            key = k[:, j].unsqueeze(-1)
-            delta = (v[:, j] - (decayed @ key).squeeze(-1)) * beta[:, j, :, None]
-            updated = decayed + delta.unsqueeze(-1) * key.transpose(-2, -1)
-            memory = (
-                torch.where((lengths > j)[:, None, None, None], updated, memory)
-                if prefill
-                else updated
-            )
-            out.append((memory @ q[:, j].unsqueeze(-1)).squeeze(-1))
-        gated = rms(
-            torch.stack(out, 1) * s.key_dim**-0.5, block.ssm_norm, s.eps
-        ) * F.silu(z)
+        if (
+            h.is_cuda
+            and s.key_dim == 128
+            and t > 0
+            and all(u.dtype == torch.float32 for u in (memory, q, k, v, beta, decay))
+            and max(memory.numel(), q.numel(), v.numel()) < 2**31
+        ):
+            response, memory = scan(memory, q, k, v, beta, decay, lengths)
+        else:
+            out = []
+            for j in range(t):
+                decayed = memory * decay[:, j, :, None, None]
+                key = k[:, j].unsqueeze(-1)
+                delta = (v[:, j] - (decayed @ key).squeeze(-1)) * beta[:, j, :, None]
+                updated = decayed + delta.unsqueeze(-1) * key.transpose(-2, -1)
+                memory = (
+                    torch.where((lengths > j)[:, None, None, None], updated, memory)
+                    if prefill
+                    else updated
+                )
+                out.append((memory @ q[:, j].unsqueeze(-1)).squeeze(-1))
+            response = torch.stack(out, 1)
+        gated = rms(response * s.key_dim**-0.5, block.ssm_norm, s.eps) * F.silu(z)
         if s.gdn_grouped:
             gated = gated.reshape(b, t, -1, s.key_heads, gated.shape[-1]).transpose(
                 2, 3
             )
-        return linear(block.ssm_out, gated.flatten(2)), (history, memory)
+        return self.linear(block.ssm_out, gated.flatten(2)), (history, memory)
 
 
 def embed_rows(model, sequences):

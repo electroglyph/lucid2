@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Decode frozen PTQ1_0 tiles without changing BF16 GEMM accumulation."""
+"""Packed PTQ1_0 generation kernels and bounded per-generation tile storage."""
 
 import torch
 import triton
@@ -8,11 +8,10 @@ from torch.nn import functional as F
 
 
 @triton.jit
-def _unpack(src, dst, count, groups: tl.constexpr):
+def _values(src, row, count):
     # Each row is a complete 28-byte block. Load its binary16 scale once,
     # broadcasting it across all 128 columns rather than gathering two bytes
     # for every output element.
-    row = tl.program_id(0) * groups + tl.arange(0, groups)
     col = tl.arange(0, 128)
     block = src + row * 28
     scale = tl.load((block + 26).to(tl.pointer_type(tl.float16)), row < count, 0.0)
@@ -29,6 +28,14 @@ def _unpack(src, dst, count, groups: tl.constexpr):
     byte = tl.load(block[:, None] + lane[None, :], row[:, None] < count, 0).to(tl.int32)
     trit = (((byte * factor[None, :]) & 255) * 3 >> 8) - 1
     values = trit.to(tl.float32) * scale[:, None].to(tl.float32)
+    return values.to(tl.bfloat16)
+
+
+@triton.jit
+def _unpack(src, dst, count, groups: tl.constexpr):
+    row = tl.program_id(0) * groups + tl.arange(0, groups)
+    col = tl.arange(0, 128)
+    values = _values(src, row, count)
     tl.store(dst + row[:, None] * 128 + col[None, :], values, row[:, None] < count)
 
 
@@ -41,7 +48,7 @@ def unpack(blocks):
     return out
 
 
-def linear(matrix, x, *, rotated=False):
+def linear(matrix, x, *, rotated=False, cache=None):
     # Read the current packed buffer every time. A new trial replaces it,
     # and rollback reattaches the original storage.
     blocks = getattr(matrix, "packed", None)
@@ -52,6 +59,7 @@ def linear(matrix, x, *, rotated=False):
         or blocks.dtype != torch.uint8
         or not blocks.is_contiguous()
         or blocks.data_ptr() % 2
+        or matrix.width % 128
         or blocks.shape != (matrix.rows, matrix.width // 128, 28)
         or matrix.compute_dtype != torch.bfloat16
         or matrix.shadows is not None
@@ -60,12 +68,28 @@ def linear(matrix, x, *, rotated=False):
         return matrix(x, rotated=rotated)
     hidden = x if rotated else rotate(matrix, x)
     inputs = hidden.reshape(-1, matrix.width).to(torch.bfloat16)
+    if (
+        0 < len(inputs) <= 64
+        and matrix.rows >= 2048
+        and max(blocks.numel(), len(inputs) * matrix.rows) < 2**31
+        and torch.cuda.get_device_capability(x.device)[0] >= 8
+    ):
+        return packed_mm(blocks, inputs).view(*x.shape[:-1], matrix.rows)
     result = torch.empty(
         (len(inputs), matrix.rows), device=x.device, dtype=torch.float32
     )
     with torch.autocast("cuda", enabled=False):
         for start, end in matrix.tiles():
-            result[:, start:end] = F.linear(inputs, unpack(blocks[start:end]))
+            tile = blocks[start:end]
+            w = cache.get(tile) if cache is not None else None
+            if w is None:
+                w = unpack(tile)
+            if hasattr(torch.ops.aten.mm, "dtype"):
+                # Keep tensor-core inputs while rounding only the final product.
+                product = torch.mm(inputs, w.T, out_dtype=torch.float32)
+                result[:, start:end] = product.bfloat16()
+            else:
+                result[:, start:end] = F.linear(inputs, w)
     return result.view(*x.shape[:-1], matrix.rows)
 
 
@@ -101,3 +125,115 @@ def rotate(matrix, x):
     with torch.cuda.device(x.device):
         _rotate[(x.numel() // size,)](x, matrix.signs, out, width, size, num_warps=1)
     return out
+
+
+@triton.jit
+def _product(
+    P, X, Y, rows, batch, width: tl.constexpr, M: tl.constexpr, N: tl.constexpr
+):
+    m = tl.program_id(1) * M + tl.arange(0, M)
+    n = tl.program_id(0) * N + tl.arange(0, N)
+    acc = tl.full((M, N), 0, tl.float32)
+    for j in range(width // 128):
+        w = _values(P, n * (width // 128) + j, rows * (width // 128))
+        x = tl.load(
+            X + m[:, None] * width + j * 128 + tl.arange(0, 128)[None, :],
+            m[:, None] < batch,
+            0.0,
+        )
+        acc = tl.dot(x, tl.trans(w), acc)
+    tl.store(
+        Y + m[:, None] * rows + n[None, :],
+        acc.to(tl.bfloat16).to(tl.float32),
+        (m[:, None] < batch) & (n[None, :] < rows),
+    )
+
+
+def packed_mm(blocks, inputs):
+    batch, width = inputs.shape
+    rows = len(blocks)
+    result = torch.empty((batch, rows), device=inputs.device, dtype=torch.float32)
+    m, n = min(64, triton.next_power_of_2(max(16, batch))), 32
+    with torch.cuda.device(inputs.device):
+        _product[(triton.cdiv(rows, n), triton.cdiv(batch, m))](
+            blocks, inputs.contiguous(), result, rows, batch, width, m, n, num_warps=4
+        )
+    return result
+
+
+class TileCache:
+    """Bound decoded storage to a single generation and track source mutations."""
+
+    def __init__(self, limit):
+        self.remaining = limit
+        self.entries = {}
+
+    def get(self, blocks):
+        size = blocks.numel() // 28 * 256
+        if not self.entries and size > self.remaining:
+            return None
+        key = blocks.data_ptr()
+        previous = self.entries.get(key)
+        if previous is not None:
+            source, version, weights = previous
+            if (
+                source.untyped_storage() is blocks.untyped_storage()
+                and source.shape == blocks.shape
+                and not blocks.is_inference()
+                and blocks._version == version
+            ):
+                return weights
+            self.remaining += weights.numel() * 2
+            del self.entries[key], previous, source, weights
+        if size > self.remaining or blocks.is_inference():
+            return None
+        try:
+            weights = unpack(blocks)
+        except torch.OutOfMemoryError:
+            self.entries.clear()
+            self.remaining = 0
+            return None
+        self.entries[key] = blocks, blocks._version, weights
+        self.remaining -= size
+        return weights
+
+
+@triton.jit
+def _scan(
+    S, Q, K, V, B, D, L, O, F, steps, H: tl.constexpr, W: tl.constexpr, R: tl.constexpr
+):
+    bh = tl.program_id(0)
+    row = tl.program_id(1) * R + tl.arange(0, R)
+    col = tl.arange(0, 128)
+    offset = (bh * W + row[:, None]) * 128 + col[None, :]
+    state = tl.load(S + offset, row[:, None] < W, 0.0)
+    length = tl.load(L + bh // H)
+    for j in range(steps):
+        idx = (bh // H * steps + j) * H + bh % H
+        k = tl.load(K + idx * 128 + col)
+        q = tl.load(Q + idx * 128 + col)
+        v = tl.load(V + idx * W + row, row < W, 0.0)
+        a = state * tl.load(D + idx)
+        delta = (v - tl.sum(a * k[None, :], 1)) * tl.load(B + idx)
+        state = tl.where(j < length, a + delta[:, None] * k[None, :], state)
+        tl.store(O + idx * W + row, tl.sum(state * q[None, :], 1), row < W)
+    tl.store(F + offset, state, row[:, None] < W)
+
+
+def scan(memory, q, k, v, beta, decay, lengths):
+    batch, steps, heads, width = v.shape
+    out = torch.empty(v.shape, device=v.device, dtype=v.dtype)
+    final = torch.empty_like(memory, memory_format=torch.contiguous_format)
+    with torch.cuda.device(v.device):
+        _scan[(batch * heads, triton.cdiv(width, 8))](
+            *(x.contiguous() for x in (memory, q, k, v, beta, decay, lengths)),
+            out,
+            final,
+            steps,
+            heads,
+            width,
+            8,
+            num_warps=2,
+            enable_fp_fusion=False,
+        )
+    return out, final

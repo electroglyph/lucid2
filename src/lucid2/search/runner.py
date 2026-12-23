@@ -39,7 +39,7 @@ from .study import (
 
 
 DEFAULT_EVALUATION_DATASET = "electroglyph/rainbows"
-_PTQ_POLICY = {"ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
+_PTQ_POLICY = {"ptq_decode": 2, "ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
 
 
 def auto_batch_size(device, rows):

@@ -102,7 +102,13 @@ def test_decode_unpack_matches_codec_and_original_linear():
             ],
             dim=-1,
         )
-        assert torch.equal(linear(m, x, rotated=True), original.float())
+        actual = linear(m, x, rotated=True)
+        if hasattr(torch.ops.aten.mm, "dtype"):
+            # The new path rounds at the output instead of at partial sums.
+            ref = (x.bfloat16().double() @ kernels.dequant(m.packed, torch.bfloat16).double().T).bfloat16().float()
+            assert (actual - ref).norm() < 0.0005 * ref.norm()
+        else:
+            assert torch.equal(actual, original.float())
         m.packed = blocks.flip(0)
 
 
@@ -223,9 +229,12 @@ def test_hybrid_cache_matches_independent_full_prefixes():
     decoder.forward(prefixes)
     keep = [1, 0, 1]
     prefixes = [prefixes[i] for i in keep]
-    for step in range(3):
+    for step in range(8):
+        if step == 4:
+            keep = [2, 1, 1]
+            prefixes = [prefixes[i] for i in keep]
         tokens = (torch.arange(3) + 5 + step).reshape(3, 1).unbind()
-        actual = decoder.forward(tokens, keep=keep if step == 0 else None)
+        actual = decoder.forward(tokens, keep=keep if step in (0, 4) else None)
         prefixes = [torch.cat((p, t)) for p, t in zip(prefixes, tokens)]
         expected = torch.cat([Decoder(model).forward([p]) for p in prefixes])
         torch.testing.assert_close(actual, expected)
@@ -520,3 +529,96 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
     assert all(torch.equal(s.changes[k], v) for k, v in before.items())
     s.restore()
     assert all(torch.equal(w.matrix.packed, stock) for w in s.writers.values())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_fused_products_and_cache():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import TileCache, packed_mm, unpack
+
+    torch.manual_seed(31)
+    b = torch.randint(256, (67, 40, 28), device="cuda", dtype=torch.uint8)
+    b[..., 26:] = torch.rand(67, 40, 1, device="cuda").half().view(torch.uint8)
+    w = unpack(b)
+    for count in (1, 16, 40, 80):
+        x = torch.randn(count, 5120, device="cuda").bfloat16()
+        ref = (x.double() @ w.double().T).bfloat16().float()
+        actual = packed_mm(b, x)
+        assert (actual - ref).norm() < 0.0005 * ref.norm()
+    cache = TileCache(w.numel() * 2)
+    first = cache.get(b)
+    assert torch.equal(first, w) and cache.get(b) is first
+    assert cache.get(b.clone()) is None
+    b[0, 0, 0] ^= 255
+    assert torch.equal(cache.get(b), unpack(b))
+    assert cache.get(b.flip(0)) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_recurrent_scan():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import scan
+
+    torch.manual_seed(31)
+    q, k = [torch.nn.functional.normalize(torch.randn(3, 9, 4, 128, device="cuda"), dim=-1) for _ in range(2)]
+    v = torch.randn(3, 9, 4, 71, device="cuda")
+    state = torch.randn(3, 4, 71, 128, device="cuda")
+    beta, decay = [torch.rand(3, 9, 4, device="cuda") for _ in range(2)]
+    lengths = torch.tensor([1, 5, 9], device="cuda")
+    out, final = scan(state, q, k, v, beta, decay, lengths)
+    for i in range(9):
+        a = state * decay[:, i, :, None, None]
+        key = k[:, i, :, None, :]
+        delta = (v[:, i] - (a * key).sum(-1)) * beta[:, i, :, None]
+        state = torch.where((lengths > i)[:, None, None, None], a + key * delta[..., None], state)
+        torch.testing.assert_close(out[:, i], (state * q[:, i, :, None, :]).sum(-1), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(final, state, atol=1e-5, rtol=1e-5)
+
+
+def test_ptq_attention_buffer_reuses_storage_and_grows():
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering.ptq_decode import append_kv
+
+    x = torch.arange(24).reshape(2, 2, 3, 2)
+    block = None
+    expected = x
+    for i in range(10):
+        token = x[:, :, :1] + i
+        old = block
+        block = append_kv(block, expected, token)
+        if old is not None and old.size(2) > expected.size(2):
+            assert block is old
+        expected = torch.cat((expected, token), 2)
+        assert torch.equal(block[:, :, :expected.size(2)], expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_dispatch_reads_live_weights(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ptq_kernels as kernels
+
+    torch.manual_seed(21)
+    b = torch.randint(256, (2048, 8, 28), device="cuda", dtype=torch.uint8)
+    b[..., 26:] = torch.rand(2048, 8, 1, device="cuda").half().view(torch.uint8)
+    matrix = SimpleNamespace(
+        packed=b, rows=2048, width=1024, compute_dtype=torch.bfloat16,
+        shadows=None, scales=None, tiles=lambda: [(0, 2048)],
+    )
+    fused = Mock(wraps=kernels.packed_mm)
+    monkeypatch.setattr(kernels, "packed_mm", fused)
+    cache = kernels.TileCache(16 << 20)
+    x = torch.randn(80, 1024, device="cuda").bfloat16()
+    for count in (16, 80):
+        def run():
+            return kernels.linear(matrix, x[:count], rotated=True, cache=cache)
+
+        stock = run()
+        matrix.packed = b.flip(0)
+        torch.testing.assert_close(run(), stock.flip(-1), rtol=0.01, atol=1e-4)
+        matrix.packed = b
+        assert torch.equal(run(), stock)
+    assert fused.call_count == (3 if torch.cuda.get_device_capability()[0] >= 8 else 0)
