@@ -1090,3 +1090,45 @@ def test_shared_window_tracks_feasible_winner_and_keeps_local_parameters(fit, so
     for t in other:
         t.user_attrs["mean_kl"] = .15
     assert probe() is None
+
+
+def test_feed_forward_only_plan_without_attention_inventory(monkeypatch):
+    scores = {0: 1., 1: 2.}
+    monkeypatch.setattr(sparrow, "residual_contrasts", lambda *_: (scores, scores))
+    s = NS(g=scores, b={}, sparrow_ff_sites=((1, 1), (0, 1)))
+    assert next(sparrow.locations(s))["writers"] == [[1, 1], [0, 1]]
+
+
+def test_improving_token_fit_probes_open_gate_and_clipped_alternative():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(fit="sparrow", writers=[[2, 0], [1, 0]], location=1, source=2,
+             passes=2, strength=1.5, gate=.3, reference_weight=10., clip_feedback=True)
+    def measured(params, value, clipped=0):
+        return NS(value=value, user_attrs=dict(parameters=params, mean_kl=.02,
+                                               sparrow_stats=dict(feedback_clipped=clipped)))
+    history = [measured(p, .5), measured(dict(p, strength=2.), .7)]
+    opened = sparrow_choices([p], history, .1)[0]
+    assert opened == dict(p, strength=2., gate=0.)
+    history.append(measured(opened, .8, 1))
+    alternative = sparrow_choices([p], history, .1)[0]
+    assert alternative == {k: v for k, v in opened.items() if k != "clip_feedback"}
+    history.append(measured(alternative, .9))
+    assert "clip_feedback" not in next(sparrow_choices([p], history, .1)[1])
+
+
+def test_three_stream_shared_feed_forward_memory_path():
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import joint_locations, memory_candidate
+
+    layers = [13, 14, 15, 17, 18, 19, 20]
+    s = NS(joint={(i, j): True for i in range(25) for j in (0, 1, 2) if i != 16},
+           windows=[(24, [24]), (20, layers)], modes={"low": {}, "high": {}},
+           injection=True, g={24: torch.empty(1, 3, 16)}, trace=list(range(25)))
+    p = next(p for p in joint_locations(s) if p["source"] == 20 and p["branches"] == "feed_forward")
+    assert p["basis"] == "shared" and p["rank"] == 9 and p["modes"]
+    assert p["protection"] == .5 and p["strength"] == 1 and not p["weighted"]
+    assert sorted({i for i, j in p["writers"]}) == layers
+    parent = Observation(130, dict(parameters=p, mean_kl=.04), .9, .2)
+    child = memory_candidate([parent], protect_read=True, max_kld=.1)
+    assert child["parent"] == 130 and child["protect_read"] and child["read"] and child["write"]

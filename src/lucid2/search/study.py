@@ -295,6 +295,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     if getattr(propose, "centered_regression", None):
         bindings["centered_regression"] = propose.centered_regression
     if getattr(propose, "sparrow_plan", None):
+        bindings["sparrow_schedule"] = 2
         bindings["sparrow_plan"] = propose.sparrow_plan
         bindings["sparrow_trials"] = propose.sparrow_trials
     if stock - principal:

@@ -1674,3 +1674,48 @@ def test_joint_sparrow_pair_can_start_even_if_another_fit_leads():
         t.user_attrs["matches"] = 10 - t.number
     p = next(_additive(trials, [dict(trial=0, matches=10)], .1))
     assert p["fit"] == "joint" and p["composition"]["donor"]["fit"] == "sparrow"
+
+
+def test_token_pair_survives_joint_pilot_and_reaches_quarter_gain_early():
+    from lucid2.search.composition import _additive
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(5)]
+    for t, fit in zip(trials, ("joint", "principal", "sparrow", "sparrow", "sparrow")):
+        t.user_attrs["parameters"]["fit"] = fit
+        t.user_attrs["matches"] = 10 - t.number
+    trials[4].values = (1., .1)
+    specs = [p["composition"] for p in _additive(trials, [dict(trial=0, matches=10)], .1)]
+    assert any((s["anchor_trial"], s["donor_trial"], s["gain"]) == (2, 3, .25)
+               for s in specs[:4])
+    assert all(4 not in (s["anchor_trial"], s["donor_trial"]) for s in specs)
+
+
+def test_probe_complementary_token_windows_before_repeating_gains():
+    from lucid2.search.composition import _additive
+
+    trials = [row(i, [[j, 0] for j in sites], score, kl)
+              for i, (sites, score, kl) in enumerate([
+                  ([0], 1., .04), ([1], .95, .09), ([1], .9, .01),
+                  ([1, 2, 3], .85, .02), ([4, 5, 6, 7], .95, .11)])]
+    for t in trials:
+        t.user_attrs["parameters"]["fit"] = "sparrow"
+    def first():
+        return [(p["composition"]["donor_trial"], p["composition"]["gain"])
+                for p in _additive(trials, [dict(trial=0, matches=10)], .1)][:3]
+    assert first() == [(1, .25), (2, .25), (3, .25)]
+    trials[3].values = (.94, .003)
+    assert first()[:2] == [(1, .25), (3, .25)]
+
+
+def test_joint_memory_can_anchor_ordinary_pair_when_only_token_fit_reaches_pilot():
+    from lucid2.search.composition import _additive
+
+    trials = [row(i, [[i, 0]], score, .03) for i, score in enumerate((1., .7, .9, .8))]
+    trials[0].user_attrs["parameters"]["fit"] = "sparrow"
+    trials[2].user_attrs["parameters"].update(parent=1, writers=[[1, 0]])
+    trials[3].user_attrs["parameters"]["fit"] = "oblique"
+    for t in trials:
+        t.user_attrs["matches"] = int(10 * t.values[0])
+    specs = [p["composition"] for p in _additive(trials, [dict(trial=0, matches=10)], .1)]
+    assert (specs[1]["anchor_trial"], specs[1]["donor_trial"]) == (2, 3)
+    assert all(s["donor_trial"] != 2 for s in specs)

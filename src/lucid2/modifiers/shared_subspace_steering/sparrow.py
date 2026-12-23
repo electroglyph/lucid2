@@ -142,7 +142,7 @@ def locations(session):
         for index, t in enumerate(order):
             span = spans[(offset + index) % len(spans)]
             for writers in (
-                window(session.sparrow_sites, t, span), _ff_window(session, t, span)
+                window(getattr(session, "sparrow_sites", ()), t, span), _ff_window(session, t, span)
             ):
                 key = t, tuple(map(tuple, writers))
                 if not writers or key in seen:

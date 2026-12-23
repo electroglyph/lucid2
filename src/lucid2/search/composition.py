@@ -372,6 +372,25 @@ def candidates(study, trials, session, scorer, seed, limit, config):
                     remember(study.get_trials(deepcopy=False)[-1])
 
 
+def _complementary_donors(base, pool, anchor, results, limit):
+    """Keep donors undominated on screening balance and additional writer count."""
+    from .balance import observations
+
+    scores = {t.number: t.value for t in observations(base)}
+    sites = set(map(tuple, anchor.user_attrs["parameters"]["writers"]))
+    eligible = pairs(pool, [r for r in results if r["trial"] == anchor.number], limit)
+
+    def coverage(donor):
+        return len(set(map(tuple, donor.user_attrs["parameters"]["writers"])) - sites)
+
+    best = 0
+    for donor in sorted((d for _, d in eligible), key=lambda d: (-scores[d.number], -coverage(d))):
+        count = coverage(donor)
+        if count > best:
+            best = count
+            yield donor
+
+
 def _additive(base, results, limit):
     def recipe(attrs):
         p = attrs["parameters"]
@@ -394,48 +413,62 @@ def _additive(base, results, limit):
             },
         )
 
-    # Reserve alternating opportunities for the existing non-token pairs.
-    def ordinary():
-        for a, d in pairs(base, results, limit):
-            if "sparrow" not in (a.user_attrs["parameters"]["fit"], d.user_attrs["parameters"]["fit"]):
-                yield proposal(a, d, 1.0, False)
+    fits = {t.number: t.user_attrs["parameters"]["fit"] for t in base}
 
-    def token_pairs(hybrid):
-        fits = {t.number: t.user_attrs["parameters"]["fit"] for t in base}
-        if "sparrow" not in fits.values():
+    def group_anchors(pool):
+        # Never mix pilot and screening counts within a group.
+        numbers = {t.number for t in pool}
+        measured = [r for r in results if r["trial"] in numbers]
+        if measured or len(pool) < 2:
+            return measured
+        return [
+            dict(trial=t.number, matches=t.user_attrs["matches"])
+            for t in shortlist(pool, limit, 1)
+        ]
+
+    def ordinary():
+        pool = [t for t in base if fits[t.number] != "sparrow"]
+        for a, d in pairs(pool, group_anchors(pool), limit):
+            yield proposal(a, d, 1.0, False)
+
+    def token_pairs(group):
+        methods = (set(fits.values()) - {"joint"}) if group == "other" else {"sparrow", group}
+        pool = [t for t in base if fits[t.number] in methods]
+        if not any(fits[t.number] == "sparrow" for t in pool):
             return
-        anchors = results
-        if hybrid:
-            if "joint" not in fits.values():
-                return
-            # If another method won the pilot, use the strongest eligible
-            # screening anchor from these two fits, without inventing pilot draws.
-            methods = {"sparrow", "joint"}
-            if not any(fits.get(r["trial"]) in methods for r in results):
-                pool = [t for t in base if fits[t.number] in methods]
-                anchors = [
-                    dict(trial=t.number, matches=t.user_attrs["matches"])
-                    for t in shortlist(pool, limit, 1)
-                ]
+        if group != "sparrow" and not any(fits[t.number] != "sparrow" for t in pool):
+            return
+        anchors = group_anchors(pool)
         visited = set()
-        for a, d in pairs(base, anchors, limit):
+        probed = set()
+        for a, d in pairs(pool, anchors, limit):
             anchor = a.user_attrs["parameters"]
-            methods = {anchor["fit"], fits[d.number]}
-            if "sparrow" not in methods or (methods == {"sparrow", "joint"}) != hybrid:
+            tokens = (anchor["fit"] == "sparrow") + (fits[d.number] == "sparrow")
+            if tokens != (2 if group == "sparrow" else 1):
                 continue
             key = frozenset((a.user_attrs["digest"], d.user_attrs["digest"]))
             if key in visited:
                 continue
             visited.add(key)
-            for gain in (0.5, 0.125, 0.25, 1.0):
-                yield proposal(a, d, gain, True)
-                if gain != 1.0 and "parent" not in anchor:
+            gains = (0.25, 0.5, 0.125, 1.0) if group == "sparrow" else (0.5, 0.125, 0.25, 1.0)
+            for gain in gains:
+                if gain != .25 or (a.number, d.number) not in probed:
+                    yield proposal(a, d, gain, True)
+                if group == "sparrow" and not probed:
+                    probed.add((a.number, d.number))
+                    for donor in _complementary_donors(base, pool, a, anchors, limit):
+                        pair = a.number, donor.number
+                        if pair not in probed:
+                            probed.add(pair)
+                            yield proposal(a, donor, .25, True)
+                if (gain != 1.0 and "parent" not in anchor
+                        and (gain != .25 or (d.number, a.number) not in probed)):
                     yield proposal(d, a, gain, True)
 
     def tokens():
         # Give the best eligible joint pairing a turn before exhausting
         # every gain and both orders of the first SPARROW-only pair.
-        for group in zip_longest(token_pairs(True), token_pairs(False)):
+        for group in zip_longest(token_pairs("joint"), token_pairs("sparrow"), token_pairs("other")):
             yield from (p for p in group if p is not None)
 
     for group in zip_longest(tokens(), ordinary()):

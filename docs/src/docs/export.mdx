@@ -17,7 +17,7 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
-Start a fresh SPARROW study for 0.13.16. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
+Start a fresh SPARROW study for 0.13.17. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
 
 Keep the source checkpoint, journal, original inputs and compatible backend. Manual replay restores the recorded SPARROW switch and count, joint writer and reasoning calibration switches, and sampling settings. This applies even when a base trial wins. Keep the other study settings unchanged.
 
@@ -27,7 +27,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `window_source` | Optional screening trial that suggested the writer window. Replay uses the saved recipe directly. |
 | `parameters.source`, `span`, `writers` | For SPARROW, the zero-based target block, requested block span and ordered writer pairs. The highest-numbered writer can precede the target. |
 | `parameters.branches` | For a SPARROW recipe, `feed_forward` selects feed-forward outputs. Absence selects attention. The two branches use separate windows. |
-| `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. |
+| `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. When absent, the cap applies only during deployment. |
 | `parameters.parent` | A SPARROW memory refinement records its parent trial, read and write gains, balance and optional readout protection. Replay applies the correction after fitting the parent. |
 | `parameters.axis_modes` | Additional modes used for a shared direction. Absent for primary-only fitting. |
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |

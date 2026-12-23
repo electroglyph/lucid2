@@ -990,3 +990,42 @@ def test_sparrow_parallel_feed_forward_and_joint_replay():
     s.restore()
     assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock, strict=True))
     assert "Feed-forward" in "\n".join(_method_lines(row, "Edit", []))
+
+
+@torch.no_grad()
+def test_joint_protected_memory_with_token_donor_export(tmp_path):
+    from lucid2.search.schedule import locations
+    from lucid2.search.replay import replay
+
+    tiny(tmp_path)
+    (tmp_path / "tekken.json").touch()
+    s = native_session(extended=True, sparrow=True)
+    net = s.local.model
+    net.source = tmp_path
+    stock = [w.clone() for w in net.parameters()]
+    plans = list(locations(s))
+    joint = next(p for p in plans if p["fit"] == "joint" and p["branches"] == "feed_forward"
+                 and p["basis"] == "shared" and {i for i, _ in p["writers"]} == {0, 1})
+    anchor = dict(joint, basis="shared", parent=0, read=2.15, write=.35,
+                  balance=.57735, protect_read=True)
+    donor = next(p for p in plans if p["fit"] == "sparrow" and not p.get("branches"))
+    donor_digest = s.apply(donor)
+    s.restore()
+    anchor_digest = s.apply(anchor)
+    assert s.writer_stats["0.o_proj"]["protected_rank"] > 0
+    s.restore()
+    params = dict(anchor, composition=dict(donor=donor, anchor_digest=anchor_digest,
+                  donor_digest=donor_digest, gain=.25, requested_gain=.25,
+                  anchor_trial=1, donor_trial=2))
+    digest = s.apply(params)
+    assert digest
+    out = tmp_path / "mixed"
+    s.save(out)
+    saved = load_file(out / "fixture.safetensors")
+    reloaded = backend.Decoder(json.loads((out / "params.json").read_text()), saved.__getitem__)
+    assert all(torch.equal(a, b) for a, b in zip(net.parameters(), reloaded.parameters(), strict=True))
+    s.restore()
+    s.release_caches()
+    assert replay(s, dict(parameters=params)) == digest
+    s.restore()
+    assert all(torch.equal(a, b) for a, b in zip(net.parameters(), stock, strict=True))

@@ -482,7 +482,17 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
     if leaders:
         loc = leaders[0]
         rows = [t for t in history if t.user_attrs["parameters"]["location"] == loc]
-        matched = _sparrow_direction(best[loc], rows, limit)
+        leader = best[loc]
+        p = leader.user_attrs["parameters"]
+        # Compare one change at a time on an improving multi-writer window.
+        if (len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2
+                and p.get("gate") and not any(t.user_attrs["parameters"]["gate"] == 0 for t in rows)):
+            matched = dict(p, gate=0.0)
+        elif (p.get("clip_feedback") and leader.user_attrs.get("sparrow_stats", {}).get("feedback_clipped")
+              and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
+            matched = {k: v for k, v in p.items() if k != "clip_feedback"}
+        else:
+            matched = _sparrow_direction(leader, rows, limit)
         # Let regular coverage explore new depths. Probe a neighbor when
         # the leader stalls, or when too few distinct windows have evidence.
         stalled = rows[-1] is history[-1] and stalls[loc] >= isqrt(attempted[loc])
@@ -510,7 +520,14 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
 
     # Retry different windows on collisions, including previously unseen targets.
     by_location = {p["location"]: p for p in choices}
-    ordered = [by_location[k] for k in leaders if k in by_location]
+    ordered = []
+    for k in leaders:
+        if k not in by_location:
+            continue
+        base = by_location[k]
+        if base.get("clip_feedback") and not best[k].user_attrs["parameters"].get("clip_feedback"):
+            base = {name: v for name, v in base.items() if name != "clip_feedback"}
+        ordered.append(base)
     ordered.extend(sorted(
         (p for p in choices if p["location"] not in best),
         key=lambda p: attempted[p["location"]],
@@ -644,7 +661,11 @@ def proposals(
             )
             rows = history[fit]
             if fit == "sparrow":
-                rows = [t for t in rows if t.user_attrs["parameters"]["location"] == base["location"]]
+                rows = [
+                    t for t in rows
+                    if (p := t.user_attrs["parameters"])["location"] == base["location"]
+                    and p.get("clip_feedback") == base.get("clip_feedback")
+                ]
             if fit == "principal":
                 family = principal_family(base)
                 rows = [
