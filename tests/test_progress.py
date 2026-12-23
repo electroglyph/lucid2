@@ -1,21 +1,39 @@
-def test_slow_generation_only_reports_completion(monkeypatch):
-    from threading import Thread
+def test_generation_reports_each_range_once_and_then_completion(monkeypatch):
+    from threading import Event
+    from lucid2 import progress
 
+    lines = []
+    seen = Event()
+
+    def report(line):
+        lines.append(line)
+        seen.set()
+
+    monkeypatch.setattr(progress, "report", report)
+    batches = progress.generation_batches(81, 80, interval=0.005)
+    try:
+        assert next(batches) == 0
+        assert seen.wait(1)
+        seen.clear()
+        assert not seen.wait(0.03)
+        assert next(batches) == 80
+        assert seen.wait(1)
+        assert list(batches) == []
+    finally:
+        batches.close()
+    assert len(lines) == 3
+    assert lines[0].startswith("Generating rows 1-80/81 | 0 completed | elapsed ")
+    assert lines[1].startswith("Generating rows 81-81/81 | 80 completed | elapsed ")
+    assert lines[2].startswith("Generated 81/81 rows in ")
+
+
+def test_fast_generation_is_quiet(monkeypatch):
     from lucid2 import progress
 
     lines = []
     monkeypatch.setattr(progress, "report", lines.append)
-    monkeypatch.setattr(progress, "monotonic", iter([0, 45]).__next__)
-
-    def unexpected_heartbeat(self):
-        raise AssertionError("generation started a background thread")
-
-    monkeypatch.setattr(Thread, "start", unexpected_heartbeat)
-    batches = progress.generation_batches(3, 2)
-    assert next(batches) == 0
+    assert list(progress.generation_batches(80, 80)) == [0]
     assert not lines
-    assert list(batches) == [2]
-    assert lines == ["Generated 3/3 rows in 45s"]
 
 
 def test_default_refinement_budget():
