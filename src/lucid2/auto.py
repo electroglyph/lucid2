@@ -68,6 +68,7 @@ def realign(
     budget="balanced",
     n_trials=None,
     refinement_trials=20,
+    sparrow_trials=None,
     n_startup_trials=None,
     early_stop_patience=None,
     ram_limit_gib=None,
@@ -118,6 +119,8 @@ def realign(
     if archive_repo and not archive:
         raise ValueError("archive_repo requires archive=True")
     settings = settings or Settings()
+    if sparrow_trials is not None:
+        settings = replace(settings, sparrow_trials=sparrow_trials)
     if require_lora:
         upload_lora = True
     if upload_lora:

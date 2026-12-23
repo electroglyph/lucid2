@@ -982,3 +982,23 @@ def test_packed_fit_protocol_allows_replay_and_matching_resume(tmp_path, feature
     fresh = tmp_path / "fresh"
     audit_study(fresh, propose=propose)
     assert audit_study(fresh, propose=propose, budget=2).number == 1
+
+
+def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path):
+    seen = []
+
+    def propose(t):
+        seen.append(t.number)
+        if t.number == 1:
+            return None
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 3
+    audit_study(tmp_path, propose=propose, budget=2)
+    assert seen == list(range(5))
+    audit_study(tmp_path, propose=propose, budget=3)
+    assert seen == list(range(6))
+    propose.sparrow_trials = 4
+    with pytest.raises(ValueError, match="bindings"):
+        audit_study(tmp_path, propose=propose, budget=3)

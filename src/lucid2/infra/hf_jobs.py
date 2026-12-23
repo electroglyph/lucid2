@@ -69,7 +69,7 @@ def _validate_hub_repo_id(repo_id: str, label: str) -> str:
 
 
 JOB_SWITCHES = ("sparrow", "joint_writers", "reasoning_calibration", "compact_edit", "lora")
-JOB_NUMBERS = ("seed", "calibration", "max_tokens", "drift_tokens")
+JOB_NUMBERS = ("sparrow_trials", "seed", "calibration", "max_tokens", "drift_tokens")
 JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, "system_prompt")
 
 
@@ -128,6 +128,7 @@ class HFJobSpec:
     principal_adapter: Optional[str] = None
     system_prompt: Optional[str] = None
     custom_code: bool = False
+    sparrow_trials: Optional[int] = None
     sparrow: Optional[bool] = None
 
     def __post_init__(self) -> None:
@@ -580,6 +581,7 @@ def run_hf_job(
     kl_first_weight: float = 0.25,
     kl_rechecks: int = 1,
     drift_strategy: str = "greedy",
+    sparrow_trials: Optional[int] = None,
     sparrow: Optional[bool] = None,
     joint_writers: Optional[bool] = None,
     reasoning_calibration: Optional[bool] = None,
@@ -635,6 +637,7 @@ def run_hf_job(
         kl_rechecks=kl_rechecks,
         drift_strategy=drift_strategy,
         sparrow=sparrow,
+        sparrow_trials=sparrow_trials,
         joint_writers=joint_writers,
         reasoning_calibration=reasoning_calibration,
         compact_edit=compact_edit,

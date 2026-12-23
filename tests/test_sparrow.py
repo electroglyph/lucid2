@@ -236,7 +236,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
 
     def run(path, count):
         s = fixture(monkeypatch)
-        propose = scheduler(s, 2, 19, max_kld=0.1)
+        propose = scheduler(s, 2, 19, max_kld=0.1, sparrow_trials=3)
         path.mkdir(exist_ok=True)
         study = _open_study(path, directions=["maximize", "minimize"])
         for j in range(len(study.trials), count):
@@ -253,6 +253,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
     run(tmp_path / "split", 2)
     split = run(tmp_path / "split", 6)
     assert split == run(tmp_path / "full", 6)
+    assert [p["fit"] == "sparrow" for p, _ in split] == [True] * 3 + [False] * 3
     p = split[1][0]
     assert p["fit"] == "sparrow"
     high = Observation(1, {"parameters": p, "mean_kl": 0.15}, 1.0, 0.6)
@@ -394,3 +395,15 @@ def test_retry_last_token_only_capture(monkeypatch):
     with pytest.raises(IneligibleFit, match="misaligned"):
         s.apply(p)
     assert not s.original
+
+
+def test_sparrow_count_and_unavailable_plan(monkeypatch):
+    assert Settings(sparrow_trials=7).sparrow
+    assert not Settings(sparrow=True, sparrow_trials=0).sparrow
+    for invalid in (-1, True, 1.5):
+        with pytest.raises(ValueError, match="sparrow_trials"):
+            Settings(sparrow_trials=invalid)
+    s = fixture(monkeypatch)
+    assert scheduler(s, None, 1).sparrow_trials == 100
+    s.sparrow_sites = ()
+    assert scheduler(s, None, 1, sparrow_trials=7).sparrow_trials == 0

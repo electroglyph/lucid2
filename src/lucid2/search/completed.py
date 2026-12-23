@@ -28,6 +28,8 @@ def publication_key(repo, revision, settings, inputs):
                 return None
             sources[name] = value
     flags = asdict(settings)
+    if flags.get("sparrow_trials") is None:
+        flags.pop("sparrow_trials", None)
     if flags.get("sparrow") is False:
         del flags["sparrow"]
     request = [repo, revision, flags, sources]
@@ -64,6 +66,7 @@ def completed_export(
     if not key or not has_journal(work):
         return None
     report = ranking(work)
+    budget += report.get("sparrow_trials", 0)
     decision = report["selection"]
     metadata = report["metadata"]
     if (

@@ -292,6 +292,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         bindings["centered_regression"] = propose.centered_regression
     if getattr(propose, "sparrow_plan", None):
         bindings["sparrow_plan"] = propose.sparrow_plan
+        bindings["sparrow_trials"] = propose.sparrow_trials
     if stock - principal:
         bindings["stock"] = [list(k) for k in sorted(stock)]
     if principal:
@@ -338,8 +339,10 @@ def run_study(
 
     if not identity:
         raise ValueError("A study identity is required")
+    prefix = getattr(propose, "sparrow_trials", 0)
     if budget is not None:
         validate_trial_count(budget)
+        budget += prefix
     delta = validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     validate_ram_limit(ram_limit_gib)
     composition_enabled = (
@@ -435,6 +438,8 @@ def run_study(
             else:
                 parameters = propose(trial)
             if parameters is None:
+                if trial.number < prefix:
+                    raise optuna.TrialPruned("No distinct SPARROW deployment")
                 if applied:
                     print(
                         "[lucid2] Search stopped early. No distinct edit available.",
@@ -629,7 +634,7 @@ def run_study(
 
             def stopped():
                 if not plateau(
-                    screening,
+                    [row for row in screening if row["trial"] >= prefix] if prefix else screening,
                     limit,
                     early_stop_patience,
                     delta,
@@ -736,8 +741,13 @@ def run_study(
 
             if not stopped():
                 check_ram(session, ram_limit_gib)
+                if started < prefix:
+                    print(f"[lucid2] SPARROW first | {started}/{prefix} attempts used", flush=True)
+                    study.optimize(objective, n_trials=prefix - started, callbacks=[progress])
+                if prefix:
+                    print(f"[lucid2] Normal search | {max(0, started - prefix)}/{budget - prefix} attempts used", flush=True)
                 study.optimize(
-                    objective, n_trials=budget - started, callbacks=[progress]
+                    objective, n_trials=budget - max(started, prefix), callbacks=[progress]
                 )
             if audit_start is not None and refined < refinement_trials:
                 diagnostics(study, prior_compositions + len(screening), final=True)
@@ -970,6 +980,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
     return {
         **({"audit_runs": runs, "audit_failures": failures,
             "baseline_response_digest": attrs.get("baseline_response_digest")} if runs else {}),
+        "sparrow_trials": attrs.get("projection_bindings", {}).get("sparrow_trials", 0),
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "early_stop": attrs.get("early_stop")
         if (attrs.get("early_stop") or {}).get("completed") == base_count

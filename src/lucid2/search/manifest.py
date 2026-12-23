@@ -34,6 +34,8 @@ def export_manifest(report, trial):
         "settings": dict(meta["settings"]),
         "selection": selection,
     }
+    if report.get("sparrow_trials"):
+        row["sparrow_trials"] = report["sparrow_trials"]
     if selection and selection["winner"] == row["trial"] and report.get("validation"):
         row["validation"] = report["validation"]
     if report.get("holdout") and report["holdout"]["trial"] == row["trial"]:

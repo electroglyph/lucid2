@@ -84,6 +84,7 @@ def _cmd_run(args):
         custom_code=args.custom_code,
         system_prompt=args.system_prompt,
         sparrow=args.sparrow,
+        sparrow_trials=args.sparrow_trials,
         joint_writers=args.joint_writers,
         reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,
@@ -528,6 +529,10 @@ def build_parser() -> argparse.ArgumentParser:
                 default=None,
                 help=help_text,
             )
+        command.add_argument(
+            "--sparrow-trials", type=int,
+            help="Additional SPARROW attempts before normal search (100 with --sparrow, 0 disables)",
+        )
         command.add_argument(
             "--refinement-trials",
             type=int,

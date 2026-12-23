@@ -1227,7 +1227,7 @@ def coverage_due(done, candidate, limit):
     return elapsed > isqrt(misses)
 
 
-def scheduler(session, startup, seed, *, max_kld=None):
+def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
     from .sampler import proposal_key as signature
 
     plan = list(locations(session))
@@ -1249,11 +1249,24 @@ def scheduler(session, startup, seed, *, max_kld=None):
         # Interleave fits without disturbing the screened order within each.
         plan.sort(key=lambda p: p["location"])
 
+    token_plan = [p for p in plan if p["fit"] == "sparrow"]
+    normal_plan = [p for p in plan if p["fit"] != "sparrow"]
+    prefix = sparrow_trials if token_plan else 0
+    normal_expansion = expansion
+    normal_packed = packed
+
     def propose(trial, *, probe_kl=None):
+        token_phase = trial.number < prefix
+        plan = token_plan if token_phase else normal_plan
+        expansion = None if token_phase else normal_expansion
+        packed = normal_packed and not token_phase
         # Keep the base startup cursor and sampler seed independent of
         # composition attempts when the user extends the base budget.
         history = trial.study.get_trials(deepcopy=False)
-        i = trial.number - sum(
+        offset = 0 if token_phase else prefix
+        if offset:
+            history = [t for t in history if t.number >= offset]
+        i = trial.number - offset - sum(
             t.user_attrs.get("phase") == "composition" for t in history
         )
         # Pruned searches can rule out deployments, but have no objective values.
@@ -1273,7 +1286,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         )
         adaptive = max_kld is not None and not packed
         continuing = False
-        if startup is None:
+        if token_phase or startup is None:
             remaining = {
                 p["fit"]
                 for p in plan[cursor:]
@@ -1294,7 +1307,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
             planned = i < startup
 
         probe = None
-        if not planned and adaptive and getattr(session, "injection", None):
+        if not token_phase and not planned and adaptive and getattr(session, "injection", None):
             probe = stream_probe(done, plan, max_kld)
         if reason in ("improving", "leader", "stalled"):
             # Give a measured span a local step before expanding the grid.
@@ -1305,7 +1318,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
             planned = reason in ("coverage", "improving")
         options = plan[cursor:] if planned else []
         count = len(options)
-        refits = list(principal_trials(
+        refits = [] if token_phase else list(principal_trials(
             session, done, propose.plan_counts.get("principal", 0),
             max_kld=max_kld, attempts=history,
         ))
@@ -1326,7 +1339,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         recovery = "strength"
         memory = None
         if not planned and probe is None:
-            if session.memory and prefer_memory(done, max_kld):
+            if not token_phase and session.memory and prefer_memory(done, max_kld):
                 memory = memory_candidate(
                     done,
                     protect_read=bool(getattr(session, "readout_sites", None)),
@@ -1614,6 +1627,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
     )
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
+    propose.sparrow_trials = prefix
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]

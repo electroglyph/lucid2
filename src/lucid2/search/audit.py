@@ -506,7 +506,7 @@ def payload(report):
     ):
         if report.get(key):
             data[key] = report[key]
-    for key in ("protocol", "budget", "attempts", "refinement_trials", "refinement_attempts"):
+    for key in ("protocol", "budget", "sparrow_trials", "attempts", "refinement_trials", "refinement_attempts"):
         if report.get(key) is not None:
             data[key] = report[key]
     if report.get("selection"):

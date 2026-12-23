@@ -74,6 +74,7 @@ class Settings:
     kl_rechecks: int = 1
     drift_strategy: str = "greedy"
     sparrow: bool = False
+    sparrow_trials: int | None = None
 
     @classmethod
     def load(cls, path=None, **overrides):
@@ -96,6 +97,10 @@ class Settings:
 
     def __post_init__(self):
         kld.policy(self)
+        if self.sparrow_trials is not None:
+            if type(self.sparrow_trials) is not int or self.sparrow_trials < 0:
+                raise ValueError("sparrow_trials must be a nonnegative integer")
+            object.__setattr__(self, "sparrow", self.sparrow_trials > 0)
         if (
             not all(
                 type(x) is int
@@ -452,6 +457,7 @@ def run_search(
     output=None,
     n_trials=45,
     refinement_trials=20,
+    sparrow_trials=None,
     settings=None,
     principal_adapter=None,
     good="mlabonne/harmless_alpaca",
@@ -513,6 +519,8 @@ def run_search(
     if work.is_relative_to(path):
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
+    if sparrow_trials is not None:
+        settings = replace(settings, sparrow_trials=sparrow_trials)
     previous = ranking(work) if has_journal(work) else {}
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")
@@ -617,6 +625,7 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        identity["settings"].pop("sparrow_trials")
         if not settings.sparrow:
             identity["settings"].pop("sparrow")
         elif not getattr(session, "sparrow_sites", ()):
@@ -694,7 +703,10 @@ def run_search(
                 session, work, principal_adapter, expected=recorded_factors, token=hub_token
             )
             identity.update(principal_info)
-        propose = scheduler(session, settings.startup, settings.seed, max_kld=max_kld)
+        propose = scheduler(
+            session, settings.startup, settings.seed, max_kld=max_kld,
+            sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
+        )
         run_study(
             work,
             identity=identity,
