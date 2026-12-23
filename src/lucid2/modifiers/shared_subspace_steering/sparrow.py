@@ -167,28 +167,39 @@ def _plan(session):
     batches = []
     lengths = []
     digest = hashlib.sha256()
+    # Replay identifies logical positions. Cached activations also depend
+    # on where those tokens appeared in each padded forward pass.
+    layout = hashlib.sha256(len(session.good).to_bytes(8, "little"))
     for start in range(0, len(rows), local.batch_size):
         batch = rows[start : start + local.batch_size]
         inputs = local.batch(batch)
+        ids = inputs.get("input_ids")
+        if not torch.is_tensor(ids):
+            raise IneligibleFit("SPARROW requires aligned token masks")
         mask = inputs.get("attention_mask")
         if mask is None and hasattr(session, "sparrow_matrices") and len(batch) == 1:
             # The PTQ trainer processes a single unpadded sequence.
-            mask = torch.ones_like(inputs["input_ids"])
+            mask = torch.ones_like(ids, dtype=torch.bool)
         if (
-            mask is None
+            not torch.is_tensor(mask)
             or mask.ndim != 2
             or len(mask) != len(batch)
-            or "input_ids" not in inputs
-            or inputs["input_ids"].shape != mask.shape
+            or ids.shape != mask.shape
         ):
             raise IneligibleFit("SPARROW requires aligned token masks")
-        mask = mask.bool().cpu()
+        mask = mask.cpu()
+        if mask.dtype != torch.bool and not ((mask == 0) | (mask == 1)).all():
+            raise IneligibleFit("SPARROW requires a binary attention mask")
+        mask = mask.bool()
+        ids = ids.cpu().long()
+        layout.update(torch.tensor(mask.shape, dtype=torch.int64).numpy().tobytes())
+        layout.update(mask.contiguous().numpy().tobytes())
+        layout.update(ids.contiguous().numpy().tobytes())
         sizes = mask.sum(1)
         if not sizes.all():
             raise IneligibleFit("Empty SPARROW calibration row")
         lengths.extend(sizes.tolist())
-        ids = inputs["input_ids"].cpu()[mask]
-        digest.update(ids.long().contiguous().numpy().tobytes())
+        digest.update(ids[mask].contiguous().numpy().tobytes())
         batches.append((batch, mask))
 
     total = sum(lengths)
@@ -209,7 +220,7 @@ def _plan(session):
         last = mask.shape[1] - 1 - mask.flip(1).long().argmax(1)
         plan.append((batch, mask.shape, positions, last))
         start = stop
-    return plan, reference, digest.hexdigest()
+    return plan, reference, digest.hexdigest(), layout.digest()
 
 
 class _TrimmedCapture(Exception):
@@ -401,8 +412,8 @@ def backfit(shift, reference, inputs, p):
 
 def prepare(session, p, cache):
     source = p["source"]
-    plan, reference, digest = _plan(session)
-    if "sparrow" in cache and cache["sparrow"][2]["capture_digest"] == digest:
+    plan, reference, digest, layout = _plan(session)
+    if cache.get("sparrow_capture") == (digest, layout):
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
     good, bad = session.g[source], session.b[source]
@@ -452,6 +463,7 @@ def prepare(session, p, cache):
     if not math.isfinite(stats["residual_ratio"]):
         raise IneligibleFit("Nonfinite SPARROW residual")
     session.sparrow_stats = stats
+    cache["sparrow_capture"] = digest, layout
     cache["sparrow"] = axis, factors, stats
     return cache["sparrow"]
 

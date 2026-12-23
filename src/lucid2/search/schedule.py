@@ -703,18 +703,20 @@ def update_limit_probe(done, history, max_kld):
             return dict(leader.user_attrs["parameters"], update_limit=limit)
 
 
-def saturated_single(p, completed):
-    """An identical fit above its recorded single-writer cap cannot move farther."""
-    if len(p["writers"]) != 1 or "parent" in p or p["fit"] != "regression":
+def saturated_fit(p, completed):
+    """A strength change is redundant only if every writer stays capped."""
+    if "parent" in p or not p["writers"]:
+        return False
+    if p["fit"] != "sparrow" and not (p["fit"] == "regression" and len(p["writers"]) == 1):
         return False
     for trial in completed:
         stats = trial.user_attrs.get("writer_stats", {})
-        if len(stats) != 1:
+        if len(stats) != len(p["writers"]):
             continue
-        info = next(iter(stats.values()))
-        if info.get("clipped") and p["strength"] >= info["applied"]:
-            if dict(trial.user_attrs["parameters"], strength=p["strength"]) == p:
-                return True
+        if dict(trial.user_attrs["parameters"], strength=p["strength"]) != p:
+            continue
+        if all(info.get("clipped") and p["strength"] >= info["applied"] for info in stats.values()):
+            return True
     return False
 
 
@@ -1498,7 +1500,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 continue
             tried.add(key)
             rejected.append(p)
-            if not packed and saturated_single(p, done):
+            if not packed and saturated_fit(p, done):
                 duplicates += 1
                 continue
             direction_probe = p is current_rotation

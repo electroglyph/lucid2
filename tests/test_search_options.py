@@ -204,7 +204,7 @@ def test_stream_probe_skips_rejected_second_scale():
     row.user_attrs["rejected"] = [probe]
     assert schedule.stream_probe(schedule.observations([row]), [base], 0.1) is None
     row.user_attrs["writer_stats"] = {"0.0": dict(clipped=False)}
-    assert not schedule.saturated_single(dict(base, writers=[[0, 0]]), [row])
+    assert not schedule.saturated_fit(dict(base, writers=[[0, 0]]), [row])
 
 
 def test_adaptive_startup_covers_unseen_joint_groups():

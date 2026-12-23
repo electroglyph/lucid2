@@ -495,7 +495,7 @@ def test_trimmed_parallel_target_retries_full_capture(monkeypatch):
     s.local.get_layers = lambda: [None, layer]
     s.local.get_logits = lambda rows: layer(torch.zeros(len(rows), 1, 2, 4))
     s.local.forward_all_tokens = lambda rows: layer(torch.ones(*s.local.batch(rows)["input_ids"].shape, 2, 4))
-    plan, _, _ = sparrow._plan(s)
+    plan, _, _, _ = sparrow._plan(s)
     ends = sparrow._capture(s, plan, 1, [])["ends"]
     assert torch.equal(ends, torch.ones(6, 8))
     assert not layer._forward_hooks
@@ -556,3 +556,61 @@ def test_pruned_sparrow_identifies_its_phase(monkeypatch):
     trial = optuna.create_study().ask()
     assert scheduler(s, 2, 19, sparrow_trials=1)(trial) is None
     assert "SPARROW" in trial.user_attrs["skip_reason"]
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), -1., .5])
+def test_nonbinary_masks_do_not_turn_padding_into_training_tokens(monkeypatch, invalid):
+    s = fixture(monkeypatch)
+    batch = s.local.batch
+
+    def malformed(rows):
+        inputs = batch(rows)
+        inputs["attention_mask"] = torch.where(inputs["attention_mask"], 1., invalid)
+        return inputs
+
+    s.local.batch = malformed
+    with pytest.raises(IneligibleFit, match="mask"):
+        s.apply(params(s))
+    assert not s.original
+
+
+def test_changed_batch_layout_recomputes_position_sensitive_fit(monkeypatch):
+    s = fixture(monkeypatch)
+    p = params(s)
+
+    def absolute_positions(module, args):
+        return (args[0] + torch.arange(args[0].size(1)).view(1, -1, 1),)
+
+    s.local.model[0].register_forward_pre_hook(absolute_positions)
+    first = s.apply(p)
+    capture = s.sparrow_stats["capture_digest"]
+    s.restore()
+    s.local.batch_size = 1
+    changed = s.apply(p)
+    s.restore()
+    s.release_caches()
+    fresh = s.apply(p)
+    assert first != fresh
+    assert s.sparrow_stats["capture_digest"] == capture
+    assert changed == fresh
+    s.restore()
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_sparrow_strength_plateau_requires_every_writer(monkeypatch, count):
+    from lucid2.search import schedule
+
+    s = fixture(monkeypatch)
+    p = next(q for q in locations(s) if q["fit"] == "sparrow" and len(q["writers"]) == count)
+    digest = s.apply(p)
+    stats = s.writer_stats
+    s.restore()
+    stronger = dict(p, strength=p["strength"] * 2)
+    assert s.apply(stronger) == digest
+    s.restore()
+    prior = NS(user_attrs={"parameters": p, "writer_stats": stats})
+    assert schedule.saturated_fit(stronger, [prior])
+    assert not schedule.saturated_fit(dict(stronger, gate=0), [prior])
+    assert not schedule.saturated_fit(dict(p, strength=.01), [prior])
+    next(iter(stats.values()))["clipped"] = False
+    assert not schedule.saturated_fit(stronger, [prior])
