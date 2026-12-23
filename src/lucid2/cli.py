@@ -114,7 +114,6 @@ def _cmd_run(args):
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
-        sparrow_feedback=args.sparrow_feedback,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -190,7 +189,6 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
-        sparrow_feedback=args.sparrow_feedback,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -563,9 +561,6 @@ def build_parser() -> argparse.ArgumentParser:
             "--min-improvement",
             type=float,
             help="Negligible compliance gain in [0,1] for early stopping",
-        )
-        command.add_argument(
-            "--sparrow-feedback", help="Separate labeled calibration JSONL or dataset for up to two SPARROW refinements"
         )
         command.add_argument(
             "--holdout", type=str, help="Separate held-out evaluation JSONL or dataset"

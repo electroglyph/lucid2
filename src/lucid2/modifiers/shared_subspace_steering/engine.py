@@ -588,7 +588,6 @@ class Session:
 
     def release_caches(self):
         """Drop only recomputable state between restored trials."""
-        self._feedback_fit = None
         self._fit_versions = {}
         self._fit_cache = {}
         self.ridge_cache.clear()

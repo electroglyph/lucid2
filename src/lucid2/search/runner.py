@@ -478,7 +478,6 @@ def run_search(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
-    sparrow_feedback=None,
     archive=True,
     archive_repo=None,
     archive_private=False,
@@ -585,15 +584,6 @@ def run_search(
             rows(holdout, hub_token=hub_token) if holdout is not None else None,
             [*g, *b, *scorer.prompts, *controls],
         )
-    feedback = None
-    if sparrow_feedback is not None:
-        if not settings.sparrow:
-            raise ValueError("SPARROW feedback requires SPARROW trials")
-        feedback = panel(
-            rows(sparrow_feedback, hub_token=hub_token),
-            [*g, *b, *scorer.prompts, *controls, *(held_out.prompts if held_out else ())],
-            name="SPARROW feedback",
-        )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
     print(
@@ -652,11 +642,6 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
-        if feedback is not None:
-            from .holdout import fingerprint
-
-            session.sparrow_feedback = feedback
-            identity["sparrow_feedback_v1"] = fingerprint(feedback)
         for k, v in SAMPLING.items():
             if identity["settings"][k] == v:
                 del identity["settings"][k]
@@ -914,8 +899,6 @@ def run_search(
                 controls=[dict(text=t) for t in controls],
                 holdout=labeled(held_out),
             )
-            if feedback is not None:
-                inputs["sparrow_feedback"] = labeled(feedback)
             config = dict(
                 **principal_info,
                 source=_archive_source,

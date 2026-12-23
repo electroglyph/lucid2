@@ -195,9 +195,7 @@ def trial_techniques(trial):
         yield "Additional techniques", "packed projection comparison"
     if p.get("axis_modes"):
         yield "Additional techniques", "SPARROW shared reasoning axis"
-    if "feedback" in p.get("composition", {}):
-        yield "Refinements", "SPARROW answer feedback"
-    elif p.get("composition", {}).get("probe"):
+    if p.get("composition", {}).get("probe"):
         yield "Additional techniques", "principal block probe"
     elif "transfers" in p.get("composition", {}):
         yield "Additional techniques", "principal move crossover"

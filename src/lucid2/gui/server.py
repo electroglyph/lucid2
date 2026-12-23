@@ -238,7 +238,7 @@ def _append_search_options(argv, payload):
     for key in ("private", "upload_lora", "upload_diagnostics", "no_archive"):
         if _bool(payload.get(key)):
             argv.append("--" + key.replace("_", "-"))
-    for key in ("good", "bad", "principal_adapter", "sparrow_feedback", "holdout", "archive_repo", "revision", "kl_prompts"):
+    for key in ("good", "bad", "principal_adapter", "holdout", "archive_repo", "revision", "kl_prompts"):
         if value := _clean_str(payload.get(key)):
             argv.extend(["--" + key.replace("_", "-"), value])
     if payload.get("system_prompt") is not None:

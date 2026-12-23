@@ -190,7 +190,6 @@ def caches(session):
             session,
             (
                 "_fit_cache",
-                "_feedback_fit",
                 "ridge_cache",
                 "joint_cache",
                 "memory_cache",
@@ -536,7 +535,7 @@ def payload(report):
         for key in ("sparrow_stats", "donor_sparrow_stats"):
             if stats := source.get(key):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
-                for field in ("normalized_writers", "linear_attention_writers", "feedback"):
+                for field in ("normalized_writers", "linear_attention_writers"):
                     if stats.get(field):
                         trial[key][field] = stats[field]
         if source.get("rejected"):

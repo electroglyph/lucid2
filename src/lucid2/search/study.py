@@ -270,7 +270,6 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     encoded = storage_policy(session)
     enable(encoded, 46)
     enable(getattr(propose, "sparrow_plan", None), 54)
-    enable(getattr(session, "sparrow_feedback", None) is not None, 58)
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
@@ -415,9 +414,7 @@ def run_study(
                 trial.set_user_attr("phase", "composition")
                 trial.set_user_attr(
                     "phase_reason",
-                    "SPARROW feedback"
-                    if "feedback" in refinement["composition"]
-                    else "principal block probe"
+                    "principal block probe"
                     if refinement["composition"].get("probe")
                     else "principal move crossover"
                     if "transfers" in refinement["composition"]
@@ -787,8 +784,6 @@ def run_study(
                 spec = params["composition"]
                 if spec.get("probe"):
                     donors = "principal block probe"
-                elif "feedback" in spec:
-                    donors = f"SPARROW feedback round {1 + len(spec['feedback'])}"
                 elif "transfers" in spec:
                     donors = ", ".join(f"#{m['trial']}" for m in spec["transfers"])
                 else:

@@ -391,9 +391,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
         normalized_writers=[1], linear_attention_writers=[1],
     )
     row["donor_sparrow_stats"] = dict(row["sparrow_stats"], active=3)
-    feedback = [{"primary": {"matches": 1, "draws": 2}}]
-    row["sparrow_stats"]["feedback"] = feedback
-    report["validation"] = {"reasoning_modes": {"stock": feedback[0]}}
+    report["validation"] = {"reasoning_modes": {"stock": {"primary": {"matches": 1, "draws": 2}}}}
     api = Mock()
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
     upload = PeriodicDiagnostics("org/model", interval=1)
@@ -404,7 +402,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"
     assert data["trials"][0]["sparrow_stats"] == dict(
-        positions=32, active=8, residual_ratio=0.25, normalized_writers=[1], linear_attention_writers=[1], feedback=feedback
+        positions=32, active=8, residual_ratio=0.25, normalized_writers=[1], linear_attention_writers=[1]
     )
     assert data["reasoning_modes"] == report["validation"]["reasoning_modes"]
     assert data["trials"][0]["donor_sparrow_stats"]["active"] == 3

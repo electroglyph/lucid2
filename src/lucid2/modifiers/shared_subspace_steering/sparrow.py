@@ -243,7 +243,7 @@ class _TrimmedCapture(Exception):
     """A decoder may apply its final-logit shortcut inside earlier blocks."""
 
 
-def _capture(session, plan, source, writers, axis=None, *, answers=False):
+def _capture(session, plan, source, writers, axis=None):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
     layers = local.get_layers()
@@ -255,7 +255,7 @@ def _capture(session, plan, source, writers, axis=None, *, answers=False):
     width = session.g[source].size(-1)
 
     full_forward = getattr(local, "forward_all_tokens", None)
-    retry = callable(full_forward) and not answers
+    retry = callable(full_forward)
 
     def record(key, value, features):
         if (
@@ -294,7 +294,7 @@ def _capture(session, plan, source, writers, axis=None, *, answers=False):
 
         def target(_, args, out):
             record(
-                "answers" if answers else "ends" if axis is None else "projection",
+                "ends" if axis is None else "projection",
                 out[0] if isinstance(out, tuple) else out,
                 streams * width,
             )
@@ -319,10 +319,7 @@ def _capture(session, plan, source, writers, axis=None, *, answers=False):
             current = set()
             ends = torch.arange(b) * length + last
             try:
-                if answers:
-                    batch = {k: v.to(local.model.device) for k, v in batch.items()}
-                    local.model(**batch, use_cache=False)
-                elif retry or not callable(full_forward):
+                if retry or not callable(full_forward):
                     local.get_logits(batch)
                 else:
                     full_forward(batch)
@@ -334,7 +331,7 @@ def _capture(session, plan, source, writers, axis=None, *, answers=False):
                 full_forward(batch)
             if len(current) != 1 + len(writers) * (2 if connections else 1):
                 raise IneligibleFit("Missing SPARROW capture")
-            start += b if axis is None and not answers else len(positions)
+            start += b if axis is None else len(positions)
     return saved
 
 

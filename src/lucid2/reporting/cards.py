@@ -370,13 +370,7 @@ def _method_lines(row, title, modes):
             ]
         )
     spec = params.get("composition")
-    if spec and "feedback" in spec:
-        lines.append(f"- **SPARROW answer feedback** Anchor trial {spec['anchor_trial']}, "
-                     f"round {1 + len(spec['feedback'])}, gain {spec['gain']:g}.")
-        for index, counts in enumerate(row.get("sparrow_stats", {}).get("feedback", []), 1):
-            summary = ", ".join(f"{label} {c['matches']}/{c['draws']}" for label, c in counts.items())
-            lines.append(f"  - Round {index} parent calibration matches · {summary}")
-    elif spec and "transfers" in spec:
+    if spec and "transfers" in spec:
         method = (
             "Principal block probe" if spec.get("probe") else "Principal move crossover"
         )

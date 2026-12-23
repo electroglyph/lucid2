@@ -16,5 +16,5 @@ See ACKNOWLEDGEMENTS.md for the research and LiberShift credits.
 SPARROW
 Copyright 2026 the SPARROW authors
 
-Lucid2 adapts token fitting and answer refinement from SPARROW (e3fcaf8)
+Lucid2 adapts the stage 1 token fitting method from SPARROW (e3fcaf8)
 under Apache-2.0. See ACKNOWLEDGEMENTS.md for the source and changes.

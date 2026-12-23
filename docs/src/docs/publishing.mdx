@@ -98,8 +98,6 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `sparrow_trials` | Number of initial attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The fit residual is measured before this normalization. Older reports omit the field. |
 | `trials[].parameters.axis_modes` | Additional reasoning modes sharing the primary SPARROW direction. |
-| `trials[].parameters.composition.feedback` | Prior feedback steps. An empty list denotes round one. Absence means no feedback fit. |
-| `trials[].sparrow_stats.feedback` | Parent calibration matches and draws by round and mode. Only aggregate counts are included. |
 | `reasoning_modes` | Paired stock and winner counts after selection. `closed` and `unclosed` refer to observed reasoning delimiters. `repeated` counts responses with three consecutive copies of an eight-token block. |
 | `trials[].sparrow_stats.linear_attention_writers` | Zero-based indices of fitted linear attention outputs. Added in 0.13.4 and omitted when none were fitted. The same field can appear in donor statistics. |
 | `trials[].donor_sparrow_stats` | Optional SPARROW donor measurements. Capture digests stay private. |

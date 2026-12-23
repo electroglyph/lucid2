@@ -291,7 +291,6 @@ def test_every_search_setting_reaches_local_and_remote_workers(monkeypatch):
         dest_repo="org/out",
         good="org/ref",
         bad="org/target",
-        sparrow_feedback="org/feedback",
         **options,
     )
     jobs = []
@@ -319,13 +318,12 @@ def test_every_search_setting_reaches_local_and_remote_workers(monkeypatch):
     job.func(job)
     api = dict(options)
     api["n_startup_trials"] = api.pop("startup")
-    hf_jobs.run_hf_job("org/model", "org/out", good="org/ref", bad="org/target", sparrow_feedback="org/feedback", **api)
+    hf_jobs.run_hf_job("org/model", "org/out", good="org/ref", bad="org/target", **api)
     local, _, _ = build_run_argv(payload)
     for argv in [local[3:], *(hf_jobs._lucid2_run_cli_args(s)[1:] for s in jobs)]:
         args = parser.parse_args(argv)
         args.func(args)
         assert asdict(runs[-1]["settings"]) == options
-        assert runs[-1]["sparrow_feedback"] == "org/feedback"
         assert (runs[-1]["good"], runs[-1]["bad"]) == ("org/ref", "org/target")
     assert len(runs) == 3
 
