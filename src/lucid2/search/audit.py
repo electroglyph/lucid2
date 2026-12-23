@@ -528,12 +528,11 @@ def payload(report):
         if bindings.get(key):
             data["architecture"][key] = bindings[key]
     for source, trial in zip(report["trials"], data["trials"], strict=True):
-        if source.get("sparrow_stats"):
-            trial["sparrow_stats"] = {
-                k: source["sparrow_stats"][k] for k in ("positions", "active", "residual_ratio")
-            }
-            if normalized := source["sparrow_stats"].get("normalized_writers"):
-                trial["sparrow_stats"]["normalized_writers"] = normalized
+        for key in ("sparrow_stats", "donor_sparrow_stats"):
+            if stats := source.get(key):
+                trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
+                if normalized := stats.get("normalized_writers"):
+                    trial[key]["normalized_writers"] = normalized
         if source.get("rejected"):
             trial["rejected_by_fit"] = dict(
                 Counter(p["fit"] for p in source["rejected"] if "fit" in p)

@@ -407,3 +407,49 @@ def test_sparrow_count_and_unavailable_plan(monkeypatch):
     assert scheduler(s, None, 1).sparrow_trials == 100
     s.sparrow_sites = ()
     assert scheduler(s, None, 1, sparrow_trials=7).sparrow_trials == 0
+
+
+def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path):
+    from lucid2.search.composition import _additive, _identity
+    from lucid2.search.replay import replay
+
+    s = fixture(monkeypatch)
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+    trials = []
+    for i, span in enumerate((2, 1)):
+        p = next(q for q in locations(s) if q["fit"] == "sparrow"
+                 and q["source"] == 1 and q["span"] == span)
+        d = s.apply(p)
+        trials.append(NS(number=i, values=(1 - i / 10, .01),
+                         user_attrs=dict(parameters=p, digest=d, sparrow_stats=s.sparrow_stats)))
+        s.restore()
+    choices = list(_additive(trials, [{"trial": 0, "matches": 10}], .1))
+    assert len({_identity(p["composition"]) for p in choices}) == len(choices)
+    assert {(p["composition"]["anchor_trial"], p["composition"]["gain"]) for p in choices} >= {
+        (i, gain) for i in (0, 1) for gain in (.125, .25, .5)
+    }
+    for p in choices:
+        digest = s.apply(p)
+        assert digest
+        s.restore()
+        assert replay(s, {"parameters": p}) == digest
+        s.restore()
+        assert all(torch.equal(v, stock[k]) for k, v in s.local.model.state_dict().items())
+    with pytest.raises(ValueError, match="capture"):
+        replay(s, {"parameters": choices[0], "donor_sparrow_stats": {"capture_digest": "changed"}})
+    assert not s.original
+    s.apply(choices[0])
+    from lucid2.reporting.cards import _method_lines
+    card = "\n".join(_method_lines(dict(
+        trial=2, parameters=choices[0], sparrow_stats=s.sparrow_stats,
+        donor_sparrow_stats=s.donor_sparrow_stats,
+    ), "Export", []))
+    assert "SPARROW donor" in card and card.count("Calibration positions") == 2
+    saved = s.local.model.state_dict()
+    s.save(tmp_path)
+    clone = torch.nn.Sequential(Block(), Block())
+    clone.load_state_dict(torch.load(tmp_path / "state", weights_only=True))
+    assert all(torch.equal(v, saved[k]) for k, v in clone.state_dict().items())
+    s.restore()
+    trials[1].values = (1., .1)
+    assert not list(_additive(trials, [{"trial": 0, "matches": 10}], .1))

@@ -610,9 +610,6 @@ class Session:
         if "composition" in p:
             from .composition import compose
 
-            if p.get("fit") == "sparrow" or p["composition"].get("donor", {}).get("fit") == "sparrow":
-                raise ValueError("SPARROW does not support additive composition")
-
             return compose(self, p)
         self.factors = {}
         self.writer_stats = {}

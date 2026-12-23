@@ -307,6 +307,26 @@ def _window_lines(params, packed):
     return lines
 
 
+def _sparrow_lines(params, capture):
+    lines = []
+    if capture:
+        lines.append(
+            f"- **Calibration positions** {capture['active']} of {capture['positions']} "
+            "requested a nonzero change."
+        )
+        if normalized := capture.get("normalized_writers"):
+            lines.append(
+                "- **Attention outputs followed by token-local normalization** "
+                + ", ".join(map(str, normalized))
+            )
+    lines.extend([
+        f"- **Target block** {params['source']} · span {params['span']}",
+        f"- **Gate** {params['gate']:g} · reference weight {params['reference_weight']:g}",
+        f"- **Backfitting passes** {params['passes']}",
+    ])
+    return lines
+
+
 def _method_lines(row, title, modes):
     params = row["parameters"]
     fit = params["fit"]
@@ -327,21 +347,7 @@ def _method_lines(row, title, modes):
             f"{row['packed_parents'][0]} while keeping the same writers and fit settings."
         )
     if fit == "sparrow":
-        if capture := row.get("sparrow_stats"):
-            lines.append(
-                f"- **Calibration positions** {capture['active']} of {capture['positions']} "
-                "requested a nonzero change."
-            )
-            if normalized := capture.get("normalized_writers"):
-                lines.append(
-                    "- **Attention outputs followed by token-local normalization** "
-                    + ", ".join(map(str, normalized))
-                )
-        lines.extend([
-            f"- **Target block** {params['source']} · span {params['span']}",
-            f"- **Gate** {params['gate']:g} · reference weight {params['reference_weight']:g}",
-            f"- **Backfitting passes** {params['passes']}",
-        ])
+        lines.extend(_sparrow_lines(params, row.get("sparrow_stats")))
     if fit == "principal":
         source = _principal_source(params)
         if params["basis"] == "trial":
@@ -379,6 +385,11 @@ def _method_lines(row, title, modes):
             f"{spec['gain']:g} × the deployed weight change from "
             f"trial {spec['donor_trial']} ({donor['fit']})."
         )
+        if spec.get("requested_gain", spec["gain"]) != spec["gain"]:
+            lines.append(f"  - **Initial donor gain** {spec['requested_gain']:g} before KL backtracking.")
+        if donor["fit"] == "sparrow":
+            lines.append("  - **SPARROW donor**")
+            lines.extend("    " + line for line in _sparrow_lines(donor, row.get("donor_sparrow_stats")))
         if donor.get("branches"):
             lines.append(f"  - **Donor writers** {donor['branches']} ({donor['basis']} basis)")
         lines.extend("  " + line for line in _window_lines(donor, bool(donor.get("_encoded_projections"))))

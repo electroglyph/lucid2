@@ -262,6 +262,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(principal, 26, 28, 29, 30, 31, 32, 33)
     enable(stock - principal or getattr(session, "principal_factors", None), 38)
     enable(composition, 39, 43)
+    enable(composition and getattr(propose, "sparrow_plan", None), 56)
     enable(composition and not hasattr(session, "capture_composition"), 44)
     encoded = storage_policy(session)
     enable(encoded, 46)

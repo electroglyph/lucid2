@@ -68,6 +68,11 @@ def pairs(trials, results, limit):
                 for j in donors:
                     if (j in evidence) != measured or j == parents[i]:
                         continue
+                    if "sparrow" in (params[i]["fit"], params[j]["fit"]):
+                        # The stronger edit may already contain every donor writer.
+                        if new_sites == bool(sites[j] - sites[i]) and valid[i].user_attrs["digest"] != valid[j].user_attrs["digest"]:
+                            yield valid[i], valid[j]
+                        continue
                     if new_sites:
                         if sites[j] - sites[i]:
                             yield valid[i], valid[j]
@@ -297,13 +302,13 @@ def _identity(spec):
         return spec["anchor_digest"], tuple(
             sorted(tuple(m["move"]) for m in spec["transfers"])
         )
-    return spec["anchor_digest"], spec["donor_digest"]
+    key = spec["anchor_digest"], spec["donor_digest"]
+    return (*key, spec["requested_gain"]) if "requested_gain" in spec else key
 
 
 def candidates(study, trials, session, scorer, seed, limit, config):
     base = [
         t for t in trials if t.user_attrs.get("phase") != "composition"
-        and t.user_attrs["parameters"]["fit"] != "sparrow"
     ]
     active = pilot_pool(base, limit, max(1, config.count))
     results = [{"trial": t.number, "matches": t.user_attrs["matches"]} for t in active]
@@ -359,20 +364,46 @@ def _additive(base, results, limit):
             return dict(p, _encoded_projections=attrs["encoded_projections"])
         return p
 
-    for anchor, donor in pairs(base, results, limit):
+    def proposal(anchor, donor, gain, token):
         a, d = anchor.user_attrs, donor.user_attrs
-        key = a["digest"], d["digest"]
-        yield dict(
+        return dict(
             recipe(a),
             composition={
                 "anchor_trial": anchor.number,
                 "donor_trial": donor.number,
-                "anchor_digest": key[0],
-                "donor_digest": key[1],
+                "anchor_digest": a["digest"],
+                "donor_digest": d["digest"],
                 "donor": recipe(d),
-                "gain": 1.0,
+                "gain": gain,
+                **({"requested_gain": gain} if token else {}),
             },
         )
+
+    # Reserve alternating opportunities for the existing non-token pairs.
+    def ordinary():
+        for a, d in pairs(base, results, limit):
+            if "sparrow" not in (a.user_attrs["parameters"]["fit"], d.user_attrs["parameters"]["fit"]):
+                yield proposal(a, d, 1.0, False)
+
+    def token_pairs():
+        if not any(t.user_attrs["parameters"]["fit"] == "sparrow" for t in base):
+            return
+        visited = set()
+        for a, d in pairs(base, results, limit):
+            anchor = a.user_attrs["parameters"]
+            if "sparrow" not in (anchor["fit"], d.user_attrs["parameters"]["fit"]):
+                continue
+            key = frozenset((a.user_attrs["digest"], d.user_attrs["digest"]))
+            if key in visited:
+                continue
+            visited.add(key)
+            for gain in (0.5, 0.125, 0.25, 1.0):
+                yield proposal(a, d, gain, True)
+                if gain != 1.0 and "parent" not in anchor:
+                    yield proposal(d, a, gain, True)
+
+    for group in zip_longest(token_pairs(), ordinary()):
+        yield from (p for p in group if p is not None)
 
 
 def deploy(session, trial, params, limit, measure, seen, rejected=None):
@@ -416,6 +447,10 @@ def deploy(session, trial, params, limit, measure, seen, rejected=None):
                     trial.set_user_attr("composition_probes", [*probes, probe])
                     trial.set_user_attr("digest", digest)
                     trial.set_user_attr("writer_stats", session.writer_stats)
+                    if params.get("fit") == "sparrow":
+                        trial.set_user_attr("sparrow_stats", session.sparrow_stats)
+                    if spec.get("donor", {}).get("fit") == "sparrow":
+                        trial.set_user_attr("donor_sparrow_stats", session.donor_sparrow_stats)
                     trial.set_user_attr(
                         "composition", {k: v for k, v in spec.items() if k != "donor"}
                     )

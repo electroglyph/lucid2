@@ -1336,3 +1336,28 @@ def test_refinement_progress_survives_interrupted_selection(tmp_path, monkeypatc
     assert f"winner #{winner.number}" in api.upload_file.call_args.kwargs["commit_message"]
     run(2, 1, diagnostics=uploader())
     assert api.upload_file.call_count == 2
+
+
+def test_sparrow_pair_resume_tracks_requested_gain_and_preserves_other_methods():
+    from lucid2.search.composition import candidates
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(3)]
+    trials[1].user_attrs["parameters"]["fit"] = "sparrow"
+    for t in trials:
+        t.user_attrs["matches"] = 10 - t.number
+    history = []
+    study = NS(get_trials=lambda **kwargs: history)
+
+    def proposals():
+        return [p["composition"] for p in candidates(
+            study, trials, NS(), None, 888, .1, Finalists(1, 1, 1)
+        )]
+
+    initial = proposals()
+    assert initial[0]["donor_trial"] == 1
+    assert initial[1]["donor_trial"] == 2 and initial[1]["gain"] == 1
+    assert initial[2]["anchor_trial"] == 1
+    for i, state in enumerate(("COMPLETE", "PRUNED")):
+        saved = dict(initial[i], gain=.03125)
+        history.append(NS(state=NS(name=state), user_attrs={"composition": saved}))
+    assert proposals() == initial[2:]

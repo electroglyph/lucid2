@@ -23,12 +23,16 @@ def compose(session, params):
     try:
         if "transfers" in spec:
             return _crossover(session, anchor, spec)
-        donor = spec["donor"]
+        donor = spec.get("donor")
+        if not donor:
+            raise ValueError("Missing composition donor")
         if "composition" in donor or "parent" in donor:
             raise ValueError("Invalid additive composition")
         if session.apply(donor) != spec["donor_digest"]:
             raise ValueError("Composition donor replay digest mismatch")
         donor_stats = session.writer_stats.copy()
+        if donor.get("fit") == "sparrow":
+            session.donor_sparrow_stats = session.sparrow_stats.copy()
         capture = getattr(session, "capture_composition", None)
         merge = capture() if capture else _capture(session)
         session.restore()

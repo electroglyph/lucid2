@@ -22,6 +22,7 @@ def _donor_row(row):
     composition = row.get("writer_stats", {}).get("composition", {})
     return {
         "parameters": row["parameters"]["composition"]["donor"],
+        "sparrow_stats": row.get("donor_sparrow_stats", {}),
         "writer_stats": {"composition": composition},
     }
 
@@ -196,6 +197,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "principal move crossover"
     elif "composition" in p:
         yield "Additional techniques", "additive composition"
+        if "requested_gain" in p["composition"]:
+            yield "Refinements", "SPARROW additive refinement"
         yield from trial_techniques(_donor_row(trial))
     fit = p["fit"]
     if fit in ("joint", "oblique") and p.get("basis"):
