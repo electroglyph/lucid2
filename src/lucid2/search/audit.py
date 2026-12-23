@@ -139,6 +139,8 @@ def environment(session, seed, identity, scorer):
         ),
         memory=resources(),
     )
+    if "ternary_decode" in identity:
+        result["ternary_decode"] = identity["ternary_decode"]
     torch = sys.modules.get("torch")
     if torch is not None:
         result.update(

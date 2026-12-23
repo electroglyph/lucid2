@@ -18,6 +18,8 @@ The first run measures the original model and screens up to 12 edits. By default
 
 `lucid2 trials study` prints JSON. Check `baseline`, then compare each trial’s `score`, `mean_kl` and `eligible` flag. You can also run `lucid2 gui` for the browser interface.
 
+Lucid2 reads text-only `glimmer-ternary-v2` archives directly. On Loyal-Puli-30B, a CPU check found 104 candidate writers, restored stock weights and reproduced a controlled edit after export and reload. CUDA checks covered individual projections and a synthetic decoder. Full checkpoint evaluation and AMD runtime verification remain outstanding. See [packed formats](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#how-packed-weights-are-handled).
+
 ## How Lucid2 chooses an edit
 
 Lucid2 measures how each output projection writes into the residual stream. Those measurements determine which of seven [editing techniques](https://electroglyph.github.io/lucid2/docs/how-it-works/#techniques) it can try. Regression learns a mapping from inputs to steering directions. Suppression, redirection and convolution edits address measured leakage. Joint and oblique projection can steer several writers together. Principal fitting estimates a rank-one update per writer from stock calibration, a scored trial or a supplied LoRA. The stock planner ranks windows by held-out calibration responses and tests periodic writer gains alongside uniform gains. On Qwen4-35B-A3B, the supplied-adapter path reproduced all 23 edited weights in a verified run. Other layouts are covered by synthetic tests.

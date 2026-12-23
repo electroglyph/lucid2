@@ -10,6 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lucid2.edit.safetensors_io import read_safetensors_header, read_weight_index
 
+from . import ternary
+
 CHUNK = 4 << 20
 NAME = "lucid2-edit.zip"
 
@@ -23,7 +25,7 @@ def digest(path):
 
 
 def segments(path, *, check_payload=True):
-    if path.suffix != ".safetensors":
+    if path.suffix not in (".safetensors", ".st"):
         return {}, 0
     h, offset = read_safetensors_header(path, check_payload=check_payload)
     return {k: v for k, v in h.items() if k != "__metadata__"}, offset
@@ -136,7 +138,7 @@ def _check_shards(source, files):
     pack = source / "pack.json"
     if pack.is_file():
         required.update(
-            Path(name).as_posix() for name in json.loads(pack.read_text())["files"]
+            Path(name).as_posix() for name in ternary.packed_files(json.loads(pack.read_text()))
         )
     if missing := required.difference(files):
         raise ValueError(f"Missing compact edit shards: {sorted(missing)}")
@@ -147,7 +149,7 @@ def build(source, stage, row, session):
     files = sorted(
         p
         for p in stage.rglob("*")
-        if p.is_file() and p.suffix in (".gguf", ".safetensors")
+        if p.is_file() and p.suffix in (".gguf", ".safetensors", ".st")
     )
     _check_shards(source, {p.relative_to(stage).as_posix() for p in files})
     if not files:
@@ -266,7 +268,7 @@ def apply_compact_edit(source, artifact, output):
                 if (
                     f.is_file()
                     and (f in code or _model_file(rel) or rel.as_posix() in packed)
-                    and f.suffix not in (".safetensors", ".gguf")
+                    and f.suffix not in (".safetensors", ".gguf", ".st")
                 ):
                     dest = stage / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -276,7 +278,7 @@ def apply_compact_edit(source, artifact, output):
             if (
                 rel.is_absolute()
                 or any(p.startswith(".") for p in rel.parts)
-                or rel.suffix not in (".safetensors", ".gguf")
+                or rel.suffix not in (".safetensors", ".gguf", ".st")
             ):
                 raise ValueError("Unsafe compact edit path")
             dest = stage / rel
@@ -284,7 +286,9 @@ def apply_compact_edit(source, artifact, output):
             reconstruct(
                 archive, source if source.is_file() else source / rel, dest, entry
             )
-        if (stage / "pack.json").is_file():
+        if ternary.supports(stage):
+            ternary.write_checksums(stage)
+        elif (stage / "pack.json").is_file():
             sums = stage / "SHA256SUMS"
             names = [line.split("  ", 1)[1] for line in sums.read_text().splitlines()]
             sums.write_text(

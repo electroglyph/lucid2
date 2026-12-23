@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+from lucid2.infra import ternary
 from lucid2.infra.model_code import checkpoint_sources
 from .manifest import TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
@@ -325,11 +326,11 @@ def _load(path, settings, stack, ptq, native):
         elif (path / "pack.json").exists():
             if settings.custom_code:
                 raise ValueError("Packed models use the built-in decoder")
-            from lucid2.modifiers.shared_subspace_steering.packed_moe import (
-                load_archive,
-            )
-
-            loader = load_archive
+            if ternary.supports(path):
+                from lucid2.modifiers.shared_subspace_steering.ternary_archive import load
+            else:
+                from lucid2.modifiers.shared_subspace_steering.packed_moe import load_archive as load
+            loader = load
         elif _fractional(path):
             from lucid2.modifiers.shared_subspace_steering.q4_codec import (
                 load_fractional,
@@ -359,6 +360,8 @@ def _load(path, settings, stack, ptq, native):
             from lucid2.modifiers.shared_subspace_steering.consolidated import release
 
             stack.callback(release, loaded.model)
+        elif ternary.supports(path):
+            stack.callback(loaded.model.to_empty, device="meta")
         elif (path / "pack.json").is_file():
             from lucid2.modifiers.shared_subspace_steering.packed_moe import (
                 release_archive,
@@ -665,6 +668,9 @@ def run_search(
             ]
         if storage:
             identity["writer_storage"] = storage
+        decode = getattr(getattr(session, "codec", None), "ternary_decode", None)
+        if decode:
+            identity["ternary_decode"] = kernel_info["ternary_decode"] = decode
         nvfp4 = getattr(getattr(session, "codec", None), "backends", None)
         if nvfp4:
             identity["nvfp4_backends"] = nvfp4
@@ -895,6 +901,8 @@ def run_search(
 
 
 def packed_identity(path):
+    if ternary.supports(path):
+        return ternary.verify(path)
     from lucid2.modifiers.shared_subspace_steering.packed_moe import file_digest
 
     checks = (path / "SHA256SUMS").read_bytes()
@@ -910,7 +918,7 @@ def packed_identity(path):
             if file_digest(stream) != expected:
                 raise ValueError(f"Invalid packed checksum for {name}")
     meta = json.loads((path / "pack.json").read_bytes())
-    required = {"pack.json", *meta["files"], *meta.get("lookup", {}).values()}
+    required = {"pack.json", *ternary.packed_files(meta), *meta.get("lookup", {}).values()}
     if missing := required - names:
         raise ValueError(f"Missing packed checksums for {sorted(missing)}")
     return hashlib.sha256(checks).hexdigest()

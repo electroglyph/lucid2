@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Portable Triton unpack and Walsh-Hadamard rotation for aligned weight tiles."""
+
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _decode(Q, G, S, R, D, OUT, start, width: tl.constexpr, bits: tl.constexpr, X=None):
+    i = tl.arange(0, 512)
+    pos = tl.program_id(0) * 512 + i
+    col = pos % width
+    if bits == 0:
+        j = start + pos
+        byte = tl.load(Q + j // 5).to(tl.int32)
+        rem = j % 5
+        power = tl.where(
+            rem < 2,
+            tl.where(rem == 0, 1, 3),
+            tl.where(rem == 2, 9, tl.where(rem == 3, 27, 81)),
+        )
+        trit = byte // power % 3 - 1
+        group = tl.load(G + pos // 64).to(tl.int32)
+        idx = (group >> (2 * ((pos // 16) % 4))) & 3
+        gain = tl.where(
+            idx < 2, tl.where(idx == 0, 0.62, 0.86), tl.where(idx == 2, 1.12, 1.48)
+        )
+        level = tl.load(S + pos // 128).to(tl.float32)
+        scale = tl.exp2((level - 128.0) / 24.0) * tl.load(R + pos // width).to(
+            tl.float32
+        )
+        x = trit.to(tl.float32) * gain * scale
+    else:
+        if bits == 4:
+            byte = tl.load(Q + pos // 2).to(tl.int32)
+            code = ((byte >> (4 * (pos % 2))) & 15).to(tl.float32) - 7.5
+        else:
+            code = tl.load(Q + pos).to(tl.float32)
+        x = code * tl.load(S + pos // 64).to(tl.float32)
+    for stage in tl.static_range(9):
+        # Move the butterfly axis to the innermost dimension for split/join.
+        pair = tl.permute(tl.reshape(x, (256 >> stage, 2, 1 << stage)), (0, 2, 1))
+        a, b = tl.split(pair)
+        x = tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 2, 1)), (512,))
+    y = (x * 0.04419417382415922) * tl.load(D + col).to(tl.float32)
+    if X is None:
+        tl.store(OUT + pos, y)
+    else:
+        # Accumulate one partial dot product per rotation tile. Cast weights
+        # exactly as in the expanded BF16 path before applying the input.
+        row = tl.program_id(1)
+        inputs = tl.load(X + row * width + col).to(tl.float32)
+        partial = tl.sum(inputs * y.to(tl.bfloat16).to(tl.float32), 0)
+        tl.store(OUT + row * tl.num_programs(0) + tl.program_id(0), partial)
+
+
+def decode(q, g, s, r, d, offset, bits):
+    out = torch.empty((len(s), len(d)), device=q.device, dtype=torch.bfloat16)
+    with torch.cuda.device(q.device):
+        _decode[(out.numel() // 512,)](
+            q, g, s, r, d, out, offset, len(d), bits, num_warps=4
+        )
+    return out
+
+
+def matvec(x, q, g, s, r, d, bits):
+    """Small decode batches avoid writing and rereading expanded matrices."""
+    batch = x.numel() // len(d)
+    partials = torch.empty(
+        (batch, len(s), len(d) // 512), device=x.device, dtype=torch.float32
+    )
+    with torch.cuda.device(x.device):
+        _decode[(partials.numel() // batch, batch)](
+            q, g, s, r, d, partials, 0, len(d), bits, x.contiguous(), num_warps=4
+        )
+    return partials.sum(-1).to(x.dtype).view(*x.shape[:-1], len(s))

@@ -82,11 +82,13 @@ def plain_linear(module):
 
 
 def linear_output(module, width):
-    if (
-        not isinstance(module, nn.Linear)
-        or module.weight.is_meta
-        or not module.weight.is_floating_point()
-    ):
+    # Checking a packed writer must not materialize its entire dense matrix.
+    storage = getattr(module, "s3_storage", None)
+    dtype = getattr(module, "s3_decoded_dtype", None)
+    if isinstance(module, nn.Linear) and (storage is None or dtype is None):
+        storage = module.weight
+        dtype = storage.dtype
+    if not isinstance(module, nn.Linear) or storage.is_meta or not dtype.is_floating_point:
         raise ValueError("S³ requires a resident floating-point output projection")
     if module.out_features != width:
         raise ValueError("FFN and attention output widths differ")

@@ -6,7 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-WEIGHTS = (".safetensors", ".gguf", ".bin")
+from . import ternary
+
+WEIGHTS = (".safetensors", ".gguf", ".bin", ".st")
 INDEXES = (".safetensors.index.json", ".bin.index.json")
 PACKING = (
     "params.json",
@@ -108,7 +110,10 @@ def fingerprint(source):
                 metadata.update(_quantization(config))
         if "pack.json" in metadata:
             pack = metadata["pack.json"]
-            files.update(pack["files"])
+            declared = ternary.packed_files(pack)
+            if pack.get("format") == ternary.FORMAT and files != declared:
+                raise ValueError("Invalid ternary shard set")
+            files.update(declared)
             if "lookup_shape" in pack:
                 size = packed_lookup_bytes(*pack["lookup_shape"])
                 for name in pack.get("lookup", {}).values():
@@ -116,6 +121,8 @@ def fingerprint(source):
                         raise ValueError(f"Invalid lookup path: {name}")
                     if (root / name).stat().st_size != size:
                         raise ValueError(f"Invalid lookup shard size: {name}")
+    if any(name.endswith(".st") for name in files) and metadata.get("pack.json", {}).get("format") != ternary.FORMAT:
+        raise ValueError("Unrecognized .st checkpoint format")
     if not files or len({Path(f).suffix for f in files}) != 1:
         raise ValueError("Missing or mixed checkpoint weight formats")
     layouts = {}

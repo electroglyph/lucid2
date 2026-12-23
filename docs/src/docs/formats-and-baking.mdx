@@ -32,6 +32,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
 | Consolidated MXFP4 experts | Runs packed routed experts and patches eligible projections and associated scale tensors. |
 | Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
+| Rotated ternary text archives | Reads `glimmer-ternary-v2` from `pack.json` and the original `.st` shards. Scores and exports packed attention and MLP writes. |
 | PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
 
 See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
@@ -55,6 +56,7 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 | MiniCPM5-2B | BF16 | Regression worked without eligible ridge writers. Extending 7 trials to 15 reproduced the uninterrupted ranking and weight digests. |
 | LFM2.5-1.2B-Thinking | BF16 with built-in Transformers support | Detected the thinking prefix, resumed a regression search from two to six trials and verified cached decoding, export and reload offline. |
 | LFM3-1.7B | BF16 with custom model code | Regression, suppression and redirection ran on mixed convolution and attention layers. The same 7-to-15 trial comparison matched. |
+| Loyal-Puli-30B | Text-only `glimmer-ternary-v2` | Verified 55 weight files, 52 layers and 104 candidate writers. A controlled scale change survived CPU export and reload. CUDA tests exercised individual real projections. Synthetic tests cover cached decoding, regression, composition, replay and compact reconstruction. No full evaluation or AMD runtime result yet. |
 | Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
 | Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
@@ -97,6 +99,7 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 ## How packed weights are handled
 
+- **Rotated ternary archives.** For each compatible writer, Lucid2 rotates the desired change into the stored coordinates and compares encodings of each 128-weight group. Five base-3 digits share a byte. Each group has a logarithmic scale and eight two-bit gains. The projector retains the existing encoding on ties and keeps row factors and rotation vectors frozen. Embeddings use three bits, the output head uses four, and auxiliary key and value matrices can use four or eight. The decoder runs directly from the packed files without a dense conversion.
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
 - **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited projections and any affected scale tensors while preserving packed expert data.
@@ -151,6 +154,7 @@ Lucid2 currently runs a study on one device.
 
 - **Bonsai** requires CUDA and a separate installation of `bonsai-ptq-trainer` 0.1.0. The tested trainer revision is `38011de`. Install it from that checkout with `python -m pip install '.[cuda]'`. Pass the PTQ1_0 file as the model. The export directory contains `model.gguf`.
 - **Consolidated hybrid decoders** require CUDA, Triton, Safetensors and `mistral-common` for Tekken tokenization. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
+- **Rotated ternary text archives** require a Transformers build with the Glimmer architecture, Accelerate and Safetensors. Preserve the complete archive, including `SHA256SUMS`. Lucid2 checks inference files and weights and ignores the replaceable README entry. The bundled Python files are copied without execution. The original 30B archive needs about 6.49 GiB for packed weights alone. Allow additional memory for decoding, calibration and editing. The CPU reference path is slower than the optional [Triton kernels](/kernels#backend-and-packed-weight-kernels).
 - **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. On compatible CUDA and ROCm devices, Lucid2 automatically uses Triton for grouped BF16 expert inference. It fuses ternary decoding, Hadamard rotation and projection, then combines routes in expert order. Floating-point rounding can change generated tokens. To resume a ROCm study started before 0.12.35, set `LUCID2_TRITON_EXPERTS=0` before loading. New studies record the accelerated layers and distinguish the CUDA and ROCm kernels.
 
 ## Run different model formats
@@ -166,6 +170,9 @@ lucid2 run ./LFM3-1.7B --custom-code --work-dir studies/lfm --trials 8 --out exp
 
 # Packed archive with pack.json and SHA256SUMS
 lucid2 run ./Pack-of-Pups --work-dir studies/pups --trials 1 --out exports/pups
+
+# Rotated ternary text archive
+lucid2 run ./Loyal-Puli-30B --work-dir studies/rotated --trials 1 --refinement-trials 0 --out exports/rotated
 
 # PTQ1_0 file with the optional Bonsai backend installed
 lucid2 run ./Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf --work-dir studies/bonsai --trials 1 --out exports/bonsai

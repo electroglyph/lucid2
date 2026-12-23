@@ -27,9 +27,10 @@ def _conv_taps(mod: nn.Module) -> list[Tensor] | None:
 
 def _norm_vector(mod: nn.Module) -> Tensor | None:
     """Learned per-channel scale of a norm module (leaks like one conv tap)."""
+    if "norm" not in type(mod).__name__.lower():
+        return None
     w = getattr(mod, "weight", None)
-    cls = type(mod).__name__.lower()
-    if "norm" in cls and isinstance(w, torch.nn.Parameter) and w.ndim == 1:
+    if isinstance(w, torch.nn.Parameter) and w.ndim == 1:
         return w.detach().float().cpu().reshape(-1)
     return None
 
@@ -271,7 +272,7 @@ def measure(raw, layers, writers, tok, good, system, planes, outputs):
                 spec["kind"] == "norm"
                 and cached is not None
                 and pointwise_norm(post, wmod.out_features)
-                and wmod.weight.dtype == torch.bfloat16
+                and (getattr(wmod, "s3_decoded_dtype", None) or wmod.weight.dtype) == torch.bfloat16
             ):
                 # The norm acts independently on each token. Use every
                 # captured good prompt instead of just the first pair.

@@ -28,7 +28,7 @@ These Triton kernels target compatible CUDA and ROCm installations. Unsupported 
 
 ## Backend and packed-weight kernels
 
-These operations belong to the checkpoint backend and run independently of `LUCID2_TRITON_DECODE`. The backend determines which hardware and fallback paths are available.
+These operations belong to the checkpoint backend. Only the rotated ternary text backend below uses `LUCID2_TRITON_DECODE`. The backend determines which hardware and fallback paths are available.
 
 | Kernel | Supported operation and layout |
 | --- | --- |
@@ -36,6 +36,7 @@ These operations belong to the checkpoint backend and run independently of `LUCI
 | [Weighted expert reduction](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Combines BF16 expert outputs with FP32 routing weights in stable expert order for 1–16 routes per token during inference. |
 | [Native NVFP4 matrix multiplication](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/nvfp4_linear.py) | Probes PyTorch block-scaled FP4 execution for eligible BF16 inputs and calibrated activation scales. Set `LUCID2_NVFP4` to `auto`, `native`, `packed` or `bf16`. |
 | [Fractional Q4 unpacking](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/q4_kernel.py) | Decodes 256-weight groups with a single BF16 rounding. CUDA uses Triton when available. ROCm uses PyTorch. |
+| [Rotated ternary text projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/ternary_kernel.py) | CUDA and ROCm share a Triton kernel for ternary, INT4 and INT8 weights with 512-column rotations. One or two input vectors use fused partial dot products. Larger batches use tiled BF16 weights. Set `LUCID2_TRITON_DECODE=0` before loading to use PyTorch. CPU uses the reference matrix transform. Floating-point reduction order can change token selection. The kernel ran on CUDA and cross-compiled for AMD. AMD hardware execution remains unverified. |
 | [Ternary archive decoding](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_decode.py) | Fuses base-3 unpacking, grouped scaling and sign flips before FP32 rotation. |
 | [Routed ternary experts](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_experts.py) | Fuses ternary decoding, Hadamard rotation and grouped BF16 projection on CUDA and ROCm. Combines up to 16 routes in expert order. Both the input and intermediate widths must be 256, 512, 1024 or 2048. Set `LUCID2_TRITON_EXPERTS=0` to disable this path. |
 | [PTQ1_0 unpacking and rotation](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/ptq_kernels.py) | Decodes 128-value ternary blocks into BF16 tiles and applies signed block rotations for the CUDA GGUF backend. |

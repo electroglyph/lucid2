@@ -577,6 +577,11 @@ def _run_summary(row, table, trials=()):
                 "- **Reasoning calibration** Projection trials tested additional modes "
                 f"({', '.join(modes)}) alongside direct answers."
             )
+    if row.get("generation", {}).get("ternary_decode"):
+        lines.append(
+            "- **Weight format** Text-only `glimmer-ternary-v2`. Lucid2 scored the "
+            "packed edit and preserved the original `.st` shard layout."
+        )
     if row.get("generation", {}).get("enable_thinking") is False:
         lines.append(
             "- **Scoring** The prompt requested direct answers with reasoning disabled."

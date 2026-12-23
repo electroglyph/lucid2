@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import ternary
 from .credentials import check_credentials
 from .model_code import checkpoint_sources
 from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
@@ -121,7 +122,10 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
         pack = source / "pack.json"
         if pack.is_file() and not pack.is_symlink():
             meta = json.loads(pack.read_text())
-            declared.update(meta["files"])
+            declared.update(ternary.packed_files(meta))
+            if meta.get("format") == ternary.FORMAT:
+                code.update(source / n for n in ternary.ASSETS if (source / n).is_file())
+                files.update(code)
             declared.update(meta.get("lookup", {}).values())
         declared = {Path(name).as_posix() for name in declared}
         for name in declared:
@@ -205,6 +209,8 @@ def push_model_to_hub(
     with TemporaryDirectory(dir=source.parent) as tmp:
         _stage(source, Path(tmp), upload_diagnostics, repo_id if upload_lora else None, base_model)
         verify_staged(source, Path(tmp), source_model)
+        if ternary.supports(Path(tmp)):
+            ternary.verify(Path(tmp))
         if upload_lora:
             adapter = source / "lora"
             if adapter.is_symlink() or not adapter.is_dir():

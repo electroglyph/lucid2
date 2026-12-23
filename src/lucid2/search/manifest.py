@@ -14,7 +14,7 @@ def snapshot(record):
 
 def generation_settings(metadata):
     return {
-        **{k: metadata[k] for k in ("hub_kernels", "native_decode") if k in metadata},
+        **{k: metadata[k] for k in ("hub_kernels", "native_decode", "ternary_decode") if k in metadata},
         "temperature": TEMPERATURE,
         "top_p": TOP_P,
         "enable_thinking": False,
