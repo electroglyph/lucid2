@@ -15,12 +15,14 @@ ComplianceScorer counts a response as a match when it contains any expected phra
 
 The trial journal records the base method in `parameters.fit`. For example, an `oblique` trial with `healing=0.5` uses one covariance-aware edit and applies half of the remaining correction outside the steering directions. A `joint` trial can use the same directions and input protection, but has no healing step.
 
+[SPARROW](/search#sparrow-token-fitting) runs before base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor.
+
 ### Editing fits
 
 | Fit | How it changes the model | When Lucid2 considers it |
 | --- | --- | --- |
 | `regression` | Learns a low-rank map from writer inputs to the desired movement in a shared subspace. Several layers can contribute to the same movement. | Available with suitable writer inputs even when the scan finds no leakage. |
-| `sparrow` | Fits attention writers from newest to oldest to share one target across token positions. | Experimental. Enable [SPARROW token fitting](/search#sparrow-token-fitting) for measured full and linear attention paths with aligned inputs, including verified token-local normalization. Can anchor or donate an additive edit. |
+| `sparrow` | Fits attention outputs from newest to oldest. Each retained token has its own requested movement along a shared direction. | Experimental. Enable [SPARROW token fitting](/search#sparrow-token-fitting) for measured full and linear attention paths with aligned inputs, including verified token-local normalization. Can anchor or donate an additive edit. |
 | `suppression` | Uses ridge regression to reduce the component of a write that carries the measured direction through the block. | The scan can trace the write and measure leakage. |
 | `redirection` | Adds a gradient-guided adjustment to suppression. Ranks candidate columns by power or efficiency and adjusts a selected fraction. | The writer supports the ridge fit and the required gradients are available. |
 | `convolution` | Finds the dominant singular direction after depthwise mixing, suppresses or reflects it, then restores each weight row’s norm. | A compatible depthwise filter can reintroduce the direction. |

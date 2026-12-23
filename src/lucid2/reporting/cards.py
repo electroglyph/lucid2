@@ -188,7 +188,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
-    "sparrow": "SPARROW fits attention outputs to a shared residual target across calibration token positions using weighted ridge backfitting.",
+    "sparrow": "SPARROW fits attention outputs by weighted ridge backfitting. Each retained calibration token has its own requested movement along a shared direction.",
     "principal": "Principal fitting uses one rank-one update per active writer.",
     "oblique": "Oblique projection uses reference covariance to limit changes outside the steering directions.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
@@ -311,6 +311,8 @@ def _sparrow_lines(params, capture):
     lines = []
     if params.get("axis_modes"):
         lines.append("- **Shared calibration axis** Primary, " + ", ".join(params["axis_modes"]))
+    if params.get("aligned_modes"):
+        lines.append("- **Mode alignment** Positive group separation required in every mode.")
     if capture:
         lines.append(
             f"- **Calibration positions** {capture['active']} of {capture['positions']} "
@@ -323,10 +325,11 @@ def _sparrow_lines(params, capture):
                 "- **Attention outputs followed by token-local normalization** "
                 + ", ".join(map(str, normalized))
             )
+    gate = format(params["gate"], "g") if params["gate"] else "disabled"
     lines.extend([
-        f"- **Target block** {params['source']} · span {params['span']}",
-        f"- **Gate** {params['gate']:g} · reference weight {params['reference_weight']:g}",
-        f"- **Backfitting passes** {params['passes']}",
+        f"- **Target block** {params['source']} · requested span in blocks {params['span']}",
+        f"- **Gate** {gate} · reference weight {params['reference_weight']:g}",
+        f"- **Backfitting passes per fit** {params['passes']}",
     ])
     return lines
 
@@ -685,7 +688,14 @@ def _run_summary(row, table, trials=()):
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
         if row.get("sparrow_trials"):
-            lines.append(f"- **SPARROW budget** {row['sparrow_trials']} attempts before normal search.")
+            completed = sum(
+                p["fit"] == "sparrow" and "composition" not in p
+                for p in (t["parameters"] for t in trials)
+            )
+            lines.append(
+                f"- **SPARROW budget** {row['sparrow_trials']} attempts allocated before base search, "
+                f"{completed} completed before additive refinement."
+            )
         if row.get("refinement_trials") is not None and row.get("refinement_attempts") is not None:
             lines.append(
                 f"- **Additive refinement** {row['refinement_attempts']} of "

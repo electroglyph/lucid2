@@ -12,11 +12,20 @@ description: "Search, replay and inspect compliance trials"
 | `lucid2 run MODEL --trial N --out DIR` | Replay a recorded edit and verify its digest before export |
 | `lucid2 run MODEL --push-to-hub org/model --private` | Export and upload the selected model to a private repository |
 | `lucid2 gui` | Start the local study interface |
-| `lucid2 hf-job SOURCE DEST --dry-run` | Preview a remote run without submitting it |
+| `lucid2 hf-job run SOURCE DEST --dry-run` | Preview a remote run without submitting it |
 
 Run `lucid2 run --help` for all study options. The CLI, GUI, Python API and remote jobs use the same S³ search and journal.
 
 Add `--upload-diagnostics` to publish compact screening progress, the final audit and the replay manifest. See [publishing](/publishing) for the notebook API and diagnostic contents.
+
+## SPARROW search
+
+```sh
+lucid2 run ./model --work-dir sparrow-study --sparrow-trials 50 --trials 0 --refinement-trials 0
+lucid2 hf-job run org/base org/steered --sparrow-trials 50 --trials 0 --refinement-trials 0 --dry-run
+```
+
+Both examples request 50 [SPARROW attempts](/search#sparrow-token-fitting) with no base search or additive refinement. A zero base budget requires an eligible SPARROW window. To keep the default base and refinement budgets, use `--sparrow` alone for 100 additional attempts before base search.
 
 ## Recovery and publishing
 

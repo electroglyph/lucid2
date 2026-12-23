@@ -223,6 +223,14 @@ def test_search_and_reporting(monkeypatch):
     assert ("Additional techniques", "SPARROW gating") not in set(
         trial_techniques({"parameters": dict(p, gate=0)})
     )
+    from lucid2.reporting.cards import s3_card
+
+    row = dict(trial=1, parameters=dict(p, gate=0), baseline=0., matches=1, draws=2, score=0.5)
+    assert "SPARROW budget" not in s3_card(row, [row])
+    row["sparrow_trials"] = 3
+    card = s3_card(row, [row])
+    assert "3 attempts allocated before base search, 1 completed" in card
+    assert "**Gate** disabled" in card
     choices = [p for p in locations(s) if p["fit"] == "sparrow"]
     candidate = next(proposals(choices, study.trials, 15))
     assert s.apply(candidate)

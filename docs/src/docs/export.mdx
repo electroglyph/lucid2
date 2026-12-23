@@ -15,9 +15,21 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 
 For directly mapped dense safetensors, Lucid2 copies unchanged entries from the source at their original precision. This includes query and key rows when only the value rows of a fused projection change. The saved tensor must reproduce the scored weights when loaded in the working dtype.
 
-For SPARROW, `parameters.fit` is `sparrow` and `source` identifies the target block. Manual replay restores the SPARROW switch, trial count, joint writer and reasoning calibration settings from the journal, including for a normal-search winner. Replay checks the calibration position digest and the deployed weights. Older full-attention windows retain their recorded writer selection. For mixed windows, the model card lists fitted linear attention layers separately for the anchor and donor. PTQ1_0 replay also uses the recorded packing decisions. Opt-in diagnostics report planned locations, completed fits and `sparrow_stats` with the number of positions, nonzero requests and the residual norm relative to the original request before clipping and encoding. When present, `sparrow_stats.normalized_writers` lists layers with a token-local norm after the edited projection. Replay preserves the recorded writer list for older windows that excluded normalized outputs. The public diagnostic summary omits the capture digest. The model card identifies the selected edit separately from screened fits. For additive edits, inspect `parameters.composition.donor` for the donor fit. Replay verifies each SPARROW capture, including the donor recorded in `donor_sparrow_stats`. Export and reload are covered by a synthetic fixture.
+## Replay a SPARROW edit
 
-Sampling settings are restored from the journal.
+Keep the source checkpoint, journal, original inputs and compatible backend. Manual replay restores the recorded SPARROW switch and count, joint writer and reasoning calibration switches, and sampling settings. This applies even when a base trial wins. Keep the other study settings unchanged.
+
+| What to check in `s3.json` | Meaning |
+| --- | --- |
+| `parameters.fit` | The selected fit, or the anchor fit for an additive edit. |
+| `parameters.source`, `span`, `writers` | For SPARROW, the zero-based target block, requested block span and ordered writer pairs. The highest-numbered writer can precede the target. |
+| `parameters.axis_modes` | Additional modes used for a shared direction. Absent for primary-only fitting. |
+| `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |
+| `sparrow_stats`, `donor_sparrow_stats` | Capture measurements for each SPARROW component. |
+
+Replay checks recorded calibration position digests and deployed weights. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
+
+## Packed projection comparisons
 
 For completed PTQ1_0 projection comparisons, the journal records `packed_action="projection"` and the parent in `packed_parents`. Diagnostics count completed comparisons. If one wins, the card identifies its parent and replay uses the winning projection directly.
 

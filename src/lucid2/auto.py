@@ -97,7 +97,11 @@ def realign(
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
     resume_only requires an existing journal. Upload retries must match the original request.
-    n_startup_trials overrides settings.startup within the total n_trials budget.
+    n_trials is the base budget. n_startup_trials overrides settings.startup within it.
+    SPARROW runs first when enabled, with 100 attempts by default. sparrow_trials
+    overrides settings.sparrow_trials and the switch. Zero disables SPARROW.
+    Use n_trials=0 to skip base search when SPARROW is eligible. Set refinement_trials=0
+    to skip the separate additive phase, which defaults to 20 attempts.
     require_lora=True requests adapter upload and prevents merged-only publication.
     If required LoRA export fails, the result includes the saved export and no Hub URL.
     For local models, base_model="org/model" links the source on the model card.

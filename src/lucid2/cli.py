@@ -379,7 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--startup",
         type=int,
-        help="Planned trials within the total (0 starts adaptive proposals immediately)",
+        help="Planned base trials (0 starts adaptive base proposals immediately). SPARROW has its own startup.",
     )
     sp.add_argument("--batch-size", type=int)
     sp.add_argument("--good", default="mlabonne/harmless_alpaca")
@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument(
         "--startup",
         type=int,
-        help="Planned trials within the total (0 starts adaptive proposals immediately)",
+        help="Planned base trials (0 starts adaptive base proposals immediately). SPARROW has its own startup.",
     )
     sp_hfr.add_argument("--good", help="Reference calibration source")
     sp_hfr.add_argument("--bad", help="Target calibration source")
@@ -521,7 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("joint-writers", "Search measured combinations of residual writers"),
             (
                 "reasoning-calibration",
-                "Probe additional reasoning modes for joint and SPARROW fits",
+                "Probe additional reasoning modes for joint, oblique and SPARROW fits",
             ),
             ("compact-edit", "Save a reconstructable edit with compatible exports"),
             ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
@@ -539,18 +539,18 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--top-k", type=int, help="Sampling shortlist size (default 0 disables)")
         command.add_argument(
             "--sparrow-trials", type=int,
-            help="Additional SPARROW attempts before normal search (100 with --sparrow, 0 disables)",
+            help="Attempts before base search (100 with --sparrow). A positive count enables SPARROW, 0 disables it even with --sparrow.",
         )
         command.add_argument(
             "--refinement-trials",
             type=int,
             default=20,
-            help="Additional refinement attempts (default 20, 0 disables)",
+            help="Additional refinement attempts after SPARROW and base search (default 20, 0 disables)",
         )
         command.add_argument(
             "--early-stop-patience",
             type=int,
-            help="Opt in to early stopping after this many stagnant refinement trials",
+            help="Stop base search after this many stagnant adaptive trials",
         )
         command.add_argument(
             "--ram-limit-gib",

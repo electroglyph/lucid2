@@ -40,7 +40,7 @@ result = realign(model, work_dir=work, n_trials=24, output="python-best")
 print(result.selected_trial, result.output)
 ```
 
-This raises the total to 24. Keep the checkpoint, settings and inputs unchanged. Selection can change as new trials finish. Choose a fresh export directory outside the source checkpoint.
+This raises the base budget to 24. [SPARROW](/search#sparrow-token-fitting) and additive refinement have separate budgets. Keep the checkpoint, settings and inputs unchanged. Selection can change as new trials finish. Choose a fresh export directory outside the source checkpoint.
 
 ## Replay the selected trial
 
