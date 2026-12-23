@@ -117,13 +117,14 @@ def calibrate(session, rows, capture, *, writers=None):
     session.modes = {}
     session.joint_cache = {}
     session.mode_traces = {}
-    if (
-        not getattr(local.settings, "joint_writers", True)
-        or not any(writers.values())
-    ):
+    if not any(writers.values()):
         return
     sample = [rows[0], rows[len(session.good)]]
     batches = [[row] for row in sample] if local.batch_size == 1 else [sample]
+    if not getattr(local.settings, "joint_writers", True):
+        if getattr(local.settings, "sparrow", False):
+            _calibrate_modes(session, rows, capture, writers, batches)
+        return
     gains = {}
     try:
         for batch in batches:
@@ -141,6 +142,11 @@ def calibrate(session, rows, capture, *, writers=None):
         session.joint.clear()
         if not session.oblique:
             return
+    _calibrate_modes(session, rows, capture, writers, batches)
+
+
+def _calibrate_modes(session, rows, capture, writers, batches):
+    local = session.local
     if not getattr(local.settings, "reasoning_calibration", True) or not hasattr(
         local, "batch"
     ):

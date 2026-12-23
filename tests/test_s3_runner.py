@@ -670,7 +670,10 @@ def test_manual_replay_recovers_sparrow_settings(tmp_path, monkeypatch):
     source.mkdir()
     (source / "config.json").write_text("{}")
     (tmp_path / "s3.journal").write_text("record")
-    metadata = {"settings": {"sparrow": True, "sparrow_trials": 7}}
+    metadata = {"settings": {
+        "sparrow": True, "sparrow_trials": 7, "joint_writers": False,
+        "reasoning_calibration": False, "temperature": 1, "top_p": 1, "top_k": 20,
+    }}
     monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
     monkeypatch.setattr(runner, "checkpoint_id", lambda path: "fixture")
     monkeypatch.setattr(runner, "rows", lambda *a, **kw: [])
@@ -682,6 +685,8 @@ def test_manual_replay_recovers_sparrow_settings(tmp_path, monkeypatch):
 
     def load(path, settings, *args):
         assert settings.sparrow and settings.sparrow_trials == 7
+        assert (settings.temperature, settings.top_p, settings.top_k) == (1., 1., 20)
+        assert not settings.joint_writers and not settings.reasoning_calibration
         raise ReachedLoad
 
     monkeypatch.setattr(runner, "_load", load)

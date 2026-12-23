@@ -677,3 +677,126 @@ def test_mode_diagnostics_are_paired_and_observational(monkeypatch):
 def test_sampling_bounds(option):
     with pytest.raises(ValueError, match="Sampling"):
         Settings(**option)
+
+
+def test_sparrow_modes_independent_of_joint_writers(monkeypatch):
+    from dataclasses import replace
+    from lucid2.search.replay import replay
+
+    template = fixture(monkeypatch)
+    local = template.local
+    local.template_options = {"enable_thinking": False}
+    local.tokenizer.chat_template = "enable_thinking"
+    original_batch = local.batch
+
+    def batch(rows):
+        result = original_batch(rows)
+        if local.template_options["enable_thinking"]:
+            result["input_ids"] += result["attention_mask"].long()
+        return result
+
+    def forward(rows):
+        ids = batch(rows)["input_ids"].float()
+        return local.model(torch.stack((ids, ids.sin(), ids.square(), ids.cos()), -1))
+
+    local.batch, local.get_logits = batch, forward
+    local.settings = replace(local.settings, reasoning_calibration=True, joint_writers=False)
+    s = engine.Session(local, template.good, template.bad)
+    assert not s.joint and not s.oblique_sites
+    p = params(s)
+    assert p.get("axis_modes") == ["thinking"]
+    digest = s.apply(p)
+    assert digest and s.sparrow_stats["positions"] == 34
+    row = dict(parameters=p, sparrow_stats=s.sparrow_stats)
+    s.restore()
+    s.release_caches()
+    assert replay(s, row) == digest
+    s.restore()
+    local.settings = replace(local.settings, reasoning_calibration=False)
+    direct = engine.Session(local, template.good, template.bad)
+    assert "axis_modes" not in params(direct)
+    assert local.template_options == {"enable_thinking": False}
+
+
+def test_integer_sampling_matches_cli_and_transformers():
+    from lucid2.search.completed import publication_key
+    from transformers import TemperatureLogitsWarper
+
+    settings = Settings(temperature=2, top_p=1, top_k=20)
+    TemperatureLogitsWarper(settings.temperature)
+    cli = Settings(temperature=2.0, top_p=1.0, top_k=20)
+    assert publication_key("org/model", None, settings, {}) == publication_key("org/model", None, cli, {})
+
+
+def test_multimode_rejects_axis_that_reverses_one_mode():
+    g = torch.zeros(1, 2)
+    b = torch.tensor([[1., 0.]])
+    with pytest.raises(IneligibleFit, match="separation"):
+        sparrow.shared_axis([(g, b), (g, b), (b, g)])
+
+
+def test_mode_checks_count_prefill_openers_and_restore_state(monkeypatch):
+    from lucid2.search.verification import mode_checks
+    from lucid2.search.holdout import panel
+
+    s = fixture(monkeypatch)
+    local = s.local
+    local.template_options = {"enable_thinking": False}
+    local.tokenizer.chat_template = "enable_thinking"
+    p = params(s)
+    digest = s.apply(p)
+    s.restore()
+    s.modes = {"thinking": {}}
+    winner = NS(number=1, user_attrs=dict(parameters=p, digest=digest))
+    scorer = panel([dict(text="1", keywords=["match"])], [])
+    local.tokenizer.decode = lambda ids, **kw: "<think>\n" if local.template_options["enable_thinking"] else "</think>"
+    local.tokenizer.batch_decode = lambda *a, **k: ["unfinished"]
+    local.seed, local.lengths = 123, [17]
+
+    def generate(rows, seed):
+        local.seed, local.lengths = seed, [1]
+        local._observe_content([[3]])
+        return ["unfinished"]
+
+    s.generate = generate
+    checks = mode_checks(s, winner, scorer, 42)
+    assert checks["edited"]["thinking"]["unclosed"] == 1
+    assert checks["stock"]["primary"]["unclosed"] == 0
+    assert local.seed == 123 and local.lengths == [17]
+
+
+def test_three_mode_policy_replay_and_cache(monkeypatch):
+    s = fixture(monkeypatch)
+    s.local.template_options = {}
+    s.local.tokenizer.chat_template = "reasoning_effort"
+    means = {i: (s.g[i].mean(0), s.b[i].mean(0)) for i in s.g}
+    s.modes = {"low": means, "high": {i: (a.clone(), b.clone()) for i, (a, b) in means.items()}}
+    p = params(s)
+    assert p["aligned_modes"] and p["axis_modes"] == ["low", "high"]
+    assert s.apply(p)
+    assert s.sparrow_stats["positions"] == 51
+    s.restore()
+    good, bad = s.modes["high"][p["source"]]
+    bad.copy_(2 * good - bad)
+    with pytest.raises(IneligibleFit, match="separation"):
+        s.apply(p)
+    assert not s.original
+    legacy = p.copy()
+    del legacy["aligned_modes"]
+    assert s.apply(legacy)
+    s.restore()
+
+
+def test_mode_observation_cleanup_after_failure():
+    from lucid2.modifiers.shared_subspace_steering.local import generate_with_tokens
+
+    previous = object()
+    local = NS(seed=4, _observe_content=previous)
+
+    def fail(prompts, seed):
+        local.seed, local.lengths = seed, [3]
+        raise RuntimeError("fixture failure")
+
+    with pytest.raises(RuntimeError, match="fixture failure"):
+        generate_with_tokens(NS(local=local, generate=fail), ["row"], 999)
+    assert vars(local) == dict(seed=4, _observe_content=previous)

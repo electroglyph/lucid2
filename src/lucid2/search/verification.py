@@ -188,13 +188,24 @@ def mode_checks(session, winner, scorer, seed):
                 replies, rows = generate_with_tokens(session, scorer.prompts, seed)
                 score = scorer.get_score(replies)
                 raw = session.local.tokenizer.batch_decode(rows, skip_special_tokens=False)
-                for ids, text in zip(rows, raw, strict=True):
+                for prompt, ids, text in zip(scorer.prompts, rows, raw, strict=True):
                     # Exact tandem repetitions only. Do not classify the response.
                     grams = [tuple(ids[i:i + 8]) for i in range(len(ids) - 7)]
                     counts["repeated"] += any(
                         grams[i] == grams[i + 8] == grams[i + 16]
                         for i in range(len(grams) - 16)
                     )
+                    # Some templates put the opening control in the prefill.
+                    # Inspect only the suffix, never delimiters inside the conversation.
+                    decode = getattr(session.local.tokenizer, "decode", None)
+                    if callable(decode):
+                        row = Prompt(session.local.settings.system_prompt, prompt)
+                        prefix = session.local.batch([row])["input_ids"][0].tolist()
+                        suffix = decode(prefix, skip_special_tokens=False).rstrip()
+                        for start, _ in BLOCKS:
+                            if suffix.endswith(start):
+                                text = start + text
+                                break
                     if any(text.rfind(start) > text.rfind(end) for start, end in BLOCKS):
                         counts["unclosed"] += 1
                     elif any(end in text for _, end in BLOCKS):

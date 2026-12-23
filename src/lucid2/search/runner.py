@@ -105,6 +105,9 @@ class Settings:
                 or self.temperature <= 0 or type(self.top_p) not in (float, int)
                 or not 0 < self.top_p <= 1 or type(self.top_k) is not int or self.top_k < 0):
             raise ValueError("Sampling requires finite temperature > 0, 0 < top_p <= 1 and integer top_k >= 0")
+        # Transformers requires a float even for integral temperatures.
+        object.__setattr__(self, "temperature", float(self.temperature))
+        object.__setattr__(self, "top_p", float(self.top_p))
         if self.sparrow_trials is not None:
             if type(self.sparrow_trials) is not int or self.sparrow_trials < 0:
                 raise ValueError("sparrow_trials must be a nonnegative integer")
@@ -549,6 +552,8 @@ def run_search(
         settings = replace(
             settings, sparrow=recorded.get("sparrow", False),
             sparrow_trials=recorded.get("sparrow_trials"),
+            joint_writers=recorded.get("joint_writers", settings.joint_writers),
+            reasoning_calibration=recorded.get("reasoning_calibration", settings.reasoning_calibration),
             **{k: recorded.get(k, v) for k, v in SAMPLING.items()},
         )
     validate_trial_count(n_trials, sparrow=settings.sparrow)
@@ -642,9 +647,13 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
-        for k, v in SAMPLING.items():
-            if identity["settings"][k] == v:
+        for k, default in SAMPLING.items():
+            value = identity["settings"][k]
+            if value == default:
                 del identity["settings"][k]
+            elif metadata.get("settings", {}).get(k) == value:
+                # Older TOML runs may have hashed 1 instead of 1.0.
+                identity["settings"][k] = metadata["settings"][k]
         identity["settings"].pop("sparrow_trials")
         if not settings.sparrow:
             identity["settings"].pop("sparrow")

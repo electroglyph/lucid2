@@ -355,6 +355,8 @@ class Session:
             visits=self.visits,
             trace=self.trace
             if getattr(local.settings, "joint_writers", True)
+            or (getattr(local.settings, "sparrow", False)
+                and getattr(local.settings, "reasoning_calibration", True))
             else None,
             trace_split=len(good),
         )

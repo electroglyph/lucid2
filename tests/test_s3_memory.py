@@ -367,7 +367,7 @@ def test_replacing_memory_parent_releases_previous_delta_before_fit(monkeypatch)
     assert session.memory_cache[0] == {"parent": 2}
 
 
-def fused_session(multimodal, *, sparrow=False):
+def fused_session(multimodal, *, sparrow=False, reasoning=False):
     from lucid2 import S3Settings
     from lucid2.modifiers.shared_subspace_steering.engine import Session
 
@@ -378,6 +378,18 @@ def fused_session(multimodal, *, sparrow=False):
         "input_ids": torch.stack([r.user for r in rows]),
         "attention_mask": torch.ones(len(rows), 6, dtype=torch.long),
     }
+    if reasoning:
+        wrapper.tokenizer.chat_template = "enable_thinking"
+        wrapper.template_options = {"enable_thinking": False}
+        direct = wrapper.batch
+
+        def batch(rows):
+            result = direct(rows)
+            if wrapper.template_options["enable_thinking"]:
+                result["input_ids"][:, 1] += 1
+            return result
+
+        wrapper.batch = batch
     wrapper.get_logits = lambda rows: wrapper.model(
         **wrapper.batch(rows), use_cache=False
     ).logits[:, -1]
@@ -789,15 +801,16 @@ def test_incomplete_fused_head_metadata_keeps_other_layers_available(invalid):
 
 
 @pytest.mark.parametrize("multimodal", [False, True])
+@pytest.mark.parametrize("reasoning", [False, True])
 @torch.no_grad()
-def test_sparrow_mixed_attention_replay(multimodal, tmp_path):
+def test_sparrow_mixed_attention_replay(multimodal, reasoning, tmp_path):
     from lucid2.modifiers.shared_subspace_steering import sparrow
     from lucid2.reporting.cards import _method_lines
     from lucid2.reporting.techniques import trial_techniques
     from lucid2.search.replay import replay
     from lucid2.search.schedule import locations
 
-    s = fused_session(multimodal, sparrow=True)
+    s = fused_session(multimodal, sparrow=True, reasoning=reasoning)
     assert s.sparrow_sites == (0, 1)
     model = s.local.model
     stock = {name: w.clone() for name, w in model.named_parameters()}
@@ -806,6 +819,8 @@ def test_sparrow_mixed_attention_replay(multimodal, tmp_path):
         p = next(p for p in windows if p["writers"] == sites)
         digest = s.apply(p)
         assert digest
+        assert s.sparrow_stats["positions"] == (96 if reasoning else 48)
+        assert p.get("axis_modes", []) == (["thinking"] if reasoning else [])
         changed = {id(w) for name, w in model.named_parameters() if not torch.equal(w, stock[name])}
         assert changed == {id(s.writers[i][j].weight) for i, j in sites}
         if len(sites) == 2:
@@ -819,7 +834,9 @@ def test_sparrow_mixed_attention_replay(multimodal, tmp_path):
             torch.testing.assert_close(step.logits[:, -1], full, atol=1e-5, rtol=1e-4)
         row = dict(trial=0, parameters=p, sparrow_stats=s.sparrow_stats)
         linear = [0, 0] in sites
-        assert ("Linear attention" in "\n".join(_method_lines(row, "Edit", []))) == linear
+        card = "\n".join(_method_lines(row, "Edit", []))
+        assert ("Linear attention" in card) == linear
+        assert ("Shared calibration axis" in card) == reasoning
         assert (("Additional techniques", "linear attention output fitting") in set(trial_techniques(row))) == linear
         s.restore()
         s.release_caches()

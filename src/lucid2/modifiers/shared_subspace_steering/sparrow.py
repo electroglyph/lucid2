@@ -94,6 +94,7 @@ def locations(session):
         for t in row
         if t is not None
     ]
+    labels = list(getattr(session, "modes", {}))
     seen = set()
     for span in (2, 4, 1, 8, 12, 3, 5, 6, 7, 9, 10, 11):
         for t in order:
@@ -104,7 +105,8 @@ def locations(session):
             seen.add(key)
             yield {
                 "fit": "sparrow",
-                **({"axis_modes": list(session.modes)} if getattr(session, "modes", {}) else {}),
+                **({"axis_modes": labels.copy()} if labels else {}),
+                **({"aligned_modes": True} if len(labels) > 1 else {}),
                 "source": t,
                 "span": span,
                 "writers": writers,
@@ -150,7 +152,7 @@ def validate(session, p):
         "ridge",
         "passes",
     }
-    allowed = required | {"location", "storage_policy", "axis_modes"}
+    allowed = required | {"location", "storage_policy", "axis_modes", "aligned_modes"}
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     if (
@@ -169,6 +171,9 @@ def validate(session, p):
         )
         or not 0 <= p["gate"] <= 1
         or ("axis_modes" in p and p["axis_modes"] != list(session.modes))
+        or ("aligned_modes" in p and (
+            p["aligned_modes"] is not True or len(p.get("axis_modes", ())) < 2
+        ))
         or p.keys() - allowed
     ):
         raise ValueError("Invalid SPARROW parameters")
@@ -436,7 +441,7 @@ def modes(session, p):
             yield label, mode(session.local, options[label])
 
 
-def shared_axis(pairs):
+def shared_axis(pairs, *, require_alignment=True):
     if len(pairs) == 1:
         return axis_and_target(*pairs[0])
     axes = torch.stack([axis_and_target(g, b)[0] for g, b in pairs])
@@ -447,6 +452,10 @@ def shared_axis(pairs):
     axis = direction / norm
     centers = torch.stack([x.float().mean(0).reshape_as(axis) for x, _ in pairs])
     targets = torch.stack([x.float().mean(0).reshape_as(axis) for _, x in pairs])
+    # With three modes the majority can reverse the minority direction.
+    # A positive pooled gap alone would then steer that mode backwards.
+    if require_alignment and ((axes * axis).sum((1, 2)) <= 0).any():
+        raise IneligibleFit("No positive SPARROW separation in every mode")
     gap = ((targets - centers).mean(0) * axis).sum()
     if not torch.isfinite(gap) or gap <= 1e-10:
         raise IneligibleFit("No shared SPARROW mode separation")
@@ -477,7 +486,8 @@ def prepare(session, p, cache):
         elif label != "primary":
             good, bad = (x.unsqueeze(0) for x in session.modes[label][source])
         pairs.append((good, bad))
-    axis, center, gap = shared_axis(pairs)
+    # Historical recipes used only the pooled separation check.
+    axis, center, gap = shared_axis(pairs, require_alignment=p.get("aligned_modes", False))
 
     def collect(group):
         parts = []

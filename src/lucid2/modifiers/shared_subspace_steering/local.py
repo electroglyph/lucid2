@@ -117,11 +117,17 @@ def generate_with_tokens(session, prompts, seed):
     """Keep the exact pre-stop token IDs alongside the ordinary scored strings."""
     rows = []
     local = session.local
+    missing = object()
+    saved = {key: vars(local).get(key, missing) for key in ("seed", "lengths", "_observe_content")}
     local._observe_content = rows.extend
     try:
         replies = session.generate(prompts, seed)
     finally:
-        del local._observe_content
+        for key, value in saved.items():
+            if value is missing:
+                vars(local).pop(key, None)
+            else:
+                setattr(local, key, value)
     if len(rows) != len(prompts):
         raise ValueError("Generated content tokens do not align with prompts")
     return replies, rows

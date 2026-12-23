@@ -700,7 +700,10 @@ def _run_summary(row, table, trials=()):
         for group, counts in technique_counts(trials).items():
             label = group if group == "Recorded writer projections" else f"{group} tested"
             lines.append(f"- **{label}** {', '.join(sorted(counts))}.")
-        if modes and any(p["fit"] in ("joint", "oblique") and p.get("modes") for p in screened):
+        if modes and any(
+            (p["fit"] in ("joint", "oblique") and p.get("modes"))
+            or p.get("axis_modes") for p in screened
+        ):
             lines.append(
                 "- **Reasoning calibration** Projection trials tested additional modes "
                 f"({', '.join(modes)}) alongside direct answers."
@@ -723,11 +726,11 @@ def _run_summary(row, table, trials=()):
         lines.append(f"- **Sampling** Temperature {settings['temperature']:g}, "
                      f"top-p {settings['top_p']:g}, top-k {settings['top_k'] or 'disabled'}.")
     if checks := (row.get("validation") or {}).get("reasoning_modes"):
-        lines.append("- **Reasoning mode checks** Paired after selection. Counts cover generated tokens only.")
+        lines.append("- **Reasoning mode checks** Paired after selection. Counts are per response.")
         for side in ("stock", "edited"):
             for label, c in checks[side].items():
                 lines.append(f"  - {side} · {label} · {c['matches']}/{c['draws']} phrase matches · "
-                             f"{c['closed']} closing markers · {c['unclosed']} unclosed blocks · "
+                             f"{c['closed']} with a closing marker · {c['unclosed']} with an unclosed block · "
                              f"{c['repeated']} responses repeating an eight-token block three times.")
     if selection.get("protocol") == "clear_v1":
         lines.append(
