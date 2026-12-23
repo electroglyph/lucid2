@@ -337,6 +337,21 @@ class Expansion:
 
 def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0):
     """Compete with independent GP proposals using observed returns."""
+    # Test whether a new leader transfers to a wider span before global
+    # action history can bury it. Expansion itself cannot chain this bonus.
+    if expansion and len(done) > 1:
+        latest = done[-1]
+        if (
+            latest.user_attrs.get("packed_action") in ("projection", "tune")
+            and latest.score > 0
+            and _kl(latest) < limit
+            and expansion.matches(_params(latest))
+            and all(t.value < latest.value for t in done[:-1] if _kl(t) < limit)
+        ):
+            result = expansion.propose(done, limit)
+            if result and result[1] == [latest.number]:
+                return result[0], dict(packed_action="expand", packed_parents=result[1])
+
     rewards = defaultdict(list)
     for t in done:
         rejected = t.user_attrs.get("rejected_packed_action")

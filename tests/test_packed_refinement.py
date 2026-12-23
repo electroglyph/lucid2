@@ -822,3 +822,31 @@ def test_packed_proposal_key_retains_effective_window_changes(change):
     changed = dict(p, **change)
     assert proposal_key(p) != proposal_key(changed)
     assert proposal_key(dict(other, companion=p)) != proposal_key(dict(other, companion=changed))
+
+
+@pytest.mark.parametrize("action", ["projection", "tune"])
+def test_new_packed_leader_gets_one_matched_extension(action):
+    from lucid2.search.packed import Expansion, candidate
+
+    session = NS(writers=dict.fromkeys(range(8)), x={(i, 0): True for i in range(8)})
+    base = dict(fit="regression", source=7, writers=[[6, 0], [7, 0]], location=0)
+    grid = Expansion(session, [base])
+
+    def point(n, score, method, action, kl=0.01):
+        return Observation(
+            n,
+            dict(parameters=dict(base, projection=method), mean_kl=kl, packed_action=action),
+            score,
+            kl / (kl + 0.1),
+        )
+
+    def propose(last):
+        history = [point(0, 0.4, "a", "expand"), last]
+        return candidate(history, ("a", "b"), 0.1, expansion=grid)
+
+    p, details = propose(point(1, 0.8, "b", action))
+    assert details == {"packed_action": "expand", "packed_parents": [1]}
+    assert p["projection"] == "b" and len(p["writers"]) == 4
+    for other in (point(1, 0.4, "b", action), point(1, 0.8, "b", action, 0.1),
+                  point(1, 0.8, "b", "expand")):
+        assert propose(other) == (None, {})

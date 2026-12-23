@@ -21,6 +21,8 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 After startup, a packed search with KL controls can compare a single regression window with a wider one ending at the same source. The parent must have matched at least one phrase, stayed below the KL limit and used consecutive calibrated writers up to the source. Candidates compete by their measured compliance and KL balance. Pairing, projection comparisons, strength tuning and independent proposals still compete for the same base trials.
 
+When a projection comparison or strength adjustment produces a new leader below the KL limit, the packed scheduler prioritizes one wider comparison at the same settings. Ties and prior expansion wins receive no extra priority. The comparison counts toward the base budget.
+
 The first extension doubles the writer count when enough earlier writers exist. If a wider window has already been attempted at matching settings, the scheduler tries the midpoint in writer count. An adjacent bound leaves no room for another comparison. Rejected attempts also bound retries. The optimizer can revisit completed extensions and tune their parameters later.
 
 For projection comparisons, Lucid2 groups single edits by fit, source and writer set. It divides the parent’s phrase match rate by the square root of the number of distinct methods attempted on that window. Above the KL limit it also scales the priority by the limit divided by measured KL. Rejected attempts count toward coverage. Strength retries with the same method do not add coverage.
