@@ -30,9 +30,13 @@ def sites(session):
     for i, group in sorted(session.writers.items()):
         if (i, 0) not in measured or (i, 0) in session.visits:
             continue
-        if session.specs.get(i, {}).get(0, {}).get("kind") in (
-            "norm",
-            "depthwise_conv",
+        spec = session.specs.get(i, {}).get(0, {})
+        if spec.get("kind") == "depthwise_conv":
+            continue
+        # A token-local norm preserves alignment, but changes the realized gain.
+        # Require a verified consumer and a finite probe in addition to ablation.
+        if spec.get("kind") == "norm" and not (
+            spec.get("pointwise") and math.isfinite(spec.get("probed_ratio", math.nan))
         ):
             continue
         for branch, attr in WRITER_PATHS:
@@ -106,6 +110,20 @@ def locations(session):
             }
 
 
+def _normalized(session, i):
+    return getattr(session, "specs", {}).get(i, {}).get(0, {}).get("kind") == "norm"
+
+
+def _valid_window(session, p):
+    sites = getattr(session, "sparrow_sites", ())
+    if p["writers"] == window(sites, p["source"], p["span"]):
+        return True
+    # Older journals omitted every normalized writer. Preserve exactly that
+    # selection on mixed decoders without permitting arbitrary subsets.
+    legacy = tuple(i for i in sites if not _normalized(session, i))
+    return p["writers"] == window(legacy, p["source"], p["span"])
+
+
 def validate(session, p):
     required = {
         "fit",
@@ -128,8 +146,7 @@ def validate(session, p):
         or type(p["span"]) is not int
         or not 1 <= p["span"] <= 12
         or not p["writers"]
-        or p["writers"]
-        != window(getattr(session, "sparrow_sites", ()), p["source"], p["span"])
+        or not _valid_window(session, p)
         or type(p["passes"]) is not int
         or p["passes"] not in (1, 2)
         or any(
@@ -404,6 +421,9 @@ def prepare(session, p, cache):
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
+    normalized = [i for i, _ in p["writers"] if _normalized(session, i)]
+    if normalized:
+        stats["normalized_writers"] = normalized
     if not math.isfinite(stats["residual_ratio"]):
         raise IneligibleFit("Nonfinite SPARROW residual")
     session.sparrow_stats = stats

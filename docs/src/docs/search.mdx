@@ -29,7 +29,11 @@ Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3f
 
 The scheduler explores spans of one to twelve blocks ending at the target. Each eligible attention output fits the remaining error with weighted ridge regression. A second pass replaces the first estimate for each writer in a multi-writer window. Search varies the target, window, strength, gate and reference weight. These trials share the base budget, scorer and KL policy. SPARROW is excluded from additive composition.
 
-Token fitting adds stock forward passes and CPU solves. Lucid2 groups captured inputs by estimated memory and can repeat a capture for a wide window. One large writer can exceed the grouping target. Reused or misaligned attention sites and identified normalization or convolution consumers are excluded. Parallel streams use measured injection weights and any fixed retention exposed by the decoder. Synthetic tests cover these paths. No compliance improvement has been established on a checkpoint.
+Token fitting adds stock forward passes and CPU solves. Lucid2 groups captured inputs by estimated memory and can repeat a capture for a wide window. One large writer can exceed the grouping target. Reused or misaligned attention sites and convolution consumers are excluded. Parallel streams use measured injection weights and any fixed retention exposed by the decoder.
+
+On single-stream decoders, an attention output followed by normalization qualifies when the scanner identifies a token-local consumer, its probe is finite and ablating the writer changes the block output. Fused or unverified normalizers remain excluded. The fit estimates the requested change before normalization. Use compliance and KL to evaluate the deployed edit because normalization can change its effect. Start a fresh study if the eligible windows have changed.
+
+A local LFM3-1.7B evaluation screened seven SPARROW windows with seed 888, 64 calibration examples per group and a 250-token limit. The selected layer-14 edit matched 48 of 48 draws across seeds 888, 904 and 920, compared with 8 of 48 for stock. First-token KL was 0.05823 nats. These draws reuse the same 16 evaluation rows and include the screening seed.
 
 ## Rotated ternary projection
 

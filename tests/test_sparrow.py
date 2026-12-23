@@ -337,3 +337,38 @@ def test_sparrow_clips_actual_norm_and_uses_reference_weight():
         return factors[0].norm()
 
     assert fit(10.0) < fit(1.0)
+
+
+def test_sparrow_measured_pointwise_norm(monkeypatch):
+    s = fixture(monkeypatch)
+    spec = s.specs[1][0]
+    spec.update(kind="norm", pointwise=True, probed_ratio=0.5)
+    assert 1 in sparrow.sites(s)
+    spec["probed_ratio"] = float("nan")
+    assert 1 not in sparrow.sites(s)
+    spec.update(probed_ratio=0.1, pointwise=False)
+    assert 1 not in sparrow.sites(s)
+    spec.update(kind="depthwise_conv", pointwise=True)
+    assert 1 not in sparrow.sites(s)
+
+
+def test_normalized_sparrow_diagnostics_and_legacy_window(monkeypatch):
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.search.replay import replay
+
+    s = fixture(monkeypatch)
+    p = params(s)
+    s.specs[1][0].update(kind="norm", pointwise=True, probed_ratio=0.3)
+    digest = s.apply(p)
+    row = {"trial": 0, "parameters": p, "sparrow_stats": s.sparrow_stats}
+    assert s.sparrow_stats["normalized_writers"] == [1]
+    assert "token-local normalization** 1" in "\n".join(_method_lines(row, "Edit", []))
+    s.restore()
+    assert replay(s, row) == digest
+    s.restore()
+    legacy = dict(p, writers=[[0, 0]], passes=1)
+    assert replay(s, {"parameters": legacy})
+    assert "normalized_writers" not in s.sparrow_stats
+    s.restore()
+    with pytest.raises(ValueError, match="Invalid SPARROW"):
+        sparrow.validate(s, dict(legacy, writers=[[1, 0]]))

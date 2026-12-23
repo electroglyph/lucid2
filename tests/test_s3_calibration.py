@@ -671,3 +671,26 @@ def test_dependent_gradient_constraints_leave_unrelated_axes_intact():
     torch.testing.assert_close(
         project_out_subspace(x, basis), torch.diag(torch.tensor([0.0, 1.0, 1.0, 1.0]))
     )
+
+
+@pytest.mark.parametrize("fused", [False, True])
+def test_scan_distinguishes_token_local_and_fused_norm(monkeypatch, fused):
+    class OptionalResidualNorm(nn.LayerNorm):
+        def forward(self, x, residual=None):
+            return super().forward(x if residual is None else x + residual)
+
+    class Decoder(ToyPostConv):
+        def forward(self, input_ids, **kwargs):
+            return self.post(self.writer(self.embed(input_ids)))
+
+    model = Decoder()
+    model.post = (OptionalResidualNorm if fused else nn.LayerNorm)(16)
+    tok = StubTok(torch.randint(0, 64, (2, 12)))
+    monkeypatch.setattr(lc, "render_prefill_texts", lambda *args: ["", ""])
+    direction = torch.nn.functional.normalize(torch.randn(16), dim=0)
+    specs = lc.measure(
+        model, [model], {0: [model.writer]}, tok, [], "", {1: direction}, {}
+    )
+    spec = specs[0][0]
+    assert spec["kind"] == "norm" and spec["pointwise"] == (not fused)
+    assert torch.isfinite(torch.tensor(spec["probed_ratio"]))

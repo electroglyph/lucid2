@@ -268,10 +268,12 @@ def measure(raw, layers, writers, tok, good, system, planes, outputs):
             post = post_mods.get((li, wi))
             r_l = planes[li + 1]
             cached = outputs.get((li, wi))
+            if spec["kind"] == "norm":
+                spec["pointwise"] = pointwise_norm(post, wmod.out_features)
             if (
                 spec["kind"] == "norm"
                 and cached is not None
-                and pointwise_norm(post, wmod.out_features)
+                and spec["pointwise"]
                 and (getattr(wmod, "s3_decoded_dtype", None) or wmod.weight.dtype) == torch.bfloat16
             ):
                 # The norm acts independently on each token. Use every

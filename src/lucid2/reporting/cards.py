@@ -327,6 +327,11 @@ def _method_lines(row, title, modes):
                 f"- **Calibration positions** {capture['active']} of {capture['positions']} "
                 "requested a nonzero change."
             )
+            if normalized := capture.get("normalized_writers"):
+                lines.append(
+                    "- **Attention outputs followed by token-local normalization** "
+                    + ", ".join(map(str, normalized))
+                )
         lines.extend([
             f"- **Target block** {params['source']} · span {params['span']}",
             f"- **Gate** {params['gate']:g} · reference weight {params['reference_weight']:g}",

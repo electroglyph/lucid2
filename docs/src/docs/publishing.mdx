@@ -91,6 +91,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 
 | Field | What it tells you |
 | --- | --- |
+| `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The fit residual is measured before this normalization. Older reports omit the field. |
 | `trials[].parameters.update_limit` | Requested regression update norm as a maximum fraction of the original writer norm before packing. Compare `requested`, `applied` and `clipped` in `writer_stats` to see where it took effect. |
 | `trials[].parameters.residual_fit` | A true value requests residual ridge correction. Check `writer_stats` for each writer’s `residual_scale` (1 means unclipped) and any skip reason. The technique summary counts completed trials. |
 | `coverage` | Completed trials, KL-eligible trials, distinct recorded deployment digests and distinct requested writer sets per fit. A set includes both windows of a paired edit. Different omissions can share a location number. |

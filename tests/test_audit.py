@@ -387,7 +387,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     row["parameters"] = dict(fit="sparrow", gate=0.3, writers=[[1, 0]])
     report["projection_bindings"] = {"sparrow_plan": "windows"}
     row["sparrow_stats"] = dict(
-        capture_digest="private", positions=32, active=8, residual_ratio=0.25
+        capture_digest="private", positions=32, active=8, residual_ratio=0.25,
+        normalized_writers=[1],
     )
     api = Mock()
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
@@ -399,6 +400,6 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"
     assert data["trials"][0]["sparrow_stats"] == dict(
-        positions=32, active=8, residual_ratio=0.25
+        positions=32, active=8, residual_ratio=0.25, normalized_writers=[1]
     )
     assert data["coverage"]["sparrow"]["completed"] == 1
