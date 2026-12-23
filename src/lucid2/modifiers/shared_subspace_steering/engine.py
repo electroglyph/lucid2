@@ -572,8 +572,11 @@ class Session:
 
     @torch.no_grad()
     def restore(self):
+        cache = getattr(self, "_composition_cache", None)
         for w, original in self.original.items():
             w.copy_(original)
+            if cache is not None:
+                cache["stock"][w] = tensor_stamp(w)
             versions = getattr(self, "_fit_versions", {})
             if w in versions:
                 versions[w] = w._version
@@ -613,7 +616,9 @@ class Session:
         if hasattr(self, "capture_composition") or self.codec is not None:
             yield
             return
-        self._composition_cache = {"limit": limit}
+        if hasattr(self, "_composition_cache"):
+            raise RuntimeError("Composition retries already active")
+        self._composition_cache = {"limit": limit, "stock": {}}
         try:
             yield
         finally:

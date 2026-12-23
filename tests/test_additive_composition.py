@@ -1394,12 +1394,11 @@ def test_sparrow_backtracked_gains_are_not_scheduled_again():
     ]
 
 
-@pytest.mark.parametrize("room", [True, False])
-def test_trial_local_parent_reuse(monkeypatch, room):
+@pytest.fixture
+def native_retry(monkeypatch):
     torch = pytest.importorskip("torch")
     from lucid2.modifiers.shared_subspace_steering import composition
     from lucid2.modifiers.shared_subspace_steering.engine import Session, deployed_digest
-    from lucid2.search.composition import deploy
 
     class Edit(Session):
         def __init__(self):
@@ -1432,6 +1431,17 @@ def test_trial_local_parent_reuse(monkeypatch, room):
     params = dict(
         shift=2, composition=dict(donor=donor, donor_digest=dd, anchor_digest=ad, gain=1.0)
     )
+    monkeypatch.setattr(composition, "_host_room", lambda *args: True)
+    return session, params, w
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_trial_local_parent_reuse(monkeypatch, room, native_retry):
+    import torch
+    from lucid2.modifiers.shared_subspace_steering import composition
+    from lucid2.search.composition import deploy
+
+    session, params, w = native_retry
     monkeypatch.setattr(composition, "_host_room", lambda *args: room)
     for _ in range(2):
         session.calls.clear()
@@ -1488,3 +1498,154 @@ def test_cuda_snapshot_headroom_and_fallback(monkeypatch):
     assert composition._snapshot(session, None)[w] == "device copy"
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (256, 4096))
     assert composition._snapshot(session, None)[w] == "host copy"
+
+
+@pytest.mark.parametrize("change", ["anchor", "donor", "stock"])
+def test_retry_rejects_stale_inputs(native_retry, change):
+    import torch
+
+    session, params, w = native_retry
+    with session.composition_retries(None), torch.no_grad():
+        session.apply(params)
+        session.restore()
+        params["composition"]["gain"] = 0.5
+        if change == "stock":
+            w.add_(1)
+        elif change == "donor":
+            params["composition"]["donor"]["shift"] += 1
+        else:
+            params["shift"] += 1
+        with pytest.raises(ValueError, match="changed|digest mismatch"):
+            session.apply(params)
+    assert not session.original and torch.all(w == (2 if change == "stock" else 1))
+
+
+@pytest.mark.parametrize("failure", ["kl", "duplicate", "journal"])
+def test_deploy_cleanup_without_study(native_retry, failure):
+    import torch
+    from lucid2.search.composition import deploy
+
+    session, params, w = native_retry
+    seen = set()
+    attrs = {}
+
+    def measure():
+        if failure == "kl":
+            raise RuntimeError("failed KL")
+        return [], {"raw": 0.01}
+
+    def record(key, value):
+        if failure == "journal" and key == "refinement_timing":
+            raise RuntimeError("failed journal")
+        attrs[key] = value
+
+    trial = NS(set_user_attr=record)
+    if failure == "duplicate":
+        seen.add(session.apply(params))
+        session.restore()
+        assert deploy(session, trial, params, 0.1, measure, seen) is None
+    else:
+        with pytest.raises(RuntimeError, match="failed"):
+            deploy(session, trial, params, 0.1, measure, seen)
+    assert not hasattr(session, "_composition_cache")
+    assert not session.original and torch.all(w == 1)
+    if failure != "duplicate":
+        assert not seen
+    if failure == "kl":
+        assert attrs["refinement_timing"]["kl_seconds"] >= 0
+
+
+def test_nested_retry_does_not_discard_outer_cache(native_retry):
+    session, params, _ = native_retry
+    with session.composition_retries(None):
+        session.apply(params)
+        session.restore()
+        with pytest.raises(RuntimeError, match="already active"):
+            with session.composition_retries(None):
+                pass
+        session.apply(params)
+        session.restore()
+
+
+def test_retry_detects_replaced_parameter(native_retry):
+    import torch
+
+    session, params, old = native_retry
+    with session.composition_retries(None):
+        session.apply(params)
+        session.restore()
+        replacement = torch.nn.Parameter(old.detach().clone() + 2)
+        session.local.model.weight = replacement
+        params["composition"]["gain"] = 0.5
+        with pytest.raises(ValueError, match="changed|digest mismatch"):
+            session.apply(params)
+    assert not session.original and torch.all(old == 1) and torch.all(replacement == 3)
+
+
+def test_cancelled_retry_preserves_signed_stock_zero(native_retry):
+    import torch
+
+    session, params, w = native_retry
+    spec = params["composition"]
+    with torch.no_grad():
+        w.fill_(-0.0)
+        before = w.view(torch.uint8).clone()
+        spec["donor"]["shift"] = -2
+        spec["donor_digest"] = session.apply(spec["donor"])
+        session.restore()
+        spec["anchor_digest"] = session.apply({"shift": 2})
+        session.restore()
+    with session.composition_retries(None):
+        assert not session.apply(params)
+        session.restore()
+        assert torch.equal(w.view(torch.uint8), before)
+        spec["gain"] = 0.5
+        digest = session.apply(params)
+        session.restore()
+    assert torch.equal(w.view(torch.uint8), before)
+    assert session.apply(params) == digest
+    session.restore()
+
+
+def test_retry_donor_only_fallback_and_phase_timing(native_retry, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import composition
+    from lucid2.search.composition import deploy
+
+    session, params, w = native_retry
+    session.calls.clear()
+    rooms = iter([True, False, False])
+    monkeypatch.setattr(composition, "_host_room", lambda *args: next(rooms))
+    attrs = {}
+    times = iter([1, 3, 7, 8, 10, 13])
+    monkeypatch.setattr("lucid2.search.composition.perf_counter", lambda: next(times))
+    readings = iter([0.11, 0.03])
+    assert deploy(
+        session, NS(set_user_attr=attrs.__setitem__), params, 0.1,
+        lambda: ([], {"raw": next(readings)}), set(),
+    )
+    assert session.calls == [4, 2, 2]
+    assert attrs["refinement_timing"] == dict(
+        retries=1, deployment_seconds=6, kl_seconds=6, generation_seconds=0,
+    )
+    session.restore()
+    assert session.apply(params) == attrs["digest"]
+    session.restore()
+    assert (w == 1).all()
+
+
+def test_snapshot_respects_host_and_process_limits(monkeypatch):
+    import os
+
+    pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering.composition import _host_room
+
+    gib = 1 << 30
+    fields = dict(rss_bytes=gib, cgroup_limit_bytes=4 * gib, cgroup_current_bytes=gib)
+    monkeypatch.setattr("lucid2.progress.memory", lambda: fields)
+    monkeypatch.setattr(os, "sysconf", lambda key: 1 << 18, raising=False)
+    assert _host_room(gib // 8, 2)
+    assert not _host_room(gib // 8, 1.5)
+    fields["cgroup_current_bytes"] = 3.5 * gib
+    assert not _host_room(gib // 8, None)
+    fields.clear()
+    assert not _host_room(gib // 8, 2)

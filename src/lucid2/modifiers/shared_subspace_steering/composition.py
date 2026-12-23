@@ -3,10 +3,11 @@
 
 import hashlib
 import math
+from copy import deepcopy
 
 import torch
 
-from .projection import IneligibleFit
+from .projection import IneligibleFit, tensor_stamp
 
 
 class GainTooLarge(IneligibleFit):
@@ -60,6 +61,33 @@ def _snapshot(session, limit):
         return None
 
 
+def _retry_cache(session, anchor, spec):
+    cache = getattr(session, "_composition_cache", None)
+    if cache is None:
+        return None
+    recipe = anchor, {k: v for k, v in spec.items() if k != "gain"}
+    if "recipe" not in cache:
+        cache["recipe"] = deepcopy(recipe)
+    elif cache["recipe"] != recipe:
+        raise ValueError("Composition recipe changed during gain retries")
+    if "anchor" in cache or "donor" in cache:
+        # A replaced Parameter leaves the old tensor and its version intact.
+        stock = cache["stock"]
+        missing = set(stock)
+        model = session.local.model
+        missing.difference_update(model.parameters())
+        if missing:
+            missing.difference_update(model.buffers())
+        if missing:
+            raise ValueError("Composition writer bindings changed during gain retries")
+        # Refit on a new storage view, an intervening write or an unversioned tensor.
+        if any(tensor_stamp(w) != stamp for w, stamp in stock.items()):
+            cache.pop("anchor", None)
+            cache.pop("donor", None)
+            stock.clear()
+    return cache
+
+
 def _anchor(session, anchor, spec, cache):
     if cache is not None and "anchor" in cache:
         saved, original, factors, touched, stats = cache["anchor"]
@@ -89,11 +117,7 @@ def compose(session, params):
     gain = spec["gain"]
     if not math.isfinite(gain) or gain <= 0 or not session.supports_composition:
         raise ValueError("Invalid additive composition")
-    cache = getattr(session, "_composition_cache", None)
-    if cache is not None:
-        parents = spec["anchor_digest"], spec.get("donor_digest")
-        if cache.setdefault("parents", parents) != parents:
-            raise ValueError("Composition parents changed during gain retries")
+    cache = _retry_cache(session, anchor, spec)
     try:
         if "transfers" in spec:
             return _crossover(session, anchor, spec, cache)
@@ -291,7 +315,9 @@ def _capture(session, saved=None):
             )
             if w not in session.original:
                 session.original[w] = w.to("cpu", copy=True)
-            w.copy_(update)
+            # Numeric equality can hide a signed-zero difference. A cancelled
+            # site loses its restoration entry, so restore its bytes now.
+            w.copy_(stock if cancelled else update)
             session.factors.pop(w, None)
             if cancelled:
                 session.original.pop(w)

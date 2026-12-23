@@ -2,7 +2,7 @@
 """Choose complementary deployed edits using evidence from the same study."""
 
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from itertools import chain, takewhile, zip_longest
 from math import isfinite
 from time import perf_counter
@@ -432,13 +432,33 @@ def deploy(session, trial, params, limit, measure, seen, rejected=None, *, ram_l
         finally:
             timing["kl_seconds"] += perf_counter() - start
 
-    start = perf_counter()
-    try:
-        with retries(ram_limit_gib) if retries else nullcontext():
-            return _deploy(session, trial, params, limit, timed_measure, seen, rejected, timing)
-    finally:
+    def record_timing():
         timing["deployment_seconds"] = perf_counter() - start - timing["kl_seconds"]
         trial.set_user_attr("refinement_timing", timing)
+
+    if getattr(session, "original", None):
+        raise RuntimeError("Restore stock weights before editing")
+    start = perf_counter()
+    deployed = False
+    try:
+        with retries(ram_limit_gib) if retries else nullcontext():
+            result = _deploy(session, trial, params, limit, timed_measure, seen, rejected, timing)
+        record_timing()
+        if result is not None:
+            digest, measurement = result
+            seen.add(digest)
+            deployed = True
+            return measurement
+        return None
+    except BaseException:
+        # A journal failure must not obscure an earlier deployment or KL error.
+        if "deployment_seconds" not in timing:
+            with suppress(Exception):
+                record_timing()
+        raise
+    finally:
+        if not deployed and getattr(session, "original", None):
+            session.restore()
 
 
 def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
@@ -475,7 +495,6 @@ def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
             if digest in rejected:
                 probe.update(mean_kl=rejected[digest], reused=True)
             else:
-                seen.add(digest)
                 measurement = measure()
                 kl = measurement[1]["raw"]
                 probe["mean_kl"] = kl
@@ -490,7 +509,8 @@ def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
                     trial.set_user_attr(
                         "composition", {k: v for k, v in spec.items() if k != "donor"}
                     )
-                    return measurement
+                    return digest, measurement
+                seen.add(digest)
                 rejected[digest] = kl
             session.restore()
         probes.append(probe)

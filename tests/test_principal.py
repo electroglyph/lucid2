@@ -1683,3 +1683,47 @@ def test_omitting_only_reused_writer_removes_reuse_from_trial_and_card():
     assert feature not in set(trial_techniques({"parameters": drop}))
     assert "all visits" in " ".join(_stock_lines(p, {"0.0"}))
     assert "all visits" not in " ".join(_stock_lines(p, {"1.0"}))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_native_composition_retry_matches_independent_replay(dtype, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import composition
+    from lucid2.search.schedule import principal_locations
+
+    monkeypatch.setattr(composition, "_host_room", lambda *args: True)
+    session = sample()
+    model = session.local.model.to(dtype)
+    windows = list(principal_locations(session))
+
+    def state():
+        return [w.view(torch.uint8).clone() for w in model.parameters()]
+
+    stock = state()
+    for i, j in ((0, 1), (1, 0), (1, 2)):
+        anchor = dict(windows[i], strength=0.82, period=2, phase=0, modulation=1.5)
+        donor = dict(windows[j], strength=0.39, period=2, phase=0, modulation=1.5)
+        ad = session.apply(anchor)
+        session.restore()
+        dd = session.apply(donor)
+        session.restore()
+
+        def run():
+            records = []
+            for gain in (1.0, 0.5, 0.25):
+                spec = dict(anchor_digest=ad, donor=donor, donor_digest=dd, gain=gain)
+                digest = session.apply(dict(anchor, composition=spec))
+                factors = {
+                    name: tuple(t.clone() for t in session.factors[w])
+                    for name, w in model.named_parameters() if w in session.factors
+                }
+                records.append((digest, state(), factors, session.writer_stats.copy()))
+                session.restore()
+                torch.testing.assert_close(state(), stock, rtol=0, atol=0)
+            return records
+
+        expected = run()
+        with session.composition_retries(None):
+            actual = run()
+        for replayed, cached in zip(expected, actual, strict=True):
+            assert replayed[0] == cached[0] and replayed[3] == cached[3]
+            torch.testing.assert_close(replayed[1:3], cached[1:3], rtol=0, atol=0)
