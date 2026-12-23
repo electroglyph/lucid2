@@ -714,3 +714,75 @@ def test_ptq_first_use_matches_resident_and_teacher(monkeypatch):
     assert local.teacher_logits(None, torch.tensor([6, 7, 8])).tolist() == [
         [4, 9], [6, 15], [7, 22]
     ]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_ptq_scan_split_matches_padded_prefill():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import scan
+
+    generator = torch.Generator(device="cuda").manual_seed(277)
+
+    def rand(*shape):
+        return torch.rand(*shape, device="cuda", generator=generator)
+
+    state = rand(3, 48, 128, 128)
+    q, k = [torch.nn.functional.normalize(rand(3, 8, 48, 128), dim=-1) for _ in range(2)]
+    args = (q, k, rand(3, 8, 48, 128), rand(3, 8, 48), rand(3, 8, 48))
+    lengths = torch.tensor([4, 8, 1], device="cuda")
+    full, final = scan(state, *args, lengths)
+    # Hold the gate values fixed to isolate the scan from GEMM rounding.
+    last = lengths - 1
+    rows = torch.arange(3, device="cuda")
+    _, prefix = scan(state, *(x[:, :-1] for x in args), last)
+    token, resumed = scan(
+        prefix, *(x[rows, last].unsqueeze(1) for x in args), torch.ones_like(lengths)
+    )
+    assert torch.equal(token[:, 0], full[rows, last])
+    assert torch.equal(resumed, final)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@torch.no_grad()
+def test_ptq_checkpoint_kernels():
+    import os
+
+    path = os.getenv("LUCID2_PTQ_CHECKPOINT")
+    if not path:
+        pytest.skip("Set LUCID2_PTQ_CHECKPOINT to a local PTQ1_0 GGUF")
+    pytest.importorskip("triton")
+    from bonsai_trainer import BonsaiForCausalLM, codec, kernels
+    from bonsai_trainer.weights import PackedWeight
+    from lucid2.modifiers.shared_subspace_steering import ptq_kernels
+
+    model = BonsaiForCausalLM(path, resident=True, precision="bfloat16").eval().cuda()
+    generator = torch.Generator(device="cuda").manual_seed(277)
+    seen = set()
+    for matrix in model.modules():
+        if not isinstance(matrix, PackedWeight):
+            continue
+        blocks = matrix._packed_slice(0, matrix.rows, model.final_norm.device)
+        for start, end in matrix.tiles():
+            tile = blocks[start:end]
+            assert torch.equal(
+                ptq_kernels.unpack(tile), kernels.dequant(tile, torch.bfloat16)
+            ), matrix.tensor.name
+
+        shape = matrix.rows, matrix.width
+        if matrix.embedding or shape in seen:
+            continue
+        seen.add(shape)
+        # Use the independent CPU codec and sample across the entire output axis.
+        rows = torch.linspace(0, matrix.rows - 1, min(131, matrix.rows)).long()
+        codes, scales = codec.unpack(model.source.blocks(matrix.tensor)[rows.numpy()])
+        weights = torch.from_numpy(codes) * torch.from_numpy(scales).float().unsqueeze(-1)
+        weights = weights.reshape(len(rows), matrix.width).cuda().bfloat16()
+        x = torch.randn(65, matrix.width, device="cuda", generator=generator)
+        rotated = matrix.rotate(x)
+        assert torch.equal(ptq_kernels.rotate(matrix, x), rotated)
+        ref = (rotated.bfloat16().double() @ weights.double().T).bfloat16().float()
+        for count in (1, 8, 33, 64, 65):
+            result = ptq_kernels.linear(matrix, x[:count])[:, rows]
+            error = (result - ref[:count]).norm()
+            assert error <= 0.0005 * ref[:count].norm(), (matrix.tensor.name, count)
+    assert seen

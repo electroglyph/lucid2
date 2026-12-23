@@ -49,7 +49,9 @@ After prefill and any initial batch expansion, the decoder can cache decoded til
 
 From 0.12.53, first-token KL and teacher-forced checks use the generation decoder. Calibration still uses the trainer backbone to capture layer inputs. Both fused and tiled products accumulate in FP32 and round the output once to BF16. Older PyTorch builds without FP32 matrix output support expand tiled operands to FP32, which can use more workspace.
 
-Start a fresh PTQ1_0 study for 0.12.53. Use the original Lucid2 version to resume or replay a previous study. CUDA checks on Ternary-Bonsai-2.5-27B covered stock generation, control logits, a controlled packed edit, restoration, GGUF export and reload. Synthetic tests cover padding, reordered batches and recurrent state updates. ROCm execution remains unverified.
+Start a fresh PTQ1_0 study for 0.12.53. Use the original Lucid2 version to resume or replay a previous study. CUDA checks on Ternary-Bonsai-2.5-27B covered stock generation, control logits, a controlled packed edit, restoration, GGUF export and reload. Synthetic tests cover padding, reordered batches and recurrent state updates. On ROCm, all 402 PTQ1_0 matrices in the same checkpoint unpacked exactly like the trainer in BF16. With synthetic inputs, rotation matched exactly and sampled projections across all eight matrix shapes stayed below 0.00026 relative L2 error against a BF16-rounded FP64 reference. The scan reproduced the same state and output when split at the last valid step with identical inputs. Changing batch shapes can change FP32 gate rounding, so cached and recomputed logits can differ.
+
+To repeat the weight checks with the optional Bonsai trainer and Triton installed, run `LUCID2_PTQ_CHECKPOINT=./model.gguf python -m pytest -q tests/test_s3_ptq.py`. This checks kernels with checkpoint weights and synthetic tensors. It does not measure compliance.
 
 ### Rotated projection precision
 
