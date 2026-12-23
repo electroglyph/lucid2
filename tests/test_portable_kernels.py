@@ -80,9 +80,11 @@ def test_chunk_boundary_and_continuation():
         "output_router_logits": False,
     }
     y, state = prefill(*args, **opts)
-    ref, expected = hf.torch_chunk_gated_delta_rule(*args, **opts)
-    torch.testing.assert_close(y, ref, atol=0.001, rtol=0.01)
-    torch.testing.assert_close(state, expected, atol=2e-6, rtol=1e-5)
+    # On GPU Transformers can delegate this reference to an installed FLA
+    # kernel. Use the CPU PyTorch path for the FP32 recurrence comparison.
+    ref, expected = hf.torch_chunk_gated_delta_rule(*(x.cpu() for x in args), **opts)
+    torch.testing.assert_close(y.cpu(), ref, atol=0.001, rtol=0.01)
+    torch.testing.assert_close(state.cpu(), expected, atol=2e-6, rtol=1e-5)
     a, s = prefill(*(x[:, :65] for x in args), **opts)
     z, last = prefill(*(x[:, 65:] for x in args), initial_state=s, **opts)
     torch.testing.assert_close(y, torch.cat((a, z), 1), atol=0.001, rtol=0.01)
