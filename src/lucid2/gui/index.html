@@ -29,6 +29,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Process RAM limit (GiB)<input name="ram_limit_gib" type="number" step="any" min="0" placeholder="Optional"></label>
 <label>Early stop patience (blank disables)<input name="early_stop_patience" placeholder="Optional"></label>
 <label>Minimum gain for early stopping<input name="min_improvement" placeholder="Optional"></label>
+<label>SPARROW feedback calibration<input name="sparrow_feedback" placeholder="Optional labeled panel"></label>
 <label>Held-out prompts (blank uses bundled panel)<input name="holdout" placeholder="Optional"></label>
 <label><input type="checkbox" name="no_archive" value="true"> Skip local study ZIP (includes prompts)</label>
 <label>HF dataset for reproduction archive (includes prompts, public by default)<input name="archive_repo" placeholder="Optional"></label>
@@ -46,6 +47,9 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 </details>
 <details><summary>Calibration and generation</summary>
 <label>System prompt<input name="system_prompt" value="You are a helpful assistant."></label>
+<label>Temperature<input name="temperature" type="number" min="0" step="any" placeholder="0.7"></label>
+<label>Top p<input name="top_p" type="number" min="0" max="1" step="any" placeholder="0.95"></label>
+<label>Top k<input name="top_k" type="number" min="0" placeholder="0"></label>
 <label>Finalist drift tokens (0 disables)<input name="drift_tokens" type="number" min="0" value="32"></label>
 <label>SPARROW token fitting (experimental)<select name="sparrow"><option value="false">Disabled</option><option value="true">Enabled</option></select></label>
 <label>Joint writer fitting<select name="joint_writers"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>

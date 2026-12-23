@@ -5,6 +5,7 @@ import json
 
 TEMPERATURE = 0.7
 TOP_P = 0.95
+SAMPLING = {"temperature": TEMPERATURE, "top_p": TOP_P, "top_k": 0}
 SNAPSHOT_FIELDS = ("refinement_trials", "refinement_attempts", "budget", "attempts")
 
 
@@ -15,8 +16,8 @@ def snapshot(record):
 def generation_settings(metadata):
     return {
         **{k: metadata[k] for k in ("hub_kernels", "native_decode", "ternary_decode") if k in metadata},
-        "temperature": TEMPERATURE,
-        "top_p": TOP_P,
+        **{k: metadata.get("settings", {}).get(k, v) for k, v in SAMPLING.items()
+           if k != "top_k" or metadata.get("settings", {}).get(k)},
         "enable_thinking": False,
         "answer_prefix": metadata.get("answer_prefix", ""),
     }

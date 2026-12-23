@@ -27,7 +27,12 @@ def publication_key(repo, revision, settings, inputs):
             ):
                 return None
             sources[name] = value
+    from .manifest import SAMPLING
+
     flags = asdict(settings)
+    for k, v in SAMPLING.items():
+        if flags.get(k) == v:
+            del flags[k]
     if flags.get("sparrow_trials") is None:
         flags.pop("sparrow_trials", None)
     if flags.get("sparrow") is False:

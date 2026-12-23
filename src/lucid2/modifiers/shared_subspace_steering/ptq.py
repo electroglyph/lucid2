@@ -168,6 +168,11 @@ class _Bonsai:
         )
         decoder = Decoder(self.model)
         truncate = TopPLogitsWarper(top_p)
+        top_k = getattr(self.settings, "top_k", 0)
+        if top_k:
+            from transformers import TopKLogitsWarper
+
+            shortlist = TopKLogitsWarper(top_k)
         done = torch.zeros(len(rows), dtype=torch.bool, device=ids.device)
         generated = []
         # Each repeated prompt shares prefill. Expand its state once, then sample independent rows.
@@ -184,7 +189,10 @@ class _Bonsai:
             else:
                 logits = decoder.forward(rows, keep=inverse if step == 1 else None)
             if do_sample:
-                probs = truncate(None, logits / temperature).softmax(-1)
+                logits = logits / temperature
+                if top_k:
+                    logits = shortlist(None, logits)
+                probs = truncate(None, logits).softmax(-1)
                 token = torch.multinomial(probs, 1).flatten()
             else:
                 token = logits.argmax(-1)
@@ -606,8 +614,8 @@ class PackedSession(Session):
                     rows[start : start + size],
                     max_new_tokens=local.settings.max_tokens,
                     do_sample=True,
-                    temperature=TEMPERATURE,
-                    top_p=TOP_P,
+                    temperature=getattr(local.settings, "temperature", TEMPERATURE),
+                    top_p=getattr(local.settings, "top_p", TOP_P),
                 )
                 generated = tokens[:, batch["input_ids"].shape[1] :]
                 stops = (local.tokenizer.pad_token_id, local.tokenizer.eos_token_id)

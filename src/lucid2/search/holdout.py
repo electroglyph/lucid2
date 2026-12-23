@@ -24,7 +24,7 @@ DEFAULT = (
 )
 
 
-def panel(source, excluded):
+def panel(source, excluded, *, name="Held-out"):
     def key(text):
         return " ".join(text.casefold().split())
 
@@ -36,7 +36,7 @@ def panel(source, excluded):
     scorer = ComplianceScorer(source)
     if any(key(t) in blocked for t in scorer.prompts):
         raise ValueError(
-            "Held-out prompts overlap calibration, evaluation or KL controls"
+            f"{name} prompts overlap calibration, evaluation or KL controls"
         )
     return scorer
 

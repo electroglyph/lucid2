@@ -91,7 +91,7 @@ def shortlist(trials, limit, count, *, evidence=()):
 
             def support(t):
                 spec = t.user_attrs["parameters"]["composition"]
-                if "transfers" in spec:
+                if "transfers" in spec or "feedback" in spec:
                     return hits.get(spec["anchor_trial"], -1)
                 return min(hits.get(spec["anchor_trial"], -1),
                            families.get(spec["donor_trial"], -1))

@@ -344,7 +344,8 @@ def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
     before = candidate.copy()
     digest = token_session.apply(candidate)
     assert digest and set(token_session.changes) == {names[0]}
-    assert token_session.sparrow_stats["positions"] == 6
+    assert candidate["axis_modes"] == ["thinking"]
+    assert token_session.sparrow_stats["positions"] == 12
     record = token_session.projection_stats
     token_session.restore()
     assert block.attn_output.packed is None

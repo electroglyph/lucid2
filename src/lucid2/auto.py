@@ -74,6 +74,7 @@ def realign(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    sparrow_feedback=None,
     archive=True,
     archive_repo=None,
     finalist_count=None,
@@ -148,6 +149,7 @@ def realign(
         base_model = repo
         if (
             push_to_hub
+            and sparrow_feedback is None
             and not archive_repo
             and principal_adapter is None
             and not kwargs.get("interactive")
@@ -213,6 +215,7 @@ def realign(
         ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
         holdout=holdout,
+        sparrow_feedback=sparrow_feedback,
         archive=archive,
         archive_repo=archive_repo,
         _archive_source=archive_source,

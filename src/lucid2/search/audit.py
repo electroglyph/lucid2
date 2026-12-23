@@ -122,6 +122,8 @@ def environment(session, seed, identity, scorer):
         panel_digest=panel_digest(scorer),
         batch_size=getattr(settings, "batch_size", None),
         max_tokens=getattr(settings, "max_tokens", None),
+        sampling={name: getattr(settings, name) for name in ("temperature", "top_p", "top_k")
+                  if hasattr(settings, name)},
         decode=identity.get("decode"),
         hub_kernels=identity.get("hub_kernels"),
         packed_experts=identity.get("packed_experts"),
@@ -188,6 +190,7 @@ def caches(session):
             session,
             (
                 "_fit_cache",
+                "_feedback_fit",
                 "ridge_cache",
                 "joint_cache",
                 "memory_cache",
@@ -511,6 +514,8 @@ def payload(report):
             data[key] = report[key]
     if report.get("selection"):
         data["selection"] = _selection(report["selection"])
+    if checks := (report.get("validation") or {}).get("reasoning_modes"):
+        data["reasoning_modes"] = checks
     meta = report.get("metadata", {})
     data["architecture"] = {
         k: meta[k] for k in ("checkpoint", "plan_counts", "sites", "draws") if k in meta
@@ -531,7 +536,7 @@ def payload(report):
         for key in ("sparrow_stats", "donor_sparrow_stats"):
             if stats := source.get(key):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
-                for field in ("normalized_writers", "linear_attention_writers"):
+                for field in ("normalized_writers", "linear_attention_writers", "feedback"):
                     if stats.get(field):
                         trial[key][field] = stats[field]
         if source.get("rejected"):

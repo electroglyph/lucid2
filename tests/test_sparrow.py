@@ -614,3 +614,206 @@ def test_sparrow_strength_plateau_requires_every_writer(monkeypatch, count):
     assert not schedule.saturated_fit(dict(p, strength=.01), [prior])
     next(iter(stats.values()))["clipped"] = False
     assert not schedule.saturated_fit(stronger, [prior])
+
+
+def test_shared_modes_and_opposition(monkeypatch):
+    s = fixture(monkeypatch)
+    old = params(s)
+    local = s.local
+    local.template_options = {}
+    local.tokenizer.chat_template = "enable_thinking"
+    s.modes = {"thinking": {i: (s.g[i].mean(0), s.b[i].mean(0)) for i in s.g}}
+    p = params(s)
+    assert p["axis_modes"] == ["thinking"]
+    assert s.apply(p)
+    assert s.sparrow_stats["positions"] == 34
+    assert local.template_options == {}
+    s.restore()
+    assert s.apply(old)
+    assert s.sparrow_stats["positions"] == 17
+    s.restore()
+    g = torch.zeros(1, 2)
+    b = torch.tensor([[0., 3.]])
+    axis, _, gap = sparrow.shared_axis([(g, b), (g, torch.tensor([[1., 0.]]))])
+    torch.testing.assert_close(axis, torch.ones_like(axis) / 2**0.5)
+    assert gap.item() == pytest.approx(2**0.5)
+    with pytest.raises(IneligibleFit, match="Opposing"):
+        sparrow.shared_axis([(g, b), (b, g)])
+
+
+def feedback_fixture(monkeypatch):
+    from lucid2.search.holdout import panel
+
+    s = fixture(monkeypatch)
+    local = s.local
+    p = params(s)
+    stock = [w.clone() for w in local.model.parameters()]
+    digest = s.apply(p)
+    s.restore()
+    local.model.device = "cpu"
+    forward = local.model.forward
+
+    def run(x=None, *, input_ids=None, **kwargs):
+        if input_ids is not None:
+            ids = input_ids.float()
+            x = torch.stack((ids, ids.sin(), ids.square(), ids.cos()), -1)
+        return forward(x)
+
+    local.model.forward = run
+    from lucid2.modifiers.shared_subspace_steering.local import Local
+
+    local.get_responses_batched = Local.get_responses_batched.__get__(local)
+    local.max_tokens = 3
+    local.tokenizer.pad_token_id = 0
+    local.tokenizer.eos_token_id = 9
+    local.tokenizer.batch_decode = lambda rows, **kw: [str(r[-1]) for r in rows]
+    local.draw = lambda *a, **kw: torch.tensor([[1, 2, 9], [3, 9, 2]])
+    s.sparrow_feedback = panel([dict(text=t, keywords=["2"]) for t in ("6", "7")], [])
+    return s, p, digest, stock
+
+
+def test_feedback_replay_and_resume(monkeypatch):
+    from lucid2.search.composition import _feedback
+    from lucid2.search.replay import replay
+    from lucid2.reporting.techniques import trial_techniques
+
+    s, p, digest, stock = feedback_fixture(monkeypatch)
+    local = s.local
+    attrs = dict(parameters=p, digest=digest)
+    base = NS(number=0, user_attrs=attrs, values=[0.5, 0.01])
+    history = []
+    study = NS(get_trials=lambda **kw: history)
+    for j in range(2):
+        params_j = next(_feedback(study, [base], 0.1))
+        spec = params_j["composition"]
+        assert len(spec["feedback"]) == j
+        edited = s.apply(params_j)
+        assert edited and edited != digest
+        stats = s.sparrow_stats
+        assert stats["feedback"] == [{"primary": {"matches": 1, "draws": 2}}] * (j + 1)
+        s.restore()
+        s.release_caches()
+        row = dict(parameters=params_j, digest=edited, composition=spec, sparrow_stats=stats)
+        assert replay(s, row) == edited
+        assert ("Refinements", "SPARROW answer feedback") in list(trial_techniques(row))
+        s.restore()
+        history.append(NS(number=j + 1, user_attrs=row, values=base.values, state=NS(name="COMPLETE")))
+    assert not list(_feedback(study, [base], 0.1))
+    s.release_caches()
+    local.draw = lambda *a, **kw: torch.tensor([[2, 9], [2, 9]])
+    with pytest.raises(IneligibleFit, match="matches and misses"):
+        s.apply(params_j)
+    for w, saved in zip(local.model.parameters(), stock, strict=True):
+        assert torch.equal(w, saved)
+
+
+def test_mode_diagnostics_are_paired_and_observational(monkeypatch):
+    from lucid2.search.verification import mode_checks
+    from lucid2.search.holdout import panel
+
+    s = fixture(monkeypatch)
+    local = s.local
+    local.tokenizer.chat_template = "enable_thinking"
+    local.template_options = {}
+    s.modes = {"thinking": {}}
+    p = next(p for p in sparrow.locations(s))
+    p.pop("axis_modes")
+    digest = s.apply(p)
+    s.restore()
+    winner = NS(number=7, user_attrs=dict(parameters=p, digest=digest))
+    scorer = panel([dict(text="row", keywords=["yes"])], [])
+    calls = []
+
+    def generate(rows, seed):
+        calls.append((local.template_options.copy(), seed))
+        local._observe_content([list(range(8)) * 3])
+        return ["yes"]
+
+    s.generate = generate
+    local.tokenizer.batch_decode = lambda *a, **k: ["<think>" if local.template_options else "</think>"]
+    checks = mode_checks(s, winner, scorer, 42)
+    assert checks["stock"] == checks["edited"]
+    assert checks["stock"]["thinking"] == dict(matches=1, draws=1, repeated=1, closed=0, unclosed=1)
+    assert checks["stock"]["primary"]["closed"] == 1
+    assert calls == [({}, 42), ({"enable_thinking": True}, 42)] * 2
+    assert not s.original and not hasattr(local, "_observe_content")
+
+
+@pytest.mark.parametrize("option", [dict(temperature=0), dict(temperature=float("nan")), dict(top_k=-1), dict(top_p=1.1)])
+def test_sampling_bounds(option):
+    with pytest.raises(ValueError, match="Sampling"):
+        Settings(**option)
+
+
+def test_feedback_study_extends_budget_without_repeating(monkeypatch, tmp_path):
+    optuna = pytest.importorskip("optuna")
+    from dataclasses import replace
+    from lucid2.search import study
+    from lucid2.search.finalists import Finalists
+    from lucid2.search.holdout import panel
+    from lucid2.reporting.cards import _method_lines
+
+    s, p, _, _ = feedback_fixture(monkeypatch)
+    s.local.settings = replace(s.local.settings, drift_tokens=0)
+
+    def propose(t):
+        t.set_user_attr("digest", s.apply(p))
+        t.set_user_attr("sparrow_stats", s.sparrow_stats)
+        return p
+
+    propose.sparrow_trials = 1
+
+    original_generate = s.generate
+
+    def generate(prompts, seed):
+        if prompts == s.sparrow_feedback.prompts:
+            return original_generate(prompts, seed)
+        s.local.lengths = [1] * len(prompts)
+        return ["hit" if s.original else "miss"] * len(prompts)
+
+    s.generate = generate
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.01 if s.original else 0.0])
+
+    def run(extra):
+        study.run_study(
+            tmp_path, identity={"fixture": 1}, budget=0, refinement_trials=extra,
+            seed=42, applied=True, session=s, scorer=panel([dict(text="row", keywords=["hit"])], []),
+            sampler=optuna.samplers.RandomSampler(seed=42), propose=propose, kl_prompts=("control",),
+            finalists=Finalists(2, 2, 2),
+        )
+        return study.ranking(tmp_path)
+
+    assert run(1)["refinement_attempts"] == 1
+    for _ in range(2):
+        report = run(2)
+        assert report["refinement_attempts"] == 2
+        assert len(report["trials"]) == 3
+        last = next(t for t in report["trials"] if t["trial"] == 2)
+        assert last["parameters"]["composition"]["feedback"][0]["trial"] == 1
+        card = "\n".join(_method_lines(last, "Export", []))
+        assert "round 2" in card and "parent calibration matches" in card
+        assert not s.original
+
+
+def test_multimode_feedback_matches_full_weighted_solve():
+    from lucid2.modifiers.shared_subspace_steering.feedback import solve
+
+    rng = torch.Generator().manual_seed(73)
+    z = torch.randn(9, 4, generator=rng, dtype=torch.double)
+    reach = torch.randn(9, 2, generator=rng, dtype=torch.double)
+    residual = torch.randn(9, 6, generator=rng, dtype=torch.double)
+    labels = torch.arange(9) % 4
+    masks = [(labels == j, labels == j + 1) for j in (0, 2)]
+    axis, factors, _ = solve(
+        {0: z, ("reach", 0): reach, "answers": residual}, 0, masks,
+        {"reference_weight": 10., "ridge": 0.01},
+    )
+    target = torch.zeros_like(residual)
+    for hit, miss in masks:
+        target[miss] = residual[hit].mean(0) - residual[miss].mean(0)
+    design = (z[:, None] * reach[:, :, None]).reshape(-1, 4)
+    weights = torch.where(labels % 2 == 0, 10., 1.).repeat_interleave(2)
+    gram = design.T @ (weights[:, None] * design)
+    rhs = design.T @ (weights[:, None] * target.reshape(-1, 3))
+    expected = torch.linalg.solve(gram + torch.eye(4).double() * (gram.trace() * 0.01 / 4), rhs)
+    torch.testing.assert_close(factors[0] @ axis, expected, atol=1e-12, rtol=1e-12)

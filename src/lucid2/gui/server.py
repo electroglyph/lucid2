@@ -212,7 +212,7 @@ def format_cli_preview(argv: Sequence[str]) -> str:
 
 
 def _append_search_options(argv, payload):
-    from lucid2.infra.hf_jobs import JOB_NUMBERS, JOB_SWITCHES
+    from lucid2.infra.hf_jobs import JOB_FLOATS, JOB_NUMBERS, JOB_SWITCHES
 
     for key in JOB_SWITCHES:
         if payload.get(key) not in (None, ""):
@@ -232,13 +232,13 @@ def _append_search_options(argv, payload):
     ):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
-    for key in ("ram_limit_gib", "min_improvement"):
+    for key in (*JOB_FLOATS, "ram_limit_gib", "min_improvement"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), str(float(payload[key]))])
     for key in ("private", "upload_lora", "upload_diagnostics", "no_archive"):
         if _bool(payload.get(key)):
             argv.append("--" + key.replace("_", "-"))
-    for key in ("good", "bad", "principal_adapter", "holdout", "archive_repo", "revision", "kl_prompts"):
+    for key in ("good", "bad", "principal_adapter", "sparrow_feedback", "holdout", "archive_repo", "revision", "kl_prompts"):
         if value := _clean_str(payload.get(key)):
             argv.extend(["--" + key.replace("_", "-"), value])
     if payload.get("system_prompt") is not None:

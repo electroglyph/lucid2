@@ -88,6 +88,9 @@ def _cmd_run(args):
         joint_writers=args.joint_writers,
         reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,
+        top_k=args.top_k,
+        top_p=args.top_p,
+        temperature=args.temperature,
         compact_edit=args.compact_edit,
         lora=args.lora,
         **_kl_options(args),
@@ -111,6 +114,7 @@ def _cmd_run(args):
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        sparrow_feedback=args.sparrow_feedback,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -186,6 +190,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        sparrow_feedback=args.sparrow_feedback,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -518,7 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("joint-writers", "Search measured combinations of residual writers"),
             (
                 "reasoning-calibration",
-                "Probe additional reasoning modes for the joint fit",
+                "Probe additional reasoning modes for joint and SPARROW fits",
             ),
             ("compact-edit", "Save a reconstructable edit with compatible exports"),
             ("lora", "Also export a PEFT adapter for compatible low-rank edits"),
@@ -530,6 +535,11 @@ def build_parser() -> argparse.ArgumentParser:
                 help=help_text,
             )
         command.add_argument(
+            "--temperature", type=float, help="Sampling temperature (default 0.7)"
+        )
+        command.add_argument("--top-p", type=float, help="Nucleus probability (default 0.95)")
+        command.add_argument("--top-k", type=int, help="Sampling shortlist size (default 0 disables)")
+        command.add_argument(
             "--sparrow-trials", type=int,
             help="Additional SPARROW attempts before normal search (100 with --sparrow, 0 disables)",
         )
@@ -537,7 +547,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--refinement-trials",
             type=int,
             default=20,
-            help="Additional additive refinement attempts (default 20, 0 disables)",
+            help="Additional refinement attempts (default 20, 0 disables)",
         )
         command.add_argument(
             "--early-stop-patience",
@@ -553,6 +563,9 @@ def build_parser() -> argparse.ArgumentParser:
             "--min-improvement",
             type=float,
             help="Negligible compliance gain in [0,1] for early stopping",
+        )
+        command.add_argument(
+            "--sparrow-feedback", help="Separate labeled calibration JSONL or dataset for up to two SPARROW refinements"
         )
         command.add_argument(
             "--holdout", type=str, help="Separate held-out evaluation JSONL or dataset"

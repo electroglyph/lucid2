@@ -21,6 +21,10 @@ def compose(session, params):
     if not math.isfinite(gain) or gain <= 0 or not session.supports_composition:
         raise ValueError("Invalid additive composition")
     try:
+        if "feedback" in spec:
+            from .feedback import fold
+
+            return fold(session, anchor, spec)
         if "transfers" in spec:
             return _crossover(session, anchor, spec)
         donor = spec.get("donor")

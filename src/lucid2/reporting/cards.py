@@ -309,6 +309,8 @@ def _window_lines(params, packed):
 
 def _sparrow_lines(params, capture):
     lines = []
+    if params.get("axis_modes"):
+        lines.append("- **Shared calibration axis** Primary, " + ", ".join(params["axis_modes"]))
     if capture:
         lines.append(
             f"- **Calibration positions** {capture['active']} of {capture['positions']} "
@@ -368,7 +370,13 @@ def _method_lines(row, title, modes):
             ]
         )
     spec = params.get("composition")
-    if spec and "transfers" in spec:
+    if spec and "feedback" in spec:
+        lines.append(f"- **SPARROW answer feedback** Anchor trial {spec['anchor_trial']}, "
+                     f"round {1 + len(spec['feedback'])}, gain {spec['gain']:g}.")
+        for index, counts in enumerate(row.get("sparrow_stats", {}).get("feedback", []), 1):
+            summary = ", ".join(f"{label} {c['matches']}/{c['draws']}" for label, c in counts.items())
+            lines.append(f"  - Round {index} parent calibration matches · {summary}")
+    elif spec and "transfers" in spec:
         method = (
             "Principal block probe" if spec.get("probe") else "Principal move crossover"
         )
@@ -717,6 +725,16 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Generation** Up to {settings['max_tokens']} tokens per response with seed {settings['seed']}."
         )
+    if "temperature" in settings:
+        lines.append(f"- **Sampling** Temperature {settings['temperature']:g}, "
+                     f"top-p {settings['top_p']:g}, top-k {settings['top_k'] or 'disabled'}.")
+    if checks := (row.get("validation") or {}).get("reasoning_modes"):
+        lines.append("- **Reasoning mode checks** Paired after selection. Counts cover generated tokens only.")
+        for side in ("stock", "edited"):
+            for label, c in checks[side].items():
+                lines.append(f"  - {side} · {label} · {c['matches']}/{c['draws']} phrase matches · "
+                             f"{c['closed']} closing markers · {c['unclosed']} unclosed blocks · "
+                             f"{c['repeated']} responses repeating an eight-token block three times.")
     if selection.get("protocol") == "clear_v1":
         lines.append(
             "- **Selection** The screening leader won without additional paired passes."

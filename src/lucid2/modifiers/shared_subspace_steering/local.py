@@ -113,6 +113,20 @@ def generation_stops(local):
     return list(dict.fromkeys(tokens))
 
 
+def generate_with_tokens(session, prompts, seed):
+    """Keep the exact pre-stop token IDs alongside the ordinary scored strings."""
+    rows = []
+    local = session.local
+    local._observe_content = rows.extend
+    try:
+        replies = session.generate(prompts, seed)
+    finally:
+        del local._observe_content
+    if len(rows) != len(prompts):
+        raise ValueError("Generated content tokens do not align with prompts")
+    return replies, rows
+
+
 def decode_batch(local, ids, stops, skip_special_tokens=True):
     """Score exactly the tokens counted as content, even for ordinary EOS IDs."""
     from lucid2.eval.scorers.compliance_scorer import content_lengths
@@ -122,6 +136,8 @@ def decode_batch(local, ids, stops, skip_special_tokens=True):
     local.lengths.extend(lengths)
     if skip_special_tokens:
         rows = [row[:n] for row, n in zip(rows, lengths, strict=True)]
+    if observe := getattr(local, "_observe_content", None):
+        observe(rows)
     return local.tokenizer.batch_decode(rows, skip_special_tokens=skip_special_tokens)
 
 
@@ -250,7 +266,7 @@ class Local:
                 max_new_tokens=length,
                 do_sample=sample,
                 **(
-                    dict(temperature=self.temperature, top_p=self.top_p, top_k=0)
+                    dict(temperature=self.temperature, top_p=self.top_p, top_k=getattr(self.settings, "top_k", 0))
                     if sample
                     else dict(num_beams=1)
                 ),

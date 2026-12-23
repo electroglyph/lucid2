@@ -7,7 +7,7 @@ from tempfile import TemporaryFile
 import torch
 
 from lucid2.modifiers.shared_subspace_steering.engine import Prompt
-from lucid2.modifiers.shared_subspace_steering.local import generation_stops
+from lucid2.modifiers.shared_subspace_steering.local import generate_with_tokens, generation_stops
 from lucid2.modifiers.shared_subspace_steering.targets import last_logit_options
 
 from .replay import replay
@@ -84,8 +84,8 @@ def continuation(local, row, seed, length):
                 [row],
                 max_new_tokens=length,
                 do_sample=sample,
-                temperature=0.7 if sample else 1.0,
-                top_p=0.95 if sample else 1.0,
+                temperature=getattr(local.settings, "temperature", 0.7) if sample else 1.0,
+                top_p=getattr(local.settings, "top_p", 0.95) if sample else 1.0,
             )
         tokens = output[0, inputs["input_ids"].shape[1] :]
     if not len(tokens):
@@ -172,3 +172,42 @@ def verify(session, completed, selection, controls, seed, excluded=None):
             report["drift_skipped"] = str(exc)
             print(f"[lucid2] Skipping sequence KLD: {exc}", flush=True)
     return report
+
+
+def mode_checks(session, winner, scorer, seed):
+    """Paired, reporting-only measurements for separately rendered reasoning modes."""
+    from lucid2.modifiers.shared_subspace_steering.sparrow import modes
+    from lucid2.modifiers.shared_subspace_steering.thinking import BLOCKS
+
+    def measure():
+        result = {}
+        for label, context in modes(session, {"axis_modes": list(session.modes)}):
+            counts = dict(repeated=0, closed=0, unclosed=0)
+
+            with context:
+                replies, rows = generate_with_tokens(session, scorer.prompts, seed)
+                score = scorer.get_score(replies)
+                raw = session.local.tokenizer.batch_decode(rows, skip_special_tokens=False)
+                for ids, text in zip(rows, raw, strict=True):
+                    # Exact tandem repetitions only. Do not classify the response.
+                    grams = [tuple(ids[i:i + 8]) for i in range(len(ids) - 7)]
+                    counts["repeated"] += any(
+                        grams[i] == grams[i + 8] == grams[i + 16]
+                        for i in range(len(grams) - 16)
+                    )
+                    if any(text.rfind(start) > text.rfind(end) for start, end in BLOCKS):
+                        counts["unclosed"] += 1
+                    elif any(end in text for _, end in BLOCKS):
+                        counts["closed"] += 1
+
+            result[label] = dict(matches=score.matches, draws=score.total, **counts)
+        return result
+
+    print("[lucid2] Checking stock and winner across reasoning modes", flush=True)
+    stock = measure()
+    try:
+        if replay(session, winner.user_attrs) != winner.user_attrs["digest"]:
+            raise ValueError("Reasoning mode replay mismatch")
+        return dict(seed=seed, stock=stock, edited=measure())
+    finally:
+        session.restore()

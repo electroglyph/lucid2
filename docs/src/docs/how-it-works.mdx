@@ -21,6 +21,7 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 | --- | --- | --- |
 | `regression` | Learns a low-rank map from writer inputs to the desired movement in a shared subspace. Several layers can contribute to the same movement. | Available with suitable writer inputs even when the scan finds no leakage. |
 | `sparrow` | Fits attention writers from newest to oldest to share one target across token positions. | Experimental. Enable [SPARROW token fitting](/search#sparrow-token-fitting) for measured full and linear attention paths with aligned inputs, including verified token-local normalization. Can anchor or donate an additive edit. |
+| SPARROW answer feedback | Fits a correction from phrase matches and misses on the edited model, with separate directions per mode. | Optional labeled panel, dense attention outputs and an eligible SPARROW anchor. Uses the regular refinement budget. |
 | `suppression` | Uses ridge regression to reduce the component of a write that carries the measured direction through the block. | The scan can trace the write and measure leakage. |
 | `redirection` | Adds a gradient-guided adjustment to suppression. Ranks candidate columns by power or efficiency and adjusts a selected fraction. | The writer supports the ridge fit and the required gradients are available. |
 | `convolution` | Finds the dominant singular direction after depthwise mixing, suppresses or reflects it, then restores each weight row’s norm. | A compatible depthwise filter can reintroduce the direction. |

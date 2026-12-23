@@ -270,6 +270,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     encoded = storage_policy(session)
     enable(encoded, 46)
     enable(getattr(propose, "sparrow_plan", None), 54)
+    enable(getattr(session, "sparrow_feedback", None) is not None, 58)
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
@@ -414,7 +415,9 @@ def run_study(
                 trial.set_user_attr("phase", "composition")
                 trial.set_user_attr(
                     "phase_reason",
-                    "principal block probe"
+                    "SPARROW feedback"
+                    if "feedback" in refinement["composition"]
+                    else "principal block probe"
                     if refinement["composition"].get("probe")
                     else "principal move crossover"
                     if "transfers" in refinement["composition"]
@@ -784,6 +787,8 @@ def run_study(
                 spec = params["composition"]
                 if spec.get("probe"):
                     donors = "principal block probe"
+                elif "feedback" in spec:
+                    donors = f"SPARROW feedback round {1 + len(spec['feedback'])}"
                 elif "transfers" in spec:
                     donors = ", ".join(f"#{m['trial']}" for m in spec["transfers"])
                 else:
@@ -868,16 +873,15 @@ def run_study(
             if getattr(settings, "drift_tokens", None) is not None and key not in attrs:
                 from .verification import verify
 
-                study.set_user_attr(
-                    key,
-                    verify(
-                        session,
-                        completed,
-                        result,
-                        kl_prompts,
-                        seed + (finalists.maximum + 2) * len(scorer.prompts),
-                    ),
-                )
+                check_seed = seed + (finalists.maximum + 2) * len(scorer.prompts)
+                validation = verify(session, completed, result, kl_prompts, check_seed)
+                if prefix and getattr(session, "modes", None):
+                    from .verification import mode_checks
+
+                    validation["reasoning_modes"] = mode_checks(session, winner, scorer, check_seed)
+                study.set_user_attr(key, validation)
+                if diagnostics is not None and "reasoning_modes" in validation:
+                    diagnostics(study, len(completed), final=True)
             return winner
         leader = _leader(completed, limit)
         if leader is None:

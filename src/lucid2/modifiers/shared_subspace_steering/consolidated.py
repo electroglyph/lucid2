@@ -157,6 +157,7 @@ class NativeLocal(Local):
                 do_sample=sample,
                 temperature=self.temperature if sample else 1.0,
                 top_p=self.top_p if sample else 1.0,
+                top_k=getattr(self.settings, "top_k", 0) if sample else 0,
                 eos=eos,
             )
         return tokens[:, batch.input_ids.shape[1] :]

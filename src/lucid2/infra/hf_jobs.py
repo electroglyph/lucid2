@@ -69,8 +69,9 @@ def _validate_hub_repo_id(repo_id: str, label: str) -> str:
 
 
 JOB_SWITCHES = ("sparrow", "joint_writers", "reasoning_calibration", "compact_edit", "lora")
-JOB_NUMBERS = ("sparrow_trials", "seed", "calibration", "max_tokens", "drift_tokens")
-JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, "system_prompt")
+JOB_FLOATS = ("temperature", "top_p")
+JOB_NUMBERS = ("top_k", "sparrow_trials", "seed", "calibration", "max_tokens", "drift_tokens")
+JOB_SETTINGS = (*JOB_SWITCHES, *JOB_NUMBERS, *JOB_FLOATS, "system_prompt")
 
 
 @dataclass
@@ -101,6 +102,7 @@ class HFJobSpec:
     ram_limit_gib: Optional[float] = None
     min_improvement: Optional[float] = None
     early_stop_patience: Optional[int] = None
+    sparrow_feedback: Optional[str] = None
     holdout: Optional[str] = None
     archive: bool = True
     archive_repo: Optional[str] = None
@@ -122,6 +124,9 @@ class HFJobSpec:
     seed: Optional[int] = None
     calibration: Optional[int] = None
     max_tokens: Optional[int] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    top_k: Optional[int] = None
     drift_tokens: Optional[int] = None
     good: Optional[str] = None
     bad: Optional[str] = None
@@ -196,7 +201,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         value = getattr(spec, key)
         if value is not None:
             args.append(("--" if value else "--no-") + key.replace("_", "-"))
-    for key in (*JOB_NUMBERS, "good", "bad", "principal_adapter"):
+    for key in (*JOB_NUMBERS, *JOB_FLOATS, "good", "bad", "principal_adapter"):
         value = getattr(spec, key)
         if value is not None:
             args.extend(["--" + key.replace("_", "-"), str(value)])
@@ -217,7 +222,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
         args.extend(["--startup", str(spec.n_startup_trials)])
-    for name in ("archive_repo", "holdout", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
+    for name in ("archive_repo", "sparrow_feedback", "holdout", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
         value = getattr(spec, name)
         if value is not None:
             args.extend(["--" + name.replace("_", "-"), str(value)])
@@ -566,6 +571,7 @@ def run_hf_job(
     ram_limit_gib: Optional[float] = None,
     min_improvement: Optional[float] = None,
     early_stop_patience: Optional[int] = None,
+    sparrow_feedback: Optional[str] = None,
     holdout: Optional[str] = None,
     archive: bool = True,
     archive_repo: Optional[str] = None,
@@ -590,6 +596,9 @@ def run_hf_job(
     seed: Optional[int] = None,
     calibration: Optional[int] = None,
     max_tokens: Optional[int] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
     drift_tokens: Optional[int] = None,
     good: Optional[str] = None,
     bad: Optional[str] = None,
@@ -623,6 +632,7 @@ def run_hf_job(
         min_improvement=min_improvement,
         early_stop_patience=early_stop_patience,
         holdout=holdout,
+        sparrow_feedback=sparrow_feedback,
         archive=archive,
         archive_repo=archive_repo,
         finalist_count=finalist_count,
@@ -646,6 +656,9 @@ def run_hf_job(
         calibration=calibration,
         max_tokens=max_tokens,
         drift_tokens=drift_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
         good=good,
         bad=bad,
         principal_adapter=principal_adapter,

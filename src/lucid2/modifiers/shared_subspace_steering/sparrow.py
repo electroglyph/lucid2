@@ -3,7 +3,7 @@
 
 import hashlib
 import math
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from itertools import zip_longest
 
 import torch
@@ -104,6 +104,7 @@ def locations(session):
             seen.add(key)
             yield {
                 "fit": "sparrow",
+                **({"axis_modes": list(session.modes)} if getattr(session, "modes", {}) else {}),
                 "source": t,
                 "span": span,
                 "writers": writers,
@@ -149,7 +150,7 @@ def validate(session, p):
         "ridge",
         "passes",
     }
-    allowed = required | {"location", "storage_policy"}
+    allowed = required | {"location", "storage_policy", "axis_modes"}
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     if (
@@ -167,12 +168,14 @@ def validate(session, p):
             for k in ("strength", "ridge", "reference_weight")
         )
         or not 0 <= p["gate"] <= 1
+        or ("axis_modes" in p and p["axis_modes"] != list(session.modes))
         or p.keys() - allowed
     ):
         raise ValueError("Invalid SPARROW parameters")
 
 
-def _plan(session):
+def _plan(session, limit=None):
+    limit = MAX_ROWS if limit is None else limit
     from .engine import Prompt
 
     local = session.local
@@ -217,9 +220,9 @@ def _plan(session):
 
     total = sum(lengths)
     keep = torch.ones(total, dtype=torch.bool)
-    if total > MAX_ROWS:
+    if total > limit:
         rng = torch.Generator().manual_seed(session.local.settings.seed)
-        keep[torch.randperm(total, generator=rng)[MAX_ROWS:]] = False
+        keep[torch.randperm(total, generator=rng)[limit:]] = False
     digest.update(torch.tensor(lengths).numpy().tobytes())
     digest.update(keep.numpy().tobytes())
     reference = torch.arange(total)[keep] < sum(lengths[: len(session.good)])
@@ -240,7 +243,7 @@ class _TrimmedCapture(Exception):
     """A decoder may apply its final-logit shortcut inside earlier blocks."""
 
 
-def _capture(session, plan, source, writers, axis=None):
+def _capture(session, plan, source, writers, axis=None, *, answers=False):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
     layers = local.get_layers()
@@ -252,7 +255,7 @@ def _capture(session, plan, source, writers, axis=None):
     width = session.g[source].size(-1)
 
     full_forward = getattr(local, "forward_all_tokens", None)
-    retry = callable(full_forward)
+    retry = callable(full_forward) and not answers
 
     def record(key, value, features):
         if (
@@ -291,7 +294,7 @@ def _capture(session, plan, source, writers, axis=None):
 
         def target(_, args, out):
             record(
-                "ends" if axis is None else "projection",
+                "answers" if answers else "ends" if axis is None else "projection",
                 out[0] if isinstance(out, tuple) else out,
                 streams * width,
             )
@@ -316,7 +319,10 @@ def _capture(session, plan, source, writers, axis=None):
             current = set()
             ends = torch.arange(b) * length + last
             try:
-                if retry or not callable(full_forward):
+                if answers:
+                    batch = {k: v.to(local.model.device) for k, v in batch.items()}
+                    local.model(**batch, use_cache=False)
+                elif retry or not callable(full_forward):
                     local.get_logits(batch)
                 else:
                     full_forward(batch)
@@ -328,7 +334,7 @@ def _capture(session, plan, source, writers, axis=None):
                 full_forward(batch)
             if len(current) != 1 + len(writers) * (2 if connections else 1):
                 raise IneligibleFit("Missing SPARROW capture")
-            start += b if axis is None else len(positions)
+            start += b if axis is None and not answers else len(positions)
     return saved
 
 
@@ -423,17 +429,68 @@ def backfit(shift, reference, inputs, p):
     return factors, residual
 
 
+def modes(session, p):
+    from .joint import alternatives, mode
+
+    yield "primary", nullcontext()
+    if p.get("axis_modes"):
+        options = dict(alternatives(session.local))
+        for label in p["axis_modes"]:
+            yield label, mode(session.local, options[label])
+
+
+def shared_axis(pairs):
+    if len(pairs) == 1:
+        return axis_and_target(*pairs[0])
+    axes = torch.stack([axis_and_target(g, b)[0] for g, b in pairs])
+    direction = axes.mean(0)
+    norm = direction.norm()
+    if norm <= 1e-6:
+        raise IneligibleFit("Opposing SPARROW mode directions")
+    axis = direction / norm
+    centers = torch.stack([x.float().mean(0).reshape_as(axis) for x, _ in pairs])
+    targets = torch.stack([x.float().mean(0).reshape_as(axis) for _, x in pairs])
+    gap = ((targets - centers).mean(0) * axis).sum()
+    if not torch.isfinite(gap) or gap <= 1e-10:
+        raise IneligibleFit("No shared SPARROW mode separation")
+    return axis, (centers.mean(0) * axis).sum(), gap
+
+
 def prepare(session, p, cache):
     source = p["source"]
-    plan, reference, digest, layout = _plan(session)
+    plans, pairs = [], []
+    limit = MAX_ROWS // (1 + len(p.get("axis_modes", ())))
+    for label, context in modes(session, p):
+        with context:
+            plans.append(_plan(session, limit))
+    digest, layout = plans[0][2:]
+    if len(plans) > 1:
+        digest = hashlib.sha256(repr((p["axis_modes"], [x[2] for x in plans])).encode()).hexdigest()
+        layout = tuple(x[3] for x in plans)
     if cache.get("sparrow_capture") == (digest, layout):
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
-    good, bad = session.g[source], session.b[source]
-    if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
-        ends = _capture(session, plan, source, [])["ends"].view(-1, *good.shape[1:])
-        good, bad = ends[: len(good)], ends[len(good) :]
-    axis, center, gap = axis_and_target(good, bad)
+    reference = torch.cat([x[1] for x in plans])
+    for (label, context), (plan, *_) in zip(modes(session, p), plans, strict=True):
+        good, bad = session.g[source], session.b[source]
+        if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
+            with context:
+                ends = _capture(session, plan, source, [])["ends"].view(-1, *good.shape[1:])
+            good, bad = ends[: len(good)], ends[len(good) :]
+        elif label != "primary":
+            good, bad = (x.unsqueeze(0) for x in session.modes[label][source])
+        pairs.append((good, bad))
+    axis, center, gap = shared_axis(pairs)
+
+    def collect(group):
+        parts = []
+        for (_, context), (plan, *_) in zip(modes(session, p), plans, strict=True):
+            with context:
+                parts.append(_capture(session, plan, source, group, axis))
+        if len(parts) == 1:
+            return parts[0]
+        return {k: torch.cat([part[k] for part in parts]) for k in parts[0]}
+
     groups, size = [[]], 0
     for i, _ in p["writers"]:
         cost = 4 * len(reference) * session.x[i, 0].size(-1)
@@ -442,14 +499,14 @@ def prepare(session, p, cache):
             size = 0
         groups[-1].append(i)
         size += cost
-    data = _capture(session, plan, source, groups[0], axis)
+    data = collect(groups[0])
     shift = request(data.pop("projection"), center, gap, p["gate"])
 
     def inputs(i):
         if i not in data:
             data.clear()
             group = next(group for group in groups if i in group)
-            data.update(_capture(session, plan, source, group, axis))
+            data.update(collect(group))
             data.pop("projection")
         if not session.injection:
             reach = torch.ones(len(reference), 1)

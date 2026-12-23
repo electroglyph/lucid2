@@ -297,7 +297,37 @@ def _probe_pair(trials, anchor, spec, limit):
     return None
 
 
+def _feedback(study, base, limit):
+    eligible = shortlist(base, limit, 1)
+    if not eligible:
+        return
+    anchor = eligible[0]
+    attrs = anchor.user_attrs
+    history = []
+    for _ in range(2):
+        spec = dict(anchor_trial=anchor.number, anchor_digest=attrs["digest"],
+                    gain=1.0, feedback=history)
+
+        def previous():
+            for t in study.get_trials(deepcopy=False):
+                other = t.user_attrs.get("composition", {})
+                if (other.get("anchor_trial") == anchor.number and other.get("feedback") == history
+                        and t.state.name in ("COMPLETE", "PRUNED")):
+                    return t
+
+        prior = previous()
+        if prior is None:
+            yield dict(attrs["parameters"], composition=spec)
+            prior = previous()
+        if prior is None or prior.state.name != "COMPLETE" or prior.values[0] < anchor.values[0]:
+            return
+        history = [dict(gain=prior.user_attrs["composition"]["gain"],
+                        digest=prior.user_attrs["digest"], trial=prior.number)]
+
+
 def _identity(spec):
+    if "feedback" in spec:
+        return spec["anchor_digest"], "feedback", len(spec["feedback"])
     if "transfers" in spec:
         return spec["anchor_digest"], tuple(
             sorted(tuple(m["move"]) for m in spec["transfers"])
@@ -310,6 +340,15 @@ def candidates(study, trials, session, scorer, seed, limit, config):
     base = [
         t for t in trials if t.user_attrs.get("phase") != "composition"
     ]
+    if getattr(session, "sparrow_feedback", None) is not None:
+        from lucid2.modifiers.shared_subspace_steering.feedback import supported
+
+        anchors = [t for t in base if t.user_attrs["parameters"]["fit"] == "sparrow"
+                   and supported(session, t.user_attrs["parameters"])]
+        if anchors:
+            yield from _feedback(study, anchors, limit)
+        else:
+            print("[lucid2] Skipping SPARROW feedback, no dense attention anchor", flush=True)
     active = pilot_pool(base, limit, max(1, config.count))
     results = [{"trial": t.number, "matches": t.user_attrs["matches"]} for t in active]
     if not (

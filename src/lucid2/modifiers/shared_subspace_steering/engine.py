@@ -588,6 +588,7 @@ class Session:
 
     def release_caches(self):
         """Drop only recomputable state between restored trials."""
+        self._feedback_fit = None
         self._fit_versions = {}
         self._fit_cache = {}
         self.ridge_cache.clear()
@@ -994,6 +995,8 @@ class Session:
         """Include the reference and contrast inputs used by this fit."""
         yield from self.g.values()
         yield from self.b.values()
+        for label in p.get("axis_modes", ()):
+            yield from self.modes[label][p["source"]]
         if p["fit"] in ("regression", "sparrow"):
             if self.injection:
                 yield from self.injection.values()

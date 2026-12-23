@@ -5,6 +5,7 @@
 import gc
 import hashlib
 import json
+import math
 import shutil
 import tempfile
 from contextlib import ExitStack
@@ -15,7 +16,7 @@ from pathlib import Path
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.infra import ternary
 from lucid2.infra.model_code import checkpoint_sources
-from .manifest import TEMPERATURE, TOP_P, export_manifest
+from .manifest import SAMPLING, TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
 from . import audit, kld
 
@@ -75,6 +76,9 @@ class Settings:
     drift_strategy: str = "greedy"
     sparrow: bool = False
     sparrow_trials: int | None = None
+    temperature: float = TEMPERATURE
+    top_p: float = TOP_P
+    top_k: int = 0
 
     @classmethod
     def load(cls, path=None, **overrides):
@@ -97,6 +101,10 @@ class Settings:
 
     def __post_init__(self):
         kld.policy(self)
+        if (type(self.temperature) not in (float, int) or not math.isfinite(self.temperature)
+                or self.temperature <= 0 or type(self.top_p) not in (float, int)
+                or not 0 < self.top_p <= 1 or type(self.top_k) is not int or self.top_k < 0):
+            raise ValueError("Sampling requires finite temperature > 0, 0 < top_p <= 1 and integer top_k >= 0")
         if self.sparrow_trials is not None:
             if type(self.sparrow_trials) is not int or self.sparrow_trials < 0:
                 raise ValueError("sparrow_trials must be a nonnegative integer")
@@ -357,8 +365,8 @@ def _load(path, settings, stack, ptq, native):
             loaded = wrapper(
                 settings,
                 model_path=path,
-                temperature=TEMPERATURE,
-                top_p=TOP_P,
+                temperature=settings.temperature,
+                top_p=settings.top_p,
                 max_tokens=settings.max_tokens,
                 loader=loader,
                 template_options={"enable_thinking": False},
@@ -470,6 +478,7 @@ def run_search(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    sparrow_feedback=None,
     archive=True,
     archive_repo=None,
     archive_private=False,
@@ -541,6 +550,7 @@ def run_search(
         settings = replace(
             settings, sparrow=recorded.get("sparrow", False),
             sparrow_trials=recorded.get("sparrow_trials"),
+            **{k: recorded.get(k, v) for k, v in SAMPLING.items()},
         )
     validate_trial_count(n_trials, sparrow=settings.sparrow)
     if trial is not None and previous.get("kl_policy"):
@@ -574,6 +584,15 @@ def run_search(
         held_out = panel(
             rows(holdout, hub_token=hub_token) if holdout is not None else None,
             [*g, *b, *scorer.prompts, *controls],
+        )
+    feedback = None
+    if sparrow_feedback is not None:
+        if not settings.sparrow:
+            raise ValueError("SPARROW feedback requires SPARROW trials")
+        feedback = panel(
+            rows(sparrow_feedback, hub_token=hub_token),
+            [*g, *b, *scorer.prompts, *controls, *(held_out.prompts if held_out else ())],
+            name="SPARROW feedback",
         )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
@@ -633,6 +652,14 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if feedback is not None:
+            from .holdout import fingerprint
+
+            session.sparrow_feedback = feedback
+            identity["sparrow_feedback_v1"] = fingerprint(feedback)
+        for k, v in SAMPLING.items():
+            if identity["settings"][k] == v:
+                del identity["settings"][k]
         identity["settings"].pop("sparrow_trials")
         if not settings.sparrow:
             identity["settings"].pop("sparrow")
@@ -887,6 +914,8 @@ def run_search(
                 controls=[dict(text=t) for t in controls],
                 holdout=labeled(held_out),
             )
+            if feedback is not None:
+                inputs["sparrow_feedback"] = labeled(feedback)
             config = dict(
                 **principal_info,
                 source=_archive_source,
