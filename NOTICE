@@ -12,3 +12,9 @@ Includes code adapted from Heretic (ternary, 3c24d48c93d5), relicensed
 by the author under Apache-2.0 for Lucid2.
 Copyright (C) 2025-2026 Philipp Emanuel Weidmann and contributors.
 See ACKNOWLEDGEMENTS.md for the research and LiberShift credits.
+
+SPARROW
+Copyright 2026 the SPARROW authors
+
+Lucid2 adapts the stage 1 token fitting method from SPARROW (e3fcaf8)
+under Apache-2.0. See ACKNOWLEDGEMENTS.md for the source and changes.

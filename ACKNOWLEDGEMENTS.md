@@ -6,7 +6,7 @@ The port uses electroglyph’s Heretic2 `ternary` branch at `3c24d48c93d53421c47
 
 ## Methods and software
 
-- [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1) by the SPARROW authors (Apache-2.0) provides the algorithm for the optional token-level fit. Lucid2 solves in the span of the stream directions, uses its own scheduler and retains its compliance and KL measurements.
+- Thanks to [Scronkfinkle](https://github.com/Scronkfinkle) and the SPARROW authors for [SPARROW stage 1 at `e3fcaf8`](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1) (Apache-2.0, [upstream notice](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/NOTICE)). Lucid2 adapts its prompt-end direction estimation, token-level targets, gating and weighted ridge backfitting across attention writers. Lucid2 solves in the span of the stream directions and uses its own weight projection, search, ComplianceScorer and KL measurements. The integration excludes SPARROW’s judge and judge-driven refinement.
 
 - [OpenUncensored’s DeepSeek-V4.1-Flash-1214 model card](https://huggingface.co/OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored) motivated separate measurements of opening-token and later drift, greedy stock continuations and pre-search noise checks. Lucid2 implements its own adaptive and weighted screening rules.
 
