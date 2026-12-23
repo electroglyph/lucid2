@@ -465,6 +465,7 @@ def payload(report):
         "parameters",
         "phase",
         "phase_reason",
+        "window_source",
         "direction_probe",
         "endpoint_parent",
         "protection_parent",

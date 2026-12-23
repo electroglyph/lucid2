@@ -25,7 +25,7 @@ lucid2 run ./model --work-dir sparrow-study --sparrow-trials 50 --trials 0 --ref
 lucid2 hf-job run org/base org/steered --sparrow-trials 50 --trials 0 --refinement-trials 0 --dry-run
 ```
 
-Both examples request 50 [SPARROW attempts](/search#sparrow-token-fitting) with no base search or additive refinement. A zero base budget requires an eligible SPARROW window. To keep the default base and refinement budgets, use `--sparrow` alone for 100 additional attempts before base search.
+Both examples request 50 [SPARROW attempts](/search#sparrow-token-fitting) with no base search or additive refinement. A zero base budget requires an eligible SPARROW window. To keep the default base and refinement budgets, use `--sparrow` alone for 100 additional attempts interleaved with base search.
 
 ## Recovery and publishing
 

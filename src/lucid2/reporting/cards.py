@@ -698,7 +698,7 @@ def _run_summary(row, table, trials=()):
                 for p in (t["parameters"] for t in trials)
             )
             lines.append(
-                f"- **SPARROW budget** {row['sparrow_trials']} attempts allocated before base search, "
+                f"- **SPARROW budget** {row['sparrow_trials']} attempts allocated for screening, "
                 f"{completed} completed before additive refinement."
             )
             windows = {

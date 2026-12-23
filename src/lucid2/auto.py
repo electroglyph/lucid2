@@ -98,7 +98,7 @@ def realign(
 
     resume_only requires an existing journal. Upload retries must match the original request.
     n_trials is the base budget. n_startup_trials overrides settings.startup within it.
-    SPARROW runs first when enabled, with 100 attempts by default. sparrow_trials
+    SPARROW interleaves with base search when enabled, with 100 attempts by default. sparrow_trials
     overrides settings.sparrow_trials and the switch. Zero disables SPARROW.
     Use n_trials=0 to skip base search when SPARROW is eligible. Set refinement_trials=0
     to skip the separate additive phase, which defaults to 20 attempts.

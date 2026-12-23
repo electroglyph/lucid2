@@ -29,7 +29,7 @@ SPARROW is an experimental token-level fit for attention and feed-forward output
 
 SPARROW is off by default. Enable it with `--sparrow`, `S3Settings(sparrow=True)` or the **SPARROW token fitting** switch in the GUI. The local CLI and HF Jobs accept the same search flags. A positive `--sparrow-trials` count enables the fit by itself. An explicit count takes precedence over the switch, so zero disables it.
 
-| Run | CLI options | SPARROW first | Base search | Additive refinement |
+| Run | CLI options | SPARROW | Base search | Additive refinement |
 | --- | --- | ---: | ---: | ---: |
 | Balanced defaults | No overrides | 0 | 45 | 20 |
 | Include SPARROW | `--sparrow` | 100 | 45 | 20 |
@@ -53,15 +53,19 @@ result = realign(
 )
 ```
 
-This example allows 600 screening attempts and up to 100 additional refinements. `--startup` and opt-in early stopping apply to the base search. SPARROW always schedules its own coverage and adaptive proposals. The two searches keep separate proposal histories, skip duplicate deployed weights across phases and compete in the same finalist selection. A second backfitting pass happens inside a trial and uses no additional attempts.
+This example allows 600 screening attempts and up to 100 additional refinements. `--startup` and opt-in early stopping apply to the base search. SPARROW always schedules its own coverage and adaptive proposals. The two searches keep separate proposal histories, skip duplicate deployed weights across methods and compete in the same finalist selection. A second backfitting pass happens inside a trial and uses no additional attempts.
 
-On resume, repeat the SPARROW count. The base and additive budgets are cumulative and can increase independently. Use a fresh directory for a different SPARROW count, changed mode or writer plan, or a study from the older interleaved scheduler. For manual replay, see [export and recovery](/export#replay-a-sparrow-edit).
+The scheduler runs the search that has spent the smaller fraction of its budget. SPARROW goes first on ties. For 300 base and 100 SPARROW attempts, each SPARROW attempt is followed by three base attempts. If base search stops early, remaining SPARROW attempts still run.
+
+Each search can probe an unscreened window that overlaps the other search’s best KL-eligible writer set. Similarity is the number of shared layer and slot pairs divided by the number of distinct pairs across both windows. Coverage probes preserve the planned fit. Between coverage turns, a stalled search can probe another fit when no local step is pending. Each receiving fit borrows at most once per leader trial. The receiving fit supplies all parameters. A probe leaves the coverage cursor in place.
+
+On resume, repeat the SPARROW count. The base and additive budgets are cumulative and can increase independently. Use a fresh directory for a different SPARROW count, changed mode or writer plan, or a study from the previous scheduler. For manual replay, see [export and recovery](/export#replay-a-sparrow-edit).
 
 ### Window selection
 
 Version 0.13.11 rotates starting spans across depth bands to cover different widths early. Every eligible target and distinct writer set remains reachable. As in [upstream SPARROW](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1/search.py), target depth and span describe separate choices. Lucid2 uses the actual writer sets to compare nearby windows. Location numbers identify windows within a study and have no geometric meaning.
 
-Start a fresh SPARROW study for **0.13.15**. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
+Start a fresh SPARROW study for **0.13.16**. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
 
 When two trials differ only in strength or reference weight, the sampler can move half a log interval from the better feasible setting away from the worse one. If a measured point lies beyond the leader, it tries the geometric midpoint instead. After a stalled follow-up, the Gaussian process tunes the window from its own observations. A stall or sparse coverage can also trigger an overlapping window at the leader’s settings. The optimizer compares actual writer sets. It never counts a rejected proposal as a scored observation.
 

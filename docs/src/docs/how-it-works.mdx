@@ -17,7 +17,7 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 
 The [window selector](/search#window-selection) uses writer overlap to find nearby edits and discounts stalled windows when choosing the next proposal.
 
-[SPARROW](/search#sparrow-token-fitting) runs before base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor.
+[SPARROW](/search#sparrow-token-fitting) interleaves with base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor.
 
 ### Editing fits
 

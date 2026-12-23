@@ -1233,6 +1233,49 @@ def coverage_due(done, candidate, limit):
     return elapsed > isqrt(misses)
 
 
+def shared_window(plan, done, other, limit, *, coverage):
+    """Borrow a feasible leader's writer sites, using the receiving fit's recipe."""
+    if not plan or not done or not other or "window_source" in done[-1].user_attrs:
+        return None
+
+    def eligible(t):
+        return limit is None or t.user_attrs["mean_kl"] < limit
+
+    def rank(t):
+        return t.value, -t.user_attrs.get("mean_kl", 0)
+
+    # Leave local improvements alone between coverage turns.
+    if not coverage and eligible(done[-1]) and all(
+        rank(done[-1]) > rank(t) for t in done[:-1] if eligible(t)
+    ):
+        return None
+    leader = max(
+        (t for t in other if eligible(t) and t.user_attrs["parameters"].get("writers")),
+        key=rank, default=None,
+    )
+    if leader is None:
+        return None
+    target = frozenset(map(tuple, leader.user_attrs["parameters"]["writers"]))
+    screened = set()
+    borrowed = set()
+    for t in done:
+        p = t.user_attrs["parameters"]
+        screened.add((p["fit"], p["location"]))
+        if t.user_attrs.get("window_source") == leader.number:
+            borrowed.add(p["fit"])
+    best, overlap = None, 0
+    for p in plan:
+        if (p["fit"] in borrowed or (p["fit"], p["location"]) in screened
+                or coverage and p["fit"] != plan[0]["fit"]):
+            continue
+        writers = frozenset(map(tuple, p.get("writers", ())))
+        similarity = len(writers & target) / len(writers | target)
+        if similarity > overlap:
+            best, overlap = p, similarity
+    if best is not None and not (coverage and best is plan[0]):
+        return best, leader.number
+
+
 def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
     from .sampler import proposal_key as signature
 
@@ -1257,12 +1300,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
 
     token_plan = [p for p in plan if p["fit"] == "sparrow"]
     normal_plan = [p for p in plan if p["fit"] != "sparrow"]
-    prefix = sparrow_trials if token_plan else 0
+    token_budget = sparrow_trials if token_plan else 0
     normal_expansion = expansion
     normal_packed = packed
 
     def propose(trial, *, probe_kl=None):
-        token_phase = trial.number < prefix
+        token_phase = bool(token_budget and trial.user_attrs.get("sparrow_attempt", True))
         plan = token_plan if token_phase else normal_plan
         expansion = None if token_phase else normal_expansion
         packed = normal_packed and not token_phase
@@ -1275,17 +1318,16 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             t.user_attrs["digest"] for t in history
             if t.state.name == "COMPLETE" and t.user_attrs.get("digest")
         }
-        offset = 0 if token_phase else prefix
-        if offset:
-            history = [t for t in history if t.number >= offset]
-        i = trial.number - offset - sum(
-            t.user_attrs.get("phase") == "composition" for t in history
-        )
-        # Pruned searches can rule out deployments, but have no objective values.
-        history = [
+        screening = [
             t for t in history
-            if t.state.name in ("COMPLETE", "PRUNED") and t.user_attrs.get("phase") != "composition"
+            if t.user_attrs.get("phase") != "composition" and t.state.name in ("COMPLETE", "PRUNED", "FAIL")
         ]
+        local = [
+            t for t in screening
+            if t.user_attrs.get("sparrow_attempt", bool(token_budget)) == token_phase
+        ]
+        i = len(local)
+        history = [t for t in local if t.state.name in ("COMPLETE", "PRUNED")]
         done = observations([t for t in history if t.state.name == "COMPLETE"])
         cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
         # Matched neighbor probes can screen windows ahead of the coverage
@@ -1466,8 +1508,15 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 yield current_rotation
 
         rotate = leader is not None and not planned and not done[-1].user_attrs.get("direction_probe")
+        transfer = None
+        if token_budget and (count or not options):
+            other = observations([
+                t for t in screening if t.state.name == "COMPLETE"
+                and t.user_attrs.get("sparrow_attempt", True) != token_phase
+            ])
+            transfer = shared_window(options if count else plan, done, other, max_kld, coverage=bool(count))
         candidates = chain(
-            options, pending if matched else (), rotations() if rotate else (),
+            (transfer[0],) if transfer else (), options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
         # Rounding can map several gains to one over-limit deployment.
@@ -1503,7 +1552,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             attempts += 1
             return same_deployment(session, candidate, digest)
 
-        for attempt, p in enumerate(candidates):
+        # A cross-method probe leaves the normal coverage cursor in place.
+        for attempt, p in enumerate(candidates, start=-1 if transfer else 0):
             if covered and attempt < count and p["location"] in covered:
                 continue
             if p.get("template_digest") in unavailable:
@@ -1618,9 +1668,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                         else f"rejected_{recovery}_parent"
                     )
                     trial.set_user_attr(name, strength_parent)
+                if attempt < 0:
+                    trial.set_user_attr("window_source", transfer[1])
+                    reason = "shared_window"
                 trial.set_user_attr(
                     "phase",
-                    "startup" if attempt < count and not continuing else "refinement",
+                    "startup" if count and attempt < count and not continuing else "refinement",
                 )
                 trial.set_user_attr(
                     "phase_reason",
@@ -1652,7 +1705,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
     )
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
-    propose.sparrow_trials = prefix
+    propose.sparrow_trials = token_budget
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]

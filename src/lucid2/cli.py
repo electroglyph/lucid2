@@ -539,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--top-k", type=int, help="Sampling shortlist size (default 0 disables)")
         command.add_argument(
             "--sparrow-trials", type=int,
-            help="Attempts before base search (100 with --sparrow). A positive count enables SPARROW, 0 disables it even with --sparrow.",
+            help="Attempts interleaved with base search (100 with --sparrow). A positive count enables SPARROW, 0 disables it even with --sparrow.",
         )
         command.add_argument(
             "--refinement-trials",

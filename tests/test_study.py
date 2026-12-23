@@ -984,7 +984,7 @@ def test_packed_fit_protocol_allows_replay_and_matching_resume(tmp_path, feature
     assert audit_study(fresh, propose=propose, budget=2).number == 1
 
 
-def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path, capsys):
+def test_sparrow_only_resume_adds_base_trials(tmp_path, capsys):
     seen = []
 
     def propose(t):
@@ -1016,3 +1016,59 @@ def test_zero_base_requires_sparrow_even_with_refinements():
     for invalid in (-1, False, 0.0):
         with pytest.raises(ValueError, match="nonnegative"):
             resolve_budget("balanced", invalid, 100, None, None, sparrow=True)
+
+
+def test_interleaved_budgets_pruning_resume_and_extension(tmp_path):
+    seen = []
+
+    def propose(t):
+        seen.append(t.user_attrs["sparrow_attempt"])
+        if t.number == 4:
+            return None
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 3
+    audit_study(tmp_path, propose=propose, budget=9)
+    assert seen == [True, False, False, False] * 3
+    audit_study(tmp_path, propose=propose, budget=11)
+    assert seen == [True, False, False, False] * 3 + [False, False]
+
+
+def test_base_plateau_finishes_sparrow_and_resumes(tmp_path):
+    from lucid2.search.study import ranking
+
+    seen = []
+
+    def propose(t):
+        token = t.user_attrs["sparrow_attempt"]
+        seen.append(token)
+        return {"n": t.number, "fit": "sparrow" if token else "joint"}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 8
+    for _ in range(2):
+        audit_study(tmp_path, propose=propose, budget=8, early_stop_patience=1)
+        assert seen.count(True) == 8
+        assert seen.count(False) < 8
+        assert ranking(tmp_path)["early_stop"]["completed"] == seen.count(False)
+    audit_study(tmp_path, propose=propose, budget=8)
+    assert seen.count(False) == seen.count(True) == 8
+    assert ranking(tmp_path)["early_stop"] is None
+
+
+def test_interleaving_charges_interrupted_attempt_to_its_method(tmp_path):
+    seen = []
+
+    def propose(t):
+        seen.append(t.user_attrs["sparrow_attempt"])
+        if t.number == 3:
+            raise KeyboardInterrupt
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 3
+    with pytest.raises(KeyboardInterrupt):
+        audit_study(tmp_path, propose=propose, budget=6)
+    audit_study(tmp_path, propose=propose, budget=6)
+    assert seen == [True, False, False] * 3

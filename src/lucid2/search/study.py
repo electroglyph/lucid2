@@ -269,7 +269,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(composition and not hasattr(session, "capture_composition"), 44)
     encoded = storage_policy(session)
     enable(encoded, 46)
-    enable(getattr(propose, "sparrow_plan", None), 54, 58, 59, 60, 61)
+    enable(getattr(propose, "sparrow_plan", None), 54, 58, 59, 60, 61, 62)
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
@@ -343,10 +343,10 @@ def run_study(
 
     if not identity:
         raise ValueError("A study identity is required")
-    prefix = getattr(propose, "sparrow_trials", 0)
+    token_budget = getattr(propose, "sparrow_trials", 0)
     if budget is not None:
-        validate_trial_count(budget, sparrow=prefix > 0)
-        budget += prefix
+        validate_trial_count(budget, sparrow=token_budget > 0)
+        budget += token_budget
     delta = validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     validate_ram_limit(ram_limit_gib)
     composition_enabled = (
@@ -392,7 +392,16 @@ def run_study(
     audit_start = None
 
     def objective(trial: Trial, refinement=None):
-        nonlocal audit_start
+        nonlocal audit_start, token_used, base_stopped
+        if refinement is None and token_budget:
+            # Compare fractions spent without rounding. Resume counts pruned
+            # and failed attempts too, and never charges composition to either.
+            base_used = started + attempts - token_used
+            token = token_used < token_budget and (
+                base_stopped or token_used * (budget - token_budget) <= base_used * token_budget
+            )
+            trial.set_user_attr("sparrow_attempt", token)
+            token_used += token
         if diagnostics is not None and audit_start is None:
             # Number starts by journal trial, including prior refinement attempts.
             audit_start = trial.number
@@ -445,14 +454,14 @@ def run_study(
             else:
                 parameters = propose(trial)
             if parameters is None:
-                if trial.number < prefix:
+                if trial.user_attrs.get("sparrow_attempt"):
                     raise optuna.TrialPruned("No distinct SPARROW deployment")
                 if applied:
                     print(
-                        "[lucid2] Search stopped early. No distinct edit available.",
+                        "[lucid2] Base search stopped early. No distinct edit available.",
                         flush=True,
                     )
-                study.stop()
+                base_stopped = True
                 raise optuna.TrialPruned("No unique deployment")
             # A resumed study may span releases. Preserve the version that ran each trial.
             from lucid2 import __version__
@@ -599,6 +608,7 @@ def run_study(
             t.state == TrialState.COMPLETE and t.user_attrs.get("phase") == "composition"
             for t in attempts_so_far
         )
+        token_used = sum(t.user_attrs.get("sparrow_attempt", False) for t in attempts_so_far)
         del attempts_so_far
         measure_kl = None
         if applied:
@@ -640,15 +650,16 @@ def run_study(
                     **{k: attrs[k] for k in keys if k in attrs},
                 )
 
-            screening = [
-                screening_row(t)
-                for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
-                if t.user_attrs.get("phase") != "composition"
-            ]
+            screening, base_rows = [], []
+            for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,)):
+                if t.user_attrs.get("phase") != "composition":
+                    screening.append(screening_row(t))
+                    if not t.user_attrs.get("sparrow_attempt"):
+                        base_rows.append(screening[-1])
 
             def stopped():
                 if not plateau(
-                    [row for row in screening if row["trial"] >= prefix] if prefix else screening,
+                    base_rows,
                     limit,
                     early_stop_patience,
                     delta,
@@ -656,14 +667,14 @@ def run_study(
                 ):
                     return False
                 record = dict(
-                    completed=len(screening),
+                    completed=len(base_rows),
                     patience=early_stop_patience,
                     min_improvement=delta,
                 )
                 if attrs.get("early_stop") != record:
                     study.set_user_attr("early_stop", record)
                 print(
-                    f"[lucid2] Early stop after {len(screening)} trials | no material screening gain in {early_stop_patience} refinement trials",
+                    f"[lucid2] Early stop after {len(base_rows)} base trials | no material screening gain in {early_stop_patience} refinement trials",
                     flush=True,
                 )
                 return True
@@ -672,14 +683,16 @@ def run_study(
             attempts = 0
 
             def progress(study, t):
-                nonlocal previous, attempts
+                nonlocal previous, attempts, base_stopped
                 attempts += 1
-                stop_now = False
                 if t.state == TrialState.COMPLETE:
                     screening.append(screening_row(t))
-                    stop_now = started + attempts < budget and stopped()
-                    if stop_now:
-                        study.stop()
+                    if not t.user_attrs.get("sparrow_attempt"):
+                        base_rows.append(screening[-1])
+                        base_stopped = started + attempts < budget and stopped()
+                stop_now = base_stopped and token_used >= token_budget
+                if stop_now:
+                    study.stop()
                 if t.state == TrialState.COMPLETE and applied:
                     now = monotonic()
                     elapsed = now - start
@@ -753,17 +766,10 @@ def run_study(
                 if not stop_now and started + attempts < budget and t.state == TrialState.COMPLETE:
                     check_ram(session, ram_limit_gib)
 
-            if not stopped():
+            base_stopped = stopped()
+            if not base_stopped or token_used < token_budget:
                 check_ram(session, ram_limit_gib)
-                if started < prefix:
-                    print(f"[lucid2] SPARROW first | {started}/{prefix} attempts used", flush=True)
-                    study.optimize(objective, n_trials=prefix - started, callbacks=[progress])
-                if budget > prefix:
-                    if prefix:
-                        print(f"[lucid2] Normal search | {max(0, started - prefix)}/{budget - prefix} attempts used", flush=True)
-                    study.optimize(
-                        objective, n_trials=budget - max(started, prefix), callbacks=[progress]
-                    )
+                study.optimize(objective, n_trials=budget - started, callbacks=[progress])
             if audit_start is not None and refined < refinement_trials:
                 diagnostics(study, prior_compositions + len(screening), final=True)
         if refined < refinement_trials:
@@ -886,7 +892,7 @@ def run_study(
 
                 check_seed = seed + (finalists.maximum + 2) * len(scorer.prompts)
                 validation = verify(session, completed, result, kl_prompts, check_seed)
-                if prefix and getattr(session, "modes", None):
+                if token_budget and getattr(session, "modes", None):
                     from .verification import mode_checks
 
                     validation["reasoning_modes"] = mode_checks(session, winner, scorer, check_seed)
@@ -993,7 +999,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
     }
     failures = [
         {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit"),
-         **{k: t.user_attrs[k] for k in ("phase", "composition", "composition_probes", "refinement_timing", "skip_reason")
+         **{k: t.user_attrs[k] for k in ("phase", "sparrow_attempt", "composition", "composition_probes", "refinement_timing", "skip_reason")
             if k in t.user_attrs}}
         for t in trials if t.state.name in ("FAIL", "PRUNED")
     ] if runs else []
@@ -1003,7 +1009,10 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         "sparrow_trials": attrs.get("projection_bindings", {}).get("sparrow_trials", 0),
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "early_stop": attrs.get("early_stop")
-        if (attrs.get("early_stop") or {}).get("completed") == base_count
+        if (attrs.get("early_stop") or {}).get("completed") == sum(
+            t.user_attrs.get("phase") != "composition" and not t.user_attrs.get("sparrow_attempt")
+            for t in completed
+        )
         else None,
         "composition_pilot": attrs.get(f"composition_pilot/{base_count}/{finalist_count}"),
         "selection": selection,

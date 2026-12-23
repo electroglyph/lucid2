@@ -64,7 +64,7 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | CLI | Python | Default |
 | --- | --- | --- |
 | `--trials` | `n_trials` | 45 with the balanced budget |
-| `--sparrow` | `settings.sparrow` | Off. When enabled, 100 extra attempts before base search if eligible |
+| `--sparrow` | `settings.sparrow` | Off. When enabled, 100 extra attempts interleaved with base search if eligible |
 | `--sparrow-trials` | `sparrow_trials` or `settings.sparrow_trials` | Unset. Positive enables SPARROW, zero disables it |
 | `--reasoning-calibration` | `settings.reasoning_calibration` | On. Use distinct reasoning modes when available |
 | `--temperature`, `--top-p`, `--top-k` | `settings.temperature`, `settings.top_p`, `settings.top_k` | 0.7, 0.95, 0 (top-k disabled) |

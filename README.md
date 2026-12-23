@@ -26,7 +26,7 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
-SPARROW search mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a fresh SPARROW study for 0.13.15.
+SPARROW and base search can suggest promising writer windows to each other while tuning their own parameters. SPARROW mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a fresh SPARROW study for 0.13.16.
 
 [SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits measured attention or feed-forward outputs at individual calibration tokens. Multi-writer fits account for norm caps during backfitting on supported backends. Eligible recurrent models can refine memory reads and writes within the SPARROW budget. These changes have synthetic test coverage. Their impact on full-checkpoint compliance and KL remains unverified. It works with one residual stream or several. Lucid2 uses the same ComplianceScorer, KL controls and winner selection for every fit. No LLM judge or extra labeled panel is required.
 
@@ -34,7 +34,7 @@ SPARROW search mixes short and wide windows, compares overlapping writer sets at
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --refinement-trials 20
 ```
 
-This schedules up to **100 SPARROW attempts first**, then **45 base attempts**, then **20 additive refinement attempts**. In Python use `realign("./model", work_dir="sparrow-study", sparrow_trials=100, n_trials=45, refinement_trials=20)`. The switch `--sparrow` or `S3Settings(sparrow=True)` defaults to 100 attempts. An explicit SPARROW count takes precedence, including zero.
+This interleaves up to **100 SPARROW attempts** with **45 base attempts**, followed by **20 additive refinement attempts**. In Python use `realign("./model", work_dir="sparrow-study", sparrow_trials=100, n_trials=45, refinement_trials=20)`. The switch `--sparrow` or `S3Settings(sparrow=True)` defaults to 100 attempts. An explicit SPARROW count takes precedence, including zero.
 
 Use `--trials 0` with a positive SPARROW count to skip base search. This requires an eligible SPARROW window. Set `--refinement-trials 0` as well to run only the initial SPARROW search. For SPARROW and joint composition, keep a positive base budget and joint fitting enabled. Both fits must produce eligible edits. Memory-refined edits can anchor a composition.
 

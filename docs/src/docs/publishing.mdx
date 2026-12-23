@@ -96,7 +96,9 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | Field | What it tells you |
 | --- | --- |
 | `trials[].refinement_timing` | From 0.13.9, refinement attempts record `retries` and wall time in `deployment_seconds`, `kl_seconds` and `generation_seconds`. Older trials omit this field. |
-| `sparrow_trials` | Number of initial attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
+| `audit_failures[].sparrow_attempt` | When SPARROW is enabled, true identifies a SPARROW screening attempt and false identifies a base attempt. Additive attempts have their own phase. |
+| `trials[].window_source` | Trial number whose writer set suggested this window. Present for successful cross-method proposals with `phase_reason="shared_window"`. |
+| `sparrow_trials` | Number of screening attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |
 | `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. |

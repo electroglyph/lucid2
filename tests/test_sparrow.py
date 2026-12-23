@@ -229,7 +229,7 @@ def test_search_and_reporting(monkeypatch):
     assert "SPARROW budget" not in s3_card(row, [row])
     row["sparrow_trials"] = 3
     card = s3_card(row, [row])
-    assert "3 attempts allocated before base search, 1 completed" in card
+    assert "3 attempts allocated for screening, 1 completed" in card
     assert "Distinct SPARROW windows screened** 1" in card
     assert "**Gate** disabled" in card
     choices = [p for p in locations(s) if p["fit"] == "sparrow"]
@@ -250,11 +250,17 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         study = _open_study(path, directions=["maximize", "minimize"])
         for j in range(len(study.trials), count):
             trial = study.ask()
+            trial.set_user_attr("sparrow_attempt", j % 2 == 0)
             p = propose(trial)
             trial.set_user_attr("parameters", p)
-            trial.set_user_attr("mean_kl", 0.15 if j == 1 else 0.03)
+            if j == 2:
+                assert trial.user_attrs["window_source"] == 1
+                assert trial.user_attrs["phase_reason"] == "shared_window"
+                assert trial.user_attrs["cursor"] == 1
+                assert p["writers"] == [[1, 0]]
+            trial.set_user_attr("mean_kl", 0.15 if j == 2 else 0.03)
             s.restore()
-            study.tell(trial, [float(p["fit"] == "sparrow"), 0.15 if j == 1 else 0.03])
+            study.tell(trial, [float(p["fit"] == "sparrow"), 0.15 if j == 2 else 0.03])
         return [
             (t.user_attrs["parameters"], t.user_attrs["digest"]) for t in study.trials
         ]
@@ -262,8 +268,8 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
     run(tmp_path / "split", 2)
     split = run(tmp_path / "split", 6)
     assert split == run(tmp_path / "full", 6)
-    assert [p["fit"] == "sparrow" for p, _ in split] == [True] * 3 + [False] * 3
-    p = split[1][0]
+    assert [p["fit"] == "sparrow" for p, _ in split] == [True, False] * 3
+    p = split[2][0]
     assert p["fit"] == "sparrow"
     high = Observation(1, {"parameters": p, "mean_kl": 0.15}, 1.0, 0.6)
     retry, parent = strength_step([high], 0.1)
@@ -280,7 +286,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60) | (1 << 61)
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60) | (1 << 61) | (1 << 62)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -524,6 +530,7 @@ def test_base_search_skips_sparrow_storage_collision(monkeypatch):
     study = optuna.create_study(directions=["maximize", "minimize"])
     first = study.ask()
     first.set_user_attr("parameters", params(s))
+    first.set_user_attr("sparrow_attempt", True)
     first.set_user_attr("digest", "rounded")
     first.set_user_attr("mean_kl", .02)
     first.set_user_attr("cursor", 999)
@@ -536,6 +543,7 @@ def test_base_search_skips_sparrow_storage_collision(monkeypatch):
 
     monkeypatch.setattr(s, "apply", deploy)
     trial = study.ask()
+    trial.set_user_attr("sparrow_attempt", False)
     proposal = scheduler(s, 3, 19, sparrow_trials=1)(trial)
     assert trial.user_attrs["digest"] == "unique"
     assert trial.user_attrs["duplicates"] == 1
@@ -1049,3 +1057,36 @@ def test_sp_token_memory_uses_feasible_winner_within_budget(monkeypatch):
     assert p["fit"] == "sparrow" and p["parent"] == 0
     s.restore()
     assert trial.number == 2 and propose.sparrow_trials == 3
+
+
+@pytest.mark.parametrize("fit,source", [("sparrow", "joint"), ("joint", "sparrow")])
+def test_shared_window_tracks_feasible_winner_and_keeps_local_parameters(fit, source):
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import shared_window
+
+    plan = [dict(fit=fit, location=i, writers=[[i, 0]], strength=.4) for i in range(4)]
+
+    def row(i, p, score, kl=.02):
+        return Observation(i, dict(parameters=p, mean_kl=kl), score, kl)
+
+    done = [row(0, plan[0], .5)]
+    other = [row(i, dict(plan[i], fit=source, strength=9), score)
+             for i, score in enumerate([.1, .7, .8, .9])]
+    other[-1].user_attrs["mean_kl"] = .1
+
+    def probe(coverage=True):
+        return shared_window(plan, done, other, .1, coverage=coverage)
+
+    assert probe() == (plan[2], 2)
+    assert probe(False) is None
+    done.append(row(4, plan[0], .4))
+    assert probe(False) == (plan[2], 2)
+    other[1] = row(1, other[1].user_attrs["parameters"], .95)
+    assert probe(False) == (plan[1], 1)
+    done[-1].user_attrs["window_source"] = 1
+    assert probe() is None
+    done.append(row(5, plan[0], .2))
+    assert probe() is None
+    for t in other:
+        t.user_attrs["mean_kl"] = .15
+    assert probe() is None
