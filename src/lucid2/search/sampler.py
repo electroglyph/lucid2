@@ -396,22 +396,29 @@ def strength_range(history, limit):
     return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
-def sparrow_choices(choices, history, limit):
+def sparrow_choices(choices, history, limit, *, attempts=None):
     """Compare neighboring writer sets at matched settings, then tune locally."""
     from collections import Counter
 
     best = {}
     stalls = Counter()
-    attempted = set()
+    attempted = Counter()
     totals = Counter()
-    for trial in history:
+    # Only completed observations have normalized rewards. Replay rejections
+    # in journal order so a later improvement can clear earlier stalls.
+    completed = {t.number: t for t in history} if attempts is not None else None
+    for entry in history if attempts is None else attempts:
+        for rejected in entry.user_attrs.get("rejected", ()):
+            if rejected["fit"] == "sparrow":
+                loc = rejected["location"]
+                attempted[loc] += 1
+                stalls[loc] += 1
+        trial = entry if completed is None else completed.get(entry.number)
+        if trial is None:
+            continue
         attrs = trial.user_attrs
         loc = attrs["parameters"]["location"]
-        attempted.add(loc)
-        for rejected in attrs.get("rejected", ()):
-            if rejected["fit"] == "sparrow":
-                attempted.add(rejected["location"])
-                stalls[rejected["location"]] += 1
+        attempted[loc] += 1
         if limit is not None and attrs["mean_kl"] >= limit:
             stalls[loc] += 1
         elif loc not in best or trial.value > best[loc].value:
@@ -433,7 +440,7 @@ def sparrow_choices(choices, history, limit):
         mean = totals[loc] / (1 + count)
         return (best[loc].value + mean) / (2 * (1 + (count / (count + 2)) ** 2))
 
-    leaders = sorted(best, key=priority, reverse=True)
+    leaders = sorted(best, key=lambda k: (-priority(k), attempted[k]))
     matched = None
     if leaders and len(history) % 2 == 0:
         anchor = best[leaders[0]].user_attrs["parameters"]
@@ -459,8 +466,10 @@ def sparrow_choices(choices, history, limit):
     # Retry different windows on collisions, including previously unseen targets.
     by_location = {p["location"]: p for p in choices}
     ordered = [by_location[k] for k in leaders if k in by_location]
-    ordered.extend(p for p in choices if p["location"] not in attempted)
-    ordered.extend(p for p in choices if p["location"] in attempted and p["location"] not in best)
+    ordered.extend(sorted(
+        (p for p in choices if p["location"] not in best),
+        key=lambda p: attempted[p["location"]],
+    ))
     return matched, (ordered[i % len(ordered)] for i in range(16))
 
 
@@ -477,6 +486,7 @@ def proposals(
     guarded=False,
     attention_sites=None,
     depth_shape=None,
+    attempts=None,
 ):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -526,7 +536,7 @@ def proposals(
         # Keep dense locations in the GP so it can learn interactions.
         windows = None
         if fit == "sparrow":
-            matched, windows = sparrow_choices(choices, history[fit], max_kld)
+            matched, windows = sparrow_choices(choices, history[fit], max_kld, attempts=attempts)
             if matched is not None:
                 yield matched
         elif (

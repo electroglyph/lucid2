@@ -26,7 +26,7 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
-SPARROW search mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a new SPARROW study for 0.13.11.
+SPARROW search mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a new SPARROW study for 0.13.12.
 
 [SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits attention output projections at individual calibration tokens. It works with one residual stream or several. Lucid2 uses the same ComplianceScorer, KL controls and winner selection for every fit. No LLM judge or extra labeled panel is required.
 

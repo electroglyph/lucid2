@@ -63,7 +63,7 @@ Version 0.13.11 rotates starting spans across depth bands to cover different wid
 
 For adaptive proposals, each window blends its best feasible balance with the average since that best. Repeated stalls gradually reduce priority, with rejected and over-limit attempts contributing zero to the average. An improvement resets the discount. This affects proposals only. With an even number of completed observations, the sampler first tries an unseen overlapping window at the leader’s strength, gate, reference weight and storage projection. It prefers fewer changed writers, then writers supported by other feasible windows and a nearby target. The Gaussian process tunes parameters from observations of the selected window alone. Coverage and strength probes retain their own scheduling rules.
 
-Start a fresh SPARROW study when upgrading from an earlier version. In diagnostics compare `parameters.source`, `span` and `writers` across trials to distinguish parameter tuning from window changes. The reported balance and ranking remain unchanged.
+Version 0.13.12 also counts rejected attempts from fully pruned trials in journal order. They supply no score to the parameter optimizer. Equal priorities favor fewer attempts, including when every window exceeded the KL limit. Start a fresh SPARROW study when upgrading from an earlier version. In diagnostics compare `parameters.source`, `span` and `writers` across trials to distinguish parameter tuning from window changes. The reported balance and ranking remain unchanged.
 
 ### Which writers qualify
 

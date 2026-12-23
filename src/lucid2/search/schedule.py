@@ -1392,15 +1392,16 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 active.extend(expansion.completed(done))
             active.extend(refits)
             active.extend(subsets)
-            history = [
+            completed = [
                 t
                 for t in done
                 if not disabled or t.user_attrs["parameters"]["fit"] != "redirection"
             ]
             for candidate in proposals(
                 active,
-                history,
+                completed,
                 seed + i,
+                attempts=history if token_phase else None,
                 max_kld=max_kld,
                 sequential=getattr(session, "sequential", False),
                 measured=getattr(session, "measured_regression", False),

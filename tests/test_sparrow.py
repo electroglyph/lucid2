@@ -280,7 +280,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58)
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -862,3 +862,51 @@ def test_sparrow_close_followup_retains_leader():
     assert first([.50]) == 1
     assert first([.30, .25, .24]) == 0
     assert first([.30, .25, .24, .56]) == 1
+
+
+def test_token_pruned_attempts_change_next_window(monkeypatch, tmp_path):
+    optuna = pytest.importorskip("optuna")
+    from lucid2.search import schedule
+    from lucid2.search.study import _open_study
+
+    s = fixture(monkeypatch)
+    choices = [p for p in locations(s) if p["fit"] == "sparrow"]
+    monkeypatch.setattr(schedule, "strength_step", lambda *_: (None, None))
+    monkeypatch.setattr(s, "apply", lambda p: str(p))
+    s.sparrow_stats = {}
+    propose = scheduler(s, None, 13)
+    study = _open_study(tmp_path, directions=["maximize"])
+    for i, score in enumerate((.8, .7, .6)):
+        trial = study.ask()
+        trial.set_user_attr("parameters", choices[i])
+        trial.set_user_attr("phase", "refinement")
+        trial.set_user_attr("cursor", len(choices))
+        study.tell(trial, score)
+    failed = study.ask()
+    failed.set_user_attr("rejected", [dict(choices[0], strength=v) for v in (1.1, 1.2)])
+    study.tell(failed, state=optuna.trial.TrialState.PRUNED)
+    study = _open_study(tmp_path, directions=["maximize"])
+    trial = study.ask()
+    proposal = propose(trial)
+    assert proposal["location"] == choices[1]["location"]
+    trial.set_user_attr("parameters", proposal)
+    study.tell(trial, .7)
+    # A new best must reset the older pruned attempts, including after resume.
+    improved = study.ask()
+    improved.set_user_attr("parameters", dict(choices[0], strength=1.3))
+    improved.set_user_attr("phase", "refinement")
+    study.tell(improved, .95)
+    assert propose(study.ask())["location"] == choices[0]["location"]
+
+
+@pytest.mark.parametrize("limit", [None, .1])
+def test_token_stalled_ties_rotate(limit):
+    from lucid2.search.sampler import sparrow_choices
+
+    choices = [dict(location=i, writers=[[i, 0]], source=i) for i in range(2)]
+    history = [
+        NS(user_attrs=dict(parameters=choices[i], mean_kl=.2), value=0.)
+        for i in (0, 1, 0, 0)
+    ]
+    _, windows = sparrow_choices(choices, history, limit)
+    assert next(windows)["location"] == 1
