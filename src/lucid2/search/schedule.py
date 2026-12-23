@@ -15,6 +15,7 @@ from .balance import Observation, observations, confidence, deployed_sites, unce
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
+BASE_EXHAUSTED = "No distinct base edit available"
 
 
 def principal_locations(session):
@@ -1281,6 +1282,17 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
         return best, leader.number
 
 
+def sparrow_attempt(trial):
+    """Use the recorded allocation, or the actual fit for unmarked history."""
+    attrs = trial.user_attrs
+    if attrs.get("phase") == "composition":
+        return False
+    if "sparrow_attempt" in attrs:
+        return attrs["sparrow_attempt"]
+    p = attrs.get("parameters") or next(iter(attrs.get("rejected", ())), {})
+    return p.get("fit") == "sparrow"
+
+
 def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
     from .sampler import proposal_key as signature
 
@@ -1329,7 +1341,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         ]
         local = [
             t for t in screening
-            if t.user_attrs.get("sparrow_attempt", bool(token_budget)) == token_phase
+            if sparrow_attempt(t) == token_phase
         ]
         i = len(local)
         history = [t for t in local if t.state.name in ("COMPLETE", "PRUNED")]
@@ -1517,7 +1529,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         if token_budget and (count or not options):
             other = observations([
                 t for t in screening if t.state.name == "COMPLETE"
-                and t.user_attrs.get("sparrow_attempt", True) != token_phase
+                and sparrow_attempt(t) != token_phase
             ])
             transfer = shared_window(
                 options if count else plan, done, other, max_kld, coverage=bool(count), tried=tried,
@@ -1702,8 +1714,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             session.restore()
         record_attempts(rejected)
         trial.set_user_attr("cursor", cursor + count)
-        phase = "SPARROW" if token_phase else "base"
-        trial.set_user_attr("skip_reason", f"No distinct {phase} edit available")
+        reason = "No distinct SPARROW edit available" if token_phase else BASE_EXHAUSTED
+        trial.set_user_attr("skip_reason", reason)
         return None
 
     propose.centered_regression = next(

@@ -1303,3 +1303,19 @@ def test_interleaved_resume_after_unmapped_stream_probe(tmp_path):
     token = dict(base, fit="sparrow")
     assert shared_window([done[3].user_attrs["parameters"], token], done[3:], done[:3],
                          .1, coverage=True) == (token, 2)
+
+
+def test_unmarked_base_probe_cannot_enter_sparrow_history(monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    study = optuna.create_study(direction="maximize")
+    t = study.ask()
+    probe = next(p for p in locations(s) if p["fit"] == "regression")
+    probe.pop("location")
+    t.set_user_attr("parameters", probe)
+    study.tell(t, .8)
+    trial = study.ask()
+    trial.set_user_attr("sparrow_attempt", True)
+    p = scheduler(s, None, 13)(trial)
+    assert p["fit"] == "sparrow" and "location" in p
+    s.restore()

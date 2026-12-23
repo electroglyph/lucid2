@@ -20,7 +20,7 @@ from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select
 from .manifest import snapshot
-from .schedule import storage_policy
+from .schedule import BASE_EXHAUSTED, sparrow_attempt, storage_policy
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -35,6 +35,20 @@ BUDGET_PRESETS = {
     "balanced": {"n_trials": 45},
     "thorough": {"n_trials": 80},
 }
+
+
+def _base_exhausted(trials):
+    for t in reversed(trials):
+        if t.user_attrs.get("phase") != "composition" and not sparrow_attempt(t):
+            return t.state.name == "PRUNED" and t.user_attrs.get("skip_reason") == BASE_EXHAUSTED
+    return False
+
+
+def _next_sparrow(total, token_budget, started, token_used, base_stopped):
+    # Compare the fractions spent without rounding.
+    return token_used < token_budget and (
+        base_stopped or token_used * (total - token_budget) <= (started - token_used) * token_budget
+    )
 
 
 def validate_trial_count(value, *, sparrow=False):
@@ -394,13 +408,10 @@ def run_study(
 
     def objective(trial: Trial, refinement=None):
         nonlocal audit_start, token_used, base_stopped
-        if refinement is None and token_budget:
-            # Compare fractions spent without rounding. Resume counts pruned
-            # and failed attempts too, and never charges composition to either.
-            base_used = started + attempts - token_used
-            token = token_used < token_budget and (
-                base_stopped or token_used * (budget - token_budget) <= base_used * token_budget
-            )
+        if refinement is not None:
+            trial.set_user_attr("phase", "composition")
+        elif token_budget:
+            token = _next_sparrow(budget, token_budget, started + attempts, token_used, base_stopped)
             trial.set_user_attr("sparrow_attempt", token)
             token_used += token
         if diagnostics is not None and audit_start is None:
@@ -421,7 +432,6 @@ def run_study(
             if refinement is not None:
                 from .composition import deploy
 
-                trial.set_user_attr("phase", "composition")
                 trial.set_user_attr(
                     "phase_reason",
                     "principal block probe"
@@ -590,9 +600,29 @@ def run_study(
         if finalists is not None and attrs.get("paired_v1") != vars(finalists):
             study.set_user_attr("paired_v1", vars(finalists))
         study.set_user_attr("refinement_trials", requested_refinements)
-        study.set_user_attr("budget", budget)
+        # A process can die between Optuna opening a trial and objective
+        # entry. Recover its allocation before an extension changes the ratio.
+        previous_budget = attrs.get("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
+            if token_budget and "sparrow_attempt" not in trial.user_attrs and "phase" not in trial.user_attrs:
+                prior = [
+                    t for t in study.get_trials(deepcopy=False)
+                    if t.number < trial.number and t.state.is_finished()
+                    and t.user_attrs.get("phase") != "composition"
+                ]
+                used = sum(map(sparrow_attempt, prior))
+                if used < token_budget:
+                    stopped_at = attrs.get("early_stop", {}).get("completed")
+                    completed_base = sum(
+                        t.state == TrialState.COMPLETE and not sparrow_attempt(t) for t in prior
+                    )
+                    token = _next_sparrow(
+                        previous_budget, token_budget, len(prior), used,
+                        _base_exhausted(prior) or stopped_at == completed_base,
+                    )
+                    optuna.trial.Trial(study, trial._trial_id).set_user_attr("sparrow_attempt", token)
             study.tell(trial.number, state=TrialState.FAIL)
+        study.set_user_attr("budget", budget)
         trim_heap()
         pre_baseline = audit.observe(audit.resources) if diagnostics is not None else None
         if "baseline" not in attrs:
@@ -609,7 +639,8 @@ def run_study(
             t.state == TrialState.COMPLETE and t.user_attrs.get("phase") == "composition"
             for t in attempts_so_far
         )
-        token_used = sum(t.user_attrs.get("sparrow_attempt", False) for t in attempts_so_far)
+        token_used = sum(map(sparrow_attempt, attempts_so_far))
+        exhausted = budget == previous_budget and _base_exhausted(attempts_so_far)
         del attempts_so_far
         measure_kl = None
         if applied:
@@ -655,7 +686,7 @@ def run_study(
             for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,)):
                 if t.user_attrs.get("phase") != "composition":
                     screening.append(screening_row(t))
-                    if not t.user_attrs.get("sparrow_attempt"):
+                    if not sparrow_attempt(t):
                         base_rows.append(screening[-1])
 
             def stopped():
@@ -688,7 +719,7 @@ def run_study(
                 attempts += 1
                 if t.state == TrialState.COMPLETE:
                     screening.append(screening_row(t))
-                    if not t.user_attrs.get("sparrow_attempt"):
+                    if not sparrow_attempt(t):
                         base_rows.append(screening[-1])
                         base_stopped = started + attempts < budget and stopped()
                 stop_now = base_stopped and token_used >= token_budget
@@ -767,7 +798,7 @@ def run_study(
                 if not stop_now and started + attempts < budget and t.state == TrialState.COMPLETE:
                     check_ram(session, ram_limit_gib)
 
-            base_stopped = stopped()
+            base_stopped = exhausted or stopped()
             if not base_stopped or token_used < token_budget:
                 check_ram(session, ram_limit_gib)
                 study.optimize(objective, n_trials=budget - started, callbacks=[progress])
@@ -1011,7 +1042,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         "convergence": summary(rows, limit, attrs.get("metadata", {})),
         "early_stop": attrs.get("early_stop")
         if (attrs.get("early_stop") or {}).get("completed") == sum(
-            t.user_attrs.get("phase") != "composition" and not t.user_attrs.get("sparrow_attempt")
+            t.user_attrs.get("phase") != "composition" and not sparrow_attempt(t)
             for t in completed
         )
         else None,

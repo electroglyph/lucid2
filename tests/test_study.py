@@ -1072,3 +1072,50 @@ def test_interleaving_charges_interrupted_attempt_to_its_method(tmp_path):
         audit_study(tmp_path, propose=propose, budget=6)
     audit_study(tmp_path, propose=propose, budget=6)
     assert seen == [True, False, False] * 3
+
+
+def test_resume_exhausted_base_keeps_remaining_sparrow_attempts(tmp_path):
+    seen = []
+
+    def propose(t):
+        token = t.user_attrs["sparrow_attempt"]
+        seen.append(token)
+        if not token:
+            t.set_user_attr("skip_reason", "No distinct base edit available")
+            return None
+        if t.number == 2:
+            raise KeyboardInterrupt
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 4
+    with pytest.raises(KeyboardInterrupt):
+        audit_study(tmp_path, propose=propose, budget=4)
+    for _ in range(2):
+        audit_study(tmp_path, propose=propose, budget=4)
+        assert seen == [True, False, True, True, True]
+    audit_study(tmp_path, propose=propose, budget=5)
+    assert seen[-1] is False and len(seen) == 6
+
+
+def test_abandoned_sparrow_attempt_before_method_marker(tmp_path):
+    from lucid2.search.study import _open_study
+
+    seen = []
+
+    def propose(t):
+        seen.append(t.user_attrs["sparrow_attempt"])
+        if not t.number:
+            raise KeyboardInterrupt
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 3
+    with pytest.raises(KeyboardInterrupt):
+        audit_study(tmp_path, propose=propose, budget=0)
+    # The process died between Optuna creating the next trial and objective entry.
+    abandoned = _open_study(tmp_path).ask()
+    audit_study(tmp_path, propose=propose, budget=3)
+    assert seen == [True, False, False, True, False]
+    failed = _open_study(tmp_path).trials[abandoned.number]
+    assert failed.state.name == "FAIL" and failed.user_attrs["sparrow_attempt"]
