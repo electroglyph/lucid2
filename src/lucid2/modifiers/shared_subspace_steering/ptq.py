@@ -573,12 +573,11 @@ class PackedSession(Session):
         size = local.settings.batch_size
         rows = [Prompt(local.settings.system_prompt, t) for t in prompts]
         from .local import decode_batch
-        from lucid2.progress import generation_batches
 
         replies = []
         local.lengths = []
         with torch.random.fork_rng():
-            for start in generation_batches(len(rows), size):
+            for start in range(0, len(rows), size):
                 torch.manual_seed(seed + start)
                 batch, tokens = local.generate(
                     rows[start : start + size],

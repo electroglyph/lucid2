@@ -1,21 +1,16 @@
-def test_slow_generation_only_reports_completion(monkeypatch):
-    from threading import Thread
-
+def test_slow_generation_is_silent(monkeypatch, capsys):
+    from types import SimpleNamespace
     from lucid2 import progress
+    from lucid2.modifiers.shared_subspace_steering import local
 
-    lines = []
-    monkeypatch.setattr(progress, "report", lines.append)
-    monkeypatch.setattr(progress, "monotonic", iter([0, 45]).__next__)
-
-    def unexpected_heartbeat(self):
-        raise AssertionError("generation started a background thread")
-
-    monkeypatch.setattr(Thread, "start", unexpected_heartbeat)
-    batches = progress.generation_batches(3, 2)
-    assert next(batches) == 0
-    assert not lines
-    assert list(batches) == [2]
-    assert lines == ["Generated 3/3 rows in 45s"]
+    monkeypatch.setattr(progress, "monotonic", iter([0, 45, 90]).__next__, raising=False)
+    monkeypatch.setattr(local, "generation_stops", lambda _: [])
+    monkeypatch.setattr(local, "decode_batch", lambda _, ids, *args: ids)
+    backend = SimpleNamespace(
+        batch_size=2, seed=1, max_tokens=4, draw=lambda rows, *args, **kwargs: rows
+    )
+    assert local.Local.get_responses_batched(backend, [1, 2, 3]) == [1, 2, 3]
+    assert capsys.readouterr().out == ""
 
 
 def test_default_refinement_budget():

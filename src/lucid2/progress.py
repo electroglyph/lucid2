@@ -1,7 +1,6 @@
-"""Live generation feedback without inspecting prompts or synchronizing the GPU."""
+"""Timing and memory reporting without inspecting prompts or synchronizing the GPU."""
 
 from pathlib import Path
-from time import monotonic
 
 
 def duration(seconds):
@@ -19,15 +18,6 @@ def duration(seconds):
 
 def report(line):
     print(f"[lucid2] {line}{memory_text(memory())}", flush=True)
-
-
-def generation_batches(total, size, *, interval=15):
-    """Report slow generation once, after all batches finish."""
-    started = monotonic()
-    yield from range(0, total, size)
-    elapsed = monotonic() - started
-    if elapsed >= interval:
-        report(f"Generated {total}/{total} rows in {duration(elapsed)}")
 
 
 def linux_memory(proc=Path("/proc/self"), root=Path("/sys/fs/cgroup")):

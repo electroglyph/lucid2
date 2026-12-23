@@ -219,12 +219,10 @@ class Local:
         )
 
     def get_responses_batched(self, rows, skip_special_tokens=True):
-        from lucid2.progress import generation_batches
-
         replies = []
         stops = generation_stops(self)
         self.lengths = []
-        for start in generation_batches(len(rows), self.batch_size):
+        for start in range(0, len(rows), self.batch_size):
             ids = self.draw(
                 rows[start : start + self.batch_size],
                 self.seed + start,

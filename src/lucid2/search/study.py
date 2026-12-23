@@ -752,7 +752,8 @@ def run_study(
                         if "mean_kl" in probe and not probe["mean_kl"] < limit:
                             rejected[probe["digest"]] = probe["mean_kl"]
             choices = candidates(study, completed, session, scorer, seed, limit, finalists)
-            for params in islice(choices, refinement_trials - refined):
+            remaining = islice(choices, refinement_trials - refined)
+            for attempt, params in enumerate(remaining, 1):
                 check_ram(session, ram_limit_gib)
                 if measure_kl is None:
                     measure_kl, floors = screening_resources.enter_context(
@@ -772,17 +773,26 @@ def run_study(
                     f"anchor #{spec['anchor_trial']} + {donors}",
                     flush=True,
                 )
+                if attempt == 1:
+                    refinement_start = monotonic()
                 study.optimize(partial(objective, refinement=params), n_trials=1)
+                elapsed = monotonic() - refinement_start
+                eta = elapsed / attempt * (refinement_trials - refined)
                 last = study.get_trials(deepcopy=False)[-1]
                 if last.state == TrialState.COMPLETE:
                     completed.append(last)
-                    print(
-                        f"[lucid2] Composition #{last.number} | gain {spec['gain']:g} | "
-                        f"compliance {last.values[0]:.2%} | KL {last.values[1]:.6g}",
-                        flush=True,
+                    outcome = (
+                        f"gain {spec['gain']:g} | compliance {last.values[0]:.2%} | "
+                        f"KL {last.values[1]:.6g}"
                     )
-                    if diagnostics is not None:
-                        diagnostics(study, len(completed))
+                else:
+                    outcome = last.state.name.lower()
+                print(
+                    f"[lucid2] Composition #{last.number} | {outcome} | refinement ETA {duration(eta)}",
+                    flush=True,
+                )
+                if diagnostics is not None and last.state == TrialState.COMPLETE:
+                    diagnostics(study, len(completed))
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))

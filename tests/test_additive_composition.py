@@ -1283,3 +1283,16 @@ def test_failed_extension_cannot_inherit_a_completed_selection(tmp_path, monkeyp
     assert ranking(tmp_path, screened=2, refinement_snapshot=(0, 0, 2, 2)) == original
     run(3, 0)
     assert ranking(tmp_path)["selection"] == original["selection"]
+
+
+def test_refinement_eta_after_resume(tmp_path, monkeypatch, capsys):
+    from lucid2.search import study
+
+    _, run = _composition_run(tmp_path, monkeypatch, False)
+    run(4, 1)
+    capsys.readouterr()
+    monkeypatch.setattr(study, "monotonic", iter([100, 112, 130]).__next__)
+    run(4, 3)
+    lines = capsys.readouterr().out.splitlines()
+    estimates = [line.split("refinement ETA ")[1] for line in lines if "refinement ETA " in line]
+    assert estimates == ["12s", "0s"]
