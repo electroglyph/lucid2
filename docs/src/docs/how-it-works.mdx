@@ -62,7 +62,9 @@ All three support strength tuning, input protection and [move crossover](/search
 
 A window selects which output projections to change. Some fits take their direction from a source layer. Stock principal fitting derives a separate direction from each writer in the window. For the strongest source, the planner considers every contiguous interval of eligible writers, including intervals that span gaps in layer numbering. The startup queue prioritizes different widths. A trial budget limits how many candidates actually run.
 
-Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Single-stream regression with exact storage projection starts at 40% and searches from 20% to 60% of each writer’s original weight norm before rounding. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
+Regression can taper the edit from the center toward the endpoints. Single-stream fits normalize the squared strengths across the window. Parallel-stream fits use measured injection weights to distribute the edit. Single-stream regression with exact storage projection searches from 20% to 60% of each writer’s original weight norm before rounding. Dense regression caps each requested update at 40% of the original weight norm before rounding. The PTQ1_0 backend checks the decoded update against a separate 10% limit.
+
+On single-stream rotated ternary writers without repeated visits, the planner takes the lower middle writer of the highest-ranked four-writer span. It includes three writers on each side and uses the last writer as the contrast source if that source passed screening. This first regression proposal uses rank 4, balanced preservation, strength 4, ridge 0.1 and a 45% limit. Ordinary regression windows with exact storage projection start at 40%.
 
 Packed attention redirection uses a separate update without input protection.
 

@@ -1487,3 +1487,26 @@ def test_exact_regression_update_limit():
     assert ask(session, history)[0] == probe()
     history[-1].user_attrs["rejected"] = [probe()]
     assert probe() is None
+
+
+def test_centered_rotated_regression_uses_screened_window_and_endpoint():
+    writer = NS(decode_ternary=lambda: None)
+    session = fixture(
+        codec=NS(project_refinement=lambda *_: None),
+        writers={i: [writer] for i in range(10, 20)},
+        windows=[(14, [13, 14]), (16, [13, 14, 15, 16]), (17, [17]),
+                 (12, list(range(11, 18)))],
+    )
+    p, attrs = ask(session, [], startup=None)
+    assert p["writers"] == [[i, 0] for i in range(11, 18)]
+    assert (p["source"], p["center"], p["ridge"], p["update_limit"]) == (17, 14, 0.1, 0.45)
+    assert attrs["phase"] == "startup"
+    plan = list(schedule.locations(session))
+    assert [q["location"] for q in plan] == list(range(5))
+    assert plan[1]["update_limit"] == 0.4
+    assert ask(session, [record(0, p, cursor=1)], startup=None)[0] == plan[1]
+    session.writers[15] = [NS()]
+    assert list(schedule.locations(session)) == [dict(q, location=i) for i, q in enumerate(plan[1:])]
+    session.writers[15] = [writer]
+    session.windows.pop(2)
+    assert next(schedule.locations(session))["source"] == 14

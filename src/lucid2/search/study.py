@@ -266,6 +266,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     encoded = storage_policy(session)
     enable(encoded, 46)
     enable(getattr(propose, "sparrow_plan", None), 54)
+    enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
     enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
@@ -287,6 +288,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         modes=list(getattr(session, "modes", {})) if sites else [],
         trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
     )
+    if getattr(propose, "centered_regression", None):
+        bindings["centered_regression"] = propose.centered_regression
     if getattr(propose, "sparrow_plan", None):
         bindings["sparrow_plan"] = propose.sparrow_plan
     if stock - principal:

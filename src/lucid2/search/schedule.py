@@ -14,6 +14,8 @@ from ..modifiers.shared_subspace_steering import (
 from .balance import Observation, observations, confidence, uncertainty
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
+ROTATED_START_LIMIT = 0.45
+
 
 def principal_locations(session):
     """Keep the full adapter first and alternate with calibrated stock windows."""
@@ -276,7 +278,7 @@ def locations(session):
         fit = p["fit"]
         p.update(policy)
         if policy and not parallel and fit == "regression" and "center" in p:
-            p["update_limit"] = DEFAULT_UPDATE_LIMIT
+            p.setdefault("update_limit", DEFAULT_UPDATE_LIMIT)
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p
@@ -386,23 +388,56 @@ def stream_locations(session):
         yield from (p for p in group if p is not None)
 
 
+def regression_window(source, window):
+    center = min(window, key=lambda i: abs(2 * i - window[0] - window[-1]))
+    return {
+        "source": source,
+        "fit": "regression",
+        "writers": [[i, 0] for i in window],
+        "rank": 4,
+        "preservation": "balanced",
+        "ridge": 1.0,
+        "strength": 4.0,
+        "center": center,
+        **({"decay": 1.0} if len(window) > 1 else {}),
+        **({"edge": 1.0} if center != window[-1] else {}),
+    }
+
+
+def centered_regression(session):
+    """Expand the leading four-writer span symmetrically on rotated ternary storage."""
+    writers = getattr(session, "writers", {})
+    if not storage_policy(session) or not writers or getattr(session, "visits", None):
+        return None
+    # Use the existing screened width, retaining its lower middle writer.
+    seed = next((w for _, w in session.windows if len(w) == 4), None)
+    if not seed or not all(i in writers for i in seed):
+        return None
+    layers = sorted(writers)
+    radius = len(seed) - 1
+    center = layers.index(seed[(len(seed) - 1) // 2])
+    if center < radius or center + radius >= len(layers):
+        return None
+    window = layers[center - radius:center + radius + 1]
+    if not all(callable(getattr(writers[i][0], "decode_ternary", None)) for i in window):
+        return None
+    # The endpoint must have survived contrast screening as a source.
+    if not any(source == window[-1] for source, _ in session.windows):
+        return None
+    return dict(regression_window(window[-1], window), ridge=0.1, update_limit=ROTATED_START_LIMIT)
+
+
 def _locations(session):
     conv_sites = set()
     ridge_sites = set()
+    preferred = centered_regression(session)
+    promoted = None
+    if preferred:
+        promoted = preferred["source"], [i for i, _ in preferred["writers"]]
+        yield preferred
     for source, window in session.windows:
-        center = min(window, key=lambda i: abs(2 * i - window[0] - window[-1]))
-        yield {
-            "source": source,
-            "fit": "regression",
-            "writers": [[i, 0] for i in window],
-            "rank": 4,
-            "preservation": "balanced",
-            "ridge": 1.0,
-            "strength": 4.0,
-            "center": center,
-            **({"decay": 1.0} if len(window) > 1 else {}),
-            **({"edge": 1.0} if center != window[-1] else {}),
-        }
+        if (source, window) != promoted:
+            yield regression_window(source, window)
         sites = [list(k) for k in sorted(session.eligible) if k[0] in window]
         conv = [
             site
@@ -658,7 +693,7 @@ def update_limit_probe(done, history, max_kld):
         candidates = [
             t for t in done
             if t.score > 0 and t.user_attrs["mean_kl"] < max_kld
-            and t.user_attrs["parameters"].get("update_limit") == DEFAULT_UPDATE_LIMIT
+            and t.user_attrs["parameters"].get("update_limit") in (DEFAULT_UPDATE_LIMIT, ROTATED_START_LIMIT)
             and "parent" not in t.user_attrs["parameters"]
             and "companion" not in t.user_attrs["parameters"]
             and any(w.get("clipped") for w in t.user_attrs.get("writer_stats", {}).values())
@@ -1573,6 +1608,10 @@ def scheduler(session, startup, seed, *, max_kld=None):
         trial.set_user_attr("skip_reason", "No distinct base edit available")
         return None
 
+    propose.centered_regression = next(
+        (p for p in plan if p.get("update_limit") == ROTATED_START_LIMIT),
+        None,
+    )
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))

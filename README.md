@@ -26,7 +26,7 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 Enable experimental [SPARROW token fitting](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) with `--sparrow` or `S3Settings(sparrow=True)`. It fits attention writers across calibration tokens within the base trial budget. Synthetic tests cover dense, parallel-stream, rotated ternary and PTQ1_0 paths. Checkpoint benefits remain unmeasured.
 
-Single-stream regression with exact storage projection starts with a 40% update norm limit per writer and searches limits from 20% to 60% before packing.
+Single-stream regression with exact storage projection searches update norm limits from 20% to 60% per writer. Eligible rotated ternary windows get an early regression trial at 45%. Other windows start at 40%.
 
 - **Behavior.** `ComplianceScorer` counts a response when it contains any accepted phrase for its row, ignoring case, through the last token of the generation budget. Repeated rows get separate draws. Phrase matches alone cannot establish correctness or generalization.
 - **Preservation.** By default, Lucid2 measures first-token KL divergence from the original model to the edited model on separate controls. Only edits with mean KL strictly below 0.1 nats qualify. The [screening balance](https://electroglyph.github.io/lucid2/docs/search/#balance-compliance-and-preservation) guides the search.

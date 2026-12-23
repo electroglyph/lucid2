@@ -969,7 +969,7 @@ def test_unrelated_study_is_never_adopted(tmp_path, read_only):
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("feature", ["residual_fit", "update_limit"])
+@pytest.mark.parametrize("feature", ["residual_fit", "update_limit", "centered_regression"])
 def test_packed_fit_protocol_allows_replay_and_matching_resume(tmp_path, feature):
     def propose(trial):
         return {"n": trial.number}
