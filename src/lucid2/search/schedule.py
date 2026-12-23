@@ -1218,9 +1218,12 @@ def coverage_due(done, candidate, limit):
             continue
         if p.get("basis") != candidate.get("basis"):
             continue
-        kl = attrs["mean_kl"]
-        quality = (t.score, -kl)
-        if kl < limit and (best is None or quality > best):
+        if limit is None:
+            quality = (t.value,)
+        else:
+            kl = attrs["mean_kl"]
+            quality = (t.score, -kl) if kl < limit else None
+        if quality is not None and (best is None or quality > best):
             best = quality
             misses = 0
         else:
@@ -1284,6 +1287,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         ]
         done = observations([t for t in history if t.state.name == "COMPLETE"])
         cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
+        # Matched neighbor probes can screen windows ahead of the coverage
+        # cursor. Keep the original plan indices for replay and later tuning.
+        covered = {t.user_attrs["parameters"]["location"] for t in done} if token_phase else set()
+        while covered and cursor < len(plan) and plan[cursor]["location"] in covered:
+            cursor += 1
         disabled = next(
             (
                 t.user_attrs["redirect_unavailable"]
@@ -1303,7 +1311,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             reason = startup_decision(done, remaining)
             continuing = reason == "refining"
             if (
-                adaptive
+                (adaptive or token_phase)
                 and continuing
                 and remaining
                 and coverage_due(done, plan[cursor], max_kld)
@@ -1490,6 +1498,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             return same_deployment(session, candidate, digest)
 
         for attempt, p in enumerate(candidates):
+            if covered and attempt < count and p["location"] in covered:
+                continue
             if p.get("template_digest") in unavailable:
                 continue
             if disabled and p["fit"] == "redirection":

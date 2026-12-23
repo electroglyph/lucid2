@@ -280,7 +280,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59)
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -910,3 +910,23 @@ def test_token_stalled_ties_rotate(limit):
     ]
     _, windows = sparrow_choices(choices, history, limit)
     assert next(windows)["location"] == 1
+
+
+@pytest.mark.parametrize("limit", [None, .1])
+def test_sparrow_coverage_skips_windows_already_probed_out_of_order(monkeypatch, limit):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    choices = [p for p in locations(s) if p["fit"] == "sparrow"]
+    # A neighbor probe reached the next planned window with nondefault strength.
+    study = optuna.create_study(directions=["maximize", "minimize"] if limit else ["maximize"])
+    for j, loc in enumerate([0, 1, 0]):
+        trial = study.ask()
+        trial.set_user_attr("parameters", dict(choices[loc], strength=1.1 + j / 10))
+        trial.set_user_attr("cursor", 1)
+        trial.set_user_attr("phase", "startup" if not j else "refinement")
+        if limit:
+            trial.set_user_attr("mean_kl", .04)
+        study.tell(trial, [.5, .04] if limit else .5)
+    p = scheduler(s, None, 13, max_kld=limit)(study.ask())
+    assert p["location"] == choices[2]["location"]
+    s.restore()
