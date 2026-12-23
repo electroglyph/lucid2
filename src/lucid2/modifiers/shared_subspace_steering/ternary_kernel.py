@@ -84,7 +84,35 @@ def _decode(
             tl.store(OUT + row * tl.num_programs(0) + tl.program_id(0), partial)
 
 
-def _packed_args(*values):
+def _packed_args(q, g, s, r, d, offset, bits):
+    if bits not in (0, 3, 4, 8):
+        raise ValueError("Unsupported rotated weight bit width")
+    width = d.numel()
+    rows = len(s)
+    count = rows * width
+    values = (q, g, s, r, d)
+    if (
+        not count
+        or d.ndim != 1
+        or width % 512
+        or not q.is_cuda
+        or any(t.device != q.device for t in values if t is not None)
+        or q.dtype != (torch.int8 if bits == 8 else torch.uint8)
+        or s.numel() != count // (64 if bits else 128)
+    ):
+        raise ValueError("Invalid rotated weight tile")
+    if bits:
+        if offset or q.numel() != count * bits // 8:
+            raise ValueError("Invalid packed table size or offset")
+    elif (
+        offset < 0
+        or offset + count > 5 * q.numel()
+        or g is None
+        or g.numel() != count // 64
+        or r is None
+        or r.numel() != rows
+    ):
+        raise ValueError("Invalid packed ternary tile")
     # Triton receives pointers without PyTorch view flags or strides.
     return tuple(
         t.resolve_neg().contiguous() if t is not None else None for t in values
@@ -92,10 +120,11 @@ def _packed_args(*values):
 
 
 def decode(q, g, s, r, d, offset, bits):
+    args = _packed_args(q, g, s, r, d, offset, bits)
     out = torch.empty((len(s), len(d)), device=q.device, dtype=torch.bfloat16)
     with torch.cuda.device(q.device):
         _decode[(out.numel() // 512,)](
-            *_packed_args(q, g, s, r, d),
+            *args,
             out,
             offset,
             len(d),
@@ -108,13 +137,16 @@ def decode(q, g, s, r, d, offset, bits):
 
 def matvec(x, q, g, s, r, d, bits):
     """Small decode batches avoid writing and rereading expanded matrices."""
+    args = _packed_args(q, g, s, r, d, 0, bits)
+    if x.device != q.device or not x.numel() or x.shape[-1] != len(d):
+        raise ValueError("Incompatible rotated product input")
     batch = x.numel() // len(d)
     partials = torch.empty(
         (batch, len(s), len(d) // 512), device=x.device, dtype=torch.float32
     )
     with torch.cuda.device(x.device):
         _decode[(partials.numel() // batch,)](
-            *_packed_args(q, g, s, r, d),
+            *args,
             partials,
             0,
             len(d),

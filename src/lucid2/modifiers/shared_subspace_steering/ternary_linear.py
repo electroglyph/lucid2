@@ -37,6 +37,15 @@ def _backend(device):
     return None
 
 
+def _table_bits(parts, width):
+    q = parts.get("q")
+    if q is not None and q.ndim == 2 and width:
+        for bits in (3, 4, 8):
+            if q.size(1) * 8 == width * bits:
+                return bits
+    raise ValueError("Invalid rotated table width")
+
+
 def validate(parts, shape, bits):
     n, k = shape
     expected = {
@@ -70,7 +79,8 @@ def validate(parts, shape, bits):
 class RotatedEmbedding(nn.Module):
     def __init__(self, original, parts, device):
         super().__init__()
-        validate(parts, original.weight.shape, 3)
+        self.bits = _table_bits(parts, original.weight.size(1))
+        validate(parts, original.weight.shape, self.bits)
         self.backend = _backend(device)
         self.embed_norm = getattr(original, "embed_norm", nn.Identity())
         for name, value in parts.items():
@@ -78,11 +88,14 @@ class RotatedEmbedding(nn.Module):
 
     def forward(self, ids):
         rows = ids.reshape(-1)
+        if not rows.numel():
+            empty = self.d.new_empty((*ids.shape, len(self.d)), dtype=torch.bfloat16)
+            return self.embed_norm(empty)
         q, s = self.q[rows], self.s[rows]
-        if self.backend and q.is_cuda and rows.numel():
-            x = self.backend.decode(q, None, s, None, self.d, 0, 3)
+        if self.backend and q.is_cuda:
+            x = self.backend.decode(q, None, s, None, self.d, 0, self.bits)
         else:
-            x = codec.decode_table(q, s, self.d, 3)
+            x = codec.decode_table(q, s, self.d, self.bits)
         return self.embed_norm(x.view(*ids.shape, -1))
 
 
@@ -174,7 +187,7 @@ class RotatedLinear(nn.Linear):
         self.out_features = original.out_features
         self.bias = original.bias
         self.backend = _backend(device)
-        self.bits = 0 if "g" in parts else (8 if parts["q"].dtype == torch.int8 else 4)
+        self.bits = 0 if "g" in parts else _table_bits(parts, self.in_features)
         validate(parts, original.weight.shape, self.bits)
         self.register_buffer("d", parts["d"].to(device))
         if self.bits:

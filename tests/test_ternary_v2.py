@@ -82,7 +82,7 @@ def test_invalid_trits_or_layout_rejected():
         validate(parts, (2, 512), 0)
 
 
-@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("bits", [0, 3, 4, 8])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 def test_portable_decode(bits):
     pytest.importorskip("triton")
@@ -295,7 +295,7 @@ def test_tiny_archive_incremental_and_reload(archive, tmp_path):
     api.upload_folder.assert_called_once()
 
 
-@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("bits", [0, 3, 4, 8])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 def test_rotated_linear_accelerated_and_fallback(bits, monkeypatch):
     pytest.importorskip("triton")
@@ -782,7 +782,7 @@ def test_rotated_gradient_preserves_small_terms_across_tiles(autocast):
     assert row.any() and torch.equal(x.grad, row)
 
 
-@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("bits", [0, 3, 4, 8])
 def test_rotated_cache_tracks_packed_inputs_and_restore(bits):
     from lucid2.modifiers.shared_subspace_steering.ternary_linear import (
         DecodedCache,
@@ -858,7 +858,7 @@ def test_rotated_cache_budget_cleanup_and_retry(monkeypatch):
     assert not cache.entries
 
 
-@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("bits", [0, 3, 4, 8])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 def test_rotated_two_vectors_match_independent_matvecs(bits):
     pytest.importorskip("triton")
@@ -922,7 +922,7 @@ def test_rotated_large_ternary_offset():
     assert torch.equal(actual, expected)
 
 
-@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("bits", [0, 3, 4, 8])
 @pytest.mark.parametrize("view", ["negative", "strided"])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 def test_rotated_kernel_reads_logical_views(bits, view):
@@ -1002,13 +1002,14 @@ def test_rotated_batched_precision():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
-def test_rotated_embedding_accelerated_and_fallback(monkeypatch):
+@pytest.mark.parametrize("bits", [3, 4, 8])
+def test_rotated_embedding_accelerated_and_fallback(monkeypatch, bits):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.ternary_linear import RotatedEmbedding
 
     torch.manual_seed(73)
     base = torch.nn.Embedding(37, 6656, device="meta")
-    parts = _parts(37, 6656, 3)
+    parts = _parts(37, 6656, bits)
     parts["s"].uniform_(0, 1)
     ids = torch.tensor([[36, 1], [0, 36], [7, 19]], device="cuda").T
     monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
@@ -1017,6 +1018,7 @@ def test_rotated_embedding_accelerated_and_fallback(monkeypatch):
     reference = RotatedEmbedding(base, parts, "cuda")
     assert fast.backend and reference.backend is None
     assert torch.equal(fast(ids), reference(ids))
+    assert fast(ids[:, :0]).shape == (2, 0, 6656)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
@@ -1032,3 +1034,69 @@ def test_rotated_decode_every_ternary_byte():
     parts["r"].fill_(1)
     args = tuple(parts[k].cuda() for k in "qgsrd")
     assert torch.equal(tk.decode(*args, 0, 0), tc.decode(*args))
+
+
+@pytest.mark.parametrize("bits", [3, 4, 8])
+def test_rotated_tables_follow_storage(bits):
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import (
+        RotatedEmbedding,
+        RotatedLinear,
+    )
+
+    parts = _parts(7, 1024, bits)
+    base = torch.nn.Embedding(7, 1024, device="meta")
+    embedding = RotatedEmbedding(base, parts, "cpu")
+    assert embedding(torch.empty(2, 0, dtype=torch.long)).shape == (2, 0, 1024)
+    linear = RotatedLinear(torch.nn.Linear(1024, 7, bias=False, device="meta"), parts, "cpu")
+    assert embedding.bits == linear.bits == bits
+    assert torch.equal(embedding(torch.arange(7)), linear.weight)
+    parts["q"] = parts["q"][:, :-1].contiguous()
+    with pytest.raises(ValueError):
+        RotatedEmbedding(base, parts, "cpu")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_kernel_rejects_unsupported_bits():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    # A full byte per weight keeps the previous unintended INT8 read in bounds.
+    parts = _parts(5, 512, 8)
+    args = tuple(parts[k].cuda() if k in parts else None for k in "qgsrd")
+    with pytest.raises(ValueError):
+        tk.decode(*args, 0, 2)
+    with pytest.raises(ValueError):
+        tk.matvec(torch.ones(1, 512, device="cuda", dtype=torch.bfloat16), *args, 2)
+
+
+@pytest.mark.parametrize("role,bits", [("embedding", 4), ("head", 3), ("embedding", 8)])
+def test_rotated_archive_table_roles(archive, role, bits):
+    from safetensors.torch import load_file
+    from lucid2.infra import ternary
+    from lucid2.modifiers.shared_subspace_steering import ternary_archive
+
+    path = archive / f"{role}.st"
+    values = load_file(path)
+    name = next(k for k in values if k.endswith(".weight.q"))
+    values[name] = _parts(32, 512, bits)["q"]
+    save_file(values, path)
+    ternary.write_checksums(archive)
+    if bits == 8:
+        model, _ = ternary_archive.load(archive, device="cpu")
+        assert model.get_input_embeddings().bits == 8
+    else:
+        with pytest.raises(ValueError, match="Unsupported archive"):
+            ternary_archive.load(archive, device="cpu")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_kernel_rejects_incomplete_tiles():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    parts = _parts(1, 1024, 3)
+    args = tuple(parts[k].cuda() if k in parts else None for k in "qgsr")
+    with pytest.raises(ValueError):
+        tk.decode(*args, parts["d"][:576].cuda(), 0, 3)
+    with pytest.raises(ValueError):
+        tk.matvec(torch.ones(1, 1025, device="cuda"), *args, parts["d"].cuda(), 3)

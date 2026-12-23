@@ -273,8 +273,14 @@ def _bind_weights(model, weights, codec, device):
             )
         ):
             replacement = RotatedEmbedding(module, parts, device)
+            # The archive codec assigns unsigned widths by role. Keep its
+            # export contract separate from the generic table kernels.
+            if replacement.bits == 4:
+                raise ValueError(f"Unsupported archive embedding layout {key}")
         elif type(module) is nn.Linear:
             replacement = RotatedLinear(module, parts, device)
+            if replacement.bits == 3:
+                raise ValueError(f"Unsupported archive projection layout {key}")
             if not replacement.bits:
                 codec.bind(name, replacement, parts)
         else:

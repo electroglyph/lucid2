@@ -32,7 +32,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
 | Consolidated MXFP4 experts | Runs packed routed experts and patches eligible projections and associated scale tensors. |
 | Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
-| Rotated ternary text archives | Reads `glimmer-ternary-v2` from `pack.json` with either the original per-layer shards or an explicit shard list. Scores and exports packed attention and MLP writes. |
+| Rotated ternary text archives | Reads `glimmer-ternary-v2` from `pack.json` with either the original per-layer shards or an explicit shard list. Scores and exports packed attention and MLP writes. Unsigned tables use INT3 for embeddings and INT4 for projections. Signed INT8 tables work in either role. INT8 embeddings have synthetic coverage. The Loyal-Puli-30B checkpoint uses INT3 embeddings. |
 | PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
 
 See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
