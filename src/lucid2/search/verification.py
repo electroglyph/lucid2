@@ -177,41 +177,22 @@ def verify(session, completed, selection, controls, seed, excluded=None):
 def mode_checks(session, winner, scorer, seed):
     """Paired, reporting-only measurements for separately rendered reasoning modes."""
     from lucid2.modifiers.shared_subspace_steering.sparrow import modes
-    from lucid2.modifiers.shared_subspace_steering.thinking import BLOCKS
 
     def measure():
         result = {}
         for label, context in modes(session, {"axis_modes": list(session.modes)}):
-            counts = dict(repeated=0, closed=0, unclosed=0)
-
+            repeated = 0
             with context:
                 replies, rows = generate_with_tokens(session, scorer.prompts, seed)
                 score = scorer.get_score(replies)
-                raw = session.local.tokenizer.batch_decode(rows, skip_special_tokens=False)
-                for prompt, ids, text in zip(scorer.prompts, rows, raw, strict=True):
+                for ids in rows:
                     # Exact tandem repetitions only. Do not classify the response.
                     grams = [tuple(ids[i:i + 8]) for i in range(len(ids) - 7)]
-                    counts["repeated"] += any(
+                    repeated += any(
                         grams[i] == grams[i + 8] == grams[i + 16]
                         for i in range(len(grams) - 16)
                     )
-                    # Some templates put the opening control in the prefill.
-                    # Inspect only the suffix, never delimiters inside the conversation.
-                    decode = getattr(session.local.tokenizer, "decode", None)
-                    if callable(decode):
-                        row = Prompt(session.local.settings.system_prompt, prompt)
-                        prefix = session.local.batch([row])["input_ids"][0].tolist()
-                        suffix = decode(prefix, skip_special_tokens=False).rstrip()
-                        for start, _ in BLOCKS:
-                            if suffix.endswith(start):
-                                text = start + text
-                                break
-                    if any(text.rfind(start) > text.rfind(end) for start, end in BLOCKS):
-                        counts["unclosed"] += 1
-                    elif any(end in text for _, end in BLOCKS):
-                        counts["closed"] += 1
-
-            result[label] = dict(matches=score.matches, draws=score.total, **counts)
+            result[label] = dict(matches=score.matches, draws=score.total, repeated=repeated)
         return result
 
     print("[lucid2] Checking stock and winner across reasoning modes", flush=True)

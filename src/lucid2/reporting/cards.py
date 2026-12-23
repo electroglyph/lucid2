@@ -747,7 +747,6 @@ def _run_summary(row, table, trials=()):
         for side in ("stock", "edited"):
             for label, c in checks[side].items():
                 lines.append(f"  - {side} · {label} · {c['matches']}/{c['draws']} phrase matches · "
-                             f"{c['closed']} with a closing marker · {c['unclosed']} with an unclosed block · "
                              f"{c['repeated']} responses repeating an eight-token block three times.")
     if selection.get("protocol") == "clear_v1":
         lines.append(

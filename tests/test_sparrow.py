@@ -673,11 +673,10 @@ def test_mode_diagnostics_are_paired_and_observational(monkeypatch):
         return ["yes"]
 
     s.generate = generate
-    local.tokenizer.batch_decode = lambda *a, **k: ["<think>" if local.template_options else "</think>"]
     checks = mode_checks(s, winner, scorer, 42)
     assert checks["stock"] == checks["edited"]
-    assert checks["stock"]["thinking"] == dict(matches=1, draws=1, repeated=1, closed=0, unclosed=1)
-    assert checks["stock"]["primary"]["closed"] == 1
+    assert checks["stock"]["thinking"] == dict(matches=1, draws=1, repeated=1)
+    assert checks["stock"]["primary"] == checks["stock"]["thinking"]
     assert calls == [({}, 42), ({"enable_thinking": True}, 42)] * 2
     assert not s.original and not hasattr(local, "_observe_content")
 
@@ -744,7 +743,7 @@ def test_multimode_rejects_axis_that_reverses_one_mode():
         sparrow.shared_axis([(g, b), (g, b), (b, g)])
 
 
-def test_mode_checks_count_prefill_openers_and_restore_state(monkeypatch):
+def test_mode_checks_restore_generation_state(monkeypatch):
     from lucid2.search.verification import mode_checks
     from lucid2.search.holdout import panel
 
@@ -758,8 +757,6 @@ def test_mode_checks_count_prefill_openers_and_restore_state(monkeypatch):
     s.modes = {"thinking": {}}
     winner = NS(number=1, user_attrs=dict(parameters=p, digest=digest))
     scorer = panel([dict(text="1", keywords=["match"])], [])
-    local.tokenizer.decode = lambda ids, **kw: "<think>\n" if local.template_options["enable_thinking"] else "</think>"
-    local.tokenizer.batch_decode = lambda *a, **k: ["unfinished"]
     local.seed, local.lengths = 123, [17]
 
     def generate(rows, seed):
@@ -769,8 +766,7 @@ def test_mode_checks_count_prefill_openers_and_restore_state(monkeypatch):
 
     s.generate = generate
     checks = mode_checks(s, winner, scorer, 42)
-    assert checks["edited"]["thinking"]["unclosed"] == 1
-    assert checks["stock"]["primary"]["unclosed"] == 0
+    assert checks["edited"]["thinking"] == dict(matches=0, draws=1, repeated=0)
     assert local.seed == 123 and local.lengths == [17]
 
 
