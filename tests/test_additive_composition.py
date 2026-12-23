@@ -212,6 +212,9 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
     assert [p["gain"] for p in top["composition_probes"]] == expected
     if crossover:
         assert top["parameters"]["composition"]["transfers"][0]["trial"] == 1
+    timing = top["refinement_timing"]
+    assert timing["retries"] == 1
+    assert all(timing[k + "_seconds"] >= 0 for k in ("deployment", "kl", "generation"))
     assert top["mean_kl"] == 0.075
     calls = session.calls
     assert run(2, 1).number == 2 and calls == session.calls
@@ -1389,3 +1392,99 @@ def test_sparrow_backtracked_gains_are_not_scheduled_again():
     assert [(p["composition"]["anchor_trial"], p["composition"]["gain"]) for p in remaining] == [
         (1, .5), (1, .125), (1, .25), (0, 1.),
     ]
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_trial_local_parent_reuse(monkeypatch, room):
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering import composition
+    from lucid2.modifiers.shared_subspace_steering.engine import Session, deployed_digest
+    from lucid2.search.composition import deploy
+
+    class Edit(Session):
+        def __init__(self):
+            self.local = NS(model=torch.nn.Linear(2, 2, bias=False))
+            self.original = {}
+            self.codec = None
+            self.calls = []
+
+        def apply(self, p):
+            if "composition" in p:
+                return super().apply(p)
+            self.calls.append(p["shift"])
+            w = self.local.model.weight
+            self.original[w] = w.clone()
+            self.writer_stats = {"0.0": {"shift": p["shift"]}}
+            self._touched = {w: "0.0"}
+            self.factors = {w: True}
+            w.add_(p["shift"])
+            return deployed_digest(self._touched, self.original)
+
+    session = Edit()
+    w = session.local.model.weight
+    with torch.no_grad():
+        w.fill_(1)
+        donor = {"shift": 4}
+        dd = session.apply(donor)
+        session.restore()
+        ad = session.apply({"shift": 2})
+        session.restore()
+    params = dict(
+        shift=2, composition=dict(donor=donor, donor_digest=dd, anchor_digest=ad, gain=1.0)
+    )
+    monkeypatch.setattr(composition, "_host_room", lambda *args: room)
+    for _ in range(2):
+        session.calls.clear()
+        attrs = {}
+        values = iter([0.2, 0.1, 0.05])
+        assert deploy(
+            session, NS(set_user_attr=attrs.__setitem__), params, 0.1,
+            lambda: ([], {"raw": next(values)}), set(),
+        )
+        assert session.calls == [4, 2] * (1 if room else 3)
+        assert torch.all(w == 4) and not session.factors
+        stats = session.writer_stats.copy()
+        session.restore()
+        assert torch.all(w == 1)
+        assert session.apply(params) == attrs["digest"]
+        assert session.writer_stats == stats
+        session.restore()
+        params["composition"]["gain"] = 1.0
+
+    def fail(*args):
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(composition, "_project", fail)
+    with pytest.raises(RuntimeError, match="projection failed"):
+        deploy(session, NS(set_user_attr=attrs.__setitem__), params, 0.1, None, set())
+    assert not hasattr(session, "_composition_cache")
+    assert not session.original and torch.all(w == 1)
+
+
+def test_cuda_snapshot_headroom_and_fallback(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering import composition
+
+    class Weight:
+        dtype = torch.float16
+        nbytes = 128
+        device = torch.device("cuda", 0)
+        is_cuda = True
+
+        def detach(self):
+            return self
+
+        def clone(self):
+            return "device copy"
+
+        def to(self, device, copy):
+            assert device == "cpu" and copy
+            return "host copy"
+
+    w = Weight()
+    session = NS(original={w: None})
+    monkeypatch.setattr(composition, "_host_room", lambda *args: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (2048, 4096))
+    assert composition._snapshot(session, None)[w] == "device copy"
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (256, 4096))
+    assert composition._snapshot(session, None)[w] == "host copy"

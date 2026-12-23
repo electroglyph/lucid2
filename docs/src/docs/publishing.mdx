@@ -95,6 +95,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 
 | Field | What it tells you |
 | --- | --- |
+| `trials[].refinement_timing` | From 0.13.9, refinement attempts record `retries` and wall time in `deployment_seconds`, `kl_seconds` and `generation_seconds`. Older trials omit this field. |
 | `sparrow_trials` | Number of initial attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |

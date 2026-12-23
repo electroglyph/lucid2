@@ -13,6 +13,75 @@ class GainTooLarge(IneligibleFit):
     """A smaller gain may meet the writer's storage constraints."""
 
 
+def _host_room(size, limit):
+    """Keep space for the live deployment, projection workspace and KL pass."""
+    import os
+    from lucid2.progress import memory
+
+    fields = memory()
+    available = []
+    try:
+        available.append(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        pass
+    if "cgroup_limit_bytes" in fields and "cgroup_current_bytes" in fields:
+        available.append(fields["cgroup_limit_bytes"] - fields["cgroup_current_bytes"])
+    if limit is not None:
+        if "rss_bytes" not in fields:
+            return False
+        available.append(limit * (1 << 30) - fields["rss_bytes"])
+    return bool(available) and size * 8 <= min(available)
+
+
+def _snapshot(session, limit):
+    """Optional native storage copy. Never move a live parameter."""
+    weights = session.original
+    if not weights or any(
+        w.dtype not in (torch.float16, torch.bfloat16, torch.float32) for w in weights
+    ):
+        return None
+    size = sum(w.nbytes for w in weights)
+    devices = {w.device for w in weights}
+    if len(devices) == 1 and all(w.is_cuda for w in weights):
+        try:
+            free, _ = torch.cuda.mem_get_info(next(iter(devices)))
+        except RuntimeError:
+            free = 0
+        if size * 8 <= free:
+            try:
+                return {w: w.detach().clone() for w in weights}
+            except torch.cuda.OutOfMemoryError:
+                pass
+    if not _host_room(size, limit):
+        return None
+    try:
+        return {w: w.detach().to("cpu", copy=True) for w in weights}
+    except (MemoryError, torch.OutOfMemoryError):
+        return None
+
+
+def _anchor(session, anchor, spec, cache):
+    if cache is not None and "anchor" in cache:
+        saved, original, factors, touched, stats = cache["anchor"]
+        session.original.update(original)
+        session.factors = factors.copy()
+        session._touched = touched.copy()
+        session.writer_stats = stats.copy()
+        for w, value in saved.items():
+            w.copy_(value)
+        return
+    if session.apply(anchor) != spec["anchor_digest"]:
+        kind = "Crossover" if "transfers" in spec else "Composition"
+        raise ValueError(f"{kind} anchor replay digest mismatch")
+    if cache is not None and ("transfers" in spec or "donor" in cache):
+        saved = _snapshot(session, cache["limit"])
+        if saved is not None:
+            cache["anchor"] = (
+                saved, session.original.copy(), session.factors.copy(),
+                session._touched.copy(), session.writer_stats.copy(),
+            )
+
+
 @torch.no_grad()
 def compose(session, params):
     anchor = params.copy()
@@ -20,24 +89,34 @@ def compose(session, params):
     gain = spec["gain"]
     if not math.isfinite(gain) or gain <= 0 or not session.supports_composition:
         raise ValueError("Invalid additive composition")
+    cache = getattr(session, "_composition_cache", None)
+    if cache is not None:
+        parents = spec["anchor_digest"], spec.get("donor_digest")
+        if cache.setdefault("parents", parents) != parents:
+            raise ValueError("Composition parents changed during gain retries")
     try:
         if "transfers" in spec:
-            return _crossover(session, anchor, spec)
+            return _crossover(session, anchor, spec, cache)
         donor = spec.get("donor")
         if not donor:
             raise ValueError("Missing composition donor")
         if "composition" in donor or "parent" in donor:
             raise ValueError("Invalid additive composition")
-        if session.apply(donor) != spec["donor_digest"]:
-            raise ValueError("Composition donor replay digest mismatch")
-        donor_stats = session.writer_stats.copy()
-        if donor.get("fit") == "sparrow":
-            session.donor_sparrow_stats = session.sparrow_stats.copy()
-        capture = getattr(session, "capture_composition", None)
-        merge = capture() if capture else _capture(session)
-        session.restore()
-        if session.apply(anchor) != spec["anchor_digest"]:
-            raise ValueError("Composition anchor replay digest mismatch")
+        if cache is not None and "donor" in cache:
+            merge, donor_stats = cache["donor"]
+        else:
+            if session.apply(donor) != spec["donor_digest"]:
+                raise ValueError("Composition donor replay digest mismatch")
+            donor_stats = session.writer_stats.copy()
+            if donor.get("fit") == "sparrow":
+                session.donor_sparrow_stats = session.sparrow_stats.copy()
+            capture = getattr(session, "capture_composition", None)
+            saved = _snapshot(session, cache["limit"]) if cache is not None else None
+            merge = capture() if capture else _capture(session, saved)
+            if saved is not None:
+                cache["donor"] = merge, donor_stats
+            session.restore()
+        _anchor(session, anchor, spec, cache)
         digest = merge(gain)
         # Keep the anchor's fitting details on shared sites. Add statistics
         # for donor-only sites when their update survived deployment.
@@ -51,7 +130,7 @@ def compose(session, params):
         raise
 
 
-def _crossover(session, anchor, spec):
+def _crossover(session, anchor, spec, cache):
     """Change a principal factor relative to the deployed anchor, rounding once."""
     from .principal import writer_strength
 
@@ -63,8 +142,7 @@ def _crossover(session, anchor, spec):
         or len(transfers) not in (1, 2)
     ):
         raise ValueError("Invalid principal crossover")
-    if session.apply(anchor) != spec["anchor_digest"]:
-        raise ValueError("Crossover anchor replay digest mismatch")
+    _anchor(session, anchor, spec, cache)
     gain = spec["gain"]
     sites = session.principal_sites
     if anchor["basis"] == "stock":
@@ -160,7 +238,7 @@ def _round(module, weight, target, basis=None, *, codec=None):
     return project(target) if project is not None else target.to(weight.dtype)
 
 
-def _capture(session):
+def _capture(session, saved=None):
     sites = getattr(session, "_touched", {}).copy()
     codec = session.codec
     bindings = {}
@@ -186,7 +264,8 @@ def _capture(session):
             raise IneligibleFit("Missing composition writer mapping")
     # Keep only the donor's deployed storage. Stock is available again after
     # restoration, including on sites that both components edit.
-    saved = {w: w.to("cpu", copy=True) for w in session.original}
+    if saved is None:
+        saved = {w: w.to("cpu", copy=True) for w in session.original}
     encoded = {} if codec is None else codec.edited.copy()
 
     def merge(gain):

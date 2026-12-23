@@ -607,6 +607,19 @@ class Session:
     def supports_composition(self):
         return self.codec is None or callable(getattr(self.codec, "composition_keys", None))
 
+    @contextmanager
+    def composition_retries(self, limit):
+        """Only the gain changes inside one search deployment."""
+        if hasattr(self, "capture_composition") or self.codec is not None:
+            yield
+            return
+        self._composition_cache = {"limit": limit}
+        try:
+            yield
+        finally:
+            self._composition_cache.clear()
+            del self._composition_cache
+
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")

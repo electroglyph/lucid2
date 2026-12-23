@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -421,7 +421,10 @@ def run_study(
                     else "complementary deployed writers",
                 )
                 parameters = refinement
-                measurement = deploy(session, trial, parameters, limit, measure_kl, seen, rejected)
+                measurement = deploy(
+                    session, trial, parameters, limit, measure_kl, seen, rejected,
+                    ram_limit_gib=ram_limit_gib,
+                )
                 if measurement is None:
                     raise optuna.TrialPruned("No distinct feasible composition")
                 measured[trial.user_attrs["digest"]] = measurement
@@ -460,7 +463,14 @@ def run_study(
                 session.apply(parameters)
             if trace:
                 trace.mark("edited")
+            generation_start = perf_counter()
             responses = collect_responses(session.generate(scorer.prompts, seed))
+            if refinement is not None:
+                seconds = perf_counter() - generation_start
+                trial.set_user_attr(
+                    "refinement_timing",
+                    dict(trial.user_attrs["refinement_timing"], generation_seconds=seconds),
+                )
             if trace:
                 trace.mark("generated")
                 trace.data["generation"] = audit.observe(audit.lengths, getattr(session, "local", None))
@@ -808,6 +818,12 @@ def run_study(
                     )
                 else:
                     outcome = last.state.name.lower()
+                timing = last.user_attrs["refinement_timing"]
+                outcome += (
+                    f" | retries {timing['retries']} | deploy {timing['deployment_seconds']:.2f}s"
+                    f" | KL checks {timing['kl_seconds']:.2f}s"
+                    f" | generation {timing['generation_seconds']:.2f}s"
+                )
                 print(
                     f"[lucid2] Composition #{last.number} | {outcome} | refinement ETA {duration(eta)}",
                     flush=True,
@@ -977,7 +993,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
     }
     failures = [
         {"trial": t.number, "state": t.state.name, "audit": t.user_attrs.get("audit"),
-         **{k: t.user_attrs[k] for k in ("phase", "composition", "composition_probes", "skip_reason")
+         **{k: t.user_attrs[k] for k in ("phase", "composition", "composition_probes", "refinement_timing", "skip_reason")
             if k in t.user_attrs}}
         for t in trials if t.state.name in ("FAIL", "PRUNED")
     ] if runs else []

@@ -1393,6 +1393,17 @@ def test_crossover_rounds_against_deployed_weights_and_replays(mapped, tmp_path)
     s.restore()
     assert replay(s, json.loads(json.dumps(row))) == result
     s.restore()
+    from lucid2.search.composition import deploy
+
+    readings = iter([0.2, 0.05])
+    attrs = {}
+    spec["gain"] = 0.5
+    trial = NS(set_user_attr=attrs.__setitem__)
+    assert deploy(s, trial, params, 0.1, lambda: ([], {"raw": next(readings)}), set())
+    assert attrs["digest"] == result and torch.equal(weights[0], expected)
+    assert torch.equal(s.factors[weights[0]][0], updated)
+    assert not hasattr(s, "_composition_cache")
+    s.restore()
     with pytest.raises(ValueError, match="anchor replay"):
         s.apply(dict(p, composition=dict(spec, anchor_digest="bad")))
     spec["transfers"].append(

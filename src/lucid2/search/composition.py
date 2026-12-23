@@ -2,8 +2,10 @@
 """Choose complementary deployed edits using evidence from the same study."""
 
 from collections import defaultdict
+from contextlib import nullcontext
 from itertools import chain, takewhile, zip_longest
 from math import isfinite
+from time import perf_counter
 
 from .finalists import Finalists, select, shortlist
 from .kld import MIN_GAIN, retry_scale, same_deployment
@@ -419,7 +421,27 @@ def _additive(base, results, limit):
         yield from (p for p in group if p is not None)
 
 
-def deploy(session, trial, params, limit, measure, seen, rejected=None):
+def deploy(session, trial, params, limit, measure, seen, rejected=None, *, ram_limit_gib=None):
+    retries = getattr(session, "composition_retries", None)
+    timing = dict(retries=0, kl_seconds=0.0, generation_seconds=0.0)
+
+    def timed_measure():
+        start = perf_counter()
+        try:
+            return measure()
+        finally:
+            timing["kl_seconds"] += perf_counter() - start
+
+    start = perf_counter()
+    try:
+        with retries(ram_limit_gib) if retries else nullcontext():
+            return _deploy(session, trial, params, limit, timed_measure, seen, rejected, timing)
+    finally:
+        timing["deployment_seconds"] = perf_counter() - start - timing["kl_seconds"]
+        trial.set_user_attr("refinement_timing", timing)
+
+
+def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
     from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
@@ -436,6 +458,7 @@ def deploy(session, trial, params, limit, measure, seen, rejected=None):
         return same_deployment(session, dict(params, composition=step), digest)
 
     while spec["gain"] >= MIN_GAIN:
+        timing["retries"] = len(probes)
         gain = spec["gain"]
         try:
             digest = session.apply(params)

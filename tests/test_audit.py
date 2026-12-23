@@ -351,6 +351,8 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
         "principal_plan": "plan-id",
         "unrelated": "private",
     }
+    timing = dict(retries=2, deployment_seconds=1.5, kl_seconds=2.5, generation_seconds=3.5)
+    report["trials"][7]["refinement_timing"] = timing
     report["trials"][7]["parameters"]["writers"] = [[1, 1]]
     report["trials"][8]["parameters"]["writers"].reverse()
     report["trials"][1]["parameters"]["companion"]["projection"] = "iterative"
@@ -362,6 +364,8 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
     raw = api.upload_file.call_args.kwargs["path_or_fileobj"]
     assert b"private" not in raw
     snapshot = audit.expand(json.loads(raw))
+    assert snapshot["trials"][7]["refinement_timing"] == timing
+    assert "refinement_timing" not in snapshot["trials"][0]
     assert snapshot["architecture"]["principal_plan"] == "plan-id"
     assert snapshot["coverage"]["principal"]["writer_sets"] == 2
     assert snapshot["techniques"]["Packed projections"] == {"iterative": 1}

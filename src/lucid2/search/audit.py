@@ -474,6 +474,7 @@ def payload(report):
         "writer_stats",
         "encoded_projections",
         "composition_probes",
+        "refinement_timing",
         "readout_probes",
         "strength_probes",
         "packed_action",
