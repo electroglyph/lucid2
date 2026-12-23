@@ -520,7 +520,6 @@ def run_search(
     settings = settings or Settings()
     if sparrow_trials is not None:
         settings = replace(settings, sparrow_trials=sparrow_trials)
-    validate_trial_count(n_trials, sparrow=settings.sparrow)
     previous = ranking(work) if has_journal(work) else {}
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")
@@ -535,6 +534,15 @@ def run_search(
     if base_model is None:
         base_model = snapshot_repo(model) or metadata.get("base_model")
     base_model = base_model_id(base_model)
+    if trial is not None:
+        # The study identity and the measured writer inventory both depend on
+        # this setting, even when replaying a non-SPARROW winner.
+        recorded = metadata.get("settings", {})
+        settings = replace(
+            settings, sparrow=recorded.get("sparrow", False),
+            sparrow_trials=recorded.get("sparrow_trials"),
+        )
+    validate_trial_count(n_trials, sparrow=settings.sparrow)
     if trial is not None and previous.get("kl_policy"):
         settings = replace(settings, **previous["kl_policy"])
     if settings.startup is None and previous:

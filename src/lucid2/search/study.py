@@ -250,6 +250,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
             bits.update(positions)
 
     enable(streams, 0)
+    enable(streams and getattr(propose, "sparrow_plan", None), 57)
     enable(kl and memory, 1)
     enable(measured, 4)
     enable(getattr(session, "adaptive_ptq", False), 5)

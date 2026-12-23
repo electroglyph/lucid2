@@ -453,3 +453,56 @@ def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path):
     s.restore()
     trials[1].values = (1., .1)
     assert not list(_additive(trials, [{"trial": 0, "matches": 10}], .1))
+
+
+def test_nearly_cancelling_streams_still_clip():
+    axis = torch.tensor([[1., 0.], [1., 1e-5]])
+    factors = torch.tensor([[1., -1.], [0., 0.]])
+    stock = torch.eye(2) * 1e-5
+    basis, coeff, stats = sparrow.projection((axis, {0: factors}, {}), 0, stock, 2.)
+    assert stats["clipped"]
+    torch.testing.assert_close((basis @ coeff).norm(), .4 * stock.norm(), atol=1e-10, rtol=1e-5)
+
+
+def test_cache_tracks_upstream_changes(monkeypatch):
+    s = fixture(monkeypatch)
+    p = next(q for q in locations(s) if q["fit"] == "sparrow" and q["writers"] == [[1, 0]])
+    s.apply(p)
+    s.restore()
+    with torch.no_grad():
+        s.local.model[0].self_attn.o_proj.weight.mul_(.5)
+    after_change = s.apply(p)
+    s.restore()
+    s.release_caches()
+    assert after_change == s.apply(p)
+    s.restore()
+
+
+def test_malformed_capture_restores_stock(monkeypatch):
+    from lucid2.search.replay import replay
+
+    s = fixture(monkeypatch)
+    with pytest.raises(ValueError, match="capture"):
+        replay(s, {"parameters": params(s), "sparrow_stats": None})
+    assert not s.original
+
+
+def test_trimmed_parallel_target_retries_full_capture(monkeypatch):
+    s = fixture(monkeypatch)
+    s.g[1] = torch.zeros(3, 2, 4)
+    monkeypatch.setattr(sparrow, "attention_streams", lambda *a: {1: None})
+    layer = torch.nn.Identity()
+    s.local.get_layers = lambda: [None, layer]
+    s.local.get_logits = lambda rows: layer(torch.zeros(len(rows), 1, 2, 4))
+    s.local.forward_all_tokens = lambda rows: layer(torch.ones(*s.local.batch(rows)["input_ids"].shape, 2, 4))
+    plan, _, _ = sparrow._plan(s)
+    ends = sparrow._capture(s, plan, 1, [])["ends"]
+    assert torch.equal(ends, torch.ones(6, 8))
+    assert not layer._forward_hooks
+
+
+def test_exact_stream_cancellation_is_unreachable():
+    axis = torch.tensor([[1., 2.], [1., 2.]])
+    factors = torch.tensor([[1., -1.], [0., 0.]])
+    with pytest.raises(IneligibleFit, match="Unreachable"):
+        sparrow.projection((axis, {0: factors}, {}), 0, torch.eye(2), 1.)

@@ -11,7 +11,14 @@ def replay(session, row):
         (params.get("composition", {}).get("donor", {}), "donor_sparrow_stats"),
     ):
         if component.get("fit") == "sparrow" and key in row:
-            if row[key].get("capture_digest") != getattr(session, key)["capture_digest"]:
+            recorded = row[key]
+            actual = getattr(session, key, None)
+            if (
+                not isinstance(recorded, dict)
+                or not isinstance(actual, dict)
+                or not recorded.get("capture_digest")
+                or recorded["capture_digest"] != actual.get("capture_digest")
+            ):
                 session.restore()
                 raise ValueError("SPARROW capture differs from the journal")
     return digest

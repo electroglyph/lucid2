@@ -233,7 +233,10 @@ def _capture(session, plan, source, writers, axis=None):
     def record(key, value, features):
         if (
             retry and length > 1 and key not in current
-            and value.shape in ((b, features), (b, 1, features))
+            and (
+                value.shape in ((b, features), (b, 1, features))
+                or (features == streams * width and value.shape == (b, 1, streams, width))
+            )
         ):
             raise _TrimmedCapture
         if (
@@ -456,9 +459,17 @@ def prepare(session, p, cache):
 def projection(prepared, i, weight, strength):
     axis, factors, _ = prepared
     coeff = factors[i].T.float()
-    # The stream axes need not be orthogonal. Compute the actual update norm
-    # from two small Gram matrices without materializing a dense delta.
-    norm = ((axis @ axis.T) * (coeff @ coeff.T)).sum().clamp_min(0).sqrt()
+    if len(axis) == 1:
+        norm = ((axis @ axis.T) * (coeff @ coeff.T)).sum().clamp_min(0).sqrt()
+    else:
+        # Opposing streams can cancel in the Gram sum. In that case
+        # measure the product directly in bounded blocks, including exact zero.
+        a, c = axis.double(), coeff.double()
+        terms = (a @ a.T) * (c @ c.T)
+        energy = terms.sum()
+        if energy <= 1e-7 * terms.abs().sum():
+            energy = sum((block @ c).square().sum() for block in a.T.split(128))
+        norm = energy.sqrt()
     if not torch.isfinite(norm) or norm == 0:
         raise IneligibleFit("Unreachable SPARROW target")
     amount = min(

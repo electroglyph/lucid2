@@ -661,3 +661,29 @@ def test_zero_length_journal_can_start_a_new_study(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "checkpoint_id", check)
     with pytest.raises(ReachedCheckpoint):
         runner.run_search(source, work_dir=tmp_path)
+
+
+def test_manual_replay_recovers_sparrow_settings(tmp_path, monkeypatch):
+    from lucid2.search import runner
+
+    source = tmp_path / "model"
+    source.mkdir()
+    (source / "config.json").write_text("{}")
+    (tmp_path / "s3.journal").write_text("record")
+    metadata = {"settings": {"sparrow": True, "sparrow_trials": 7}}
+    monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
+    monkeypatch.setattr(runner, "checkpoint_id", lambda path: "fixture")
+    monkeypatch.setattr(runner, "rows", lambda *a, **kw: [])
+    monkeypatch.setattr(runner, "ComplianceScorer", lambda _: NS(prompts=[]))
+    monkeypatch.setattr(runner, "calibration", lambda *a, **kw: ([], []))
+
+    class ReachedLoad(Exception):
+        pass
+
+    def load(path, settings, *args):
+        assert settings.sparrow and settings.sparrow_trials == 7
+        raise ReachedLoad
+
+    monkeypatch.setattr(runner, "_load", load)
+    with pytest.raises(ReachedLoad):
+        runner.run_search(source, work_dir=tmp_path, trial=0, n_trials=0)

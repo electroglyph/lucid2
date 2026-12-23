@@ -119,7 +119,9 @@ def realign(
     if sparrow_trials is not None:
         settings = replace(settings, sparrow_trials=sparrow_trials)
     n_trials = resolve_budget(
-        budget, n_trials, refinement_trials, early_stop_patience, min_improvement, sparrow=settings.sparrow,
+        budget, n_trials, refinement_trials, early_stop_patience, min_improvement,
+        # Manual replay recovers the phase settings from its journal in run_search.
+        sparrow=settings.sparrow or kwargs.get("trial") is not None,
     )
     if require_lora:
         upload_lora = True

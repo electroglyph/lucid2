@@ -1060,6 +1060,15 @@ class Session:
                     self._fit_cache, self._fit_versions = {}, {}
                     return {}
                 versions[t] = t._version
+        if p["fit"] == "sparrow":
+            # Token capture runs the live decoder, including upstream layers
+            # outside the selected window. Last-token calibration alone cannot
+            # establish that these inputs are unchanged.
+            for t in self.local.model.parameters():
+                if t.is_inference():
+                    self._fit_cache, self._fit_versions = {}, {}
+                    return {}
+                versions[t] = t._version
         key = dict(p)
         key.pop("strength")
         if p["fit"] != "regression":
