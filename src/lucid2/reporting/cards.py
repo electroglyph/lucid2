@@ -285,6 +285,7 @@ def _window_lines(params, packed):
         ("edge", "Last-layer multiplier"),
         ("rank", "Requested rank"),
         ("strength", "Strength"),
+        ("update_limit", "Pre-rounding update limit as a fraction of writer weight norm"),
         ("covariance_ridge", "Relative covariance and restoration penalty"),
         ("ridge", "Ridge penalty"),
         ("preserve", "Preservation penalty"),

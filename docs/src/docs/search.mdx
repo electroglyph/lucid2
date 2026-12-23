@@ -5,6 +5,8 @@ description: "Set the budget, interpret screening scores and compare finalists"
 
 ## Set the trial budget
 
+For single-stream regression with exact storage projection, the optimizer varies `update_limit` continuously from 0.2 to 0.6. When a window clips at the starting limit of 0.4, scores a match and meets the KL constraint, adaptive search can try both endpoints with the other settings held fixed. These trials count toward the base budget.
+
 For the base search, use `--budget fast` for 20 trials, `balanced` for 45 (default) or `thorough` for 80. An explicit trial count overrides the preset. For example, use `lucid2 run ./model --trials 500` or `realign("./model", n_trials=500)`. Lucid2 interleaves editing methods across screened windows. It seeks a pair of distinct deployments per method where available so it can compare outcomes. Rejected probes count toward startup effort so an unavailable fit cannot hold up refinement. Lucid2 uses the recorded balance scores to decide when to refine.
 
 - **Leader**. Switch when the best score reaches the average that one additional perfect probe would produce. Rejected attempts count as effort with no gain in this estimate.

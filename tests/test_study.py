@@ -969,12 +969,13 @@ def test_unrelated_study_is_never_adopted(tmp_path, read_only):
     assert path.read_bytes() == before
 
 
-def test_residual_fit_protocol_allows_replay_and_matching_resume(tmp_path):
+@pytest.mark.parametrize("feature", ["residual_fit", "update_limit"])
+def test_packed_fit_protocol_allows_replay_and_matching_resume(tmp_path, feature):
     def propose(trial):
         return {"n": trial.number}
 
     audit_study(tmp_path, propose=propose)
-    propose.residual_fit = True
+    setattr(propose, feature, True)
     with pytest.raises(ValueError, match="protocol"):
         audit_study(tmp_path, propose=propose, budget=2)
     assert audit_study(tmp_path, propose=propose, budget=None) is None

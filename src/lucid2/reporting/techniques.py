@@ -3,6 +3,8 @@
 
 from collections import Counter, defaultdict
 
+from ..modifiers.shared_subspace_steering import DEFAULT_UPDATE_LIMIT
+
 
 def _healing(params):
     """Additional off-axis coefficient in shared_subspace_steering.oblique.fit."""
@@ -127,6 +129,8 @@ def _tested_features(p):
     if fit == "convolution":
         yield "row norm restoration"
     if fit == "regression":
+        if p.get("update_limit", DEFAULT_UPDATE_LIMIT) != DEFAULT_UPDATE_LIMIT:
+            yield "adjusted regression update limit"
         for key, label in (
             ("sequential", "sequential regression"),
             ("guard", "stream guard"),

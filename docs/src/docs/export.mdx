@@ -19,6 +19,8 @@ For completed PTQ1_0 projection comparisons, the journal records `packed_action=
 
 For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. Lucid2 uses a fixed-order cutoff for ternary changes and checks the displacement after binary16 scale rounding. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Replay requires these packing rules in the journal.
 
+For regression windows with exact storage projection, replay uses the recorded `update_limit` before rounding. Older windows without this field retain the 40% cap. Start a new study to search this parameter.
+
 For joint and oblique fits, `residual_fit` records whether replay should fit the remaining activation change before packing. The model card identifies this correction when selected. For `glimmer-ternary-v2`, Lucid2 patches only the selected code, gain and scale tensors at their original byte offsets. It verifies the edited data against the deployed storage, preserves the shard layout and regenerates `SHA256SUMS`. Both per-layer archives and explicit shard lists retain their original tensor locations. Bundled MLX entry points matching `*_mlx.py` are copied only when declared in the archive checksums. The generated model card is outside the checksum set. Full exports and compact edits retain the original encoding. These packed edits do not support PEFT export.
 
 ## Compact edits

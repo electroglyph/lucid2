@@ -8,6 +8,9 @@ from collections import Counter, defaultdict
 from itertools import chain, islice, zip_longest
 from math import exp, isfinite, isqrt, sqrt
 
+from ..modifiers.shared_subspace_steering import (
+    DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
+)
 from .balance import Observation, observations, confidence, uncertainty
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
@@ -268,6 +271,8 @@ def locations(session):
             continue
         fit = p["fit"]
         p.update(policy)
+        if policy and not parallel and fit == "regression" and "center" in p:
+            p["update_limit"] = DEFAULT_UPDATE_LIMIT
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p
@@ -634,6 +639,29 @@ def _readout_retries(p, base, limit, probes, check):
             # intermediate scale instead of abandoning a feasible parent.
             scale *= scale
         p = reduced(retry_scale(probes, scale, same_at))
+
+
+def update_limit_probe(done, history, max_kld):
+    """Compare the two bounds on a clipped window within the trial budget."""
+    tried = {
+        p.get("update_limit")
+        for t in history
+        for p in (t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ()))
+    }
+    for limit in (MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT):
+        if limit in tried:
+            continue
+        candidates = [
+            t for t in done
+            if t.score > 0 and t.user_attrs["mean_kl"] < max_kld
+            and t.user_attrs["parameters"].get("update_limit") == DEFAULT_UPDATE_LIMIT
+            and "parent" not in t.user_attrs["parameters"]
+            and "companion" not in t.user_attrs["parameters"]
+            and any(w.get("clipped") for w in t.user_attrs.get("writer_stats", {}).values())
+        ]
+        if candidates:
+            leader = max(candidates, key=lambda t: t.value)
+            return dict(leader.user_attrs["parameters"], update_limit=limit)
 
 
 def saturated_single(p, completed):
@@ -1252,6 +1280,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                     for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
                 )):
             probe = refits[0]
+        if not planned and adaptive and probe is None and propose.update_limit:
+            probe = update_limit_probe(done, history, max_kld)
         special, details = None, {}
         step = None
         recovery = "strength"
@@ -1538,6 +1568,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         return None
 
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
+    propose.update_limit = any("update_limit" in p for p in plan)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})

@@ -266,6 +266,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     encoded = storage_policy(session)
     enable(encoded, 46)
     enable(getattr(propose, "residual_fit", False), 52)
+    enable(getattr(propose, "update_limit", False), 53)
     enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:

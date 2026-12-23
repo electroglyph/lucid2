@@ -16,6 +16,9 @@ from optuna.distributions import (
 )
 from optuna.samplers import GPSampler
 
+from ..modifiers.shared_subspace_steering import (
+    DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
+)
 from .balance import Observation, confidence
 
 
@@ -41,6 +44,7 @@ class S3Sampler(GPSampler):
 STRENGTH = FloatDistribution(0.5, 12.0, log=True)
 # Startup leaves these optional coordinates at their backend defaults.
 WINDOW_DEFAULTS = {
+    "update_limit": DEFAULT_UPDATE_LIMIT,
     "sequential": False,
     "guard": False,
     "input_fit": "displacement",
@@ -467,6 +471,8 @@ def proposals(
             projections=projections,
             guarded=guarded,
         )
+        if fit == "regression" and "update_limit" in choices[0]:
+            space["update_limit"] = FloatDistribution(MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT)
         if fit in ("joint", "oblique"):
             if "residual_fit" in choices[0]:
                 space["residual_fit"] = CategoricalDistribution([False, True])

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import torch
 
-from . import scan, targets
+from . import DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT, scan, targets
 from .geometry import (
     balanced_amounts,
     fit_coefficients,
@@ -614,6 +614,14 @@ class Session:
             raise ValueError("Codec lacks exact storage projection")
         if "storage_policy" in p and (self.codec is None or p["storage_policy"] != "exact"):
             raise ValueError("Unsupported storage projection policy")
+        limit = p.get("update_limit", DEFAULT_UPDATE_LIMIT)
+        if "update_limit" in p and (
+            fit != "regression" or "center" not in p or self.injection
+            or p.get("storage_policy") != "exact"
+            or not isinstance(limit, (int, float))
+            or not MIN_UPDATE_LIMIT <= limit <= MAX_UPDATE_LIMIT
+        ):
+            raise ValueError("Invalid regression update limit")
         if "input_protection" in p and (
             fit not in ("regression", "joint", "oblique", "principal")
             or not 0 <= p["input_protection"] <= 1
@@ -1123,14 +1131,16 @@ class Session:
                     )
 
                 fit_basis, coeff = fits[i]
+                limit = p.get("update_limit", DEFAULT_UPDATE_LIMIT)
                 amount = amounts[i]
                 if "center" in p:
                     amount = min(
                         amount,
-                        float(0.4 * w.float().norm() / coeff.norm().clamp_min(1e-12)),
+                        float(limit * w.float().norm() / coeff.norm().clamp_min(1e-12)),
                     )
                 self.writer_stats[f"{i}.{j}"] = {
                     **metrics.get(i, {}),
+                    **({"update_limit": p["update_limit"]} if "update_limit" in p else {}),
                     "requested": amounts[i],
                     "applied": amount,
                     "rank": fit_basis.shape[1],

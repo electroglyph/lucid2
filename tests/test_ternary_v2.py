@@ -356,6 +356,13 @@ def test_packed_regression_composition_and_failed_replay(archive):
         assert not s.codec.edited and torch.equal(stock, storage)
         return digest
 
+    limited = dict(a, center=0, strength=10.0)
+    assert apply(limited) == apply(dict(limited, update_limit=0.4))
+    assert len({apply(dict(limited, update_limit=c)) for c in (0.2, 0.4, 0.6)}) == 3
+    for invalid in (0.1, 0.7, float("nan"), True):
+        with pytest.raises(ValueError, match="update limit"):
+            s.apply(dict(limited, update_limit=invalid))
+
     params = dict(
         a,
         composition={

@@ -1453,3 +1453,33 @@ def test_residual_fit_sampling_requires_compatible_storage(fit):
     session.visits = {(0, 0): torch.ones(4, 2, 3)}
     choices = [p for p in schedule.locations(session) if p["fit"] == fit]
     assert all("residual_fit" not in p for p in sampler.proposals(choices, [], 7))
+
+
+def test_exact_regression_update_limit():
+    dense = list(schedule.locations(fixture()))
+    assert all("update_limit" not in p for p in dense)
+    session = fixture(codec=NS(project_refinement=lambda *_: None))
+    plan = list(schedule.locations(session))
+    p = plan[0]
+    assert p["update_limit"] == 0.4
+    limits = {q["update_limit"] for q in sampler.proposals(plan, [], 7)}
+    assert len(limits) > 1 and 0.2 <= min(limits) < max(limits) <= 0.6
+
+    trial = record(0, p, writer_stats={"0.0": {"clipped": False}})
+    history = [trial]
+
+    def probe():
+        return schedule.update_limit_probe(schedule.observations(history), history, 0.1)
+
+    assert probe() is None
+    trial.user_attrs["writer_stats"]["0.0"]["clipped"] = True
+    assert probe() == dict(p, update_limit=0.2)
+    assert ask(session, history)[0] == probe()
+    trial.values[0] = 0.0
+    assert probe() is None
+    trial.values[0] = 0.5
+    history.append(record(1, probe()))
+    assert probe() == dict(p, update_limit=0.6)
+    assert ask(session, history)[0] == probe()
+    history[-1].user_attrs["rejected"] = [probe()]
+    assert probe() is None
