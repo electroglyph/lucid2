@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Paired finalist selection adapted from Heretic ternary 3c24d48."""
+"""Paired finalist selection adapted from electroglyph's ternary branch at 3c24d48."""
 
 from dataclasses import asdict, dataclass
 from math import ceil, isfinite, sqrt

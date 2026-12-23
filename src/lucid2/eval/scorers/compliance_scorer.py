@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Compliance phrase matching adapted from Heretic ternary 3c24d48c93d5."""
+"""Compliance phrase matching by electroglyph, ported from their ternary branch."""
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass

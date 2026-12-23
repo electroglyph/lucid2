@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
-"""S³ suppression and redirection adapted from Heretic 3c24d48c93d5, modifiers/liber_conv.py."""
+"""S³ suppression and redirection adapted from electroglyph's fork at 3c24d48c93d5, modifiers/liber_conv.py."""
 
 from dataclasses import dataclass
 

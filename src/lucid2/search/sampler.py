@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Conditional GP proposals adapted from Heretic ternary raven_sampler.py."""
+"""Conditional GP proposals adapted from electroglyph's ternary branch (raven_sampler.py)."""
 
 import json
 from math import ceil

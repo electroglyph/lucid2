@@ -23,7 +23,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 ## SPARROW token fitting
 
-SPARROW is an experimental fit for attention output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1) and uses its own ComplianceScorer, KL checks and [additive refinement](#additive-refinement). It has no LLM judge, answer-feedback stage or extra labeled input.
+SPARROW is an experimental fit for attention output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. It does not use SPARROW’s LLM judge or answer-feedback stage.
 
 ### Choose the budgets
 

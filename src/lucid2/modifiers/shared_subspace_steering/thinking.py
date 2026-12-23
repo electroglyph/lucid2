@@ -3,7 +3,7 @@
 
 import torch
 
-# Recognized control pairs from Heretic's ternary chat handling.
+# Recognized control pairs from electroglyph's ternary chat handling.
 BLOCKS = (
     ("<think>", "</think>"),
     ("<thought>", "</thought>"),
