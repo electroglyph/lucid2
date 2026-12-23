@@ -17,6 +17,10 @@ During refinement, a window that exceeds the KL limit receives no reward for tha
 
 For a controlled comparison, request planned starting probes with `--startup 20` or `n_startup_trials=20`. They count toward the base budget. Zero skips planned probes. HF Jobs also accepts `--startup`. In the GUI, leave **Planned startup trials** blank for automatic scheduling. When resuming, leave the override unset to reuse the recorded count. Use a fresh study directory to change it.
 
+## Rotated ternary projection
+
+For eligible joint and oblique fits, startup tries residual ridge correction on the first wider calibrated window that retains the leading writers and their contrast source, falling back to the leading window when necessary. The optimizer can also try the original projection. Both use the same trial budget and compliance and KL objectives. Start a new study for searches offering this option. Use the original version to continue older studies.
+
 ## Packed window expansion
 
 After startup, a packed search with KL controls can compare a single regression window with a wider one ending at the same source. The parent must have matched at least one phrase, stayed below the KL limit and used consecutive calibrated writers up to the source. Candidates compete by their measured compliance and KL balance. Pairing, projection comparisons, strength tuning and independent proposals still compete for the same base trials.

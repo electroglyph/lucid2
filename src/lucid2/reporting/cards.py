@@ -199,6 +199,9 @@ _FITS = {
 def _correction_lines(params, *, source=False):
     lines = []
     prefix = "Source trial " if source else ""
+    if params.get("residual_fit"):
+        label = prefix + "residual ridge correction" if source else "Residual ridge correction"
+        lines.append(f"- **{label}** Fitted the remaining activation change on calibration inputs before packing.")
     if "input_protection" in params and params.get("projection") != "attention_redirect":
         label = prefix + "input protection" if source else "Input protection"
         lines.append(f"- **{label}** {params['input_protection']:.6g}")

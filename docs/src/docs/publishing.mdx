@@ -91,6 +91,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 
 | Field | What it tells you |
 | --- | --- |
+| `trials[].parameters.residual_fit` | A true value requests residual ridge correction. Check `writer_stats` for each writer’s `residual_scale` (1 means unclipped) and any skip reason. The technique summary counts completed trials. |
 | `coverage` | Completed trials, KL-eligible trials, distinct recorded deployment digests and distinct requested writer sets per fit. A set includes both windows of a paired edit. Different omissions can share a location number. |
 | `coverage[fit].best_trial` | The eligible screening leader for that fit by phrase match rate, then lower KL, then earlier trial. A null value means no eligible trial. |
 | `techniques` | Counts of completed trials by technique, using the same names as the model card. A trial can use several techniques. Each choice counts once per trial, even across two windows. |

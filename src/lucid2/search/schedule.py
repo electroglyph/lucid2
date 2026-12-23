@@ -291,6 +291,20 @@ def joint_locations(session, *, oblique=False):
     streams = session.g[anchor].shape[1] if session.injection else 1
     capacity = streams * (len(session.modes) + 1)
     depth = len(getattr(session, "trace", ())) > 1
+    # Compare a broader calibrated interval before enumerating branch variants.
+    correction = (
+        getattr(getattr(session, "codec", None), "residual_fit", False)
+        and not session.injection and not getattr(session, "visits", {})
+    )
+    if correction:
+        # Keep the same contrast source and retain the leading writers.
+        first = session.windows[0]
+        leading = set(first[1])
+        broader = next(
+            (pair for pair in session.windows if pair[0] == anchor and leading < set(pair[1])),
+            first,
+        )
+        windows.insert(0, broader)
     seen = set()
     groups = {
         "all": {0, 1, 2},
@@ -299,7 +313,9 @@ def joint_locations(session, *, oblique=False):
         "routed": {2},
         "shared": {1},
     }
-    for index, (source, window) in enumerate(windows):
+    for position, (source, window) in enumerate(windows):
+        corrected = correction and position == 0
+        index = max(0, position - int(correction))
         available = [(i, j) for i, j in sites if i in window]
         if not available:
             continue
@@ -310,7 +326,7 @@ def joint_locations(session, *, oblique=False):
             # The first full-span comparison also advertises the available
             # rank to the sampler, even if its writer set matches the anchor.
             comparison = index if (depth or capacity > 1) and index < 2 else None
-            key = source, writers, comparison
+            key = source, writers, comparison, corrected
             if not writers or key in seen:
                 continue
             seen.add(key)
@@ -325,6 +341,7 @@ def joint_locations(session, *, oblique=False):
                 source=source,
                 writers=list(map(list, writers)),
                 fit="joint",
+                **({"residual_fit": corrected} if correction else {}),
                 branches=name,
                 basis=variant,
                 rank=max(2, capacity)
@@ -1520,6 +1537,7 @@ def scheduler(session, startup, seed, *, max_kld=None):
         trial.set_user_attr("skip_reason", "No distinct base edit available")
         return None
 
+    propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})

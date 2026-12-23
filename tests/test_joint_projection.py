@@ -388,6 +388,9 @@ def test_joint_card_describes_reference_separately_from_extraction():
         },
     }
     card = s3_card(row, [])
+    assert "Residual ridge correction" not in card
+    row["parameters"]["residual_fit"] = True
+    assert "Residual ridge correction" in s3_card(row, [])
     assert "Calibration visits** 5–8" in card
     assert "Source layer" not in card
     assert "Reference layer** 2" in card
@@ -585,3 +588,46 @@ def test_single_live_writer_still_offers_oblique(monkeypatch):
     s.local.settings.joint_writers = False
     joint.calibrate(s, [0, 1], None)
     assert {p["fit"] for p in locations(s)} == {"regression"}
+
+
+def test_residual_fit_corrects_missing_contrast_and_preserves_plain_projection():
+    from lucid2.reporting.techniques import technique_counts
+    from lucid2.search.schedule import joint_locations
+
+    g = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    b = torch.tensor([[1.0, 1.0], [1.0, 1.0]])
+    x = torch.eye(4)
+    s = NS(
+        g={0: g, 1: g},
+        b={0: b, 1: b},
+        x={(0, 0): x, (1, 0): x},
+        joint={(0, 0): 1.0, (1, 0): 1.0},
+        joint_cache={},
+        windows=[(1, [1]), (0, [0, 1]), (1, [0, 1])],
+        injection={},
+        modes={},
+        codec=None,
+        writers={0: [], 1: []},
+    )
+    plain = next(joint_locations(s))
+    assert "residual_fit" not in plain
+    s.codec = NS(residual_fit=True)
+    corrected = next(joint_locations(s))
+    assert corrected["source"] == plain["source"] == 1
+    assert corrected["residual_fit"] and corrected["writers"] == [[0, 0], [1, 0]]
+    weight = torch.tensor([[8.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
+    a, c, _ = joint.projection(s, 0, 0, weight, plain)
+    assert c.count_nonzero() == 0
+    a, c, stats = joint.projection(s, 0, 0, weight, corrected)
+    change = x @ c.T @ a.T
+    assert not change[:2].count_nonzero()
+    assert (change[2:, 1] < 0).all() and stats["residual_fit"]
+    assert c.norm() <= 0.4 * weight.norm()
+    for p, active in [(plain, False), (corrected, True)]:
+        counts = technique_counts([{"parameters": p}])
+        assert (
+            "residual ridge correction" in counts.get("Additional techniques", {})
+        ) == active
+    s.x[0, 0] = x[:-1]
+    with pytest.raises(IneligibleFit, match="aligned"):
+        joint.projection(s, 0, 0, weight, corrected)

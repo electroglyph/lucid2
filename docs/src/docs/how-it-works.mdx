@@ -49,6 +49,7 @@ All three support strength tuning, input protection and [move crossover](/search
 | Technique | What it protects | Applies to |
 | --- | --- | --- |
 | Regression preservation | `balanced` gives reference and target groups equal total weight. `projected` projects out the reference input span. `adaptive` prioritizes reference directions most affected by the proposed edit. | Regression |
+| Residual ridge correction | After projecting a writer, fit the missing change toward the reference centroid along the selected axes. Request zero change for reference inputs. Limit the corrected coefficient norm to 40% of the writer norm before input protection or oblique healing. | Joint and oblique on rotated ternary archives with aligned single-visit inputs and one residual stream |
 | Reference principal component analysis (PCA) | Removes the reference mean direction and optionally high-variance components from the contrasts before extracting the steering basis. | Joint and oblique |
 | Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint, oblique and principal |
 | [Healing](/projection#oblique-projection-and-healing) | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |

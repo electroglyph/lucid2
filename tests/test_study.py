@@ -967,3 +967,17 @@ def test_unrelated_study_is_never_adopted(tmp_path, read_only):
         else:
             run(tmp_path, Model(), 1)
     assert path.read_bytes() == before
+
+
+def test_residual_fit_protocol_allows_replay_and_matching_resume(tmp_path):
+    def propose(trial):
+        return {"n": trial.number}
+
+    audit_study(tmp_path, propose=propose)
+    propose.residual_fit = True
+    with pytest.raises(ValueError, match="protocol"):
+        audit_study(tmp_path, propose=propose, budget=2)
+    assert audit_study(tmp_path, propose=propose, budget=None) is None
+    fresh = tmp_path / "fresh"
+    audit_study(fresh, propose=propose)
+    assert audit_study(fresh, propose=propose, budget=2).number == 1

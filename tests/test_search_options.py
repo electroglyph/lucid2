@@ -1439,3 +1439,17 @@ def test_window_regularization_uses_only_compatible_observations(monkeypatch, in
     monkeypatch.setattr(sampler, "regularize", anchor)
     next(sampler.proposals([base], observations, 31, **options))
     assert leaders == [(base, 1)]
+
+
+@pytest.mark.parametrize("fit", ["joint", "oblique"])
+def test_residual_fit_sampling_requires_compatible_storage(fit):
+    sites = {(0, 0): 1.0, (0, 1): 1.0}
+    session = fixture(
+        windows=[(0, [0])], g={0: torch.ones(2, 3)}, modes={}, injection={},
+        joint=sites, oblique=True, oblique_sites=sites, codec=NS(residual_fit=True),
+    )
+    choices = [p for p in schedule.locations(session) if p["fit"] == fit]
+    assert {p["residual_fit"] for p in sampler.proposals(choices, [], 7)} == {False, True}
+    session.visits = {(0, 0): torch.ones(4, 2, 3)}
+    choices = [p for p in schedule.locations(session) if p["fit"] == fit]
+    assert all("residual_fit" not in p for p in sampler.proposals(choices, [], 7))

@@ -140,6 +140,8 @@ def _tested_features(p):
         if p.get("decay", 1) != 1 or p.get("edge", 1) != 1:
             yield "layer strength tapering"
     if fit in ("joint", "oblique"):
+        if p.get("residual_fit"):
+            yield "residual ridge correction"
         if p.get("modes"):
             yield "additional calibration modes"
         if p.get("weighted"):

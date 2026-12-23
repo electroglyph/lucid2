@@ -535,7 +535,7 @@ def test_measured_ternary_fits(archive, tmp_path, device):
         "protection": 0.1,
     }
     run(dict(fit="principal", basis="stock", writers=writers, strength=1.0, **GATE))
-    run(joint)
+    assert run(joint) != run(dict(joint, residual_fit=True))
     source = dict(joint, fit="oblique", covariance_ridge=0.1, healing=1.0)
     digest = run(source)
     assert s.principal_sites == set(s.x)
@@ -552,6 +552,11 @@ def test_measured_ternary_fits(archive, tmp_path, device):
         "principal",
     }
     assert all(p["storage_policy"] == "exact" for p in proposals)
+    for fit in ("joint", "oblique"):
+        choices = [p for p in proposals if p["fit"] == fit]
+        assert {p["residual_fit"] for p in choices} == {False, True}
+        assert run(choices[0]) != run(dict(choices[0], residual_fit=False))
+    assert run(source) == digest
     trial = SimpleNamespace(
         number=0,
         value=1.0,

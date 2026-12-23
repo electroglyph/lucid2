@@ -468,6 +468,8 @@ def proposals(
             guarded=guarded,
         )
         if fit in ("joint", "oblique"):
+            if "residual_fit" in choices[0]:
+                space["residual_fit"] = CategoricalDistribution([False, True])
             if "attenuation" in choices[0]:
                 space["attenuation"] = FloatDistribution(0.0, 1.0)
             if "width" in choices[0]:

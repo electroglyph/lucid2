@@ -41,6 +41,7 @@ def _weights(root, shards, prefix):
 
 
 class Archive:
+    residual_fit = True
     storage_version = "glimmer-ternary-v2-projection-v3"
 
     def __init__(self, root, shards, locations):

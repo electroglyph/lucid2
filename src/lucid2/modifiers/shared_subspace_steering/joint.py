@@ -258,6 +258,29 @@ def depth_vectors(session, p):
     }
 
 
+def _correct_residual(session, i, j, w, axes, coeff, strength):
+    """Fit the residual change still missing after direct writer projection."""
+    from .geometry import fit_coefficients
+
+    x = session.x[i, j].to(device=w.device, dtype=torch.float32)
+    good, bad = session.g[i].to(x), session.b[i].to(x)
+    if (
+        x.ndim != 2
+        or x.shape != (len(good) + len(bad), w.size(1))
+        or good.shape[1:] != (len(axes),)
+        or bad.shape[1:] != (len(axes),)
+        or (i, j) in getattr(session, "visits", {})
+    ):
+        raise IneligibleFit("Residual correction requires aligned single-visit inputs")
+    target = (good.mean(0) - bad) @ axes
+    goal = torch.cat((target.new_zeros(len(good), target.size(1)), target * strength))
+    correction = fit_coefficients(x, goal - x @ coeff.T, len(good), 1.0)
+    fitted = coeff + correction
+    # Orthogonal axes preserve the coefficient norm. Use the regression bound.
+    scale = min(1.0, float(0.4 * w.float().norm() / fitted.norm().clamp_min(1e-12)))
+    return fitted * scale, scale
+
+
 def projection(session, i, j, w, p, *, cache=None):
     source = i if p["basis"] == "local" else p["source"]
     depth = p["basis"] in ("depth", "agreement")
@@ -305,6 +328,10 @@ def projection(session, i, j, w, p, *, cache=None):
     if "projection" not in cache:
         cache["projection"] = u.T @ w.float()
     coeff = cache["projection"] * (-strength)
+    if p.get("residual_fit"):
+        coeff, scale = _correct_residual(session, i, j, w, u, coeff, strength)
+        meta = dict(meta, residual_fit=True, residual_scale=scale)
+        strength *= scale
     return (
         u,
         coeff,

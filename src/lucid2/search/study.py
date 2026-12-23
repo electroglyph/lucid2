@@ -265,6 +265,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(composition and not hasattr(session, "capture_composition"), 44)
     encoded = storage_policy(session)
     enable(encoded, 46)
+    enable(getattr(propose, "residual_fit", False), 52)
     enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:
