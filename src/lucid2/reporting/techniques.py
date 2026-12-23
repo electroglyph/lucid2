@@ -124,6 +124,10 @@ def _tested_features(p):
         if "column_fraction" in p:
             yield "sparse gate fitting"
         yield from _stock_features(_stock_settings(p))
+    if fit == "sparrow":
+        yield "token-level backfitting"
+        if p["gate"] > 0:
+            yield "SPARROW gating"
     if fit in ("suppression", "redirection"):
         yield "column norm restoration"
     if fit == "convolution":

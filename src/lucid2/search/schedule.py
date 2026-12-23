@@ -261,6 +261,10 @@ def locations(session):
         else ()
     )
     groups = (existing, joint_locations(session), oblique)
+    if getattr(session, "sparrow_sites", ()):
+        from ..modifiers.shared_subspace_steering import sparrow
+
+        groups = (existing, sparrow.locations(session), *groups[1:])
     principal = principal_locations(session)
     if getattr(session, "principal_factors", None):
         groups = (principal, *groups)
@@ -685,7 +689,7 @@ def strength_candidate(done, max_kld=None):
 
 
 def _recoverable(p, max_kld):
-    return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution", "principal")
+    return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution", "principal", "sparrow")
 
 
 def tied_boundary(done, used, limit):
@@ -708,7 +712,7 @@ def tied_boundary(done, used, limit):
             or not error
             or not limit <= kl <= limit + error
             or "parent" in p
-            or p["fit"] not in ("regression", "joint", "oblique", "convolution", "principal")
+            or p["fit"] not in ("regression", "joint", "oblique", "convolution", "principal", "sparrow")
         ):
             continue
         strength = p["strength"] * sqrt((anchor + limit) / (2 * kl))
@@ -740,7 +744,7 @@ def bracket_step(done, used, limit):
         if (
             high.number in used
             or "parent" in p
-            or p["fit"] not in ("joint", "oblique", "regression", "convolution", "principal")
+            or p["fit"] not in ("joint", "oblique", "regression", "convolution", "principal", "sparrow")
         ):
             continue
         # Use adjacent observations only. Never interpolate across another
@@ -923,7 +927,7 @@ def strength_step(done, max_kld):
     recover = _recoverable(p, max_kld) and leader.user_attrs["mean_kl"] >= max_kld
     if (
         leader.number not in used
-        and (p["fit"] == "regression" or recover)
+        and (p["fit"] in ("regression", "sparrow") or recover)
         and "parent" not in p
     ):
         gap = (1 - leader.score) - leader.loss
@@ -1555,6 +1559,8 @@ def scheduler(session, startup, seed, *, max_kld=None):
                 trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 record_attempts(rejected[:-1])
+                if p["fit"] == "sparrow":
+                    trial.set_user_attr("sparrow_stats", session.sparrow_stats)
                 if getattr(session, "writer_stats", None):
                     trial.set_user_attr("writer_stats", session.writer_stats)
                 if getattr(session, "projection_stats", None):
@@ -1570,6 +1576,9 @@ def scheduler(session, startup, seed, *, max_kld=None):
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
+    if "sparrow" in propose.plan_counts:
+        windows = [p for p in plan if p["fit"] == "sparrow"]
+        propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})
         if expansion.extra:

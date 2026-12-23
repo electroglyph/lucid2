@@ -1462,6 +1462,10 @@ def test_exact_regression_update_limit():
     plan = list(schedule.locations(session))
     p = plan[0]
     assert p["update_limit"] == 0.4
+    implicit = {k: v for k, v in p.items() if k != "update_limit"}
+    assert sampler.proposal_key(implicit) == sampler.proposal_key(p)
+    assert "update_limit" not in sampler.WINDOW_DEFAULTS
+    assert sampler.proposal_key(dense[0]) != sampler.proposal_key(dict(dense[0], update_limit=0.4))
     limits = {q["update_limit"] for q in sampler.proposals(plan, [], 7)}
     assert len(limits) > 1 and 0.2 <= min(limits) < max(limits) <= 0.6
 

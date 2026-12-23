@@ -301,7 +301,10 @@ def _identity(spec):
 
 
 def candidates(study, trials, session, scorer, seed, limit, config):
-    base = [t for t in trials if t.user_attrs.get("phase") != "composition"]
+    base = [
+        t for t in trials if t.user_attrs.get("phase") != "composition"
+        and t.user_attrs["parameters"]["fit"] != "sparrow"
+    ]
     active = pilot_pool(base, limit, max(1, config.count))
     results = [{"trial": t.number, "matches": t.user_attrs["matches"]} for t in active]
     if not (

@@ -6,6 +6,8 @@ The port uses electroglyph’s Heretic2 `ternary` branch at `3c24d48c93d53421c47
 
 ## Methods and software
 
+- [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1) by the SPARROW authors (Apache-2.0) provides the algorithm for the optional token-level fit. Lucid2 solves in the span of the stream directions, uses its own scheduler and retains its compliance and KL measurements.
+
 - [OpenUncensored’s DeepSeek-V4.1-Flash-1214 model card](https://huggingface.co/OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored) motivated separate measurements of opening-token and later drift, greedy stock continuations and pre-search noise checks. Lucid2 implements its own adaptive and weighted screening rules.
 
 - [OpenUncensored’s Inkling-2-Mini model card](https://huggingface.co/OpenUncensored/Inkling-2-Mini-Uncensored#how-it-was-made) inspired execution-window SVD, repeated-writer attenuation, and comparisons of encoding error against edit magnitude.

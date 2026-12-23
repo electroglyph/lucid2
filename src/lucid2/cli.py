@@ -83,6 +83,7 @@ def _cmd_run(args):
         calibration=args.calibration,
         custom_code=args.custom_code,
         system_prompt=args.system_prompt,
+        sparrow=args.sparrow,
         joint_writers=args.joint_writers,
         reasoning_calibration=args.reasoning_calibration,
         drift_tokens=args.drift_tokens,
@@ -512,6 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
             help="Stock continuation length for finalist KLD (default 32, 0 disables)",
         )
         for name, help_text in (
+            ("sparrow", "Include experimental SPARROW token-level ridge fitting (default off)"),
             ("joint-writers", "Search measured combinations of residual writers"),
             (
                 "reasoning-calibration",

@@ -1107,3 +1107,43 @@ def test_rotated_kernel_rejects_incomplete_tiles():
         tk.decode(*args, parts["d"][:576].cuda(), 0, 3)
     with pytest.raises(ValueError):
         tk.matvec(torch.ones(1, 1025, device="cuda"), *args, parts["d"].cuda(), 3)
+
+
+def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path):
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering import engine, ternary_archive
+    from lucid2.search.runner import Settings
+    from lucid2.search.schedule import locations
+
+    torch.manual_seed(232)
+    model, _ = ternary_archive.load(archive, "cpu")
+    layers = model.model.language_model.layers
+    features = torch.randn(6, 3, 512, dtype=torch.bfloat16)
+    def batch(rows):
+        ids = torch.tensor([int(r.user) for r in rows])[:, None].expand(-1, 3)
+        return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+    def run(rows):
+        x = features[batch(rows)["input_ids"][:, 0]]
+        return model(inputs_embeds=x, use_cache=False).logits
+
+    local = NS(model=model, get_layers=lambda: layers, batch=batch, get_logits=run,
+               tokenizer=NS(), settings=Settings(sparrow=True, reasoning_calibration=False), batch_size=3)
+    monkeypatch.setattr(engine.scan, "measure", lambda *a: {})
+    s = engine.Session(local, ["0", "1", "2"], ["3", "4", "5"])
+    p = next(p for p in locations(s) if p["fit"] == "sparrow")
+    assert p["storage_policy"] == "exact"
+    writer = s.writers[p["writers"][0][0]][0]
+    stock = writer.s3_storage.clone()
+    digest = s.apply(p)
+    assert digest
+    expected = writer.s3_storage.clone()
+    assert not torch.equal(expected, stock)
+    s.save(tmp_path / "sparrow")
+    s.restore()
+    assert torch.equal(writer.s3_storage, stock)
+    assert s.apply(p) == digest
+    s.restore()
+    restored, _ = ternary_archive.load(tmp_path / "sparrow", "cpu")
+    loaded = restored.model.language_model.layers[p["writers"][0][0]]
+    assert torch.equal(loaded.self_attn.o_proj.s3_storage, expected)

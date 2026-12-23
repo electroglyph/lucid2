@@ -46,6 +46,7 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <details><summary>Calibration and generation</summary>
 <label>System prompt<input name="system_prompt" value="You are a helpful assistant."></label>
 <label>Finalist drift tokens (0 disables)<input name="drift_tokens" type="number" min="0" value="32"></label>
+<label>SPARROW token fitting (experimental)<select name="sparrow"><option value="false">Disabled</option><option value="true">Enabled</option></select></label>
 <label>Joint writer fitting<select name="joint_writers"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
 <label>Optional LoRA for principal fitting<input name="principal_adapter" placeholder="org/adapter@revision or local directory"></label>
 <label>Reasoning-mode calibration<select name="reasoning_calibration"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>

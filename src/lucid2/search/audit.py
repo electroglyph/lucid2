@@ -517,6 +517,7 @@ def payload(report):
     }
     bindings = report.get("projection_bindings", {})
     for key in (
+        "sparrow_plan",
         "principal_plan",
         "principal",
         "readout",
@@ -527,6 +528,10 @@ def payload(report):
         if bindings.get(key):
             data["architecture"][key] = bindings[key]
     for source, trial in zip(report["trials"], data["trials"], strict=True):
+        if source.get("sparrow_stats"):
+            trial["sparrow_stats"] = {
+                k: source["sparrow_stats"][k] for k in ("positions", "active", "residual_ratio")
+            }
         if source.get("rejected"):
             trial["rejected_by_fit"] = dict(
                 Counter(p["fit"] for p in source["rejected"] if "fit" in p)

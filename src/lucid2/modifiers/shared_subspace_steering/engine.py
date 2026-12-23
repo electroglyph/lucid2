@@ -408,6 +408,10 @@ class Session:
         from .principal import sites, stock_sites
 
         calibrate(self, rows, capture)
+        if getattr(local.settings, "sparrow", False):
+            from .sparrow import sites as sparrow_sites
+
+            self.sparrow_sites = sparrow_sites(self)
         self.principal_sites = sites(self)
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}
@@ -606,6 +610,9 @@ class Session:
         if "composition" in p:
             from .composition import compose
 
+            if p.get("fit") == "sparrow" or p["composition"].get("donor", {}).get("fit") == "sparrow":
+                raise ValueError("SPARROW does not support additive composition")
+
             return compose(self, p)
         self.factors = {}
         self.writer_stats = {}
@@ -631,6 +638,7 @@ class Session:
             raise ValueError("Readout protection requires a memory read update")
         if fit not in {
             "regression",
+            "sparrow",
             "suppression",
             "redirection",
             "convolution",
@@ -676,6 +684,10 @@ class Session:
                 or (p["modes"] and not self.modes)
             ):
                 raise ValueError("Invalid joint writer selection")
+        elif fit == "sparrow":
+            from .sparrow import validate
+
+            validate(self, p)
         elif fit not in ("regression", "principal"):
             if not self.eligible.issuperset(sites):
                 raise ValueError("Unmeasured ridge writer")
@@ -984,7 +996,7 @@ class Session:
         """Include the reference and contrast inputs used by this fit."""
         yield from self.g.values()
         yield from self.b.values()
-        if p["fit"] == "regression":
+        if p["fit"] in ("regression", "sparrow"):
             if self.injection:
                 yield from self.injection.values()
                 if p.get("guard"):
@@ -1008,7 +1020,7 @@ class Session:
 
     def _local_fit(self, p):
         """Retain one window of small factors across stock-restored trials."""
-        if p["fit"] not in ("regression", "joint", "oblique"):
+        if p["fit"] not in ("regression", "joint", "oblique", "sparrow"):
             self._fit_cache, self._fit_versions = {}, {}
             return {}
 
@@ -1071,6 +1083,10 @@ class Session:
 
             directions = principal.prepare(self, p, [tuple(k) for k in p["writers"]])
         cache = self._local_fit(p)
+        if p["fit"] == "sparrow":
+            from . import sparrow
+
+            prepared = sparrow.prepare(self, p, cache)
         if p["fit"] == "regression":
             amounts = window_amounts(p, parallel=bool(self.injection))
             if "regression" in cache:
@@ -1152,6 +1168,10 @@ class Session:
                     coeff,
                     alpha=amount,
                 )
+            elif p["fit"] == "sparrow":
+                fit_basis, coeff, stats = sparrow.projection(prepared, i, w, p["strength"])
+                updated = torch.addmm(w.float(), fit_basis, coeff)
+                self.writer_stats[f"{i}.{j}"] = stats
             elif p["fit"] == "principal":
                 if (i, j) not in directions:
                     self.writer_stats[f"{i}.{j}"] = {"skipped": "No principal direction"}
@@ -1209,7 +1229,7 @@ class Session:
                     "preserve_column_norms": True,
                 }
             basis = None
-            if p["fit"] in ("joint", "oblique", "regression", "principal"):
+            if p["fit"] in ("joint", "oblique", "regression", "principal", "sparrow"):
                 basis = fit_basis
                 self.factors[getattr(self.writers[i][j], "s3_storage", w)] = (
                     fit_basis.cpu(),
@@ -1259,7 +1279,7 @@ class Session:
                 w, updated = writer.s3_storage, writer.s3_deploy()
             self.original[w] = (
                 w.to("cpu", copy=True)
-                if p["fit"] in ("joint", "oblique", "principal")
+                if p["fit"] in ("joint", "oblique", "principal", "sparrow")
                 else w.clone()
             )
             w.copy_(updated)

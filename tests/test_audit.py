@@ -375,3 +375,30 @@ def test_audit_preserves_total_and_refinement_attempts():
     data = audit.expand(json.loads(audit.encode(audit.payload(report))))
     assert data["attempts"] == 17 and data["refinement_attempts"] == 2
     assert data["completed"] == len(report["trials"])
+
+
+def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
+    from unittest.mock import Mock
+    from lucid2.infra.hub import PeriodicDiagnostics
+
+    report = _diagnostic_fixture()
+    row = report["trials"][0]
+    assert "sparrow_stats" not in audit.payload(report)["trials"][0]
+    row["parameters"] = dict(fit="sparrow", gate=0.3, writers=[[1, 0]])
+    report["projection_bindings"] = {"sparrow_plan": "windows"}
+    row["sparrow_stats"] = dict(
+        capture_digest="private", positions=32, active=8, residual_ratio=0.25
+    )
+    api = Mock()
+    monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
+    upload = PeriodicDiagnostics("org/model", interval=1)
+    upload.api = api
+    upload(NS(user_attrs={"budget": 20}), len(report["trials"]))
+    raw = api.upload_file.call_args.kwargs["path_or_fileobj"]
+    assert b"private" not in raw
+    data = audit.expand(json.loads(raw))
+    assert data["architecture"]["sparrow_plan"] == "windows"
+    assert data["trials"][0]["sparrow_stats"] == dict(
+        positions=32, active=8, residual_ratio=0.25
+    )
+    assert data["coverage"]["sparrow"]["completed"] == 1

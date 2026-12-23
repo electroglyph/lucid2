@@ -579,6 +579,12 @@ class PackedSession(Session):
             if (i, j) in self.x:
                 groups[i].append(writer.matrix)
         calibrate(self, rows, _mode_capture, writers=groups)
+        if getattr(local.settings, "sparrow", False):
+            from .sparrow import measured_sites
+
+            measured = measured_sites(self, groups)
+            self.sparrow_sites = tuple(i for i in self.writes if (i, 0) in measured)
+            self.sparrow_matrices = {i: self.writers[i].matrix for i in self.sparrow_sites}
         # The packed joint fit only needs the split examples and probes.
         self.x = {site: x for site, x in self.x.items() if site[1] == 0}
         self.discover()
@@ -645,7 +651,12 @@ class PackedSession(Session):
         method = p.get("projection", "stochastic")
         adaptive = None
         joint = p.get("fit") in ("joint", "oblique")
-        if joint:
+        token_fit = p.get("fit") == "sparrow"
+        if token_fit:
+            from . import sparrow
+
+            prepared = sparrow.prepare(self, p, {})
+        if joint or token_fit:
             if method not in projection_methods(min(len(self.good), len(self.bad))):
                 raise ValueError("Unsupported joint packed projection")
         elif method in adaptive_ptq.METHODS:
@@ -659,7 +670,7 @@ class PackedSession(Session):
                 geometry=p.get("geometry", "centroid"),
             )
         carry = None
-        amounts = {} if joint else window_amounts(p)
+        amounts = {} if joint or token_fit else window_amounts(p)
         source = self.local.model.source
 
         def decode(i, j=0):
@@ -743,7 +754,17 @@ class PackedSession(Session):
                 }
             else:
                 details = {}
-                if joint:
+                if token_fit:
+                    writer = self.writers[i]
+                    writer.adaptive_guards = None
+                    writer.preservation = "balanced"
+                    # Inputs were captured before the matrix's own rotation.
+                    weight = (codes * scale[..., None]).flatten(1)
+                    fit_basis, coeff, details = sparrow.projection(prepared, i, weight, p["strength"])
+                    rotated = matrix.rotate(coeff)
+                    amount = 1.0
+                    del weight
+                elif joint:
                     from .joint import projection
                     from .projection import IneligibleFit
 
@@ -798,7 +819,7 @@ class PackedSession(Session):
                 self.projection_stats[name] = stats["selected"]
                 self.writer_stats[name] = {
                     **details,
-                    "requested": p["strength"] if joint else amounts[i],
+                    "requested": p["strength"] if joint or token_fit else amounts[i],
                     "rank": details.get("rank", fit_basis.shape[1]),
                     "deployed_relative_norm": stats["deployed_relative_norm"],
                 }

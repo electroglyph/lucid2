@@ -497,6 +497,18 @@ def test_stream_edit_and_rollback(layout):
         "attention_mask": torch.tensor([[int(r.user != "6")] + [1] * 7 for r in rows])
     }
     assert not Session(local, ["1", "2"], ["5", "6"]).guards
+    local.settings.sparrow = True
+    local.settings.reasoning_calibration = False
+    local.batch = lambda rows: {
+        "attention_mask": torch.ones(len(rows), 8),
+        "input_ids": torch.tensor([int(r.user) for r in rows])[:, None].expand(-1, 8),
+    }
+    token_fit = Session(local, ["1", "2"], ["5", "6"])
+    (p,) = [p for p in locations(token_fit) if p["fit"] == "sparrow"]
+    assert token_fit.apply(p)
+    assert token_fit.sparrow_stats["positions"] == 32
+    token_fit.restore()
+    assert torch.equal(w, stock)
     raw.config.hc_count = 3
     with pytest.raises(ValueError, match="stream count"):
         Session(local, ["1", "2"], ["5", "6"])

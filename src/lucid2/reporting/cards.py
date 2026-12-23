@@ -186,6 +186,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
+    "sparrow": "SPARROW fits attention outputs to a shared residual target across calibration token positions using weighted ridge backfitting.",
     "principal": "Principal fitting uses one rank-one update per active writer.",
     "oblique": "Oblique projection uses reference covariance to limit changes outside the steering directions.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
@@ -292,7 +293,7 @@ def _window_lines(params, packed):
         ("gamma", "Redirection gain"),
         ("fraction", "Redirection fraction"),
     ):
-        if fit in ("suppression", "redirection") and key == "source":
+        if fit in ("suppression", "redirection", "sparrow") and key == "source":
             continue
         if fit in ("joint", "oblique"):
             if key == "rank" or (key == "source" and params["basis"] == "local"):
@@ -320,6 +321,17 @@ def _method_lines(row, title, modes):
             f"- **Packed projection comparison** Changed the projection from trial "
             f"{row['packed_parents'][0]} while keeping the same writers and fit settings."
         )
+    if fit == "sparrow":
+        if capture := row.get("sparrow_stats"):
+            lines.append(
+                f"- **Calibration positions** {capture['active']} of {capture['positions']} "
+                "requested a nonzero change."
+            )
+        lines.extend([
+            f"- **Target block** {params['source']} · span {params['span']}",
+            f"- **Gate** {params['gate']:g} · reference weight {params['reference_weight']:g}",
+            f"- **Backfitting passes** {params['passes']}",
+        ])
     if fit == "principal":
         source = _principal_source(params)
         if params["basis"] == "trial":
@@ -394,7 +406,7 @@ def _method_lines(row, title, modes):
                 layers.update(i for i, _ in donor.get("companion", {}).get("writers", ()))
         if layers:
             lines.append("- **Edited layers** " + ", ".join(map(str, sorted(layers))))
-        if stats and fit == "principal":
+        if stats and (fit == "principal" or (fit == "sparrow" and not packed)):
             sites = [f"{i}.{j}" for i, j in params["writers"] if f"{i}.{j}" in active]
             if sites:
                 lines.append("- **Active writers** " + ", ".join(sites) + " (zero-based layer.slot).")

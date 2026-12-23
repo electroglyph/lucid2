@@ -15,6 +15,8 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 
 For directly mapped dense safetensors, Lucid2 copies unchanged entries from the source at their original precision. This includes query and key rows when only the value rows of a fused projection change. The saved tensor must reproduce the scored weights when loaded in the working dtype.
 
+For SPARROW, `parameters.fit` is `sparrow` and `source` identifies the target block. Replay checks the calibration position digest and the deployed weights. PTQ1_0 replay also uses the recorded packing decisions. Opt-in diagnostics report planned locations, completed fits and `sparrow_stats` with the number of positions, nonzero requests and the residual norm relative to the original request before clipping and encoding. The public diagnostic summary omits the capture digest. The model card identifies the selected edit separately from screened fits.
+
 For completed PTQ1_0 projection comparisons, the journal records `packed_action="projection"` and the parent in `packed_parents`. Diagnostics count completed comparisons. If one wins, the card identifies its parent and replay uses the winning projection directly.
 
 For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. Lucid2 uses a fixed-order cutoff for ternary changes and checks the displacement after binary16 scale rounding. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Replay requires these packing rules in the journal.

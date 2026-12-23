@@ -13,6 +13,7 @@ Use these defaults in a TOML file with `lucid2 run ./stock --config settings.tom
 
 ```toml
 [modifier.shared_subspace_steering]
+sparrow = false
 joint_writers = true
 reasoning_calibration = true
 drift_tokens = 32
@@ -21,7 +22,8 @@ compact_edit = true
 
 | CLI option | Effect |
 | --- | --- |
-| `--no-joint-writers` | Skip the branch probes and joint projection family. |
+| `--sparrow` | Add experimental [token-level ridge fitting](/search#sparrow-token-fitting) to the existing trial budget. |
+| `--no-joint-writers` | Skip joint fitting. Enabling SPARROW still requires attention path probes. |
 | `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
 | `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
 | `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |

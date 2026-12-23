@@ -337,6 +337,20 @@ def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
         assert replay(session, {"parameters": candidate, "encoded_projections": record}) == digest, method
         session.restore()
         assert block.attn_output.packed is None and block.ffn_down.packed is None
+    settings.sparrow = True
+    token_session = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])
+    candidate = next(p for p in locations(token_session) if p["fit"] == "sparrow")
+    candidate.update(projection="bounded_scales", strength=0.25)
+    before = candidate.copy()
+    digest = token_session.apply(candidate)
+    assert digest and set(token_session.changes) == {names[0]}
+    assert token_session.sparrow_stats["positions"] == 6
+    record = token_session.projection_stats
+    token_session.restore()
+    assert block.attn_output.packed is None
+    assert replay(token_session, {"parameters": before, "encoded_projections": record}) == digest
+    token_session.restore()
+    settings.sparrow = False
     settings.reasoning_calibration = False
     plain = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])
     assert plain.joint and not plain.modes

@@ -27,7 +27,10 @@ def publication_key(repo, revision, settings, inputs):
             ):
                 return None
             sources[name] = value
-    request = [repo, revision, asdict(settings), sources]
+    flags = asdict(settings)
+    if flags.get("sparrow") is False:
+        del flags["sparrow"]
+    request = [repo, revision, flags, sources]
     return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
 
 

@@ -1,0 +1,435 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Token-level weighted backfitting, following SPARROW stage 1 (e3fcaf8)."""
+
+import hashlib
+import math
+from contextlib import ExitStack
+from itertools import zip_longest
+
+import torch
+
+from . import DEFAULT_UPDATE_LIMIT
+from .geometry import residual_contrasts
+from .layout import WRITER_PATHS
+from .projection import IneligibleFit
+from .properties import attention_streams
+
+MAX_ROWS = 40_000
+CACHE_BYTES = 1 << 30
+
+
+def sites(session):
+    """Only measured attention outputs with one aligned invocation."""
+    if not getattr(session.local.settings, "sparrow", False):
+        return ()
+    if not callable(getattr(session.local, "batch", None)):
+        return ()
+    layers = session.local.get_layers()
+    measured = measured_sites(session, session.writers)
+    result = []
+    for i, group in sorted(session.writers.items()):
+        if (i, 0) not in measured or (i, 0) in session.visits:
+            continue
+        if session.specs.get(i, {}).get(0, {}).get("kind") in (
+            "norm",
+            "depthwise_conv",
+        ):
+            continue
+        for branch, attr in WRITER_PATHS:
+            if branch not in ("attn", "self_attn"):
+                continue
+            output = getattr(getattr(layers[i], branch, None), attr, None)
+            if output is group[0] or getattr(output, "linear", None) is group[0]:
+                result.append(i)
+                break
+    return tuple(result)
+
+
+def measured_sites(session, writers):
+    measured = session.oblique_sites
+    if not getattr(session.local.settings, "joint_writers", True):
+        from .engine import Prompt
+        from .joint import active_paths
+
+        measured = {}
+        for text in (session.good[0], session.bad[0]):
+            try:
+                measured.update(
+                    active_paths(session.local, writers, [Prompt(session.system, text)])
+                )
+            except IneligibleFit:
+                return {}
+    return measured
+
+
+def _writer(session, i):
+    if hasattr(session, "sparrow_matrices"):
+        return session.sparrow_matrices[i]
+    return session.writers[i][0]
+
+
+def window(sites, source, span):
+    return [[i, 0] for i in reversed(sites) if source - span < i <= source]
+
+
+def locations(session):
+    valid, scores = residual_contrasts(session.g, session.b)
+    targets = sorted(valid, key=scores.get, reverse=True)
+    # Interleave depth bands before revisiting a target with a different span.
+    bands = [[] for _ in range(3)]
+    for t in targets:
+        bands[min(2, 3 * t // len(session.g))].append(t)
+    order = [
+        t
+        for row in zip_longest(*sorted(bands, key=lambda b: -scores[b[0]] if b else 2))
+        for t in row
+        if t is not None
+    ]
+    seen = set()
+    for span in (2, 4, 1, 8, 12, 3, 5, 6, 7, 9, 10, 11):
+        for t in order:
+            writers = window(session.sparrow_sites, t, span)
+            key = t, tuple(i for i, _ in writers)
+            if not writers or key in seen:
+                continue
+            seen.add(key)
+            yield {
+                "fit": "sparrow",
+                "source": t,
+                "span": span,
+                "writers": writers,
+                "strength": 1.5,
+                "gate": 0.3,
+                "reference_weight": 10.0,
+                "ridge": 0.01,
+                "passes": 1 if len(writers) == 1 else 2,
+            }
+
+
+def validate(session, p):
+    required = {
+        "fit",
+        "source",
+        "span",
+        "writers",
+        "strength",
+        "gate",
+        "reference_weight",
+        "ridge",
+        "passes",
+    }
+    allowed = required | {"location", "storage_policy"}
+    if hasattr(session, "sparrow_matrices"):
+        allowed.update(("projection", "_encoded_projections"))
+    if (
+        not required <= p.keys()
+        or type(p["source"]) is not int
+        or p["source"] not in session.g
+        or type(p["span"]) is not int
+        or not 1 <= p["span"] <= 12
+        or not p["writers"]
+        or p["writers"]
+        != window(getattr(session, "sparrow_sites", ()), p["source"], p["span"])
+        or type(p["passes"]) is not int
+        or p["passes"] not in (1, 2)
+        or any(
+            not math.isfinite(p[k]) or p[k] <= 0
+            for k in ("strength", "ridge", "reference_weight")
+        )
+        or not 0 <= p["gate"] <= 1
+        or p.keys() - allowed
+    ):
+        raise ValueError("Invalid SPARROW parameters")
+
+
+def _plan(session):
+    from .engine import Prompt
+
+    local = session.local
+    rows = [Prompt(session.system, t) for t in session.good + session.bad]
+    batches = []
+    lengths = []
+    digest = hashlib.sha256()
+    for start in range(0, len(rows), local.batch_size):
+        batch = rows[start : start + local.batch_size]
+        inputs = local.batch(batch)
+        mask = inputs.get("attention_mask")
+        if mask is None and hasattr(session, "sparrow_matrices") and len(batch) == 1:
+            # The PTQ trainer processes a single unpadded sequence.
+            mask = torch.ones_like(inputs["input_ids"])
+        if (
+            mask is None
+            or mask.ndim != 2
+            or len(mask) != len(batch)
+            or "input_ids" not in inputs
+            or inputs["input_ids"].shape != mask.shape
+        ):
+            raise IneligibleFit("SPARROW requires aligned token masks")
+        mask = mask.bool().cpu()
+        sizes = mask.sum(1)
+        if not sizes.all():
+            raise IneligibleFit("Empty SPARROW calibration row")
+        lengths.extend(sizes.tolist())
+        ids = inputs["input_ids"].cpu()[mask]
+        digest.update(ids.long().contiguous().numpy().tobytes())
+        batches.append((batch, mask))
+
+    total = sum(lengths)
+    keep = torch.ones(total, dtype=torch.bool)
+    if total > MAX_ROWS:
+        rng = torch.Generator().manual_seed(session.local.settings.seed)
+        keep[torch.randperm(total, generator=rng)[MAX_ROWS:]] = False
+    digest.update(torch.tensor(lengths).numpy().tobytes())
+    digest.update(keep.numpy().tobytes())
+    reference = torch.arange(total)[keep] < sum(lengths[: len(session.good)])
+    if not reference.any() or reference.all():
+        raise IneligibleFit("SPARROW needs calibration positions from both groups")
+    plan = []
+    start = 0
+    for batch, mask in batches:
+        stop = start + int(mask.sum())
+        positions = mask.flatten().nonzero().flatten()[keep[start:stop]]
+        last = mask.shape[1] - 1 - mask.flip(1).long().argmax(1)
+        plan.append((batch, mask.shape, positions, last))
+        start = stop
+    return plan, reference, digest.hexdigest()
+
+
+def _capture(session, plan, source, writers, axis=None):
+    """Gather only selected positions. Hooks never retain full model outputs."""
+    local = session.local
+    layers = local.get_layers()
+    connections = attention_streams(local, session.writers)
+    saved = {}
+    count = sum(len(positions) for _, _, positions, _ in plan)
+    start = 0
+    streams = session.g[source].size(1) if connections else 1
+    width = session.g[source].size(-1)
+
+    def record(key, value, features):
+        if (
+            key in current
+            or value.shape
+            not in (
+                (b * length, features),
+                (b, length, features),
+                (b, length, streams, width),
+            )
+            or value.numel() != b * length * features
+        ):
+            raise IneligibleFit("Repeated or misaligned SPARROW token capture")
+        flat = value.reshape(b * length, features)
+        index = ends if key == "ends" else positions
+        data = flat.index_select(0, index.to(flat.device)).float()
+        if key == "projection":
+            data = data @ axis.flatten().to(data)
+        current.add(key)
+        if key not in saved:
+            total = len(session.good) + len(session.bad) if key == "ends" else count
+            saved[key] = torch.empty(
+                (total, *data.shape[1:]), dtype=data.dtype, device="cpu"
+            )
+        saved[key][start : start + len(index)].copy_(data)
+
+    with ExitStack() as stack:
+
+        def target(_, args, out):
+            record(
+                "ends" if axis is None else "projection",
+                out[0] if isinstance(out, tuple) else out,
+                streams * width,
+            )
+
+        stack.enter_context(layers[source].register_forward_hook(target))
+        for i in writers:
+            writer = _writer(session, i)
+
+            def capture_input(module, args, i=i):
+                record(i, args[0], session.x[i, 0].size(-1))
+
+            stack.enter_context(writer.register_forward_pre_hook(capture_input))
+            if i in connections:
+                module, slot = connections[i]
+
+                def capture_reach(_, args, out, i=i, slot=slot):
+                    record(("reach", i), out[slot], streams)
+
+                stack.enter_context(module.register_forward_hook(capture_reach))
+
+        for batch, (b, length), positions, last in plan:
+            current = set()
+            ends = torch.arange(b) * length + last
+            local.get_logits(batch)
+            if len(current) != 1 + len(writers) * (2 if connections else 1):
+                raise IneligibleFit("Missing SPARROW capture")
+            start += b if axis is None else len(positions)
+    return saved
+
+
+def axis_and_target(good, bad):
+    g, b = good.float().mean(0), bad.float().mean(0)
+    diff = b - g
+    gap = diff.norm()
+    if not torch.isfinite(gap) or gap <= 1e-10:
+        raise IneligibleFit("Indistinguishable SPARROW group means")
+    axis = diff / gap
+    return axis.reshape(-1, axis.size(-1)), (g * axis).sum(), gap
+
+
+def request(projections, center, gap, gate):
+    shift = center - projections
+    if gate > 0:
+        shift = shift * (-shift / gap > gate)
+    if not torch.isfinite(shift).all():
+        raise IneligibleFit("Nonfinite SPARROW projection")
+    if not shift.any():
+        raise IneligibleFit("No active SPARROW target positions")
+    return shift
+
+
+def ridge(z, y, weights, penalty, factor=None):
+    """Solve the smaller weighted system with a common primal trace penalty."""
+    n, width = z.shape
+    root = weights.double().sqrt()[:, None]
+    y = y.double() * root
+    if n < width:
+        design = z.double() * root
+        if factor is None:
+            gram = design @ design.T
+        rhs = y
+    else:
+        if factor is None:
+            gram = z.new_zeros(width, width, dtype=torch.float64)
+        rhs = y.new_zeros(width, y.size(1))
+        for start in range(0, n, 2048):
+            chunk = slice(start, start + 2048)
+            x = z[chunk].double() * root[chunk]
+            if factor is None:
+                gram.addmm_(x.T, x)
+            rhs.addmm_(x.T, y[chunk])
+    if factor is None:
+        reg = penalty * gram.trace() / width
+        if not torch.isfinite(reg) or reg <= 0:
+            raise IneligibleFit("Invalid SPARROW writer energy")
+        gram.diagonal().add_(reg)
+        factor, info = torch.linalg.cholesky_ex(gram)
+        if info:
+            raise IneligibleFit("SPARROW factorization failed")
+    solution = torch.cholesky_solve(rhs, factor)
+    result = design.T @ solution if n < width else solution
+    if not result.isfinite().all():
+        raise IneligibleFit("SPARROW solve failed")
+    return result, factor
+
+
+def backfit(shift, reference, inputs, p):
+    """Express every stream's residual in the span of the target stream axes."""
+    weights = torch.ones(len(reference), dtype=torch.float64)
+    weights[reference] = p["reference_weight"]
+    factors = {}
+    predictions = {}
+    residual = None
+    # Each pass changes only the RHS. Retain small Cholesky factors within
+    # this solve and recompute larger ones as needed.
+    systems = {}
+    remaining = CACHE_BYTES
+    for step in range(p["passes"]):
+        for i, _ in p["writers"]:
+            z, raw, reach = inputs(i)
+            a = reach.double()
+            if residual is None:
+                residual = shift.double()[:, None, None] * torch.eye(
+                    a.size(1), dtype=torch.double
+                )
+            if i in predictions:
+                residual += a[:, :, None] * predictions.pop(i)[:, None, :]
+            power = a.square().sum(1).clamp_min(1e-6)
+            y = (residual * a[:, :, None]).sum(1) / power[:, None]
+            w = weights * raw.double().square().sum(1).clamp_min(1e-6)
+            factors[i], chol = ridge(z, y, w, p["ridge"], systems.pop(i, None))
+            if step + 1 < p["passes"] and chol.nbytes <= remaining:
+                systems[i] = chol
+                remaining -= chol.nbytes
+            del chol
+            predictions[i] = z @ factors[i].to(z)
+            residual -= a[:, :, None] * predictions[i][:, None, :]
+            del z
+    return factors, residual
+
+
+def prepare(session, p, cache):
+    source = p["source"]
+    plan, reference, digest = _plan(session)
+    if "sparrow" in cache and cache["sparrow"][2]["capture_digest"] == digest:
+        session.sparrow_stats = cache["sparrow"][2]
+        return cache["sparrow"]
+    good, bad = session.g[source], session.b[source]
+    if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
+        ends = _capture(session, plan, source, [])["ends"].view(-1, *good.shape[1:])
+        good, bad = ends[: len(good)], ends[len(good) :]
+    axis, center, gap = axis_and_target(good, bad)
+    groups, size = [[]], 0
+    for i, _ in p["writers"]:
+        cost = 4 * len(reference) * session.x[i, 0].size(-1)
+        if size and size + cost > CACHE_BYTES:
+            groups.append([])
+            size = 0
+        groups[-1].append(i)
+        size += cost
+    data = _capture(session, plan, source, groups[0], axis)
+    shift = request(data.pop("projection"), center, gap, p["gate"])
+
+    def inputs(i):
+        if i not in data:
+            data.clear()
+            group = next(group for group in groups if i in group)
+            data.update(_capture(session, plan, source, group, axis))
+            data.pop("projection")
+        if not session.injection:
+            reach = torch.ones(len(reference), 1)
+            return data[i], reach, reach
+        raw = data["reach", i]
+        reach = raw
+        if session.retention is not None:
+            reach = raw * session.retention[i + 1 : source + 1].prod(0)
+        return data[i], raw, reach
+
+    factors, residual = backfit(shift, reference, inputs, p)
+    # Avoid materializing the full token × stream × hidden residual.
+    small = residual.flatten(0, 1)
+    energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
+    stats = {
+        "positions": len(shift),
+        "active": int(shift.count_nonzero()),
+        "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
+        "capture_digest": digest,
+    }
+    if not math.isfinite(stats["residual_ratio"]):
+        raise IneligibleFit("Nonfinite SPARROW residual")
+    session.sparrow_stats = stats
+    cache["sparrow"] = axis, factors, stats
+    return cache["sparrow"]
+
+
+def projection(prepared, i, weight, strength):
+    axis, factors, _ = prepared
+    coeff = factors[i].T.float()
+    # The stream axes need not be orthogonal. Compute the actual update norm
+    # from two small Gram matrices without materializing a dense delta.
+    norm = ((axis @ axis.T) * (coeff @ coeff.T)).sum().clamp_min(0).sqrt()
+    if not torch.isfinite(norm) or norm == 0:
+        raise IneligibleFit("Unreachable SPARROW target")
+    amount = min(
+        strength,
+        float(DEFAULT_UPDATE_LIMIT * weight.float().norm() / norm.to(weight.device)),
+    )
+    return (
+        axis.T.to(weight.device),
+        (coeff * amount).to(weight.device),
+        {
+            "rank": len(axis),
+            "requested": strength,
+            "applied": amount,
+            "clipped": amount < strength,
+        },
+    )

@@ -73,6 +73,7 @@ class Settings:
     kl_first_weight: float = 0.25
     kl_rechecks: int = 1
     drift_strategy: str = "greedy"
+    sparrow: bool = False
 
     @classmethod
     def load(cls, path=None, **overrides):
@@ -109,6 +110,7 @@ class Settings:
             or any(
                 type(flag) is not bool
                 for flag in (
+                    self.sparrow,
                     self.joint_writers,
                     self.reasoning_calibration,
                     self.compact_edit,
@@ -615,6 +617,10 @@ def run_search(
             "windows": session.windows,
             "eligible": sorted(session.eligible),
         }
+        if not settings.sparrow:
+            identity["settings"].pop("sparrow")
+        elif not getattr(session, "sparrow_sites", ()):
+            print("[lucid2] SPARROW unavailable: no measured token-aligned attention writers")
         if settings.custom_code:
             identity["custom_loader"] = 2
         # Default special EOS/padding already disappeared during decoding.

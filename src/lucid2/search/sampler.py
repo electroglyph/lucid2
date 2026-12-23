@@ -44,7 +44,6 @@ class S3Sampler(GPSampler):
 STRENGTH = FloatDistribution(0.5, 12.0, log=True)
 # Startup leaves these optional coordinates at their backend defaults.
 WINDOW_DEFAULTS = {
-    "update_limit": DEFAULT_UPDATE_LIMIT,
     "sequential": False,
     "guard": False,
     "input_fit": "displacement",
@@ -61,9 +60,12 @@ def proposal_key(p):
     """Compare singles and companions using the effective backend defaults."""
 
     def normalize(window):
+        defaults = WINDOW_DEFAULTS
+        if window.get("storage_policy") == "exact" and window.get("fit") == "regression":
+            defaults = dict(defaults, update_limit=DEFAULT_UPDATE_LIMIT)
         return {
             k: v for k, v in window.items()
-            if k not in WINDOW_DEFAULTS or v != WINDOW_DEFAULTS[k]
+            if k not in defaults or v != defaults[k]
         }
 
     canonical = normalize(p)
@@ -80,7 +82,7 @@ def joint_projections(projections):
 
 def window_projections(methods, base, attention_sites):
     """Filter packed methods against the writers in the selected window."""
-    if base.get("fit") in ("joint", "oblique"):
+    if base.get("fit") in ("joint", "oblique", "sparrow"):
         return joint_projections(methods)
     if attention_sites is not None and not any(
         i in attention_sites for i, _ in base["writers"]
@@ -113,6 +115,14 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["local_fraction"] = FloatDistribution(0.0, 1.0)
         if projections:
             space["projection"] = CategoricalDistribution(projections)
+    elif fit == "sparrow":
+        if projections:
+            space["projection"] = CategoricalDistribution(joint_projections(projections))
+        space.update(
+            strength=FloatDistribution(1.0, 3.5, log=True),
+            gate=CategoricalDistribution([0.0, 0.15, 0.3, 0.45, 0.6]),
+            reference_weight=FloatDistribution(2.0, 200.0, log=True),
+        )
     elif fit == "principal":
         space["strength"] = FloatDistribution(0.25, 2.0, log=True)
     elif fit in ("joint", "oblique"):
@@ -536,6 +546,7 @@ def proposals(
         for t in rows:
             p = {
                 **WINDOW_DEFAULTS,
+                "update_limit": DEFAULT_UPDATE_LIMIT,
                 "output_mix": 0.0,
                 "orientation": "contrast",
                 "ranking": "power",

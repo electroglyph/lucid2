@@ -266,6 +266,7 @@ def test_every_search_setting_reaches_local_and_remote_workers(monkeypatch):
         startup=0,
         max_tokens=23,
         calibration=11,
+        sparrow=True,
         joint_writers=False,
         reasoning_calibration=False,
         drift_tokens=0,
