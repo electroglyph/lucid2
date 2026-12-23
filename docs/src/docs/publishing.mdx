@@ -99,7 +99,9 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `sparrow_trials` | Number of initial attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |
-| `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` is the residual norm divided by the requested norm before clipping and storage projection. |
+| `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. |
+| `trials[].sparrow_stats.feedback_clipped` | Distinct writers capped on any fitting pass, including zero when none were capped. Omitted when feedback is inactive. Check `writer_stats` for the final deployment. |
+| `trials[].parameters.branches` | For SPARROW, `feed_forward` identifies a feed-forward window. An absent field selects attention. `parent` identifies a memory correction. Check `composition.donor.fit` for mixed edits. |
 | `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The fit residual is measured before this normalization. Older reports omit the field. |
 | `trials[].parameters.axis_modes` | Additional reasoning modes sharing the primary SPARROW direction. |
 | `trials[].parameters.aligned_modes` | Three-mode fits with this flag require positive separation in all three modes. Older fits use the pooled check. |

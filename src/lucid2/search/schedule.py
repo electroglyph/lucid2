@@ -263,7 +263,7 @@ def locations(session):
         else ()
     )
     groups = (existing, joint_locations(session), oblique)
-    if getattr(session, "sparrow_sites", ()):
+    if getattr(session, "sparrow_sites", ()) or getattr(session, "sparrow_ff_sites", ()):
         from ..modifiers.shared_subspace_steering import sparrow
 
         groups = (existing, sparrow.locations(session), *groups[1:])
@@ -542,7 +542,7 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
 
     for trial in done:
         p = trial.user_attrs["parameters"]
-        if p["fit"] not in ("regression", "joint", "oblique", "principal"):
+        if p["fit"] not in ("regression", "joint", "oblique", "principal", "sparrow"):
             continue
         if "parent" not in p:
             # Backtracking needs a feasible endpoint at zero memory gain.
@@ -705,7 +705,8 @@ def update_limit_probe(done, history, max_kld):
 
 def saturated_fit(p, completed):
     """A strength change is redundant only if every writer stays capped."""
-    if "parent" in p or not p["writers"]:
+    # With feedback, a different strength changes every subsequent ridge target.
+    if "parent" in p or not p["writers"] or p.get("clip_feedback"):
         return False
     if p["fit"] != "sparrow" and not (p["fit"] == "regression" and len(p["writers"]) == 1):
         return False
@@ -1355,7 +1356,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         recovery = "strength"
         memory = None
         if not planned and probe is None:
-            if not token_phase and session.memory and prefer_memory(done, max_kld):
+            if (getattr(session, "memory", None)
+                    and (not token_phase or max_kld is not None)
+                    and prefer_memory(done, max_kld)):
                 memory = memory_candidate(
                     done,
                     protect_read=bool(getattr(session, "readout_sites", None)),
@@ -1366,6 +1369,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 recovery = "protection"
             elif memory is None and (endpoint := endpoint_step(done, max_kld)):
                 step, strength_parent, recovery = endpoint
+            elif token_phase and memory is not None:
+                # Honor measured memory returns before another strength proposal.
+                reason = "memory"
             elif packed:
                 from .packed import candidate as packed_candidate
 

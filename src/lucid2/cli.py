@@ -517,7 +517,7 @@ def build_parser() -> argparse.ArgumentParser:
             help="Stock continuation length for finalist KLD (default 32, 0 disables)",
         )
         for name, help_text in (
-            ("sparrow", "Include experimental SPARROW token-level ridge fitting (default off)"),
+            ("sparrow", "Include experimental SPARROW token-level ridge fitting on measured attention and feed-forward outputs (default off)"),
             ("joint-writers", "Search measured combinations of residual writers"),
             (
                 "reasoning-calibration",

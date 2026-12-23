@@ -293,7 +293,7 @@ def test_ple_table_round_trip(tmp_path):
         torch.testing.assert_close(table, x)
 
 
-def native_session(*, extended=False):
+def native_session(*, extended=False, sparrow=False):
     from transformers import BatchEncoding
 
     from lucid2 import S3Settings
@@ -310,7 +310,7 @@ def native_session(*, extended=False):
             return BatchEncoding({"input_ids": torch.tensor([[int(c) for c in text]])})
 
     net = tiny()
-    settings = S3Settings(batch_size=2, max_tokens=2)
+    settings = S3Settings(batch_size=2, max_tokens=2, sparrow=sparrow)
     model = backend.NativeLocal(
         settings,
         model_path=None,
@@ -959,3 +959,34 @@ def test_composed_memory_edit_export_reload(tmp_path):
     assert all(torch.equal(w, original) for w, original in stock.items())
     assert session.apply(params) == digest
     session.restore()
+
+
+def test_sparrow_parallel_feed_forward_and_joint_replay():
+    from lucid2.reporting.cards import _method_lines
+    from lucid2.search.schedule import locations
+    from lucid2.search.replay import replay
+
+    s = native_session(extended=True, sparrow=True)
+    plans = list(locations(s))
+    token = max((p for p in plans if p["fit"] == "sparrow" and p.get("branches")),
+                key=lambda p: len(p["writers"]))
+    assert [1, 2] in token["writers"] and [1, 1] in token["writers"]
+    joint = next(p for p in plans if p["fit"] == "joint")
+    stock = [w.clone() for w in s.local.model.parameters()]
+    donor = s.apply(token)
+    stats = s.sparrow_stats
+    assert donor and all(s.writers[i][j].weight in s.original for i, j in token["writers"])
+    s.restore()
+    anchor = s.apply(joint)
+    s.restore()
+    spec = dict(donor=token, anchor_digest=anchor, donor_digest=donor,
+                gain=.5, anchor_trial=1, donor_trial=2)
+    p = dict(joint, composition=spec)
+    digest = s.apply(p)
+    row = dict(parameters=p, trial=3, donor_sparrow_stats=stats, writer_stats=s.writer_stats)
+    s.restore()
+    s.release_caches()
+    assert digest and replay(s, row) == digest
+    s.restore()
+    assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock, strict=True))
+    assert "Feed-forward" in "\n".join(_method_lines(row, "Edit", []))

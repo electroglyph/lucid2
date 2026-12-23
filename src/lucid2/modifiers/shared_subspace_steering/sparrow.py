@@ -12,7 +12,7 @@ from . import DEFAULT_UPDATE_LIMIT
 from .geometry import residual_contrasts
 from .layout import WRITER_PATHS
 from .projection import IneligibleFit
-from .properties import attention_streams
+from .properties import attention_streams, connection, feed_forward
 
 MAX_ROWS = 40_000
 CACHE_BYTES = 1 << 30
@@ -28,26 +28,28 @@ def _attention_branch(layer, writer):
     return None
 
 
-def sites(session):
+def _aligned(session, measured, i, j):
+    site = i, j
+    if site not in measured or site not in session.x or site in session.visits:
+        return False
+    spec = session.specs.get(i, {}).get(j, {})
+    if spec.get("kind") == "norm":
+        return spec.get("pointwise") and math.isfinite(spec.get("probed_ratio", math.nan))
+    return spec.get("kind") != "depthwise_conv"
+
+
+def sites(session, measured=None):
     """Only measured attention outputs with one aligned invocation."""
     if not getattr(session.local.settings, "sparrow", False):
         return ()
     if not callable(getattr(session.local, "batch", None)):
         return ()
     layers = session.local.get_layers()
-    measured = measured_sites(session, session.writers)
+    if measured is None:
+        measured = measured_sites(session, session.writers)
     result = []
     for i, group in sorted(session.writers.items()):
-        if (i, 0) not in measured or (i, 0) in session.visits:
-            continue
-        spec = session.specs.get(i, {}).get(0, {})
-        if spec.get("kind") == "depthwise_conv":
-            continue
-        # A token-local norm preserves alignment, but changes the realized gain.
-        # Require a verified consumer and a finite probe in addition to ablation.
-        if spec.get("kind") == "norm" and not (
-            spec.get("pointwise") and math.isfinite(spec.get("probed_ratio", math.nan))
-        ):
+        if not _aligned(session, measured, i, 0):
             continue
         if _attention_branch(layers[i], group[0]) is not None:
             result.append(i)
@@ -71,10 +73,48 @@ def measured_sites(session, writers):
     return measured
 
 
-def _writer(session, i):
+def feed_forward_sites(session, measured):
+    """Use only active, token-aligned output modules in the verified inventory."""
+    if not callable(getattr(session.local, "batch", None)):
+        return ()
+    layers = session.local.get_layers()
+    result = []
+    for i, group in sorted(session.writers.items()):
+        if len(group) < 2:
+            continue
+        if session.injection and connection(layers[i], "mlp", i) is None:
+            continue
+        ff = feed_forward(layers[i], group[0])
+        for j in range(1, len(group)):
+            # A separate shared-expert gate changes reach at each position.
+            if ff is None or (j == 1 and ff.gate is not None):
+                continue
+            if _aligned(session, measured, i, j):
+                result.append((i, j))
+    return tuple(sorted(result, key=lambda site: -site[0]))
+
+
+def writer_key(i, j):
+    # Attention-only packed backends use layer indices.
+    return (i, j) if j else i
+
+
+def _site(key):
+    return key if isinstance(key, tuple) else (key, 0)
+
+
+def _writer(session, key):
     if hasattr(session, "sparrow_matrices"):
-        return session.sparrow_matrices[i]
-    return session.writers[i][0]
+        return session.sparrow_matrices[key]
+    i, j = _site(key)
+    return session.writers[i][j]
+
+
+def _ff_window(session, source, span):
+    return [
+        [i, j] for i, j in getattr(session, "sparrow_ff_sites", ())
+        if source - span < i <= source
+    ]
 
 
 def window(sites, source, span):
@@ -101,24 +141,29 @@ def locations(session):
     for offset in range(len(spans)):
         for index, t in enumerate(order):
             span = spans[(offset + index) % len(spans)]
-            writers = window(session.sparrow_sites, t, span)
-            key = t, tuple(i for i, _ in writers)
-            if not writers or key in seen:
-                continue
-            seen.add(key)
-            yield {
-                "fit": "sparrow",
-                **({"axis_modes": labels.copy()} if labels else {}),
-                **({"aligned_modes": True} if len(labels) > 1 else {}),
-                "source": t,
-                "span": span,
-                "writers": writers,
-                "strength": 1.5,
-                "gate": 0.3,
-                "reference_weight": 10.0,
-                "ridge": 0.01,
-                "passes": 1 if len(writers) == 1 else 2,
-            }
+            for writers in (
+                window(session.sparrow_sites, t, span), _ff_window(session, t, span)
+            ):
+                key = t, tuple(map(tuple, writers))
+                if not writers or key in seen:
+                    continue
+                seen.add(key)
+                feedback = len(writers) > 1 and not hasattr(session, "sparrow_matrices")
+                yield {
+                    "fit": "sparrow",
+                    **({"branches": "feed_forward"} if writers[0][1] else {}),
+                    **({"clip_feedback": True} if feedback else {}),
+                    **({"axis_modes": labels.copy()} if labels else {}),
+                    **({"aligned_modes": True} if len(labels) > 1 else {}),
+                    "source": t,
+                    "span": span,
+                    "writers": writers,
+                    "strength": 1.5,
+                    "gate": 0.3,
+                    "reference_weight": 10.0,
+                    "ridge": 0.01,
+                    "passes": 1 if len(writers) == 1 else 2,
+                }
 
 
 def _normalized(session, i):
@@ -132,6 +177,10 @@ def _linear_attention(session, i):
 
 
 def _valid_window(session, p):
+    if "branches" in p:
+        return p["branches"] == "feed_forward" and p["writers"] == _ff_window(
+            session, p["source"], p["span"]
+        )
     sites = getattr(session, "sparrow_sites", ())
     if p["writers"] == window(sites, p["source"], p["span"]):
         return True
@@ -158,6 +207,20 @@ def validate(session, p):
     allowed = required | {"location", "storage_policy", "axis_modes", "aligned_modes"}
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
+    else:
+        allowed.update(("branches", "clip_feedback"))
+        if "parent" in p and getattr(session, "memory", None):
+            allowed.update(("parent", "read", "write", "balance", "protect_read"))
+            if (
+                type(p["parent"]) is not int or p["parent"] < 0
+                or any(
+                    type(p.get(k)) not in (int, float) or not math.isfinite(p[k]) or p[k] < 0
+                    for k in ("read", "write", "balance")
+                )
+                or not (p["read"] or p["write"])
+                or type(p.get("protect_read", False)) is not bool
+            ):
+                raise ValueError("Invalid SPARROW memory gains")
     if (
         not required <= p.keys()
         or type(p["source"]) is not int
@@ -165,6 +228,7 @@ def validate(session, p):
         or type(p["span"]) is not int
         or not 1 <= p["span"] <= 12
         or not p["writers"]
+        or ("clip_feedback" in p and (p["clip_feedback"] is not True or len(p["writers"]) < 2))
         or not _valid_window(session, p)
         or type(p["passes"]) is not int
         or p["passes"] not in (1, 2)
@@ -256,6 +320,15 @@ def _capture(session, plan, source, writers, axis=None):
     local = session.local
     layers = local.get_layers()
     connections = attention_streams(local, session.writers)
+    if connections:
+        connections = connections.copy()
+        for key in writers:
+            i, j = _site(key)
+            if j:
+                spec = connection(layers[i], "mlp", i)
+                if spec is None:
+                    raise IneligibleFit("Missing feed-forward stream connection")
+                connections[key] = spec
     saved = {}
     count = sum(len(positions) for _, _, positions, _ in plan)
     start = 0
@@ -312,13 +385,15 @@ def _capture(session, plan, source, writers, axis=None):
             writer = _writer(session, i)
 
             def capture_input(module, args, i=i):
-                record(i, args[0], session.x[i, 0].size(-1))
+                record(i, args[0], session.x[_site(i)].size(-1))
 
             stack.enter_context(writer.register_forward_pre_hook(capture_input))
             if i in connections:
                 module, slot = connections[i]
 
                 def capture_reach(_, args, out, i=i, slot=slot):
+                    if not isinstance(out, (tuple, list)) or len(out) <= slot or not torch.is_tensor(out[slot]):
+                        raise IneligibleFit("Unsupported SPARROW stream connection")
                     record(("reach", i), out[slot], streams)
 
                 stack.enter_context(module.register_forward_hook(capture_reach))
@@ -399,7 +474,7 @@ def ridge(z, y, weights, penalty, factor=None):
     return result, factor
 
 
-def backfit(shift, reference, inputs, p):
+def backfit(shift, reference, inputs, p, *, scale=None):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
     weights[reference] = p["reference_weight"]
@@ -411,7 +486,8 @@ def backfit(shift, reference, inputs, p):
     systems = {}
     remaining = CACHE_BYTES
     for step in range(p["passes"]):
-        for i, _ in p["writers"]:
+        for layer, slot in p["writers"]:
+            i = writer_key(layer, slot)
             z, raw, reach = inputs(i)
             a = reach.double()
             if residual is None:
@@ -429,6 +505,8 @@ def backfit(shift, reference, inputs, p):
                 remaining -= chol.nbytes
             del chol
             predictions[i] = z @ factors[i].to(z)
+            if scale is not None:
+                predictions[i] *= scale(i, factors[i])
             residual -= a[:, :, None] * predictions[i][:, None, :]
             del z
     return factors, residual
@@ -476,7 +554,11 @@ def prepare(session, p, cache):
     if len(plans) > 1:
         digest = hashlib.sha256(repr((p["axis_modes"], [x[2] for x in plans])).encode()).hexdigest()
         layout = tuple(x[3] for x in plans)
-    if cache.get("sparrow_capture") == (digest, layout):
+    feedback = p.get("clip_feedback", False)
+    capture_key = digest, layout
+    if cache.get("sparrow_capture") != capture_key:
+        cache.pop("token_inputs", None)
+    elif not feedback or cache.get("fit_strength") == p["strength"]:
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
     reference = torch.cat([x[1] for x in plans])
@@ -502,15 +584,20 @@ def prepare(session, p, cache):
         return {k: torch.cat([part[k] for part in parts]) for k in parts[0]}
 
     groups, size = [[]], 0
-    for i, _ in p["writers"]:
-        cost = 4 * len(reference) * session.x[i, 0].size(-1)
+    for layer, slot in p["writers"]:
+        i = writer_key(layer, slot)
+        cost = 4 * len(reference) * session.x[_site(i)].size(-1)
         if size and size + cost > CACHE_BYTES:
             groups.append([])
             size = 0
         groups[-1].append(i)
         size += cost
-    data = collect(groups[0])
-    shift = request(data.pop("projection"), center, gap, p["gate"])
+    data = cache.get("token_inputs")
+    if data is None:
+        data = collect(groups[0])
+        if feedback and len(groups) == 1 and sum(v.nbytes for v in data.values()) <= CACHE_BYTES:
+            cache["token_inputs"] = data
+    shift = request(data["projection"], center, gap, p["gate"])
 
     def inputs(i):
         if i not in data:
@@ -524,10 +611,24 @@ def prepare(session, p, cache):
         raw = data["reach", i]
         reach = raw
         if session.retention is not None:
-            reach = raw * session.retention[i + 1 : source + 1].prod(0)
+            reach = raw * session.retention[_site(i)[0] + 1 : source + 1].prod(0)
         return data[i], raw, reach
 
-    factors, residual = backfit(shift, reference, inputs, p)
+    caps = {}
+    clipped = set()
+
+    def scale(key, factor):
+        # The solve is in unit-strength coordinates. Subtract only the
+        # fraction of this prediction that the writer can actually carry.
+        if key not in caps:
+            weight = _writer(session, key).weight
+            caps[key] = DEFAULT_UPDATE_LIMIT * weight.float().norm()
+        amount = _amount(axis, factor.T.float(), caps[key], p["strength"])
+        if amount < p["strength"]:
+            clipped.add(key)
+        return amount / p["strength"]
+
+    factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None)
     # Avoid materializing the full token × stream × hidden residual.
     small = residual.flatten(0, 1)
     energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
@@ -537,10 +638,13 @@ def prepare(session, p, cache):
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
-    linear = [i for i, _ in p["writers"] if _linear_attention(session, i)]
+    if feedback:
+        stats["feedback_clipped"] = len(clipped)
+        cache["fit_strength"] = p["strength"]
+    linear = [i for i, j in p["writers"] if not j and _linear_attention(session, i)]
     if linear:
         stats["linear_attention_writers"] = linear
-    normalized = [i for i, _ in p["writers"] if _normalized(session, i)]
+    normalized = [i for i, j in p["writers"] if not j and _normalized(session, i)]
     if normalized:
         stats["normalized_writers"] = normalized
     if not math.isfinite(stats["residual_ratio"]):
@@ -551,9 +655,7 @@ def prepare(session, p, cache):
     return cache["sparrow"]
 
 
-def projection(prepared, i, weight, strength):
-    axis, factors, _ = prepared
-    coeff = factors[i].T.float()
+def _amount(axis, coeff, cap, strength):
     if len(axis) == 1:
         norm = ((axis @ axis.T) * (coeff @ coeff.T)).sum().clamp_min(0).sqrt()
     else:
@@ -567,10 +669,13 @@ def projection(prepared, i, weight, strength):
         norm = energy.sqrt()
     if not torch.isfinite(norm) or norm == 0:
         raise IneligibleFit("Unreachable SPARROW target")
-    amount = min(
-        strength,
-        float(DEFAULT_UPDATE_LIMIT * weight.float().norm() / norm.to(weight.device)),
-    )
+    return min(strength, float(cap / norm.to(cap.device)))
+
+
+def projection(prepared, i, weight, strength):
+    axis, factors, _ = prepared
+    coeff = factors[i].T.float()
+    amount = _amount(axis, coeff, DEFAULT_UPDATE_LIMIT * weight.float().norm(), strength)
     return (
         axis.T.to(weight.device),
         (coeff * amount).to(weight.device),

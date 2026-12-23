@@ -412,9 +412,11 @@ class Session:
 
         calibrate(self, rows, capture)
         if getattr(local.settings, "sparrow", False):
-            from .sparrow import sites as sparrow_sites
+            from . import sparrow
 
-            self.sparrow_sites = sparrow_sites(self)
+            measured = sparrow.measured_sites(self, self.writers)
+            self.sparrow_sites = sparrow.sites(self, measured)
+            self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
         self.principal_sites = sites(self)
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}
@@ -1199,7 +1201,9 @@ class Session:
                     alpha=amount,
                 )
             elif p["fit"] == "sparrow":
-                fit_basis, coeff, stats = sparrow.projection(prepared, i, w, p["strength"])
+                fit_basis, coeff, stats = sparrow.projection(
+                    prepared, sparrow.writer_key(i, j), w, p["strength"]
+                )
                 updated = torch.addmm(w.float(), fit_basis, coeff)
                 self.writer_stats[f"{i}.{j}"] = stats
             elif p["fit"] == "principal":

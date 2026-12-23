@@ -3,7 +3,7 @@
 """Conditional GP proposals adapted from electroglyph's ternary branch (raven_sampler.py)."""
 
 import json
-from math import ceil
+from math import ceil, isqrt
 from random import Random
 from sys import float_info
 
@@ -396,6 +396,43 @@ def strength_range(history, limit):
     return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
+def _sparrow_direction(leader, rows, limit):
+    """Advance half a measured log interval, changing only one coordinate."""
+    from math import sqrt
+
+    p = leader.user_attrs["parameters"]
+    if len(rows) > 2 and rows[-1] is not leader:
+        return None  # Return stalled windows to the GP.
+    space = space_for("sparrow", 1)
+    for other in reversed(rows):
+        if other is leader or (
+            other.value >= leader.value
+            and (limit is None or other.user_attrs["mean_kl"] < limit)
+        ):
+            continue
+        q = other.user_attrs["parameters"]
+        for name in ("reference_weight", "strength"):
+            if name not in p or name not in q or p[name] == q[name] or dict(q, **{name: p[name]}) != p:
+                continue
+            x, y = p[name], q[name]
+            bounds = adaptive_range(name, space[name], rows, limit)
+            # A measured point beyond the leader brackets the optimum.
+            beyond = [
+                r[name] for row in rows
+                if (r := row.user_attrs["parameters"]).get(name) is not None
+                and dict(r, **{name: x}) == p and (r[name] - x) * (x - y) > 0
+            ]
+            if beyond:
+                z = min(beyond, key=lambda v: abs(v - x))
+                value = sqrt(x * z)
+            else:
+                value = x * sqrt(x / y)
+            value = min(bounds.high, max(bounds.low, value))
+            if value != x:
+                return dict(p, **{name: value})
+    return None
+
+
 def sparrow_choices(choices, history, limit, *, attempts=None):
     """Compare neighboring writer sets at matched settings, then tune locally."""
     from collections import Counter
@@ -409,7 +446,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
     completed = {t.number: t for t in history} if attempts is not None else None
     for entry in history if attempts is None else attempts:
         for rejected in entry.user_attrs.get("rejected", ()):
-            if rejected["fit"] == "sparrow":
+            if rejected["fit"] == "sparrow" and "parent" not in rejected:
                 loc = rejected["location"]
                 attempted[loc] += 1
                 stalls[loc] += 1
@@ -442,7 +479,15 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
 
     leaders = sorted(best, key=lambda k: (-priority(k), attempted[k]))
     matched = None
-    if leaders and len(history) % 2 == 0:
+    if leaders:
+        loc = leaders[0]
+        rows = [t for t in history if t.user_attrs["parameters"]["location"] == loc]
+        matched = _sparrow_direction(best[loc], rows, limit)
+        # Let regular coverage explore new depths. Probe a neighbor when
+        # the leader stalls, or when too few distinct windows have evidence.
+        stalled = rows[-1] is history[-1] and stalls[loc] >= isqrt(attempted[loc])
+        explore = stalled or len(attempted) <= isqrt(len(history))
+    if leaders and matched is None and explore:
         anchor = best[leaders[0]].user_attrs["parameters"]
         center = sites(anchor)
         support = Counter()

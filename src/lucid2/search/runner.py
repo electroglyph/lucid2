@@ -657,8 +657,8 @@ def run_search(
         identity["settings"].pop("sparrow_trials")
         if not settings.sparrow:
             identity["settings"].pop("sparrow")
-        elif not getattr(session, "sparrow_sites", ()):
-            print("[lucid2] SPARROW unavailable: no measured token-aligned attention writers")
+        elif not (getattr(session, "sparrow_sites", ()) or getattr(session, "sparrow_ff_sites", ())):
+            print("[lucid2] SPARROW unavailable: no measured token-aligned attention or feed-forward writers")
         if settings.custom_code:
             identity["custom_loader"] = 2
         # Default special EOS/padding already disappeared during decoding.

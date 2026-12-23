@@ -188,7 +188,7 @@ def _upload_card(text, *, record=None):
 
 
 _FITS = {
-    "sparrow": "SPARROW fits attention outputs by weighted ridge backfitting. Each retained calibration token has its own requested movement along a shared direction.",
+    "sparrow": "SPARROW fits token-level changes by weighted ridge backfitting. Each retained calibration token has its own requested movement along a shared direction.",
     "principal": "Principal fitting uses one rank-one update per active writer.",
     "oblique": "Oblique projection uses reference covariance to limit changes outside the steering directions.",
     "joint": "Joint projection removes a calibrated subspace from the selected residual writers.",
@@ -308,7 +308,12 @@ def _window_lines(params, packed):
 
 
 def _sparrow_lines(params, capture):
-    lines = []
+    group = "Feed-forward" if params.get("branches") == "feed_forward" else "Attention"
+    lines = [f"- **Token writers** {group} outputs."]
+    if params.get("clip_feedback"):
+        lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
+        if capture and "feedback_clipped" in capture:
+            lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")
     if params.get("axis_modes"):
         lines.append("- **Shared calibration axis** Primary, " + ", ".join(params["axis_modes"]))
     if params.get("aligned_modes"):
@@ -397,7 +402,7 @@ def _method_lines(row, title, modes):
         if donor["fit"] == "sparrow":
             lines.append("  - **SPARROW donor**")
             lines.extend("    " + line for line in _sparrow_lines(donor, row.get("donor_sparrow_stats")))
-        if donor.get("branches"):
+        if donor.get("branches") and donor.get("basis"):
             lines.append(f"  - **Donor writers** {donor['branches']} ({donor['basis']} basis)")
         lines.extend("  " + line for line in _window_lines(donor, bool(donor.get("_encoded_projections"))))
         if extra := donor.get("companion"):

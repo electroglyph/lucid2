@@ -845,6 +845,7 @@ def test_sparrow_mixed_attention_replay(multimodal, reasoning, tmp_path):
         assert all(torch.equal(w, stock[name]) for name, w in model.named_parameters())
     # The same two-layer window only selected full attention in older journals.
     legacy = dict(next(p for p in windows if len(p["writers"]) == 2), writers=[[1, 0]], passes=1)
+    legacy.pop("clip_feedback")
     assert replay(s, {"parameters": legacy})
     s.restore()
     model.config.model_type = "renamed"
@@ -860,3 +861,33 @@ def test_sparrow_mixed_attention_replay(multimodal, reasoning, tmp_path):
     del s.visits[0, 0]
     del s.oblique_sites[0, 0]
     assert sparrow.sites(s) == (1,)
+
+
+def test_sparrow_memory_replay_preserves_fused_keys_and_queries(tmp_path):
+    from lucid2.search.replay import replay
+    from lucid2.search.schedule import locations
+
+    s = fused_session(False, sparrow=True)
+    p = next(p for p in locations(s) if p["fit"] == "sparrow" and len(p["writers"]) == 2)
+    p = dict(p, parent=1, protect_read=True, read=2., write=.25, balance=0.)
+    m = s.memory[0]
+    stock = m.in_proj_qkv.weight.clone()
+    width = m.num_v_heads * m.head_v_dim
+    digest = s.apply(p)
+    assert digest and s.writer_stats["0.out_proj"]["protected_rank"] > 0
+    assert torch.equal(stock[:-width], m.in_proj_qkv.weight[:-width])
+    assert not torch.equal(stock[-width:], m.in_proj_qkv.weight[-width:])
+    row = dict(parameters=p, sparrow_stats=s.sparrow_stats)
+    model = s.local.model
+    model.save_pretrained(tmp_path)
+    clone = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
+    ids = torch.stack(s.good[:2])
+    full = model(input_ids=ids, use_cache=False).logits[:, -1]
+    cache = clone(input_ids=ids[:, :-1], use_cache=True).past_key_values
+    step = clone(input_ids=ids[:, -1:], cache=cache, use_cache=True)
+    torch.testing.assert_close(step.logits[:, -1], full, atol=1e-5, rtol=1e-4)
+    s.restore()
+    s.release_caches()
+    assert replay(s, row) == digest
+    s.restore()
+    assert torch.equal(stock, m.in_proj_qkv.weight)

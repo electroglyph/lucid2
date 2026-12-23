@@ -1649,3 +1649,28 @@ def test_snapshot_respects_host_and_process_limits(monkeypatch):
     assert not _host_room(gib // 8, None)
     fields.clear()
     assert not _host_room(gib // 8, 2)
+
+
+def test_sparrow_joint_pair_gets_an_early_slot_among_stronger_siblings():
+    from lucid2.search.composition import _additive
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(4)]
+    for t in trials[:3]:
+        t.user_attrs["parameters"]["fit"] = "sparrow"
+    results = [dict(trial=0, matches=10)]
+    proposals = list(_additive(trials, results, .1))
+    assert proposals[0]["composition"]["donor_trial"] == 3
+    assert any(p["composition"]["donor_trial"] == 1 for p in proposals[:3])
+    trials[-1].values = (1., .2)
+    assert all(p["composition"]["donor_trial"] != 3 for p in _additive(trials, results, .1))
+
+
+def test_joint_sparrow_pair_can_start_even_if_another_fit_leads():
+    from lucid2.search.composition import _additive
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(3)]
+    for t, fit in zip(trials, ["principal", "joint", "sparrow"], strict=True):
+        t.user_attrs["parameters"]["fit"] = fit
+        t.user_attrs["matches"] = 10 - t.number
+    p = next(_additive(trials, [dict(trial=0, matches=10)], .1))
+    assert p["fit"] == "joint" and p["composition"]["donor"]["fit"] == "sparrow"

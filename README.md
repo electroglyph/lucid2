@@ -26,9 +26,9 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
-SPARROW search mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a new SPARROW study for 0.13.13.
+SPARROW search mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Start a fresh SPARROW study for 0.13.15.
 
-[SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits attention output projections at individual calibration tokens. It works with one residual stream or several. Lucid2 uses the same ComplianceScorer, KL controls and winner selection for every fit. No LLM judge or extra labeled panel is required.
+[SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits measured attention or feed-forward outputs at individual calibration tokens. Multi-writer fits account for norm caps during backfitting on supported backends. Eligible recurrent models can refine memory reads and writes within the SPARROW budget. These changes have synthetic test coverage. Their impact on full-checkpoint compliance and KL remains unverified. It works with one residual stream or several. Lucid2 uses the same ComplianceScorer, KL controls and winner selection for every fit. No LLM judge or extra labeled panel is required.
 
 ```sh
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --refinement-trials 20
@@ -36,7 +36,7 @@ lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --r
 
 This schedules up to **100 SPARROW attempts first**, then **45 base attempts**, then **20 additive refinement attempts**. In Python use `realign("./model", work_dir="sparrow-study", sparrow_trials=100, n_trials=45, refinement_trials=20)`. The switch `--sparrow` or `S3Settings(sparrow=True)` defaults to 100 attempts. An explicit SPARROW count takes precedence, including zero.
 
-Use `--trials 0` with a positive SPARROW count to skip base search. This requires an eligible SPARROW window. Set `--refinement-trials 0` as well to run only the initial SPARROW search. Eligible SPARROW edits can anchor or donate to additive refinement.
+Use `--trials 0` with a positive SPARROW count to skip base search. This requires an eligible SPARROW window. Set `--refinement-trials 0` as well to run only the initial SPARROW search. For SPARROW and joint composition, keep a positive base budget and joint fitting enabled. Both fits must produce eligible edits. Memory-refined edits can anchor a composition.
 
 Distinct calibrated reasoning modes share a direction even with `--no-joint-writers`. Use `--no-reasoning-calibration` for the primary mode alone. Synthetic tests cover dense, parallel-stream, rotated ternary and PTQ1_0 paths. A reduced-width Qwen4 MoE fixture verified mixed full and linear attention with four residual streams. Checkpoint tests verified replay with token-local normalization on LFM3-1.7B and BF16 computation on Gemma 4 E2B NVFP4.
 

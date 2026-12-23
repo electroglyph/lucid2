@@ -280,7 +280,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60)
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60) | (1 << 61)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -377,6 +377,7 @@ def test_normalized_sparrow_diagnostics_and_legacy_window(monkeypatch):
     assert replay(s, row) == digest
     s.restore()
     legacy = dict(p, writers=[[0, 0]], passes=1)
+    legacy.pop("clip_feedback")
     assert replay(s, {"parameters": legacy})
     assert "normalized_writers" not in s.sparrow_stats
     s.restore()
@@ -615,10 +616,10 @@ def test_sparrow_strength_plateau_requires_every_writer(monkeypatch, count):
     stats = s.writer_stats
     s.restore()
     stronger = dict(p, strength=p["strength"] * 2)
-    assert s.apply(stronger) == digest
+    assert (s.apply(stronger) == digest) == (count == 1)
     s.restore()
     prior = NS(user_attrs={"parameters": p, "writer_stats": stats})
-    assert schedule.saturated_fit(stronger, [prior])
+    assert schedule.saturated_fit(stronger, [prior]) == (count == 1)
     assert not schedule.saturated_fit(dict(stronger, gate=0), [prior])
     assert not schedule.saturated_fit(dict(p, strength=.01), [prior])
     next(iter(stats.values()))["clipped"] = False
@@ -926,3 +927,125 @@ def test_sparrow_coverage_skips_windows_already_probed_out_of_order(monkeypatch,
     p = scheduler(s, None, 13, max_kld=limit)(study.ask())
     assert p["location"] == choices[2]["location"]
     s.restore()
+
+
+def test_feed_forward_token_windows_replay_and_independent_slots(monkeypatch):
+    from lucid2.search.replay import replay
+
+    class Mixed(Block):
+        def __init__(self):
+            super().__init__()
+            self.mlp = torch.nn.Module()
+            self.mlp.down_proj = torch.nn.Linear(4, 4, bias=False)
+            self.mlp.routed_output = torch.nn.Linear(3, 4, bias=False)
+
+        def forward(self, x):
+            y = super().forward(x)
+            return y + self.mlp.down_proj(y) + self.mlp.routed_output(x[..., :3])
+
+    monkeypatch.setitem(globals(), "Block", Mixed)
+    s = fixture(monkeypatch)
+    p = next(q for q in sparrow.locations(s) if q.get("branches") == "feed_forward")
+    assert p["writers"] == [[1, 1], [1, 2], [0, 1], [0, 2]]
+    stock = [w.clone() for w in s.local.model.parameters()]
+    digest = s.apply(p)
+    assert digest and all(f"{i}.{j}" in s.writer_stats for i, j in p["writers"])
+    assert all(group[0].weight not in s.original for group in s.writers.values())
+    s.restore()
+    assert replay(s, {"parameters": p}) == digest
+    s.restore()
+    assert all(torch.equal(w, x) for w, x in zip(s.local.model.parameters(), stock))
+    s.visits[1, 1] = torch.zeros(1)
+    s.sparrow_ff_sites = sparrow.feed_forward_sites(s, s.oblique_sites)
+    with pytest.raises(ValueError, match="SPARROW"):
+        s.apply(p)
+
+
+def test_clipped_backfit_reallocates_unmet_change():
+    z = torch.ones(4, 1, dtype=torch.float64)
+    p = dict(writers=[[1, 0], [0, 0]], reference_weight=1., ridge=.01, passes=2)
+    args = (z[:, 0], torch.zeros(4, dtype=torch.bool), lambda i: (z, z, z), p)
+    base, _ = sparrow.backfit(*args)
+    factors, residual = sparrow.backfit(*args, scale=lambda i, x: 0.1 if i == 1 else 1.)
+    assert factors[0].item() > base[0].item()
+    torch.testing.assert_close(residual[:, 0], z - z @ (0.1 * factors[1] + factors[0]))
+
+
+def test_memory_candidate_accepts_sparrow_parent(monkeypatch):
+    from lucid2.search.schedule import memory_candidate
+    from lucid2.search.balance import Observation
+
+    s = fixture(monkeypatch)
+    p = params(s)
+    done = [Observation(7, dict(parameters=p, mean_kl=.02), .8, .1)]
+    candidate = memory_candidate(done, max_kld=.1)
+    assert candidate and candidate["parent"] == 7
+    with pytest.raises(ValueError, match="SPARROW"):
+        s.apply(candidate)
+    s.memory = {1: object()}
+    called = []
+    monkeypatch.setattr(s, "_apply_memory", lambda q, touched: called.append(q["parent"]))
+    assert s.apply(candidate)
+    assert called == [7]
+    s.restore()
+
+
+def test_sparrow_local_direction_tracks_scores_and_feasibility():
+    from lucid2.search.sampler import sparrow_choices
+
+    plan = [dict(fit="sparrow", writers=[[i, 0], [i - 1, 0]], location=i, source=i,
+                 strength=1.5, gate=.3, reference_weight=10.) for i in (1, 2, 3)]
+
+    def proposal(scores, kl=.02):
+        history = [
+            NS(value=score, user_attrs=dict(parameters=dict(plan[0], reference_weight=x),
+                                          mean_kl=k))
+            for score, x, k in zip(scores, (10., 20.), (.02, kl))
+        ]
+        return sparrow_choices(plan, history, .1)[0]
+
+    assert proposal([.4, .8])["reference_weight"] > 20
+    assert proposal([.8, .4])["reference_weight"] < 10
+    assert proposal([.4, .8], .15)["reference_weight"] < 10
+    tied = proposal([.8, .8])
+    assert tied is None or tied["location"] != 1
+
+
+def test_stalled_sparrow_window_explores_neighbor_and_replays(monkeypatch):
+    from lucid2.search.sampler import sparrow_choices
+
+    plan = [dict(fit="sparrow", location=i, source=i, strength=1.5, gate=.3,
+                 writers=[[i, 0], [i + 1, 0]], reference_weight=10.) for i in range(6)]
+    history = [
+        NS(value=score, user_attrs=dict(parameters=plan[i], mean_kl=.02))
+        for i, score in [(0, .1), (5, .2), (2, .9), (2, .7), (2, .6)]
+    ]
+    for _ in range(2):
+        matched, _ = sparrow_choices(plan, history, .1)
+        assert matched["location"] in (1, 3)
+        assert matched["gate"] == .3
+    history[-1].value = .95
+    matched, windows = sparrow_choices(plan, history, .1)
+    assert matched is None and next(windows)["location"] == 2
+
+
+def test_sp_token_memory_uses_feasible_winner_within_budget(monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    s.memory = {1: object()}
+    monkeypatch.setattr(s, "_apply_memory", lambda p, touched: None)
+    propose = scheduler(s, None, 18, max_kld=.1, sparrow_trials=3)
+    choices = [p for p in locations(s) if p["fit"] == "sparrow"]
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    for i, (score, kl) in enumerate([(.7, .02), (1., .12)]):
+        trial = study.ask()
+        trial.set_user_attr("parameters", choices[i])
+        trial.set_user_attr("mean_kl", kl)
+        trial.set_user_attr("cursor", len(choices))
+        trial.set_user_attr("phase", "refinement")
+        study.tell(trial, [score, kl])
+    trial = study.ask()
+    p = propose(trial)
+    assert p["fit"] == "sparrow" and p["parent"] == 0
+    s.restore()
+    assert trial.number == 2 and propose.sparrow_trials == 3

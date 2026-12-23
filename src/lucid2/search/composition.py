@@ -400,13 +400,28 @@ def _additive(base, results, limit):
             if "sparrow" not in (a.user_attrs["parameters"]["fit"], d.user_attrs["parameters"]["fit"]):
                 yield proposal(a, d, 1.0, False)
 
-    def token_pairs():
-        if not any(t.user_attrs["parameters"]["fit"] == "sparrow" for t in base):
+    def token_pairs(hybrid):
+        fits = {t.number: t.user_attrs["parameters"]["fit"] for t in base}
+        if "sparrow" not in fits.values():
             return
+        anchors = results
+        if hybrid:
+            if "joint" not in fits.values():
+                return
+            # If another method won the pilot, use the strongest eligible
+            # screening anchor from these two fits, without inventing pilot draws.
+            methods = {"sparrow", "joint"}
+            if not any(fits.get(r["trial"]) in methods for r in results):
+                pool = [t for t in base if fits[t.number] in methods]
+                anchors = [
+                    dict(trial=t.number, matches=t.user_attrs["matches"])
+                    for t in shortlist(pool, limit, 1)
+                ]
         visited = set()
-        for a, d in pairs(base, results, limit):
+        for a, d in pairs(base, anchors, limit):
             anchor = a.user_attrs["parameters"]
-            if "sparrow" not in (anchor["fit"], d.user_attrs["parameters"]["fit"]):
+            methods = {anchor["fit"], fits[d.number]}
+            if "sparrow" not in methods or (methods == {"sparrow", "joint"}) != hybrid:
                 continue
             key = frozenset((a.user_attrs["digest"], d.user_attrs["digest"]))
             if key in visited:
@@ -417,7 +432,13 @@ def _additive(base, results, limit):
                 if gain != 1.0 and "parent" not in anchor:
                     yield proposal(d, a, gain, True)
 
-    for group in zip_longest(token_pairs(), ordinary()):
+    def tokens():
+        # Give the best eligible joint pairing a turn before exhausting
+        # every gain and both orders of the first SPARROW-only pair.
+        for group in zip_longest(token_pairs(True), token_pairs(False)):
+            yield from (p for p in group if p is not None)
+
+    for group in zip_longest(tokens(), ordinary()):
         yield from (p for p in group if p is not None)
 
 

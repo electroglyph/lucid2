@@ -127,6 +127,10 @@ def _tested_features(p):
         yield from _stock_features(_stock_settings(p))
     if fit == "sparrow":
         yield "token-level backfitting"
+        if p.get("branches") == "feed_forward":
+            yield "feed-forward token fitting"
+        if p.get("clip_feedback"):
+            yield "clipping-aware backfitting"
         if p["gate"] > 0:
             yield "SPARROW gating"
     if fit in ("suppression", "redirection"):
@@ -203,6 +207,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "additive composition"
         if "requested_gain" in p["composition"]:
             yield "Refinements", "SPARROW additive refinement"
+            if {p["fit"], p["composition"]["donor"]["fit"]} == {"sparrow", "joint"}:
+                yield "Refinements", "joint and SPARROW composition"
         yield from trial_techniques(_donor_row(trial))
     fit = p["fit"]
     if fit in ("joint", "oblique") and p.get("basis"):

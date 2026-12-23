@@ -23,7 +23,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 ## SPARROW token fitting
 
-SPARROW is an experimental fit for attention output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. It does not use SPARROW’s LLM judge or answer-feedback stage.
+SPARROW is an experimental token-level fit for attention and feed-forward output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. It does not use SPARROW’s LLM judge or answer-feedback stage.
 
 ### Choose the budgets
 
@@ -61,13 +61,17 @@ On resume, repeat the SPARROW count. The base and additive budgets are cumulativ
 
 Version 0.13.11 rotates starting spans across depth bands to cover different widths early. Every eligible target and distinct writer set remains reachable. As in [upstream SPARROW](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1/search.py), target depth and span describe separate choices. Lucid2 uses the actual writer sets to compare nearby windows. Location numbers identify windows within a study and have no geometric meaning.
 
-For adaptive proposals, each window blends its best feasible balance with the average since that best. Repeated stalls gradually reduce priority, with rejected and over-limit attempts contributing zero to the average. An improvement resets the discount. This affects proposals only. With an even number of completed observations, the sampler first tries an unseen overlapping window at the leader’s strength, gate, reference weight and storage projection. It prefers fewer changed writers, then writers supported by other feasible windows and a nearby target. The Gaussian process tunes parameters from observations of the selected window alone. Coverage and strength probes retain their own scheduling rules.
+Start a fresh SPARROW study for **0.13.15**. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
 
-Version 0.13.12 also counts rejected attempts from fully pruned trials in journal order. They supply no score to the parameter optimizer. Equal priorities favor fewer attempts, including when every window exceeded the KL limit. From 0.13.13, scheduled coverage skips windows already scored by an earlier neighbor or parameter probe. Those windows remain available for refinement. Start a fresh SPARROW study when upgrading from an earlier version. In diagnostics compare `parameters.source`, `span` and `writers` across trials to distinguish parameter tuning from window changes. The reported balance and ranking remain unchanged.
+When two trials differ only in strength or reference weight, the sampler can move half a log interval from the better feasible setting away from the worse one. If a measured point lies beyond the leader, it tries the geometric midpoint instead. After a stalled follow-up, the Gaussian process tunes the window from its own observations. A stall or sparse coverage can also trigger an overlapping window at the leader’s settings. The optimizer compares actual writer sets. It never counts a rejected proposal as a scored observation.
+
+On recurrent models with eligible memory writers and a KL limit, the scheduler compares returns from memory corrections and ordinary fitting. It can spend a SPARROW attempt adjusting reads, writes and their allocation around a feasible SPARROW parent. These attempts count toward `sparrow_trials`. The Gaussian process excludes memory descendants. The objective, KL limit and paired selection rules stay the same.
 
 ### Which writers qualify
 
-Lucid2 measures each attention output’s effect on its block. A writer must have independently writable storage and a single invocation aligned with token positions. A window spans one to twelve blocks ending at the target. It may skip blocks without eligible writers, so span and writer count can differ. Windows with the same target and ordered writers appear once.
+Lucid2 measures each output projection’s effect on its block. A writer must have independently writable storage and a single invocation aligned with token positions. A window spans one to twelve blocks ending at the target. It may skip blocks without eligible writers, so span and writer count can differ. Windows with the same target and ordered writers appear once.
+
+Feed-forward windows can include dense, shared and routed output projections. Each output keeps its own token inputs and coefficients. Parallel streams require a feed-forward injection measurement. Lucid2 skips shared outputs with a separate expert gate whose token-dependent scaling is unavailable. It leaves individual expert banks unchanged.
 
 Full attention and linear attention output projections can share a window. The linear attention edit leaves recurrent state update parameters intact. Convolution branches and repeatedly invoked writers are excluded. The PTQ1_0 backend uses measured full-attention outputs. On single-stream decoders a following normalization must be verified as token-local with a finite probe. The fit estimates movement before that normalization.
 
@@ -77,7 +81,8 @@ Full attention and linear attention output projections can share a window. The l
 2. Retain up to 40,000 non-padding calibration positions across modes, splitting the cap evenly. Sampling uses the study seed. Both groups must contribute positions in each mode.
 3. For a positive gate, request movement toward the reference mean only when the token’s projection exceeds the reference projection by **more than** the gate times the projected group separation. Other positions stay in the solve with zero requested movement. Gate zero disables this threshold. Reference positions can also request movement.
 4. Fit the remaining movement with weighted ridge regression from the newest writer to the oldest. A single writer gets one pass. Multiple writers get two passes, replacing each writer’s estimate on the second pass. Parallel streams use measured injection weights and available fixed retention.
-5. Scale the fitted factors, cap each update and deploy through the original storage backend. Clipping, normalization and weight encoding can change the realized effect. Lucid2 scores the deployed edit.
+5. For multi-writer windows with `clip_feedback`, subtract only the contribution allowed by each writer’s update cap (40% of its stock weight norm). Later writers fit the remainder. Changing strength can change the fitted directions even if every writer was capped. Single writers and PTQ1_0 retain the deployment-only cap.
+6. Deploy through the original storage backend and score the deployed edit. Normalization and weight encoding can still change the realized effect.
 
 The initial window settings are strength 1.5, gate 0.3, reference weight 10 and ridge 0.01. Search varies the target, window, strength, gate and reference weight. The solver uses extra stock forward passes and CPU memory. Lucid2 groups writer captures by estimated size and can repeat a forward pass for a wide window. One large writer can exceed the grouping target. When supported, Lucid2 retries a trimmed capture with the full sequence. It rejects repeated or misaligned captures.
 
@@ -90,6 +95,8 @@ Sampling defaults to temperature 0.7, top-p 0.95 and top-k 0 (disabled). To chan
 Screening and finalist ranking use the primary generation mode. After selection, a multimode SPARROW run generates responses for stock and winner on the full evaluation panel in each calibrated mode with paired seeds. This adds generation time even when a different fit wins. The [reported counts](/publishing#reading-compact-diagnostics) have no effect on ranking.
 
 ### Verification and limitations
+
+CPU fixtures cover feed-forward fitting across parallel streams, joint composition, recurrent memory corrections, stock restoration, replay and incremental decoding. Full-checkpoint improvements from these changes remain unverified.
 
 A reduced-width CUDA fixture using the Qwen4 MoE 40-layer layout exposed 30 linear and 10 full attention outputs across four residual streams. Synthetic checks covered mixed windows, reasoning modes, additive composition, replay and stock restoration. Full-checkpoint compliance and KL remain unverified.
 
@@ -130,6 +137,8 @@ For native floating-point writers, Lucid2 can reuse the verified donor and ancho
 ### Whole-edit addition
 
 Lucid2 first compares tied screening leaders, including eligible SPARROW edits, on the first round of paired draws when available. When the pool exceeds the finalist cap, it samples distinct fit, branch, basis and memory groups before revisiting siblings. Within one match of the best paired result, it favors memory-refined anchors and lower KL. Lucid2 tries donors that introduce new writer sites first. If those pairs run out, it can combine two edits of the same sites when their fit, basis, geometry or projection differs. This also works with a single eligible writer. Lucid2 ranks stock-fit donors using the strongest paired result from their family, including memory descendants, then considers other eligible donors. Only the donor's original weight change transfers.
+
+Keep a positive base budget and joint fitting enabled to search for mixed SPARROW and joint edits. With eligible candidates, the first SPARROW pairing uses a joint fit. If another method leads the pilot, the strongest eligible screening anchor from the two fits can start the pair. Further proposals alternate these mixed pairs with other SPARROW combinations. A SPARROW-only search has no joint donor.
 
 When either edit uses SPARROW, distinct edits can share some or all writer sites. When candidates exist in both groups, the scheduler alternates SPARROW pairs with other whole-edit pairs. For SPARROW pairs it tries gains of 0.5, 0.125 and 0.25 in both orders when both edits can donate, then full gain once. Memory descendants can only anchor. Each starting gain and order uses one attempt from the existing additive budget. A gain already probed during KL backtracking for the same ordered pair is skipped, including after resume.
 
