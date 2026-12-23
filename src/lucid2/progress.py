@@ -1,7 +1,6 @@
 """Live generation feedback without inspecting prompts or synchronizing the GPU."""
 
 from pathlib import Path
-from threading import Event, Thread
 from time import monotonic
 
 
@@ -22,33 +21,16 @@ def report(line):
     print(f"[lucid2] {line}{memory_text(memory())}", flush=True)
 
 
-def generation_batches(total, size, *, interval=15):
-    """Report the current batch even when a backend blocks until generation ends."""
-    done = Event()
+def generation_batches(total, size):
+    """Report each batch at its start and the full run on completion."""
     started = monotonic()
-    current = 0
-
-    def heartbeat():
-        last_reported = None
-        while not done.wait(interval):
-            first = current
-            if first == last_reported:
-                continue
-            last_reported = first
-            report(
-                f"Generating rows {first + 1}-{min(total, first + size)}/{total} | "
-                f"{first} completed | elapsed {duration(monotonic() - started)}"
-            )
-
-    worker = Thread(target=heartbeat, daemon=True)
-    worker.start()
-    try:
-        for current in range(0, total, size):
-            yield current
-    finally:
-        done.set()
-        worker.join()
-    if monotonic() - started >= interval:
+    for first in range(0, total, size):
+        report(
+            f"Generating rows {first + 1}-{min(total, first + size)}/{total} | "
+            f"{first} completed | elapsed {duration(monotonic() - started)}"
+        )
+        yield first
+    if total:
         report(f"Generated {total}/{total} rows in {duration(monotonic() - started)}")
 
 

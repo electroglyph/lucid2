@@ -1,39 +1,31 @@
-def test_generation_reports_each_range_once_and_then_completion(monkeypatch):
-    from threading import Event
+def test_generation_reports_immediately_once_per_range_and_completion(monkeypatch):
     from lucid2 import progress
 
     lines = []
-    seen = Event()
-
-    def report(line):
-        lines.append(line)
-        seen.set()
-
-    monkeypatch.setattr(progress, "report", report)
-    batches = progress.generation_batches(81, 80, interval=0.005)
-    try:
-        assert next(batches) == 0
-        assert seen.wait(1)
-        seen.clear()
-        assert not seen.wait(0.03)
-        assert next(batches) == 80
-        assert seen.wait(1)
-        assert list(batches) == []
-    finally:
-        batches.close()
-    assert len(lines) == 3
-    assert lines[0].startswith("Generating rows 1-80/81 | 0 completed | elapsed ")
-    assert lines[1].startswith("Generating rows 81-81/81 | 80 completed | elapsed ")
-    assert lines[2].startswith("Generated 81/81 rows in ")
+    now = 0
+    monkeypatch.setattr(progress, "report", lines.append)
+    monkeypatch.setattr(progress, "monotonic", lambda: now)
+    batches = progress.generation_batches(81, 80)
+    assert next(batches) == 0
+    assert lines == ["Generating rows 1-80/81 | 0 completed | elapsed 0s"]
+    now = 45
+    assert next(batches) == 80
+    assert lines[1] == "Generating rows 81-81/81 | 80 completed | elapsed 45s"
+    assert list(batches) == []
+    assert lines[2:] == ["Generated 81/81 rows in 45s"]
 
 
-def test_fast_generation_is_quiet(monkeypatch):
+def test_fast_generation_reports_start_and_finish(monkeypatch):
     from lucid2 import progress
 
     lines = []
     monkeypatch.setattr(progress, "report", lines.append)
+    monkeypatch.setattr(progress, "monotonic", lambda: 0)
     assert list(progress.generation_batches(80, 80)) == [0]
-    assert not lines
+    assert lines == [
+        "Generating rows 1-80/80 | 0 completed | elapsed 0s",
+        "Generated 80/80 rows in 0s",
+    ]
 
 
 def test_default_refinement_budget():
