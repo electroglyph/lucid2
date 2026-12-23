@@ -363,6 +363,17 @@ def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
         assert replay(token_session, row) == digest, method
         token_session.restore()
         assert block.attn_output.packed is None and block.ffn_down.packed is None
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+
+    def inactive(*args):
+        raise sparrow.InactiveWriter("Unreachable SPARROW target")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sparrow, "projection", inactive)
+        assert not token_session.apply(before)
+        assert token_session.writer_stats[names[0]]["site"] == [0, 0]
+        assert not token_session.original and not token_session.changes
+        assert block.attn_output.packed is None and block.ffn_down.packed is None
     settings.sparrow = False
     settings.reasoning_calibration = False
     plain = ptq.PackedSession(local, ["1", "2", "3"], ["4", "5", "6"])

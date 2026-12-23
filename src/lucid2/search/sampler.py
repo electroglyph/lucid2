@@ -19,7 +19,7 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence
+from .balance import Observation, confidence, deployed_sites
 
 
 class S3Sampler(GPSampler):
@@ -509,10 +509,10 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         explore = stalled or len(attempted) <= isqrt(len(history))
     if leaders and matched is None and explore:
         anchor = best[leaders[0]].user_attrs["parameters"]
-        center = sites(anchor)
+        center = deployed_sites(best[leaders[0]].user_attrs)
         support = Counter()
         for loc in leaders:
-            for site in sites(best[loc].user_attrs["parameters"]):
+            for site in deployed_sites(best[loc].user_attrs):
                 support[site] += priority(loc)
 
         def distance(p):

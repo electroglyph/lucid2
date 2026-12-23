@@ -11,7 +11,7 @@ from math import exp, isfinite, isqrt, sqrt
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, observations, confidence, uncertainty
+from .balance import Observation, observations, confidence, deployed_sites, uncertainty
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
@@ -1252,12 +1252,12 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
     ):
         return None
     leader = max(
-        (t for t in other if eligible(t) and t.user_attrs["parameters"].get("writers")),
+        (t for t in other if eligible(t) and deployed_sites(t.user_attrs)),
         key=rank, default=None,
     )
     if leader is None:
         return None
-    target = frozenset(map(tuple, leader.user_attrs["parameters"]["writers"]))
+    target = deployed_sites(leader.user_attrs)
     screened = set()
     borrowed = set()
     for t in done:

@@ -768,7 +768,12 @@ class PackedSession(Session):
                     writer.preservation = "balanced"
                     # Inputs were captured before the matrix's own rotation.
                     weight = (codes * scale[..., None]).flatten(1)
-                    fit_basis, coeff, details = sparrow.projection(prepared, i, weight, p["strength"])
+                    try:
+                        fit_basis, coeff, details = sparrow.projection(prepared, i, weight, p["strength"])
+                    except sparrow.InactiveWriter as exc:
+                        self.writer_stats[name] = {"skipped": str(exc), "site": [i, j]}
+                        del weight
+                        continue
                     rotated = matrix.rotate(coeff)
                     amount = 1.0
                     del weight
@@ -800,7 +805,7 @@ class PackedSession(Session):
                     except IneligibleFit as exc:
                         if p["basis"] != "local":
                             raise
-                        self.writer_stats[name] = {"skipped": str(exc)}
+                        self.writer_stats[name] = {"skipped": str(exc), "site": [i, j]}
                         continue
                     amount = 1.0
                 else:
@@ -840,6 +845,7 @@ class PackedSession(Session):
                 del deployed
             self.writer_stats[name].update(metrics.get(i, {}))
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
+                self.writer_stats[name].update(skipped="Unchanged after rounding", site=[i, j])
                 continue
             trits = rounded.cpu().to(torch.int8).numpy()
             payload = pack(trits, updated.cpu().numpy())

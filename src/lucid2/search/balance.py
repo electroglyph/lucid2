@@ -42,3 +42,14 @@ def confidence(values, total, rejected=0):
     if not count:
         return float("inf")
     return sum(values) / count + uncertainty(count, total)
+
+
+def deployed_sites(attrs):
+    """Residual sites contributing to a screened edit, before composition."""
+    p = attrs["parameters"]
+    sites = {tuple(site) for window in (p, p.get("companion", {})) for site in window.get("writers", ())}
+    stats = attrs.get("writer_stats", {})
+    for stat in stats.values():
+        if stat.get("skipped") and "site" in stat:
+            sites.discard(tuple(stat["site"]))
+    return {(i, j) for i, j in sites if not stats.get(f"{i}.{j}", {}).get("skipped")}

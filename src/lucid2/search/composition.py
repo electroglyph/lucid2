@@ -7,6 +7,7 @@ from itertools import chain, takewhile, zip_longest
 from math import isfinite
 from time import perf_counter
 
+from .balance import deployed_sites, observations
 from .finalists import Finalists, select, shortlist
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
@@ -58,6 +59,9 @@ def pairs(trials, results, limit):
         | set(map(tuple, p.get("companion", {}).get("writers", ())))
         for i, p in params.items()
     }
+    active = {i: deployed_sites(t.user_attrs) for i, t in valid.items()} if any(
+        p["fit"] == "sparrow" for p in params.values()
+    ) else {}
     # Spend the first attempts on donors backed by paired results. Group by
     # anchor so its fitted memory correction stays hot across proposals.
     methods = {
@@ -72,7 +76,7 @@ def pairs(trials, results, limit):
                         continue
                     if "sparrow" in (params[i]["fit"], params[j]["fit"]):
                         # The stronger edit may already contain every donor writer.
-                        if new_sites == bool(sites[j] - sites[i]) and valid[i].user_attrs["digest"] != valid[j].user_attrs["digest"]:
+                        if new_sites == bool(active[j] - active[i]) and valid[i].user_attrs["digest"] != valid[j].user_attrs["digest"]:
                             yield valid[i], valid[j]
                         continue
                     if new_sites:
@@ -374,14 +378,12 @@ def candidates(study, trials, session, scorer, seed, limit, config):
 
 def _complementary_donors(base, pool, anchor, results, limit):
     """Keep donors undominated on screening balance and additional writer count."""
-    from .balance import observations
-
     scores = {t.number: t.value for t in observations(base)}
-    sites = set(map(tuple, anchor.user_attrs["parameters"]["writers"]))
+    sites = deployed_sites(anchor.user_attrs)
     eligible = pairs(pool, [r for r in results if r["trial"] == anchor.number], limit)
 
     def coverage(donor):
-        return len(set(map(tuple, donor.user_attrs["parameters"]["writers"])) - sites)
+        return len(deployed_sites(donor.user_attrs) - sites)
 
     best = 0
     for donor in sorted((d for _, d in eligible), key=lambda d: (-scores[d.number], -coverage(d))):

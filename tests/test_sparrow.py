@@ -1200,3 +1200,70 @@ def test_neighbor_keeps_leading_backfit_rule():
     history = [NS(value=.8, user_attrs=dict(parameters=winning))]
     neighbor, _ = sparrow_choices(plan, history, None)
     assert neighbor["location"] == 1 and "clip_feedback" not in neighbor
+
+
+@pytest.mark.parametrize("case", ["recover", "orthogonal", "silent", "all_silent", "nonfinite"])
+def test_two_pass_fit_handles_zero_writer_contributions(monkeypatch, case):
+    from lucid2.search.replay import replay
+
+    s = fixture(monkeypatch)
+    p = dict(params(s), gate=0., reference_weight=1.)
+    stock = [w.clone() for w in s.local.model.parameters()]
+
+    def capture(session, plan, source, writers, axis):
+        n = sum(len(positions) for _, _, positions, _ in plan)
+        z = torch.zeros(n, 4)
+        first, second = z.clone(), z.clone()
+        if case in ("recover", "orthogonal"):
+            first[1, 0] = 1
+        if case == "nonfinite":
+            first[1, 0] = float("nan")
+        if case != "all_silent":
+            second[0, 0] = 1
+        if case == "recover":
+            # Initially orthogonal to the target, then responsive to the
+            # residual left by the second writer.
+            second[1, 0] = 1
+        return {1: first, 0: second, "projection": torch.zeros(n)}
+
+    monkeypatch.setattr(sparrow, "_capture", capture)
+    monkeypatch.setattr(sparrow, "request", lambda x, *_: torch.arange(len(x)).eq(0).float())
+    if case in ("all_silent", "nonfinite"):
+        with pytest.raises(IneligibleFit):
+            s.apply(p)
+        assert not s.original
+        return
+    digest = s.apply(p)
+    assert digest and "skipped" not in s.writer_stats["0.0"]
+    assert ("skipped" in s.writer_stats["1.0"]) == (case != "recover")
+    assert torch.equal(stock[1], s.writers[1][0].weight) == (case != "recover")
+    row = dict(parameters=p, sparrow_stats=s.sparrow_stats)
+    s.restore()
+    s.release_caches()
+    assert replay(s, row) == digest
+    s.restore()
+    assert all(torch.equal(w, v) for w, v in zip(stock, s.local.model.parameters(), strict=True))
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_skipped_writer_does_not_guide_window_or_donor(packed):
+    from lucid2.search.composition import pairs
+    from lucid2.search.schedule import shared_window
+
+    def trial(n, fit, sites):
+        p = dict(fit=fit, writers=[[i, 0] for i in sites], location=n)
+        return NS(number=n, value=1 - n / 10, values=(1 - n / 10, .02),
+                  user_attrs=dict(parameters=p, digest=str(n)))
+
+    anchor = trial(0, "sparrow", [1, 2])
+    anchor.user_attrs["writer_stats"] = (
+        {"blk.2.attn_output.weight": dict(skipped="unchanged", site=[2, 0])}
+        if packed else {"2.0": dict(skipped="unchanged")}
+    )
+    local = trial(1, "joint", [0])
+    same = trial(2, "joint", [1])
+    extra = trial(3, "joint", [2])
+    plan = [t.user_attrs["parameters"] for t in (local, extra, same)]
+    assert shared_window(plan, [local], [anchor], None, coverage=True) == (plan[2], 0)
+    first = next(pairs([anchor, same, extra], [dict(trial=0, matches=8)], .1))
+    assert first == (anchor, extra)

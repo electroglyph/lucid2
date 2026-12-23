@@ -439,6 +439,10 @@ def request(projections, center, gap, gate):
     return shift
 
 
+class InactiveWriter(IneligibleFit):
+    """An exact zero contribution leaves the residual available to other writers."""
+
+
 def ridge(z, y, weights, penalty, factor=None):
     """Solve the smaller weighted system with a common primal trace penalty."""
     n, width = z.shape
@@ -461,6 +465,8 @@ def ridge(z, y, weights, penalty, factor=None):
             rhs.addmm_(x.T, y[chunk])
     if factor is None:
         reg = penalty * gram.trace() / width
+        if reg == 0 and penalty > 0 and torch.isfinite(y).all():
+            raise InactiveWriter("Zero SPARROW writer energy")
         if not torch.isfinite(reg) or reg <= 0:
             raise IneligibleFit("Invalid SPARROW writer energy")
         gram.diagonal().add_(reg)
@@ -499,16 +505,26 @@ def backfit(shift, reference, inputs, p, *, scale=None):
             power = a.square().sum(1).clamp_min(1e-6)
             y = (residual * a[:, :, None]).sum(1) / power[:, None]
             w = weights * raw.double().square().sum(1).clamp_min(1e-6)
-            factors[i], chol = ridge(z, y, w, p["ridge"], systems.pop(i, None))
-            if step + 1 < p["passes"] and chol.nbytes <= remaining:
-                systems[i] = chol
-                remaining -= chol.nbytes
-            del chol
-            predictions[i] = z @ factors[i].to(z)
+            try:
+                factor, chol = ridge(z, y, w, p["ridge"], systems.pop(i, None))
+                if step + 1 < p["passes"] and chol.nbytes <= remaining:
+                    systems[i] = chol
+                    remaining -= chol.nbytes
+                del chol
+                fraction = scale(i, factor) if scale is not None else 1.0
+            except InactiveWriter:
+                # This pass contributes nothing. Another writer can change
+                # the residual enough for this site to help on the next pass.
+                factors.pop(i, None)
+                continue
+            factors[i] = factor
+            predictions[i] = z @ factor.to(z)
             if scale is not None:
-                predictions[i] *= scale(i, factors[i])
+                predictions[i] *= fraction
             residual -= a[:, :, None] * predictions[i][:, None, :]
             del z
+    if not factors:
+        raise IneligibleFit("No active SPARROW writer")
     return factors, residual
 
 
@@ -667,13 +683,17 @@ def _amount(axis, coeff, cap, strength):
         if energy <= 1e-7 * terms.abs().sum():
             energy = sum((block @ c).square().sum() for block in a.T.split(128))
         norm = energy.sqrt()
-    if not torch.isfinite(norm) or norm == 0:
+    if norm == 0:
+        raise InactiveWriter("Unreachable SPARROW target")
+    if not torch.isfinite(norm):
         raise IneligibleFit("Unreachable SPARROW target")
     return min(strength, float(cap / norm.to(cap.device)))
 
 
 def projection(prepared, i, weight, strength):
     axis, factors, _ = prepared
+    if i not in factors:
+        raise InactiveWriter("No SPARROW contribution on final pass")
     coeff = factors[i].T.float()
     amount = _amount(axis, coeff, DEFAULT_UPDATE_LIMIT * weight.float().norm(), strength)
     return (

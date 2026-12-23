@@ -390,6 +390,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert "sparrow_stats" not in audit.payload(report)["trials"][0]
     row["parameters"] = dict(fit="sparrow", gate=0.3, writers=[[1, 0]])
     row["window_source"] = 0
+    row["writer_stats"] = {"blk.2.attn_output.weight": dict(skipped="unchanged", site=[2, 0])}
     report["projection_bindings"] = {"sparrow_plan": "windows"}
     row["sparrow_stats"] = dict(
         capture_digest="private", positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
@@ -407,6 +408,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"
     assert data["trials"][0]["window_source"] == 0
+    assert data["trials"][0]["writer_stats"] == row["writer_stats"]
     assert data["trials"][0]["sparrow_stats"] == dict(
         positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
         normalized_writers=[1], linear_attention_writers=[1]

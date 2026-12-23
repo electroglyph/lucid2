@@ -1202,9 +1202,15 @@ class Session:
                     alpha=amount,
                 )
             elif p["fit"] == "sparrow":
-                fit_basis, coeff, stats = sparrow.projection(
-                    prepared, sparrow.writer_key(i, j), w, p["strength"]
-                )
+                try:
+                    fit_basis, coeff, stats = sparrow.projection(
+                        prepared, sparrow.writer_key(i, j), w, p["strength"]
+                    )
+                except sparrow.InactiveWriter as exc:
+                    self.writer_stats[f"{i}.{j}"] = {"skipped": str(exc)}
+                    if pos + 1 == len(p["writers"]) and not self.factors:
+                        raise
+                    continue
                 updated = torch.addmm(w.float(), fit_basis, coeff)
                 self.writer_stats[f"{i}.{j}"] = stats
             elif p["fit"] == "principal":
