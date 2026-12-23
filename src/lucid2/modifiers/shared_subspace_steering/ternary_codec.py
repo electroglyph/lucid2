@@ -23,7 +23,8 @@ def rotate(x):
     """Normalized self-inverse Walsh-Hadamard transform, 512 columns at a time."""
     y = x.float().reshape(-1, 512)
     if y.device.type == "cpu":
-        return (y @ _reference_transform()).view_as(x)
+        with torch.autocast("cpu", enabled=False):
+            return (y @ _reference_transform()).view_as(x)
     width = 1
     while width < 512:
         a, b = y.view(-1, 2, width).unbind(1)

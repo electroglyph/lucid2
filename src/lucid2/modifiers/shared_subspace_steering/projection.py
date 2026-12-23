@@ -13,7 +13,7 @@ def tensor_stamp(t):
         return object()  # No mutation counter. Always refit.
     return (
         weakref.ref(t.untyped_storage()), t.storage_offset(), t.shape,
-        t.stride(), t.dtype, t.device, t._version,
+        t.stride(), t.dtype, t.device, t.is_neg(), t._version,
     )
 
 

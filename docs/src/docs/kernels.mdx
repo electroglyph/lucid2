@@ -43,6 +43,12 @@ These operations belong to the checkpoint backend. Only the rotated ternary text
 | [Recurrent gated delta projection](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/recurrent.py) | Updates cached state through multiple key/value writes per step and reads it with the current query in the consolidated CUDA decoder. |
 | [Routed MXFP4 projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/mxfp4.py) | Groups selected experts and projects directly from packed 4-bit values with one scale per 32 weights in the consolidated CUDA decoder. |
 
+### Rotated projection precision
+
+The fused path rounds decoded weights to BF16 before multiplying and reduces partial dot products in FP32. Version 0.12.48 uses 64-bit indexing when a tile crosses the signed 32-bit range. It respects strided inputs and PyTorch views with a deferred sign change. Explicit FP32 rotation on CPU and multi-tile gradient accumulation retain their precision under autocast.
+
+On ROCm, paired inputs produced the same output as two independent calls on all 417 Loyal-Puli projections tested. Synthetic checks against a dense FP64 Hadamard transform covered ternary, INT4 and INT8 weights at widths 512, 6656 and 19968. Rounding the result of a reduction can still produce differences from a dense matrix multiplication.
+
 ### Rotated weight cache
 
 On GPU, Lucid2 lazily keeps decoded BF16 tiles for rotated ternary, INT4 and INT8 linear projections. The cache preserves the original matrix multiplication boundaries. One- and two-vector Triton calls bypass the cache even after prefill. The PyTorch GPU fallback can also use the cache. CPU execution streams tiles.

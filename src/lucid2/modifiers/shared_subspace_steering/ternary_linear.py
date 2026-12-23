@@ -244,7 +244,8 @@ class RotatedLinear(nn.Linear):
                     return x @ w
                 # A vocabulary projection can span hundreds of tiles. Round
                 # the input gradient only once, after summing every tile.
-                part = x[..., rows].float() @ w.float()
+                with torch.autocast(x.device.type, enabled=False):
+                    part = x[..., rows].float() @ w.float()
                 result = part if result is None else result.add_(part)
             else:
                 chunks.append(

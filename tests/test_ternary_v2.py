@@ -754,7 +754,8 @@ def test_rotated_bindings_follow_each_block(archive):
     assert type(updated.get_submodule(removed)) is torch.nn.Linear
 
 
-def test_rotated_gradient_preserves_small_terms_across_tiles():
+@pytest.mark.parametrize("autocast", [False, True])
+def test_rotated_gradient_preserves_small_terms_across_tiles(autocast):
     from lucid2.modifiers.shared_subspace_steering.ternary_linear import RotatedLinear
 
     # Three CPU tiles with identical decoded rows. The large contributions
@@ -769,7 +770,9 @@ def test_rotated_gradient_preserves_small_terms_across_tiles():
     x = torch.zeros(1, 512, dtype=torch.bfloat16, requires_grad=True)
     grad = torch.zeros(1, n, dtype=x.dtype)
     grad[0, 0], grad[0, 4096], grad[0, 8192] = 512, 1, -512
-    w(x).backward(grad)
+    out = w(x)
+    with torch.autocast("cpu", enabled=autocast):
+        out.backward(grad)
     row = w.weight[4096:4097]
     assert row.any() and torch.equal(x.grad, row)
 
@@ -888,3 +891,74 @@ def test_rotated_archive_cache_dispatch(archive, monkeypatch):
         assert torch.equal(writer(x), before)
     model.to_empty(device="meta")
     assert not entries
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_large_ternary_offset():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    # Keep both the requested bytes and the old wrapped addresses in bounds.
+    offset = 2**31 - 512
+    pad = offset // 5 + 4096
+    if torch.cuda.mem_get_info()[0] < 3 * pad:
+        pytest.skip("Insufficient memory for large-offset fixture")
+    buf = torch.empty(2 * pad, dtype=torch.uint8, device="cuda")
+    buf[:8192].zero_()
+    buf[-8192:].fill_(242)
+    g = torch.zeros(3, 8, dtype=torch.uint8, device="cuda")
+    s = torch.full((3, 4), 128, dtype=torch.uint8, device="cuda")
+    r = torch.ones(3, 1, dtype=torch.float16, device="cuda")
+    d = torch.ones(512, dtype=torch.float16, device="cuda")
+    actual = tk.decode(buf[pad:], g, s, r, d, offset, 0)
+    expected = tk.decode(buf[-512:], g, s, r, d, offset % 5, 0)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("bits", [0, 4, 8])
+@pytest.mark.parametrize("view", ["negative", "strided"])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_kernel_reads_logical_views(bits, view):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_kernel as tk
+
+    parts = _parts(17, 1024, bits)
+    args = tuple(parts[k].cuda() if k in parts else None for k in "qgsrd")
+    x = torch.randn(2, 1024, device="cuda", dtype=torch.bfloat16)
+    if view == "negative":
+        assert torch.equal(
+            tk.matvec(torch._neg_view(x), *args, bits), -tk.matvec(x, *args, bits)
+        )
+    else:
+        views = [
+            torch.stack((t, torch.zeros_like(t)), -1)[..., 0] if t is not None else None
+            for t in args
+        ]
+        assert torch.equal(tk.decode(*views, 0, bits), tk.decode(*args, 0, bits))
+        assert torch.equal(tk.matvec(x, *views, bits), tk.matvec(x, *args, bits))
+
+
+def test_rotated_cache_tracks_logical_negation():
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import (
+        DecodedCache,
+        RotatedLinear,
+    )
+
+    layer = RotatedLinear(
+        torch.nn.Linear(512, 8, bias=False, device="meta"), _parts(8, 512), "cpu"
+    )
+    x = torch.randn(8, 512, dtype=torch.bfloat16)
+    layer.cache = DecodedCache(x.device, 8192, 0)
+    expected = layer(x)
+    layer.d = torch._neg_view(layer.d)
+    assert torch.equal(layer(x), -expected)
+
+
+def test_rotated_cpu_reference_keeps_fp32_rotation_under_autocast():
+    from lucid2.modifiers.shared_subspace_steering.ternary_codec import rotate
+
+    x = torch.arange(512).float().view(1, -1)
+    expected = rotate(x)
+    with torch.autocast("cpu"):
+        actual = rotate(x)
+    assert torch.equal(actual, expected)

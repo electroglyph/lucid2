@@ -19,9 +19,13 @@ def _decode(
     bits: tl.constexpr,
     X=None,
     B: tl.constexpr = 1,
+    WIDE: tl.constexpr = False,
 ):
     i = tl.arange(0, 512)
-    pos = tl.program_id(0) * 512 + i
+    tile = tl.program_id(0)
+    if WIDE:
+        tile = tile.to(tl.int64)
+    pos = tile * 512 + i
     col = pos % width
     if bits == 0:
         j = start + pos
@@ -68,11 +72,24 @@ def _decode(
             tl.store(OUT + row * tl.num_programs(0) + tl.program_id(0), partial)
 
 
+def _packed_args(*values):
+    # Triton receives pointers without PyTorch view flags or strides.
+    return tuple(
+        t.resolve_neg().contiguous() if t is not None else None for t in values
+    )
+
+
 def decode(q, g, s, r, d, offset, bits):
     out = torch.empty((len(s), len(d)), device=q.device, dtype=torch.bfloat16)
     with torch.cuda.device(q.device):
         _decode[(out.numel() // 512,)](
-            q, g, s, r, d, out, offset, len(d), bits, num_warps=4
+            *_packed_args(q, g, s, r, d),
+            out,
+            offset,
+            len(d),
+            bits,
+            WIDE=offset + out.numel() > 2**31,
+            num_warps=4,
         )
     return out
 
@@ -85,6 +102,14 @@ def matvec(x, q, g, s, r, d, bits):
     )
     with torch.cuda.device(x.device):
         _decode[(partials.numel() // batch,)](
-            q, g, s, r, d, partials, 0, len(d), bits, x.contiguous(), batch, num_warps=4
+            *_packed_args(q, g, s, r, d),
+            partials,
+            0,
+            len(d),
+            bits,
+            x.resolve_neg().contiguous(),
+            batch,
+            WIDE=len(s) * len(d) > 2**31,
+            num_warps=4,
         )
     return partials.sum(-1).to(x.dtype).view(*x.shape[:-1], len(s))
