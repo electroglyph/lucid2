@@ -509,7 +509,6 @@ def run_search(
 
     if trial is not None and (type(trial) is not int or trial < 0):
         raise ValueError("Expected a nonnegative integer trial number")
-    validate_trial_count(n_trials)
     validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     if output and Path(output).expanduser().resolve().is_relative_to(path):
         raise ValueError("Keep exports outside the source model directory")
@@ -521,6 +520,7 @@ def run_search(
     settings = settings or Settings()
     if sparrow_trials is not None:
         settings = replace(settings, sparrow_trials=sparrow_trials)
+    validate_trial_count(n_trials, sparrow=settings.sparrow)
     previous = ranking(work) if has_journal(work) else {}
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")

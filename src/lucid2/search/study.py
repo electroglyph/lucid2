@@ -37,9 +37,11 @@ BUDGET_PRESETS = {
 }
 
 
-def validate_trial_count(value):
-    if type(value) is not int or value < 1:
-        raise ValueError("Positive total trial budget required")
+def validate_trial_count(value, *, sparrow=False):
+    if type(value) is not int or value < 0:
+        raise ValueError("Base trial budget (n_trials) must be a nonnegative integer")
+    if value == 0 and not sparrow:
+        raise ValueError("Zero base trials require an enabled, eligible SPARROW search")
 
 
 def validate_refinement(refinement_trials, early_stop_patience, min_improvement):
@@ -57,12 +59,12 @@ def validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     return delta
 
 
-def resolve_budget(preset, trials, refinement_trials, early_stop_patience, min_improvement):
+def resolve_budget(preset, trials, refinement_trials, early_stop_patience, min_improvement, *, sparrow=False):
     if preset not in BUDGET_PRESETS:
         raise ValueError(f"Unknown budget {preset!r}")
     if trials is None:
         trials = BUDGET_PRESETS[preset]["n_trials"]
-    validate_trial_count(trials)
+    validate_trial_count(trials, sparrow=sparrow)
     validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     return trials
 
@@ -342,7 +344,7 @@ def run_study(
         raise ValueError("A study identity is required")
     prefix = getattr(propose, "sparrow_trials", 0)
     if budget is not None:
-        validate_trial_count(budget)
+        validate_trial_count(budget, sparrow=prefix > 0)
         budget += prefix
     delta = validate_refinement(refinement_trials, early_stop_patience, min_improvement)
     validate_ram_limit(ram_limit_gib)

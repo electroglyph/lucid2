@@ -366,7 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--work-dir", default="lucid2_work")
     sp.add_argument("--budget", choices=sorted(BUDGET_PRESETS), default="balanced")
     sp.add_argument(
-        "--trials", type=int, help="Base search trials including prior base trials"
+        "--trials", type=int, help="Base search trials including prior base trials (0 for SPARROW only)"
     )
     sp.add_argument(
         "--base-model",
@@ -483,7 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
     sp_hfr.add_argument(
-        "--trials", type=int, help="Base search trials including startup"
+        "--trials", type=int, help="Base search trials including startup (0 for SPARROW only)"
     )
     sp_hfr.add_argument(
         "--startup",

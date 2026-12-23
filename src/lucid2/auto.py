@@ -113,14 +113,14 @@ def realign(
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
         )
-    n_trials = resolve_budget(
-        budget, n_trials, refinement_trials, early_stop_patience, min_improvement
-    )
     if archive_repo and not archive:
         raise ValueError("archive_repo requires archive=True")
     settings = settings or Settings()
     if sparrow_trials is not None:
         settings = replace(settings, sparrow_trials=sparrow_trials)
+    n_trials = resolve_budget(
+        budget, n_trials, refinement_trials, early_stop_patience, min_improvement, sparrow=settings.sparrow,
+    )
     if require_lora:
         upload_lora = True
     if upload_lora:

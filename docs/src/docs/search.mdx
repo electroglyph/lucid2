@@ -25,7 +25,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 Enable the experimental fit with `lucid2 run ./model --sparrow`, `realign("./model", settings=S3Settings(sparrow=True))` or the **SPARROW token fitting** switch in the GUI. Import both Python names from `lucid2`. HF Jobs accepts the same CLI switch. The default is off. Use a new study directory when changing this setting.
 
-When enabled, SPARROW runs first for 100 attempts by default. Set `--sparrow-trials` or `sparrow_trials` to override the switch. A positive count enables the phase and zero disables it. With no eligible windows the phase is skipped. The base search retains its full allocation and its own startup and early stopping settings.
+When enabled, SPARROW runs first for 100 attempts by default. Set `--sparrow-trials` or `sparrow_trials` to override the switch. A positive count enables the phase and zero disables it. With no eligible windows the phase is skipped. The base search retains its full allocation and its own startup and early stopping settings. Use `--trials 0 --sparrow-trials 100` or `n_trials=0, sparrow_trials=100` to skip base search and keep eligible refinements. This requires an eligible SPARROW writer.
 
 For example, `lucid2 run ./model --sparrow-trials 100 --trials 500 --refinement-trials 100` runs up to 100 SPARROW attempts, then 500 normal attempts, then up to 100 additive refinements. The Python equivalent is `realign("./model", sparrow_trials=100, n_trials=500, refinement_trials=100)`. Resume with the same SPARROW count to preserve trial identities. You can increase the normal and additive budgets. Use a fresh study for older interleaved SPARROW searches.
 

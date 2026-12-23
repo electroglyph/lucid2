@@ -995,6 +995,8 @@ def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path):
 
     propose.sparrow_plan = "fixture"
     propose.sparrow_trials = 3
+    audit_study(tmp_path, propose=propose, budget=0)
+    assert seen == list(range(3))
     audit_study(tmp_path, propose=propose, budget=2)
     assert seen == list(range(5))
     audit_study(tmp_path, propose=propose, budget=3)
@@ -1002,3 +1004,14 @@ def test_sparrow_prefix_is_additional_and_resume_keeps_boundary(tmp_path):
     propose.sparrow_trials = 4
     with pytest.raises(ValueError, match="bindings"):
         audit_study(tmp_path, propose=propose, budget=3)
+
+
+def test_zero_base_requires_sparrow_even_with_refinements():
+    from lucid2.search.study import resolve_budget
+
+    assert resolve_budget("balanced", 0, 100, None, None, sparrow=True) == 0
+    with pytest.raises(ValueError, match="SPARROW"):
+        resolve_budget("balanced", 0, 100, None, None)
+    for invalid in (-1, False, 0.0):
+        with pytest.raises(ValueError, match="nonnegative"):
+            resolve_budget("balanced", invalid, 100, None, None, sparrow=True)

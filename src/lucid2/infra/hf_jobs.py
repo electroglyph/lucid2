@@ -134,10 +134,6 @@ class HFJobSpec:
     def __post_init__(self) -> None:
         from lucid2.search.runner import Settings
 
-        resolve_budget(
-            self.budget, self.n_trials, self.refinement_trials,
-            self.early_stop_patience, self.min_improvement,
-        )
         validate_ram_limit(self.ram_limit_gib)
         if self.upload_diagnostics:
             validate_diagnostics_interval(self.diagnostics_interval)
@@ -145,11 +141,15 @@ class HFJobSpec:
             raise ValueError("archive_repo requires archive=True")
         if type(self.batch_size) is not int:
             raise ValueError("batch_size must be a nonnegative integer")
-        Settings.load(
+        settings = Settings.load(
             **{key: getattr(self, key) for key in JOB_SETTINGS},
             custom_code=self.custom_code,
             batch_size=self.batch_size or None,
             startup=self.n_startup_trials,
+        )
+        resolve_budget(
+            self.budget, self.n_trials, self.refinement_trials,
+            self.early_stop_patience, self.min_improvement, sparrow=settings.sparrow,
         )
         Finalists.resolve(
             count=self.finalist_count, passes=self.final_passes, maximum=self.max_final_passes
