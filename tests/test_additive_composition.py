@@ -1296,3 +1296,43 @@ def test_refinement_eta_after_resume(tmp_path, monkeypatch, capsys):
     lines = capsys.readouterr().out.splitlines()
     estimates = [line.split("refinement ETA ")[1] for line in lines if "refinement ETA " in line]
     assert estimates == ["12s", "0s"]
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_refinement_progress_survives_interrupted_selection(tmp_path, monkeypatch, pruned):
+    import json
+    from unittest.mock import Mock
+
+    from lucid2.infra.hub import PeriodicDiagnostics
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    session.unchanged = pruned
+    api = Mock()
+
+    def uploader():
+        upload = PeriodicDiagnostics("org/model", interval=10)
+        upload.api = api
+        return upload
+
+    with monkeypatch.context() as patch:
+        patch.setattr("lucid2.search.study.select", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            run(2, 1, diagnostics=uploader())
+
+    def latest():
+        return json.loads(api.upload_file.call_args.kwargs["path_or_fileobj"])
+
+    assert api.upload_file.call_count == 1
+    assert latest()["refinement_attempts"] == 1
+    assert latest()["completed"] == (2 if pruned else 3)
+    assert "selection" not in latest()
+    title = api.upload_file.call_args.kwargs["commit_message"]
+    assert "3 attempts" in title and f"{latest()['completed']} completed" in title
+    assert "winner" not in title
+    winner = run(2, 1, diagnostics=uploader())
+    assert api.upload_file.call_count == 2
+    assert latest()["selection"]["winner"] == winner.number
+    assert f"winner #{winner.number}" in api.upload_file.call_args.kwargs["commit_message"]
+    run(2, 1, diagnostics=uploader())
+    assert api.upload_file.call_count == 2

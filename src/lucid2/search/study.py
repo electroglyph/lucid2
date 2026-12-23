@@ -619,8 +619,6 @@ def run_study(
                 if t.user_attrs.get("phase") != "composition"
             ]
 
-            previous_completed = len(screening)
-
             def stopped():
                 if not plateau(
                     screening,
@@ -733,7 +731,7 @@ def run_study(
                 study.optimize(
                     objective, n_trials=budget - started, callbacks=[progress]
                 )
-            if diagnostics is not None and len(screening) > previous_completed:
+            if audit_start is not None and refined < refinement_trials:
                 diagnostics(study, prior_compositions + len(screening), final=True)
         if refined < refinement_trials:
             from itertools import islice
@@ -797,17 +795,15 @@ def run_study(
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
 
-        def finish(winner):
-            # Failed and pruned attempts can change the report without adding
-            # a completed trial. Flush after recording the finalist decision.
-            if audit_start is not None:
-                diagnostics(study, len(completed), final=True)
-            return winner
+        # Flush before finalist evaluation, even when the last attempts were
+        # pruned and the completed count stayed the same.
+        if audit_start is not None:
+            diagnostics(study, len(completed), final=True)
 
         if finalists is not None:
             result = select(study, completed, session, scorer, seed, limit, finalists)
             if result is None:
-                return finish(None)
+                return None
             decision = decision_id(attrs, len(completed), finalists.count)
             # More base or refinement attempts can be pruned without changing
             # the decision. Keep the exact reporting boundary for each export.
@@ -823,12 +819,17 @@ def run_study(
                 },
             )
             key = _screening_key(decision, boundary)
-            if key not in current:
+            new_boundary = key not in current
+            if new_boundary:
                 study.set_user_attr(key, boundary)
             key = f"selection_v1/{decision}"
-            if attrs.get(key) != result:
+            new_selection = attrs.get(key) != result
+            if new_selection:
                 study.set_user_attr(key, result)
             winner = next(t for t in completed if t.number == result["winner"])
+            # A resume may finish selection without running another trial.
+            if diagnostics is not None and (new_boundary or new_selection):
+                diagnostics(study, len(completed), final=True)
             if held_out is not None:
                 key = f"holdout_v1/{winner.number}"
                 if key not in attrs:
@@ -854,11 +855,11 @@ def run_study(
                         seed + (finalists.maximum + 2) * len(scorer.prompts),
                     ),
                 )
-            return finish(winner)
+            return winner
         leader = _leader(completed, limit)
         if leader is None:
-            return finish(None)
-        return finish(next(t for t in completed if t.number == leader.number))
+            return None
+        return next(t for t in completed if t.number == leader.number)
 
 
 def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None):

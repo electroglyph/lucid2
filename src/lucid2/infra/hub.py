@@ -310,16 +310,19 @@ class PeriodicDiagnostics:
                     flush=True,
                 )
                 return
+            status = f"{payload.get('attempts', completed)} attempts, {completed} completed trials"
+            if payload.get("selection"):
+                status += f", winner #{payload['selection']['winner']}"
             self.api.upload_file(
                 path_or_fileobj=data,
                 path_in_repo="diagnostics/progress.json",
                 repo_id=self.repo_id,
                 repo_type="model",
-                commit_message=f"update lucid2 diagnostics after {completed} completed trials",
+                commit_message=f"update lucid2 diagnostics after {status}",
             )
             self._uploaded = digest
             print(
-                f"[lucid2] Uploaded diagnostics for {completed} completed trials",
+                f"[lucid2] Uploaded diagnostics for {status}",
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - diagnostics must not interrupt a study
