@@ -39,6 +39,7 @@ _MODEL_FILES = {
     "NOTICE",
     "NOTICE.md",
 }
+_PROGRESS = "diagnostics/progress.json"
 _DIAGNOSTICS = {"audit.json", "lucid2-edit.zip", "s3.json"}
 
 
@@ -166,6 +167,14 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
             shutil.copyfile(path, target)
     if not weights:
         raise ValueError(f"No model weights in {source}")
+    # Publish the final report in the same commit as the weights, including
+    # retries where the periodic uploader never ran. Ignore local progress files.
+    audit = stage / "audit.json"
+    if diagnostics and audit.is_file():
+        progress = stage / _PROGRESS
+        progress.parent.mkdir(exist_ok=True)
+        shutil.copyfile(audit, progress)
+
     from lucid2.reporting.cards import upload_card
 
     text = ""
@@ -315,7 +324,7 @@ class PeriodicDiagnostics:
                 status += f", winner #{payload['selection']['winner']}"
             self.api.upload_file(
                 path_or_fileobj=data,
-                path_in_repo="diagnostics/progress.json",
+                path_in_repo=_PROGRESS,
                 repo_id=self.repo_id,
                 repo_type="model",
                 commit_message=f"update lucid2 diagnostics after {status}",

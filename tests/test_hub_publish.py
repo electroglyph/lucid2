@@ -907,3 +907,33 @@ def test_opt_in_diagnostics_exclude_stale_sidecars(tmp_path, hub, single):
     lucid2.push_model_to_hub(source, "org/model", api=hub, upload_diagnostics=True)
     assert {"s3.json", "audit.json"} <= hub.files.keys()
     assert not any(b"private inputs" in data for data in hub.files.values())
+
+
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_final_publication_refreshes_progress_from_audit(tmp_path, hub, single, enabled):
+    source = tmp_path
+    if single:
+        source = write_gguf(tmp_path / "model.gguf", {}, {"w": (0, [1], bytes(4))})
+    else:
+        write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(tmp_path, source)
+    progress = "diagnostics/progress.json"
+    stale = tmp_path / progress
+    stale.parent.mkdir()
+    stale.write_bytes(b"private stale data")
+    audit = json.dumps({
+        "schema": 2, "attempts": 2, "completed": 1,
+        "trials": [{"trial": 0}],
+        "audit_failures": [{"trial": 1, "state": "PRUNED"}],
+        "selection": {"winner": 0}, "export": {"trial": 0},
+    }).encode()
+    (tmp_path / "audit.json").write_bytes(audit)
+    lucid2.push_model_to_hub(source, "org/model", api=hub, upload_diagnostics=enabled)
+    hub.upload_folder.assert_called_once()
+    hub.upload_file.assert_not_called()
+    if enabled:
+        assert hub.files[progress] == hub.files["audit.json"] == audit
+    else:
+        assert progress not in hub.files and "audit.json" not in hub.files
+    assert stale.read_bytes() == b"private stale data"
