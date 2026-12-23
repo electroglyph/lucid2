@@ -201,6 +201,11 @@ class Local:
             )
         return {k: v.to(self.model.device, copy=True) for k, v in self.cache[key].items()}
 
+    @torch.no_grad()
+    def forward_all_tokens(self, rows):
+        """Run capture hooks without asking the decoder to trim intermediate states."""
+        self.model(**self.batch(rows), use_cache=False)
+
     def get_logits(self, rows):
         return (
             self.model(

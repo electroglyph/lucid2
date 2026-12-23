@@ -372,3 +372,25 @@ def test_normalized_sparrow_diagnostics_and_legacy_window(monkeypatch):
     s.restore()
     with pytest.raises(ValueError, match="Invalid SPARROW"):
         sparrow.validate(s, dict(legacy, writers=[[1, 0]]))
+
+
+def test_retry_last_token_only_capture(monkeypatch):
+    s = fixture(monkeypatch)
+    p = params(s)
+    full = s.local.get_logits
+    expected = s.apply(p)
+    s.restore()
+    s.release_caches()
+
+    def trimmed(rows):
+        return s.local.model(torch.ones(len(rows), 1, 4))
+
+    s.local.get_logits = trimmed
+    s.local.forward_all_tokens = full
+    assert s.apply(p) == expected
+    s.restore()
+    s.release_caches()
+    s.local.forward_all_tokens = trimmed
+    with pytest.raises(IneligibleFit, match="misaligned"):
+        s.apply(p)
+    assert not s.original

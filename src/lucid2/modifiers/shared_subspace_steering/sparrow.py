@@ -212,6 +212,10 @@ def _plan(session):
     return plan, reference, digest.hexdigest()
 
 
+class _TrimmedCapture(Exception):
+    """A decoder may apply its final-logit shortcut inside earlier blocks."""
+
+
 def _capture(session, plan, source, writers, axis=None):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
@@ -223,7 +227,15 @@ def _capture(session, plan, source, writers, axis=None):
     streams = session.g[source].size(1) if connections else 1
     width = session.g[source].size(-1)
 
+    full_forward = getattr(local, "forward_all_tokens", None)
+    retry = callable(full_forward)
+
     def record(key, value, features):
+        if (
+            retry and length > 1 and key not in current
+            and value.shape in ((b, features), (b, 1, features))
+        ):
+            raise _TrimmedCapture
         if (
             key in current
             or value.shape
@@ -276,7 +288,17 @@ def _capture(session, plan, source, writers, axis=None):
         for batch, (b, length), positions, last in plan:
             current = set()
             ends = torch.arange(b) * length + last
-            local.get_logits(batch)
+            try:
+                if retry or not callable(full_forward):
+                    local.get_logits(batch)
+                else:
+                    full_forward(batch)
+            except _TrimmedCapture:
+                # Overwrite any earlier hooks from the interrupted batch.
+                # A second mismatch must fail the ordinary alignment checks.
+                retry = False
+                current.clear()
+                full_forward(batch)
             if len(current) != 1 + len(writers) * (2 if connections else 1):
                 raise IneligibleFit("Missing SPARROW capture")
             start += b if axis is None else len(positions)
