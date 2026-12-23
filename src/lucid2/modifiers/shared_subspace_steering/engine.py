@@ -26,7 +26,7 @@ from .geometry import (
 )
 from .layout import WRITER_PATHS
 from .projection import tensor_stamp
-from .properties import attention_streams, feed_forward, stream_count
+from .properties import attention_streams, feed_forward, stream_count, writer_input
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import (
     stream_allocation,
@@ -213,13 +213,14 @@ def capture(
             execution.append(key)
 
     def hook(key):
-        def record(m, args, out):
+        def record(m, args, kwargs, out):
+            x = writer_input(args, kwargs)
             if guards is not None and connections and key[1] == 0 and valid_guard:
-                values = args[0].reshape(len(batch), -1, args[0].shape[-1])
+                values = x.reshape(len(batch), -1, x.shape[-1])
                 if values.shape[1] != mask.shape[1]:
                     raise ValueError("Misaligned stream guard positions")
                 guards[key].append(values[:, -8].detach().cpu().clone())
-            save(inputs, key, args[0])
+            save(inputs, key, x)
             save(outputs, key, out)
 
         return record
@@ -235,7 +236,7 @@ def capture(
                 layer.register_forward_hook(lambda m, a, o, i=i: save(planes, i, o))
             )
             for j, m in enumerate(writers.get(i, ())):
-                stack.enter_context(m.register_forward_hook(hook((i, j))))
+                stack.enter_context(m.register_forward_hook(hook((i, j)), with_kwargs=True))
         for start in range(0, len(rows), local.batch_size):
             batch = rows[start : start + local.batch_size]
             valid_guard = False

@@ -70,6 +70,14 @@ def parallel(model):
     return getattr(model, "parallel_streams", False)
 
 
+def writer_input(args, kwargs):
+    """Read a projection input without mistaking auxiliary tensors for activations."""
+    value = args[0] if args else kwargs.get("input")
+    if not isinstance(value, Tensor):
+        raise ValueError("Expected a positional or named input tensor for the output writer")
+    return value
+
+
 def plain_linear(module):
     """Include subclasses that retain the standard dense linear operation."""
     return (

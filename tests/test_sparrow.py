@@ -1132,3 +1132,71 @@ def test_three_stream_shared_feed_forward_memory_path():
     parent = Observation(130, dict(parameters=p, mean_kl=.04), .9, .2)
     child = memory_candidate([parent], protect_read=True, max_kld=.1)
     assert child["parent"] == 130 and child["protect_read"] and child["read"] and child["write"]
+
+
+def test_keyword_writer_capture_matches_positional_and_replays(monkeypatch):
+    from lucid2.search.replay import replay
+
+    original = fixture(monkeypatch)
+    p = params(original)
+    expected = original.apply(p)
+    row = dict(parameters=p, sparrow_stats=original.sparrow_stats)
+    original.restore()
+    monkeypatch.setattr(Block, "forward", lambda self, x: x + self.self_attn.o_proj(input=x))
+    keyword = fixture(monkeypatch)
+    assert params(keyword) == p
+    assert replay(keyword, row) == expected
+    keyword.restore()
+    assert not any(m._forward_hooks or m._forward_pre_hooks for m in keyword.local.model.modules())
+
+
+def test_capture_identifies_group_boundary(monkeypatch):
+    from lucid2.search.replay import replay
+
+    s = fixture(monkeypatch)
+    p = dict(params(s), gate=0.)
+    assert s.apply(p)
+    row = dict(parameters=p, sparrow_stats=s.sparrow_stats)
+    s.restore()
+    other = engine.Session(s.local, s.good[:-1], s.good[-1:] + s.bad)
+    with pytest.raises(ValueError, match="capture"):
+        replay(other, row)
+    assert not other.original
+
+
+def test_rejected_open_gate_does_not_hide_feedback_comparison():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(fit="sparrow", writers=[[2, 0], [1, 0]], location=1, source=2,
+             passes=2, strength=1.5, gate=.3, reference_weight=10., clip_feedback=True)
+    history = [NS(number=i, value=v, user_attrs=dict(parameters=dict(p, strength=x),
+               mean_kl=.02, sparrow_stats=dict(feedback_clipped=1)))
+               for i, (v, x) in enumerate([(.4, 1.), (.8, 1.5)])]
+    failed = NS(number=2, user_attrs=dict(rejected=[dict(p, gate=0.)]))
+    proposal, _ = sparrow_choices([p], history, .1, attempts=[*history, failed])
+    assert proposal == {k: v for k, v in p.items() if k != "clip_feedback"}
+
+
+def test_shared_window_skips_rejected_exact_match_on_resume():
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.schedule import shared_window
+
+    plan = [dict(fit="sparrow", location=i, writers=sites, strength=1.5)
+            for i, sites in enumerate(([[0, 0]], [[1, 0]], [[2, 0], [3, 0]], [[3, 0]]))]
+    done = [NS(value=.5, user_attrs=dict(parameters=plan[0]))]
+    source = NS(number=7, value=.9, user_attrs=dict(parameters=dict(plan[2], fit="joint")))
+    for rejected, expected in ((plan[2], plan[3]), (dict(plan[2], strength=2.), plan[2])):
+        assert shared_window(plan[1:], done, [source], None, coverage=True,
+                             tried={proposal_key(rejected)}) == (expected, 7)
+
+
+def test_neighbor_keeps_leading_backfit_rule():
+    from lucid2.search.sampler import sparrow_choices
+
+    plan = [dict(fit="sparrow", location=i, source=i, writers=[[i, 0], [i + 1, 0]],
+                 strength=1.5, gate=.3, reference_weight=10., passes=2, clip_feedback=True)
+            for i in range(2)]
+    winning = {k: v for k, v in plan[0].items() if k != "clip_feedback"}
+    history = [NS(value=.8, user_attrs=dict(parameters=winning))]
+    neighbor, _ = sparrow_choices(plan, history, None)
+    assert neighbor["location"] == 1 and "clip_feedback" not in neighbor

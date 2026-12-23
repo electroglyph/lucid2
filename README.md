@@ -26,7 +26,7 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
-SPARROW and base search can suggest promising writer windows to each other while tuning their own parameters. SPARROW mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Additive refinement reserves opportunities for both SPARROW-only and mixed pairs. Start a fresh SPARROW study for 0.13.17.
+SPARROW and base search can suggest promising writer windows to each other while tuning their own parameters. SPARROW mixes short and wide windows, compares overlapping writer sets at matched settings and tunes each window separately. Additive refinement reserves opportunities for both SPARROW-only and mixed pairs. Start a fresh SPARROW study for 0.13.18.
 
 [SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits measured attention or feed-forward outputs at individual calibration tokens. Multi-writer fits account for norm caps during backfitting on supported backends. Eligible recurrent models can refine memory reads and writes within the SPARROW budget. These changes have synthetic test coverage. Their impact on full-checkpoint compliance and KL remains unverified. It works with one residual stream or several. Lucid2 uses the same ComplianceScorer, KL controls and winner selection for every fit. No LLM judge or extra labeled panel is required.
 

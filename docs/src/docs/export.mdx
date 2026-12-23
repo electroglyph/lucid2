@@ -17,7 +17,7 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
-Start a fresh SPARROW study for 0.13.17. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
+Start a fresh SPARROW study for 0.13.18. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
 
 Keep the source checkpoint, journal, original inputs and compatible backend. Manual replay restores the recorded SPARROW switch and count, joint writer and reasoning calibration switches, and sampling settings. This applies even when a base trial wins. Keep the other study settings unchanged.
 
@@ -33,7 +33,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |
 | `sparrow_stats`, `donor_sparrow_stats` | Capture measurements for each SPARROW component. |
 
-Replay checks recorded calibration position digests and deployed weights. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
+Replay checks recorded calibration position digests and deployed weights. Each digest includes the reference and target group boundary, ordered token IDs, row lengths and retained positions. Padding and batch layout affect cache reuse only. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
 
 ## Packed projection comparisons
 

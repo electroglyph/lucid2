@@ -1233,8 +1233,10 @@ def coverage_due(done, candidate, limit):
     return elapsed > isqrt(misses)
 
 
-def shared_window(plan, done, other, limit, *, coverage):
+def shared_window(plan, done, other, limit, *, coverage, tried=()):
     """Borrow a feasible leader's writer sites, using the receiving fit's recipe."""
+    from .sampler import proposal_key
+
     if not plan or not done or not other or "window_source" in done[-1].user_attrs:
         return None
 
@@ -1270,7 +1272,7 @@ def shared_window(plan, done, other, limit, *, coverage):
             continue
         writers = frozenset(map(tuple, p.get("writers", ())))
         similarity = len(writers & target) / len(writers | target)
-        if similarity > overlap:
+        if similarity > overlap and proposal_key(p) not in tried:
             best, overlap = p, similarity
     if best is not None and not (coverage and best is plan[0]):
         return best, leader.number
@@ -1514,7 +1516,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 t for t in screening if t.state.name == "COMPLETE"
                 and t.user_attrs.get("sparrow_attempt", True) != token_phase
             ])
-            transfer = shared_window(options if count else plan, done, other, max_kld, coverage=bool(count))
+            transfer = shared_window(
+                options if count else plan, done, other, max_kld, coverage=bool(count), tried=tried,
+            )
         candidates = chain(
             (transfer[0],) if transfer else (), options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),

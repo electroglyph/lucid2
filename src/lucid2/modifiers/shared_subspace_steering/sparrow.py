@@ -12,7 +12,7 @@ from . import DEFAULT_UPDATE_LIMIT
 from .geometry import residual_contrasts
 from .layout import WRITER_PATHS
 from .projection import IneligibleFit
-from .properties import attention_streams, connection, feed_forward
+from .properties import attention_streams, connection, feed_forward, writer_input
 
 MAX_ROWS = 40_000
 CACHE_BYTES = 1 << 30
@@ -254,10 +254,10 @@ def _plan(session, limit=None):
     rows = [Prompt(session.system, t) for t in session.good + session.bad]
     batches = []
     lengths = []
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(len(session.good).to_bytes(8, "little"))
     # Replay identifies logical positions. Cached activations also depend
     # on where those tokens appeared in each padded forward pass.
-    layout = hashlib.sha256(len(session.good).to_bytes(8, "little"))
+    layout = hashlib.sha256()
     for start in range(0, len(rows), local.batch_size):
         batch = rows[start : start + local.batch_size]
         inputs = local.batch(batch)
@@ -384,10 +384,10 @@ def _capture(session, plan, source, writers, axis=None):
         for i in writers:
             writer = _writer(session, i)
 
-            def capture_input(module, args, i=i):
-                record(i, args[0], session.x[_site(i)].size(-1))
+            def capture_input(module, args, kwargs, i=i):
+                record(i, writer_input(args, kwargs), session.x[_site(i)].size(-1))
 
-            stack.enter_context(writer.register_forward_pre_hook(capture_input))
+            stack.enter_context(writer.register_forward_pre_hook(capture_input, with_kwargs=True))
             if i in connections:
                 module, slot = connections[i]
 

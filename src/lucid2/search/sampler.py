@@ -441,12 +441,14 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
     stalls = Counter()
     attempted = Counter()
     totals = Counter()
+    failed = set()
     # Only completed observations have normalized rewards. Replay rejections
     # in journal order so a later improvement can clear earlier stalls.
     completed = {t.number: t for t in history} if attempts is not None else None
     for entry in history if attempts is None else attempts:
         for rejected in entry.user_attrs.get("rejected", ()):
             if rejected["fit"] == "sparrow" and "parent" not in rejected:
+                failed.add(proposal_key(rejected))
                 loc = rejected["location"]
                 attempted[loc] += 1
                 stalls[loc] += 1
@@ -484,15 +486,23 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         rows = [t for t in history if t.user_attrs["parameters"]["location"] == loc]
         leader = best[loc]
         p = leader.user_attrs["parameters"]
-        # Compare one change at a time on an improving multi-writer window.
+        # Rejected matches have no score. Skip them before deciding whether
+        # to compare clipping, follow a direction or explore a neighbor.
         if (len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2
                 and p.get("gate") and not any(t.user_attrs["parameters"]["gate"] == 0 for t in rows)):
-            matched = dict(p, gate=0.0)
-        elif (p.get("clip_feedback") and leader.user_attrs.get("sparrow_stats", {}).get("feedback_clipped")
-              and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
-            matched = {k: v for k, v in p.items() if k != "clip_feedback"}
-        else:
-            matched = _sparrow_direction(leader, rows, limit)
+            opened = dict(p, gate=0.0)
+            if proposal_key(opened) not in failed:
+                matched = opened
+        if (matched is None and p.get("clip_feedback")
+                and leader.user_attrs.get("sparrow_stats", {}).get("feedback_clipped")
+                and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
+            alternative = {k: v for k, v in p.items() if k != "clip_feedback"}
+            if proposal_key(alternative) not in failed:
+                matched = alternative
+        if matched is None:
+            step = _sparrow_direction(leader, rows, limit)
+            if step is not None and proposal_key(step) not in failed:
+                matched = step
         # Let regular coverage explore new depths. Probe a neighbor when
         # the leader stalls, or when too few distinct windows have evidence.
         stalled = rows[-1] is history[-1] and stalls[loc] >= isqrt(attempted[loc])
@@ -517,6 +527,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         if neighbor is not None:
             keys = ("strength", "gate", "reference_weight", "projection")
             matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
+            if anchor.get("passes") == 2 and not anchor.get("clip_feedback"):
+                matched.pop("clip_feedback", None)
 
     # Retry different windows on collisions, including previously unseen targets.
     by_location = {p["location"]: p for p in choices}
