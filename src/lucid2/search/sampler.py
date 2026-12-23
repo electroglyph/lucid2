@@ -396,6 +396,74 @@ def strength_range(history, limit):
     return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
+def sparrow_choices(choices, history, limit):
+    """Compare neighboring writer sets at matched settings, then tune locally."""
+    from collections import Counter
+
+    best = {}
+    stalls = Counter()
+    attempted = set()
+    totals = Counter()
+    for trial in history:
+        attrs = trial.user_attrs
+        loc = attrs["parameters"]["location"]
+        attempted.add(loc)
+        for rejected in attrs.get("rejected", ()):
+            if rejected["fit"] == "sparrow":
+                attempted.add(rejected["location"])
+                stalls[rejected["location"]] += 1
+        if limit is not None and attrs["mean_kl"] >= limit:
+            stalls[loc] += 1
+        elif loc not in best or trial.value > best[loc].value:
+            best[loc] = trial
+            stalls[loc] = 0
+            totals[loc] = trial.value
+        else:
+            stalls[loc] += 1
+            totals[loc] += trial.value
+
+    def sites(p):
+        return frozenset(map(tuple, p["writers"]))
+
+    def priority(loc):
+        # Consecutive failures reduce proposal priority only. A new best resets it.
+        # Blend the peak with the mean since that peak. Ramp up the
+        # discount gradually so a close second measurement keeps priority.
+        count = stalls[loc]
+        mean = totals[loc] / (1 + count)
+        return (best[loc].value + mean) / (2 * (1 + (count / (count + 2)) ** 2))
+
+    leaders = sorted(best, key=priority, reverse=True)
+    matched = None
+    if leaders and len(history) % 2 == 0:
+        anchor = best[leaders[0]].user_attrs["parameters"]
+        center = sites(anchor)
+        support = Counter()
+        for loc in leaders:
+            for site in sites(best[loc].user_attrs["parameters"]):
+                support[site] += priority(loc)
+
+        def distance(p):
+            writers = sites(p)
+            return (len(center ^ writers), -sum(support[w] for w in sorted(writers)),
+                    abs(p["source"] - anchor["source"]), p["location"])
+
+        neighbor = min(
+            (p for p in choices if p["location"] not in attempted and center & sites(p)),
+            key=distance, default=None,
+        )
+        if neighbor is not None:
+            keys = ("strength", "gate", "reference_weight", "projection")
+            matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
+
+    # Retry different windows on collisions, including previously unseen targets.
+    by_location = {p["location"]: p for p in choices}
+    ordered = [by_location[k] for k in leaders if k in by_location]
+    ordered.extend(p for p in choices if p["location"] not in attempted)
+    ordered.extend(p for p in choices if p["location"] in attempted and p["location"] not in best)
+    return matched, (ordered[i % len(ordered)] for i in range(16))
+
+
 def proposals(
     plan,
     completed,
@@ -457,7 +525,11 @@ def proposals(
         # Packed methods and parallel rank limits depend on the window.
         # Keep dense locations in the GP so it can learn interactions.
         windows = None
-        if (
+        if fit == "sparrow":
+            matched, windows = sparrow_choices(choices, history[fit], max_kld)
+            if matched is not None:
+                yield matched
+        elif (
             fit in ("joint", "oblique", "principal")
             or (fit == "regression" and (parallel or projections))
         ):
@@ -516,6 +588,8 @@ def proposals(
                 if windows else full_space
             )
             rows = history[fit]
+            if fit == "sparrow":
+                rows = [t for t in rows if t.user_attrs["parameters"]["location"] == base["location"]]
             if fit == "principal":
                 family = principal_family(base)
                 rows = [

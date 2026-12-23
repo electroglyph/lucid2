@@ -96,8 +96,11 @@ def locations(session):
     ]
     labels = list(getattr(session, "modes", {}))
     seen = set()
-    for span in (2, 4, 1, 8, 12, 3, 5, 6, 7, 9, 10, 11):
-        for t in order:
+    # Rotate the starting span across depths, retaining every target/span pair.
+    spans = (2, 4, 8, 1, 12, 3, 5, 6, 7, 9, 10, 11)
+    for offset in range(len(spans)):
+        for index, t in enumerate(order):
+            span = spans[(offset + index) % len(spans)]
             writers = window(session.sparrow_sites, t, span)
             key = t, tuple(i for i, _ in writers)
             if not writers or key in seen:

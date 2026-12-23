@@ -230,6 +230,7 @@ def test_search_and_reporting(monkeypatch):
     row["sparrow_trials"] = 3
     card = s3_card(row, [row])
     assert "3 attempts allocated before base search, 1 completed" in card
+    assert "Distinct SPARROW windows screened** 1" in card
     assert "**Gate** disabled" in card
     choices = [p for p in locations(s) if p["fit"] == "sparrow"]
     candidate = next(proposals(choices, study.trials, 15))
@@ -279,7 +280,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == 1 << 54
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -808,3 +809,56 @@ def test_mode_observation_cleanup_after_failure():
     with pytest.raises(RuntimeError, match="fixture failure"):
         generate_with_tokens(NS(local=local, generate=fail), ["row"], 999)
     assert vars(local) == dict(seed=4, _observe_content=previous)
+
+
+def test_token_coverage_interleaves_spans(monkeypatch):
+    scores = {i: i for i in range(24)}
+    monkeypatch.setattr(sparrow, "residual_contrasts", lambda *_: (scores, scores))
+    s = NS(g=scores, b={}, sparrow_sites=tuple(scores))
+    plan = list(sparrow.locations(s))
+    assert {p["span"] for p in plan[:3]} == {2, 4, 8}
+    assert len(plan) == len({(p["source"], tuple(map(tuple, p["writers"]))) for p in plan})
+    assert len(plan) == sum(min(i + 1, 12) for i in scores)
+
+
+def test_token_optimizer_expands_overlapping_leaders():
+    from lucid2.search.balance import Observation
+    from lucid2.search.sampler import proposals
+
+    plan = [
+        dict(fit="sparrow", location=j, source=i, span=n,
+             writers=sparrow.window(range(40), i, n), passes=2,
+             strength=1.5, gate=.3, reference_weight=10., ridge=.01)
+        for j, (i, n) in enumerate([(19, 2), (20, 2), (38, 11), (20, 3), (38, 10), (19, 3)])
+    ]
+
+    def draw(scores, limit=.1):
+        history = [
+            Observation(j, dict(parameters=dict(plan[k], strength=1.7), mean_kl=.05 if k != 2 else .08),
+                        scores[k], .3)
+            for j, k in enumerate([0, 1] + [2] * 8)
+        ]
+        return next(proposals(plan, history, 888, max_kld=limit))
+
+    p = draw([.68, .625, .25])
+    assert p == dict(plan[3], strength=1.7)
+    assert draw([.1, .2, .95]) == dict(plan[4], strength=1.7)
+    assert draw([.68, .625, .95], .07) == p
+
+
+def test_sparrow_close_followup_retains_leader():
+    from lucid2.search.sampler import sparrow_choices
+
+    choices = [dict(location=i, writers=[[i, 0]], source=i) for i in range(2)]
+
+    def first(values):
+        history = [
+            NS(user_attrs=dict(parameters=choices[i], mean_kl=.05), value=v)
+            for i, v in [(0, .42), (1, .55), *((1, score) for score in values)]
+        ]
+        _, windows = sparrow_choices(choices, history, .1)
+        return next(windows)["location"]
+
+    assert first([.50]) == 1
+    assert first([.30, .25, .24]) == 0
+    assert first([.30, .25, .24, .56]) == 1

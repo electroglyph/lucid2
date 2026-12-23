@@ -57,6 +57,14 @@ This example allows 600 screening attempts and up to 100 additional refinements.
 
 On resume, repeat the SPARROW count. The base and additive budgets are cumulative and can increase independently. Use a fresh directory for a different SPARROW count, changed mode or writer plan, or a study from the older interleaved scheduler. For manual replay, see [export and recovery](/export#replay-a-sparrow-edit).
 
+### Window selection
+
+Version 0.13.11 rotates starting spans across depth bands to cover different widths early. Every eligible target and distinct writer set remains reachable. As in [upstream SPARROW](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1/search.py), target depth and span describe separate choices. Lucid2 uses the actual writer sets to compare nearby windows. Location numbers identify windows within a study and have no geometric meaning.
+
+For adaptive proposals, each window blends its best feasible balance with the average since that best. Repeated stalls gradually reduce priority, with rejected and over-limit attempts contributing zero to the average. An improvement resets the discount. This affects proposals only. With an even number of completed observations, the sampler first tries an unseen overlapping window at the leader’s strength, gate, reference weight and storage projection. It prefers fewer changed writers, then writers supported by other feasible windows and a nearby target. The Gaussian process tunes parameters from observations of the selected window alone. Coverage and strength probes retain their own scheduling rules.
+
+Start a fresh SPARROW study when upgrading from an earlier version. In diagnostics compare `parameters.source`, `span` and `writers` across trials to distinguish parameter tuning from window changes. The reported balance and ranking remain unchanged.
+
 ### Which writers qualify
 
 Lucid2 measures each attention output’s effect on its block. A writer must have independently writable storage and a single invocation aligned with token positions. A window spans one to twelve blocks ending at the target. It may skip blocks without eligible writers, so span and writer count can differ. Windows with the same target and ordered writers appear once.

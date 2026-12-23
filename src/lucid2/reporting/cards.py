@@ -696,6 +696,13 @@ def _run_summary(row, table, trials=()):
                 f"- **SPARROW budget** {row['sparrow_trials']} attempts allocated before base search, "
                 f"{completed} completed before additive refinement."
             )
+            windows = {
+                (p["source"], tuple(map(tuple, p["writers"])))
+                for p in (t["parameters"] for t in trials)
+                if p["fit"] == "sparrow" and "composition" not in p and "source" in p and "writers" in p
+            }
+            if windows:
+                lines.append(f"- **Distinct SPARROW windows screened** {len(windows)}")
         if row.get("refinement_trials") is not None and row.get("refinement_attempts") is not None:
             lines.append(
                 f"- **Additive refinement** {row['refinement_attempts']} of "

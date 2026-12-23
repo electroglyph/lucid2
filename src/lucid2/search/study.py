@@ -269,7 +269,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(composition and not hasattr(session, "capture_composition"), 44)
     encoded = storage_policy(session)
     enable(encoded, 46)
-    enable(getattr(propose, "sparrow_plan", None), 54)
+    enable(getattr(propose, "sparrow_plan", None), 54, 58)
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
