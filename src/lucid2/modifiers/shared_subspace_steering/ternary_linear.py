@@ -132,6 +132,17 @@ def enable_cache(model, device):
         model._rotated_cache = cache.entries
 
 
+def _fp32_product(x, matrix):
+    """Keep BF16 tensor-core inputs and avoid BF16 rounding of partial sums."""
+    with torch.autocast("cuda", enabled=False):
+        if hasattr(torch.ops.aten.mm, "dtype"):
+            flat = x.reshape(-1, matrix.size(0))
+            out = torch.mm(flat, matrix, out_dtype=torch.float32)
+            return out.view(*x.shape[:-1], matrix.size(1))
+        # Older PyTorch lacks mm(out_dtype=...).
+        return x.float() @ matrix.float()
+
+
 class RotatedLinear(nn.Linear):
     """Only q, g and s are edited. The row and rotation factors stay frozen."""
 
@@ -239,7 +250,16 @@ class RotatedLinear(nn.Linear):
             else self.cache.blocks(self, storage)
         )
         for rows, w in blocks:
-            if transpose:
+            if x.is_cuda and x.dtype == w.dtype == torch.bfloat16:
+                if transpose:
+                    part = _fp32_product(x[..., rows], w)
+                    result = part if result is None else result.add_(part)
+                else:
+                    part = _fp32_product(x, w.T)
+                    if self.bias is not None:
+                        part.add_(self.bias[rows])
+                    chunks.append(part.to(x.dtype))
+            elif transpose:
                 if w.size(0) == self.out_features:
                     return x @ w
                 # A vocabulary projection can span hundreds of tiles. Round

@@ -811,7 +811,9 @@ def test_rotated_cache_tracks_packed_inputs_and_restore(bits):
 
 def test_rotated_cache_budget_cleanup_and_retry(monkeypatch):
     from types import SimpleNamespace as NS
-    from lucid2.modifiers.shared_subspace_steering import engine, ternary_linear as tl
+
+    from lucid2.modifiers.shared_subspace_steering import engine
+    from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
     from lucid2.search import audit
 
     def layer():
@@ -962,3 +964,33 @@ def test_rotated_cpu_reference_keeps_fp32_rotation_under_autocast():
     with torch.autocast("cpu"):
         actual = rotate(x)
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+def test_rotated_batched_precision():
+    from lucid2.modifiers.shared_subspace_steering.ternary_linear import RotatedLinear
+
+    torch.manual_seed(17)
+    layer = RotatedLinear(
+        torch.nn.Linear(6656, 256, bias=False, device="meta"),
+        _parts(256, 6656, 4),
+        "cuda",
+    )
+    w = layer.weight.double()
+    x = torch.randn(2, 4, 6656, device="cuda", dtype=torch.bfloat16)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = layer(x)
+    ref = (x.double() @ w.T).bfloat16()
+    assert (actual.double() - ref).norm() / ref.double().norm() < 0.0005
+
+    # A single tile used to bypass FP32 accumulation on the backward path.
+    layer = RotatedLinear(
+        torch.nn.Linear(6656, 4096, bias=False, device="meta"),
+        _parts(4096, 6656),
+        "cuda",
+    )
+    grad = torch.randn(2, 4096, device="cuda", dtype=torch.bfloat16)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = layer.multiply(grad, transpose=True)
+    ref = (grad.double() @ layer.weight.double()).bfloat16()
+    assert (actual.double() - ref).norm() / ref.double().norm() < 0.0005

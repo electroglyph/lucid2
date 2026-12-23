@@ -228,7 +228,8 @@ def load(root, device=None):
     _bind_weights(model, weights, codec, device)
     backend = "triton" if any(m.backend for m in codec.modules.values()) else "torch"
     platform = "rocm" if device.type == "cuda" and torch.version.hip else device.type
-    codec.ternary_decode = f"{platform}-{backend}-v1"
+    revision = "v2" if device.type == "cuda" else "v1"
+    codec.ternary_decode = f"{platform}-{backend}-{revision}"
     model.s3_codec = codec
     if (root / "generation_config.json").exists():
         model.generation_config = GenerationConfig.from_pretrained(
