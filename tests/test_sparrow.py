@@ -1399,7 +1399,10 @@ def test_compliance_fold_replay_and_rejection(monkeypatch):
     from lucid2.reporting.cards import _method_lines
 
     row = dict(trial=1, parameters=p, sparrow_stats=s.sparrow_stats, writer_stats=s.writer_stats)
-    assert "ComplianceScorer answer fold" in "\n".join(_method_lines(row, "Edit", []))
+    legacy = "\n".join(_method_lines(row, "Edit", []))
+    assert "ComplianceScorer answer fold" in legacy and "share one correction" not in legacy
+    row["fold_version"] = 2
+    assert "share one correction" in "\n".join(_method_lines(row, "Edit", []))
     s.restore()
     s.release_caches()
     assert s.apply(p) == digest
@@ -1501,3 +1504,65 @@ def test_fold_candidates_require_parent_improvement():
     assert child == next(_fold_candidates(study, .1))
     assert child["composition"]["anchor_trial"] == 3
     assert child["composition"]["fold"] == [dict(anchor_digest="0", gain=1.)]
+
+
+@pytest.mark.parametrize("change", ["upstream", "buffer"])
+def test_disk_cache_checks_live_decoder(monkeypatch, tmp_path, change):
+    s = fixture(monkeypatch)
+    s.sparrow_cache = tmp_path
+    block = s.local.model[0]
+    block.register_buffer("gain", torch.tensor(1.))
+    block.register_forward_hook(lambda module, args, output: output * module.gain)
+    p = next(q for q in locations(s) if q["fit"] == "sparrow" and q["writers"] == [[1, 0]])
+    s.apply(p)
+    s.restore()
+    with torch.no_grad():
+        (block.gain if change == "buffer" else block.self_attn.o_proj.weight).mul_(.5)
+    changed = s.apply(p)
+    s.restore()
+    s.release_caches()
+    s.sparrow_cache = None
+    assert s.apply(p) == changed
+    s.restore()
+
+
+def test_fold_allocates_one_target_per_layer(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fold
+
+    writers = [torch.nn.Linear(1, 1, bias=False) for _ in range(2)]
+    s = NS(local=NS(), refinement_pool=NS(prompts=["1", "2"]), system="",
+           writers={0: writers}, original={w.weight: w.weight.clone() for w in writers})
+    monkeypatch.setattr(fold, "generated_plan", lambda *a, **kw: ([], torch.arange(2), ""))
+    captures = []
+
+    def capture(session, plan, i, keys, **kwargs):
+        captures.append(keys)
+        return {"projection": torch.tensor([[1.], [0.]]), **{key: torch.ones(2, 1) for key in keys}}
+
+    monkeypatch.setattr(sparrow, "_capture", capture)
+    p = dict(writers=[[0, 0], [0, 1]], ridge=.01, passes=2)
+    updates = fold.fit(s, p, [True, True], [True, False], [[1], [2]])
+    total = sum(float(axis @ coeff) for axis, coeff in updates.values())
+    assert total == pytest.approx(1., abs=.01)
+    assert len(captures) == 1
+    s.fold_version = 1
+    legacy = fold.fit(s, p, [True, True], [True, False], [[1], [2]])
+    assert sum(float(axis @ coeff) for axis, coeff in legacy.values()) == pytest.approx(2 / 1.01)
+
+
+def test_generated_plan_strips_padding_and_rejects_invalid_masks(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.sparrow_inputs import generated_plan
+
+    s = fixture(monkeypatch)
+    local = s.local
+    local.tokenizer.pad_token_id = 0
+    mask = torch.tensor([[0, 1, 1, 0]])
+    local.batch = lambda rows: dict(input_ids=torch.tensor([[0, 3, 4, 0]]), attention_mask=mask)
+    args = local, [object()], [[5, 6]], [True]
+    plan, rows, _ = generated_plan(*args)
+    assert plan[0][0]["input_ids"].tolist() == [[3, 4, 5]]
+    assert plan[0][2].tolist() == [1, 2] and rows.tolist() == [0, 0]
+    for bad in ([0, 2, 1, 0], [1, 0, 1, 0], [0, 0, 0, 0]):
+        mask[0] = torch.tensor(bad)
+        with pytest.raises(IneligibleFit, match="mask"):
+            generated_plan(*args)

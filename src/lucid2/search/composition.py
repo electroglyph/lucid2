@@ -623,6 +623,8 @@ def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
                     trial.set_user_attr("composition_probes", [*probes, probe])
                     trial.set_user_attr("digest", digest)
                     trial.set_user_attr("writer_stats", session.writer_stats)
+                    if "fold" in spec:
+                        trial.set_user_attr("fold_version", getattr(session, "fold_version", 2))
                     if params.get("fit") == "sparrow":
                         trial.set_user_attr("sparrow_stats", session.sparrow_stats)
                     if spec.get("donor", {}).get("fit") == "sparrow":

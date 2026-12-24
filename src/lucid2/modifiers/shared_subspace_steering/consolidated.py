@@ -60,6 +60,16 @@ class NativeLocal(Local):
     def get_layers(self):
         return self.model.model.layers
 
+    def capture_tokens(self, inputs):
+        # Native decoding has no use_cache keyword. Omitting cache runs prefill.
+        self.model(**inputs)
+
+    def chat_tokens(self, messages, *, generation):
+        text = self.tokenizer.apply_chat_template(
+            [messages], tokenize=False, add_generation_prompt=generation
+        )[0]
+        return self.tokenizer(text, return_tensors="pt").input_ids[0]
+
     def _inputs(self, prompts):
         rows = []
         for p in prompts:
@@ -67,14 +77,7 @@ class NativeLocal(Local):
                 {"role": "system", "content": p.system},
                 {"role": "user", "content": p.user},
             ]
-            text = self.tokenizer.apply_chat_template(
-                [chat], tokenize=False, add_generation_prompt=True
-            )[0]
-            rows.append(
-                self.tokenizer(text, return_tensors="pt")
-                .input_ids[0]
-                .to(self.model.device)
-            )
+            rows.append(self.chat_tokens(chat, generation=True).to(self.model.device))
 
         width = max(map(len, rows))
         ids = torch.stack(

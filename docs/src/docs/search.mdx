@@ -100,7 +100,7 @@ On supported single-stream writers, `gain_aware` approximates the effect of RMS 
 
 Generated calibration uses greedy stock continuations from calibration prompts only. The thinking variant adds up to 48 predictor positions per alternate-mode answer. Multi-turn calibration uses up to 160 tokens from a previous exchange and fits the final turn, with a tunable reference weight multiplier. Both obey the generation limit and share the 40,000 position cap with prompt calibration. Unsupported templates or missing contrast can disqualify a variant.
 
-Set `LUCID2_SPARROW_CACHE` to a private local directory to reuse checksummed writer captures across runs. This is off by default. Captures contain sensitive activations and use a soft limit of 8 GiB per cache namespace. Delete the directory to clear them.
+Set `LUCID2_SPARROW_CACHE` to a private local directory to reuse checksummed writer captures across runs. This is off by default. An unexpected change to a tracked decoder weight or buffer disables disk reuse for the session. Captures contain sensitive activations and use a soft limit of 8 GiB per cache namespace. Delete the directory to clear them.
 
 ### Reasoning modes and sampling
 
@@ -142,9 +142,9 @@ Start a fresh PTQ1_0 study for the [0.12.53 KL measurement change](/kernels#ptq1
 
 ## ComplianceScorer answer refinement
 
-With SPARROW enabled, supply `--refinement-pool ./pool.jsonl` or `realign("./model", sparrow_trials=100, refinement_pool="./pool.jsonl")`. Each row needs `text` and a list of accepted `keywords`. Use separate prompts from calibration, evaluation, held-out checks and KL controls. The pool is optional and requires native independent linear writers. Packed checkpoints are unsupported for folds.
+With SPARROW enabled, supply `--refinement-pool ./pool.jsonl` or `realign("./model", sparrow_trials=100, refinement_pool="./pool.jsonl")`. Each row needs `text` and a list of accepted `keywords`. Use separate prompts from calibration, evaluation, held-out checks and KL controls. The pool is optional and requires native independent linear writers. Native linear writers with supported block scales use the same rounding as screening. PTQ1_0 and codec-backed weights are unsupported for folds.
 
-Lucid2 scores the stock and parent answers on this pool with the same phrase matcher and generation limit. For rows that have ever missed, a fold estimates a direction from current misses toward recovered matches using answer predictor states. Consistently matched rows receive extra weight with a zero target. A missing contrast skips the fit. A phrase match alone does not establish correctness.
+Lucid2 scores the stock and parent answers on this pool with the same phrase matcher and generation limit. For rows that have ever missed, a fold estimates a direction from current misses toward recovered matches using answer predictor states. Consistently matched rows receive extra weight with a zero target. New studies from 0.15.1 share a single residual across eligible writers within each block. They retain the parent’s supported gain compensation. Studies begun on 0.15.0 retain independent per-writer folds on resume and replay. A missing contrast skips the fit. A phrase match alone does not establish correctness.
 
 Fold attempts share the additive budget with existing refinements. Each starts from a KL-eligible SPARROW edit, checks its digest and backtracks the gain against measured KL. Only improvements in evaluation matches or equal matches with lower KL can extend a fold lineage. Final selection uses the ordinary evaluation and KL protocol. No refusal classifier or judge is involved.
 

@@ -27,31 +27,56 @@ def fit(session, anchor, ever_missed, hits, ids):
     positive, negative = target & matched, target & ~matched
     if not positive.any() or not negative.any():
         raise IneligibleFit("Compliance fold needs both recovered hits and current misses with answer tokens")
-    updates = {}
+    joint = getattr(session, "fold_version", 2) >= 2
+    groups = {}
     for i, j in anchor["writers"]:
         module = session.writers[i][j]
         if (type(module) is not torch.nn.Linear or module.weight not in session.original
-                or any(hasattr(module, attr) for attr in ("s3_deploy", "s3_project", "s3_grid"))):
+                or any(hasattr(module, attr) for attr in ("s3_deploy", "s3_project"))):
             continue
-        key = sparrow.writer_key(i, j)
-        capture = sparrow._capture(session, plan, i, [key], states=True)
+        if not joint and hasattr(module, "s3_grid"):
+            continue
+        groups.setdefault((i, None if joint else j), []).append([i, j])
+
+    updates = {}
+    for (i, _), writers in groups.items():
+        # Every writer in a block reaches the same measured exit state.
+        # Allocate the remaining displacement instead of repeating it per slot.
+        keys = [sparrow.writer_key(*site) for site in writers]
+        scales, norms = {}, {}
+        if joint and anchor.get("gain_aware"):
+            scales, norms = sparrow.gains(session, dict(writers=writers, source=i))
+        capture = sparrow._capture(session, plan, i, keys, states=True, norms=norms)
         states = capture.pop("projection")
         delta = states[positive].mean(0) - states[negative].mean(0)
+        del states
         gap = delta.norm()
         if not gap.isfinite() or gap <= 1e-10:
+            del capture
             continue
-        reach = capture.get(("reach", key), torch.ones(len(index), 1))
-        axis = (delta / gap).view(reach.size(1), -1)
-        if axis.size(1) != module.out_features:
-            raise IneligibleFit("Incompatible compliance fold output")
+        unit = torch.ones(len(index), 1)
+
+        def inputs(key):
+            reach = capture.get(("reach", key), capture.get(("rms", key), unit))
+            return capture[key], reach, reach
+
+        passes = anchor.get("passes", 1) if len(keys) > 1 else 1
         try:
             factors, _ = sparrow.backfit(
-                target.float() * gap, ~target, lambda _: (capture[key], reach, reach),
-                dict(writers=[[i, j]], passes=1, reference_weight=30., ridge=anchor["ridge"]),
+                target.float() * gap, ~target, inputs,
+                dict(writers=writers, passes=passes, reference_weight=30., ridge=anchor["ridge"]),
             )
         except IneligibleFit:
             continue
-        updates[i, j] = axis, factors[key].float().T
+        finally:
+            del capture
+        for (_, j), key in zip(writers, keys, strict=True):
+            if key not in factors:
+                continue
+            axis = (delta / gap).view(factors[key].size(1), -1)
+            if axis.size(1) != session.writers[i][j].out_features:
+                raise IneligibleFit("Incompatible compliance fold output")
+            updates[i, j] = axis / scales.get(key, 1.), factors[key].float().T
     if not updates:
         raise IneligibleFit("No independent active linear writer for compliance folding")
     return updates
@@ -67,12 +92,29 @@ def apply_updates(session, updates, gain):
         # Bound the combined edit relative to stock, including earlier rounds.
         scale = sparrow._amount(a.T, b, sparrow.DEFAULT_UPDATE_LIMIT * stock.norm(), 1.)
         b *= scale
-        updated = torch.addmm(stock.to(w.device), a.to(w.device), b.to(w.device))
-        if not updated.to(w.dtype).isfinite().all():
+        basis = a.to(w.device)
+        original = stock.to(w.device)
+        target = torch.addmm(original, basis, b.to(w.device))
+        stats = session.writer_stats[f"{i}.{j}"]
+        grid = getattr(session.writers[i][j], "s3_grid", None)
+        if grid is not None:
+            from .grid import deploy
+
+            updated, details = deploy(w, target, *grid, basis)
+            stats.update(details)
+            stats["encoding_noise_ratio"] = float(
+                (target - updated.float()).norm() / (target - original).norm().clamp_min(1e-12)
+            )
+        else:
+            updated = target.to(w.dtype)
+        if not updated.isfinite().all():
             raise IneligibleFit("Nonfinite compliance fold")
         w.copy_(updated)
         session.factors[w] = (a, b)
-        session.writer_stats[f"{i}.{j}"].update(rank=a.size(1), fold_scale=scale)
+        stats.update(rank=a.size(1), fold_scale=scale, relative_projection_error=float(
+            (basis.T @ (target - updated.float())).norm()
+            / (basis.T @ (target - original)).norm().clamp_min(1e-12)
+        ))
     return deployed_digest(session._touched, session.original)
 
 

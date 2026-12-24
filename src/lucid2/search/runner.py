@@ -750,7 +750,10 @@ def run_search(
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
                     raise ValueError("Compliance folding requires native independent linear weights")
                 session.refinement_pool = pool
+                session.fold_version = metadata.get("fold_version", 1) if previous.get("study") else 2
                 identity["refinement_pool"] = fingerprint(pool)
+                if session.fold_version >= 2:
+                    identity["fold_version"] = session.fold_version
             if root := os.environ.get("LUCID2_SPARROW_CACHE"):
                 from lucid2 import __version__
 
@@ -792,6 +795,7 @@ def run_search(
                 "settings": {
                     k: v for k, v in asdict(settings).items() if k != "system_prompt"
                 },
+                **({"fold_version": session.fold_version} if pool is not None else {}),
                 "scorer": "ComplianceScorer",
                 "draws": len(scorer.prompts),
                 "windows": session.windows,

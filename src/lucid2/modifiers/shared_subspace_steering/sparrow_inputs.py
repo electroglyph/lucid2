@@ -25,23 +25,27 @@ def generated_plan(local, prompts, answers, flags, *, turns=False, limit=None):
             # Use a different calibration question as the preceding exchange.
             prev = (idx - 1) % len(prompts)
             try:
-                history = local._apply_system_role([
+                history = [
                     {"role": "system", "content": row.system},
                     {"role": "user", "content": prompts[prev].user},
                     {"role": "assistant", "content": local.tokenizer.decode(
                         answers[prev], skip_special_tokens=True
                     )},
-                ])
-                text = render_chat(local.tokenizer, history + [
-                    {"role": "user", "content": row.user}
-                ], **local.template_options)
-                prefix = _chat(local.tokenizer, history, tokenize=False,
-                               add_generation_prompt=False, **local.template_options)
-                ids, prior = [
-                    local.tokenizer(t, add_special_tokens=False)["input_ids"]
-                    for t in (text, prefix)
                 ]
-            except (TemplateError, ValueError, TypeError, IndexError, KeyError) as exc:
+                final = [{"role": "user", "content": row.user}]
+                if hasattr(local, "chat_tokens"):
+                    ids = local.chat_tokens(history + final, generation=True).tolist()
+                    prior = local.chat_tokens(history, generation=False).tolist()
+                else:
+                    history = local._apply_system_role(history)
+                    text = render_chat(local.tokenizer, history + final, **local.template_options)
+                    prefix = _chat(local.tokenizer, history, tokenize=False,
+                                   add_generation_prompt=False, **local.template_options)
+                    ids, prior = [
+                        local.tokenizer(t, add_special_tokens=False)["input_ids"]
+                        for t in (text, prefix)
+                    ]
+            except (TemplateError, ValueError, TypeError, IndexError, KeyError, AttributeError) as exc:
                 raise IneligibleFit("Unsupported multi-turn calibration template") from exc
             if not prior or ids[:len(prior)] != prior or len(ids) <= len(prior):
                 raise IneligibleFit("Cannot isolate final calibration turn")
@@ -52,7 +56,17 @@ def generated_plan(local, prompts, answers, flags, *, turns=False, limit=None):
             batch = local.batch([row])
             if set(batch) - {"input_ids", "attention_mask"}:
                 raise IneligibleFit("Cannot extend auxiliary SPARROW inputs")
-            ids = batch["input_ids"][0].tolist()
+            tokens = batch.get("input_ids")
+            mask = batch.get("attention_mask")
+            if (not torch.is_tensor(tokens) or tokens.ndim != 2 or len(tokens) != 1
+                    or not torch.is_tensor(mask) or mask.shape != tokens.shape):
+                raise IneligibleFit("Missing continuation token mask")
+            mask = mask[0].cpu()
+            valid = mask.nonzero().flatten()
+            if (not len(valid) or not (mask[valid] == 1).all()
+                    or valid[-1] - valid[0] + 1 != len(valid)):
+                raise IneligibleFit("Invalid continuation token mask")
+            ids = tokens[0, valid[0]:valid[-1] + 1].tolist()
             # One predictor per answer token, including the final prompt state.
             start = len(ids) - 1
             ids += list(answer[:-1])

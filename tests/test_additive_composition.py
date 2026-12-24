@@ -1744,6 +1744,7 @@ def test_fold_budget_resume_and_diagnostics(tmp_path, monkeypatch):
         trials = sorted(payload["trials"], key=lambda t: t["trial"])
         assert len(trials) == 5
         assert trials[2]["sparrow_stats"]["generated_positions"] == 2
+        assert trials[2]["fold_version"] == 2 and "fold_version" not in trials[3]
         assert "capture_digest" not in trials[2]["sparrow_stats"]
         return [t["parameters"]["composition"] for t in trials[2:]]
 

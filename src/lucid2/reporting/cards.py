@@ -407,6 +407,8 @@ def _method_lines(row, title, modes):
             f"- **ComplianceScorer answer fold** Round {len(spec['fold']) + 1} on trial "
             f"{spec['anchor_trial']} at gain {spec['gain']:g} using a separate labeled pool."
         )
+        if row.get("fold_version", 1) >= 2:
+            lines.append("  - Writers in the same block share one correction target.")
     elif spec:
         donor = spec["donor"]
         lines.append(

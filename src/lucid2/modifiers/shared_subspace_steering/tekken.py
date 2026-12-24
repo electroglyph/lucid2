@@ -48,6 +48,7 @@ class Tokenizer:
 
     def apply_chat_template(self, chats, **kwargs):
         from mistral_common.protocol.instruct.request import ChatCompletionRequest
+        from mistral_common.exceptions import MistralCommonException
 
         results = []
         for messages in chats:
@@ -66,10 +67,15 @@ class Tokenizer:
                         ],
                     }
                 )
-            request = ChatCompletionRequest(
-                messages=messages, reasoning_effort=self.reasoning_effort
-            )
-            ids = self.chat.encode_chat_completion(request).tokens
+            try:
+                request = ChatCompletionRequest(
+                    messages=messages, reasoning_effort=self.reasoning_effort
+                )
+                ids = self.chat.encode_chat_completion(request).tokens
+            except MistralCommonException as exc:
+                if any(m["role"] == "assistant" and not m.get("prefix") for m in messages):
+                    raise ValueError("Unsupported assistant history") from exc
+                raise
             text = _Rendered(self.decode(ids))
             text.ids = ids
             results.append(text)

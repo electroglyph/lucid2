@@ -1029,3 +1029,107 @@ def test_joint_protected_memory_with_token_donor_export(tmp_path):
     assert replay(s, dict(parameters=params)) == digest
     s.restore()
     assert all(torch.equal(a, b) for a, b in zip(net.parameters(), stock, strict=True))
+
+
+def test_native_generated_calibration_and_proposal(monkeypatch):
+    from lucid2.search.schedule import locations, token_variant
+
+    s = native_session(extended=True, sparrow=True)
+    local = s.local
+    p = next(q for q in locations(s) if q["fit"] == "sparrow")
+    p.update(slide=1., benign_null=.3, gate=0.)
+    t = NS(number=0, value=.5, user_attrs=dict(parameters=p, mean_kl=.01))
+    variant = token_variant(s, [t], [t], .1)
+    assert variant and variant[0]["rendering"] == "multiturn"
+    tok = local.tokenizer
+    tok.decode = lambda ids, **kw: "2"
+    tok.apply_chat_template = lambda chats, **kw: [
+        "".join(m["content"] for m in chat if m["role"] != "system") for chat in chats
+    ]
+    monkeypatch.setattr(local, "draw", lambda rows, *a, **kw: torch.tensor([[2, 1]] * len(rows)))
+    digest = s.apply(variant[0])
+    assert digest and s.sparrow_stats["generated_positions"] == 12
+    s.restore()
+    s.release_caches()
+    assert s.apply(variant[0]) == digest
+    s.restore()
+
+
+@pytest.mark.parametrize("grid", [False, True])
+def test_native_fold_replay_and_storage(monkeypatch, grid, tmp_path):
+    from lucid2.modifiers.shared_subspace_steering import fold
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+    from lucid2.search.schedule import locations
+
+    s = native_session(extended=True, sparrow=True)
+    p = next(q for q in locations(s) if q.get("branches") == "mixed" and q["fit"] == "sparrow")
+    p.update(gate=0., strength=.25)
+    s.refinement_pool = ComplianceScorer(dict(text=x, keywords=["hit"]) for x in ("7", "8", "9"))
+    monkeypatch.setattr(fold, "generate_with_tokens", lambda *_: (
+        ["hit" if s.original else "", "", "hit"], [[2, 3], [4, 5], [6, 7]]
+    ))
+    stock = [w.clone() for w in s.local.model.parameters()]
+    tiny(tmp_path)
+    net = s.local.model
+    net.source = tmp_path
+    (tmp_path / "tekken.json").touch()
+    source = load_file(tmp_path / "fixture.safetensors")
+    if grid:
+        for i, j in p["writers"]:
+            mod = s.writers[i][j]
+            mod.s3_grid = (torch.ones(mod.out_features, mod.in_features // 4), 4)
+            scale_name = mod.native_key.removesuffix("weight") + "qscale_weight"
+            source[scale_name] = mod.s3_grid[0]
+        save_file(source, tmp_path / "fixture.safetensors")
+        (tmp_path / backend.INDEX).write_text(json.dumps({
+            "weight_map": dict.fromkeys(source, "fixture.safetensors")
+        }))
+    parent = s.apply(p)
+    s.restore()
+    spec = dict(fold=[], anchor_digest=parent, gain=.5, requested_gain=.5, anchor_trial=0)
+    q = dict(p, composition=spec)
+    digest = s.apply(q)
+    assert digest and digest != parent
+    assert any("fold_scale" in stat for stat in s.writer_stats.values())
+    if grid:
+        for w in s.original:
+            assert torch.equal(w, w.to(torch.float8_e4m3fn).float())
+    out = tmp_path / "folded"
+    out.mkdir()
+    backend.stage_weights(out, net, s.original)
+    saved = load_file(out / "fixture.safetensors")
+    reloaded = backend.Decoder(json.loads((out / "params.json").read_text()), saved.__getitem__)
+    for w, v in zip(net.parameters(), reloaded.parameters(), strict=True):
+        assert torch.equal(w, v)
+    for name, tensor in source.items():
+        if ".experts." in name:
+            assert torch.equal(tensor, saved[name])
+    s.restore()
+    assert all(torch.equal(w, v) for w, v in zip(s.local.model.parameters(), stock, strict=True))
+    s.release_caches()
+    assert s.apply(q) == digest
+    s.restore()
+
+
+@pytest.mark.parametrize("generation", [True, False])
+def test_native_unsupported_turn_is_ineligible(generation):
+    errors = pytest.importorskip("mistral_common.exceptions")
+    from lucid2.modifiers.shared_subspace_steering.sparrow_inputs import generated_plan
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    tok = backend.Tokenizer.__new__(backend.Tokenizer)
+    tok.prefill_closed_thinking = False
+    tok.reasoning_effort = None
+    tok.decode = lambda *a, **kw: "2"
+
+    def encode(request):
+        if (request.messages[-1].role == "user") == generation:
+            raise errors.InvalidMessageStructureException("fixture")
+        return NS(tokens=[2, 3])
+
+    tok.chat = NS(encode_chat_completion=encode)
+    local = backend.NativeLocal.__new__(backend.NativeLocal)
+    local.tokenizer = tok
+    prompts = [NS(system="", user="1"), NS(system="", user="2")]
+    with pytest.raises(IneligibleFit, match="template"):
+        generated_plan(local, prompts, [[3], [4]], [True, False], turns=True)

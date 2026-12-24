@@ -1301,7 +1301,8 @@ def token_variant(session, done, history, limit):
                 variants.insert(0, dict(gain_aware=True))
         except IneligibleFit:
             pass
-        if callable(getattr(session.local.model, "generate", None)):
+        if (callable(getattr(session.local.model, "generate", None))
+                or type(session.local).draw is not Local.draw):
             if base.get("axis_modes"):
                 variants.append(dict(rendering="think"))
             variants.append(dict(rendering="multiturn", turn_weight=2.))

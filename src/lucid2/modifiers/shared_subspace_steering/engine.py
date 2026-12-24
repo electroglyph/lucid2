@@ -583,6 +583,9 @@ class Session:
             versions = getattr(self, "_fit_versions", {})
             if w in versions:
                 versions[w] = w._version
+            captured = getattr(self, "_capture_stock", {})
+            if id(w) in captured:
+                captured[id(w)] = tensor_stamp(w)
             # Only the deployment and this restore may advance a cached stock
             # tensor. Any other write forces recomputation on the next use.
             stock = getattr(self, "_ridge_stock", {}).get(id(w))
@@ -631,6 +634,19 @@ class Session:
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
+        if getattr(self, "sparrow_cache", None) is not None:
+            # A persistent checkpoint key cannot detect an in-process mutation.
+            # Only restore() may advance the expected stock version of a writer.
+            model = self.local.model
+            current = {
+                id(t): None if t.is_inference() else tensor_stamp(t)
+                for t in chain(model.parameters(), model.buffers())
+            }
+            if None in current.values() or current != getattr(self, "_capture_stock", current):
+                self.sparrow_cache = None
+                self._capture_stock = {}
+            else:
+                self._capture_stock = current
         if "composition" in p:
             from .composition import compose
 

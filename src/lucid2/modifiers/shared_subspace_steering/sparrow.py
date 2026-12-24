@@ -430,9 +430,12 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
             try:
                 if isinstance(batch, dict):
                     from .targets import last_logit_options
-                    device = local.model.device
-                    local.model(**{k: v.to(device) for k, v in batch.items()},
-                                use_cache=False, **last_logit_options(local.model))
+                    inputs = {k: v.to(local.model.device) for k, v in batch.items()}
+                    if hasattr(local, "capture_tokens"):
+                        local.capture_tokens(inputs)
+                    else:
+                        options = last_logit_options(local.model) if retry else {}
+                        local.model(**inputs, use_cache=False, **options)
                 elif retry or not callable(full_forward):
                     local.get_logits(batch)
                 else:
@@ -443,7 +446,9 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
                 retry = False
                 current.clear()
                 if isinstance(batch, dict):
-                    local.model(**{k: v.to(device) for k, v in batch.items()}, use_cache=False)
+                    if hasattr(local, "capture_tokens"):
+                        raise IneligibleFit("Native capture trimmed intermediate states")
+                    local.model(**inputs, use_cache=False)
                 else:
                     full_forward(batch)
             expected = 1 + len(writers) * (2 if connections else 1)
