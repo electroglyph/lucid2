@@ -27,6 +27,8 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
+Schedule 7 rechecks gated output bindings on stock weights. For `stream_probe=true`, replay repeats the signed interventions and checks the capture digest, which includes accepted propagation matrices. Check `gated_writers` and `stream_layers` in the component statistics, then use `writer_stats` and the deployed digest to confirm the exported changes. The gates and transfer matrices are never added to the checkpoint.
+
 For `parameters.temporal=1`, replay remeasures the filter and signed visit gains. The private capture digest includes both. Check `sparrow_stats.temporal_writers` for fitted sites and `writer_stats` for deployed changes. A repeated projection is saved once in its original storage precision. The filter stays frozen.
 
 For SPARROW studies started on 0.13.19 through 0.13.21, resume with the original KL settings (previous defaults `--kl-mode first --kl-tokens 32`). Use a fresh directory for studies from earlier versions. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.

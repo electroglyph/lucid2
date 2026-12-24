@@ -342,6 +342,13 @@ def _sparrow_lines(params, capture):
             f"- **Calibration positions** {capture['active']} of {capture['positions']} "
             "requested a nonzero change."
         )
+        if gated := capture.get("gated_writers"):
+            lines.append("- **Gated shared outputs** " + ", ".join(f"{i}.{j}" for i, j in gated))
+        if params.get("stream_probe"):
+            layers = capture.get("stream_layers")
+            lines.append("- **Stream propagation** " + (
+                "Measured from blocks " + ", ".join(map(str, layers)) if layers else "Standard carry retained."
+            ))
         if linear := capture.get("linear_attention_writers"):
             lines.append("- **Linear attention output layers** " + ", ".join(map(str, linear)))
         if normalized := capture.get("normalized_writers"):

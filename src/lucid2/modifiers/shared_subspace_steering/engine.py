@@ -345,6 +345,12 @@ class Session:
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
+        if getattr(local.settings, "sparrow", False):
+            from . import transfer
+            self.sparrow_gates = {}
+            self.unverified_gates = set()
+            if getattr(local, "sparrow_protocol", 7) >= 7:
+                self.sparrow_gates = transfer.gated_sites(self, rows, shared)
         guard_rows = defaultdict(list)
         self.visits = {}
         self.trace = []
@@ -420,6 +426,9 @@ class Session:
             self.sparrow_paths = temporal.discover(self, measured, consumers)
             if self.sparrow_paths:
                 self.sparrow_protocol = 6
+            if (getattr(local, "sparrow_protocol", 7) >= 7
+                    and (self.sparrow_gates or self.unverified_gates or (self.injection and len(self.writers) > 1))):
+                self.sparrow_protocol = 7
             self.sparrow_sites = sparrow.sites(self, measured)
             self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
         self.principal_sites = sites(self)

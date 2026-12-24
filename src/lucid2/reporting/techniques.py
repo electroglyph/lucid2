@@ -197,7 +197,12 @@ def trial_techniques(trial):
         yield "Refinements", "principal direction probe"
     if trial.get("composition_probes"):
         yield "Refinements", "composition gain screening"
-    temporal = trial.get("sparrow_stats", {}).get("temporal_writers", ())
+    stats = trial.get("sparrow_stats", {})
+    if stats.get("gated_writers"):
+        yield "Additional techniques", "gated shared output fitting"
+    if stats.get("stream_layers"):
+        yield "Additional techniques", "measured stream propagation"
+    temporal = stats.get("temporal_writers", ())
     if any(item["visits"] > 1 for item in temporal):
         yield "Additional techniques", "repeated writer fitting"
     if any(item["taps"] > 1 for item in temporal):

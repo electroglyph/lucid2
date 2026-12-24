@@ -1833,6 +1833,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         windows = [p for p in plan if p["fit"] == "sparrow"]
         if getattr(session, "sparrow_protocol", 5) >= 6:
             from lucid2.modifiers.shared_subspace_steering.temporal import visits
+            if getattr(session, "sparrow_protocol", 5) >= 7:
+                windows.append(dict(gates=sorted(session.sparrow_gates)))
             sites = sorted(session.sparrow_paths)
             windows.append(dict(
                 order=[i for i, *_ in session.trace],

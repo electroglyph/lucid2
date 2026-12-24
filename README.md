@@ -26,6 +26,8 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
+From 0.15.10, SPARROW can fit shared outputs with a verified scalar sigmoid gate. When a window spans multiple blocks with parallel residual streams, it checks whether measured stream mixing predicts downstream changes better than standard carry. A reduced Qwen4 MoE fixture covers combined fitting. Isolated checks used checkpoint BF16 components from all 40 blocks. Full AutoRound inference and export remain unverified.
+
 From 0.15.8, SPARROW can fit a native projection followed by a verified causal depthwise filter, including a projection used on several decoder passes. It learns one update per weight. Inkling-2-Mini checks covered the real filters, cache slots and sampled BF16 projections. Combined fitting, replay and reload were tested on synthetic looped blocks. Full-model SPARROW quality remains unmeasured.
 
 [SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It fits attention outputs, feed-forward outputs or both from individual calibration tokens. SPARROW and base search can suggest promising writer windows to each other. They tune their own parameters and compete under the same ComplianceScorer and KL rules.

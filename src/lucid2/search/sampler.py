@@ -458,7 +458,7 @@ TOKEN_OPTIONS = ("slide", "benign_null", "rendering", "turn_weight", "gain_aware
 
 
 def token_family(p):
-    return (p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
+    return (p.get("stream_probe"), p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
             "slide" in p, "benign_null" in p)
 
 
