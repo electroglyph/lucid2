@@ -462,6 +462,7 @@ def token_family(p):
         p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
         p.get("temporal"), p.get("clip_feedback"), p.get("rendering"),
         p.get("gain_aware"), "slide" in p, "benign_null" in p,
+        tuple(map(tuple, p["writers"])) if p.get("subset") else None,
     )
 
 
@@ -571,6 +572,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         if base.get("clip_feedback") and not best[k].user_attrs["parameters"].get("clip_feedback"):
             base = {name: v for name, v in base.items() if name != "clip_feedback"}
         leader = best[k].user_attrs["parameters"]
+        if leader.get("subset"):
+            base = dict(base, writers=leader["writers"], subset=leader["subset"])
         ordered.append({**base, **{key: leader[key] for key in TOKEN_OPTIONS if key in leader}})
     ordered.extend(sorted(
         (p for p in choices if p["location"] not in best),

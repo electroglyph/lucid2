@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Matched SPARROW refinements derived from completed journal observations."""
+
+from collections import Counter
+from dataclasses import replace
+from math import isfinite, sqrt
+
+from .balance import deployed_sites, observations
+from .finalists import Finalists, select
+from .sampler import proposal_key
+
+
+def pilot(study, rows, session, scorer, seed, limit, config):
+    """Compare two families at doubling intervals using the first finalist round."""
+    if not config or config.count < 2:
+        return []
+    rounds, remainder = divmod(len(rows), 2 * config.passes)
+    if remainder or not rounds or rounds & (rounds - 1):
+        return []
+    valid = [t for t in rows if t.values[1] < limit and t.values[0] > 0]
+    if len(valid) < 2:
+        return []
+    first = min(valid, key=lambda t: (-t.values[0], t.values[1], t.number))
+    others = [t for t in valid if t.user_attrs["digest"] != first.user_attrs["digest"]]
+    if not others:
+        return []
+    scores = {t.number: t.value for t in observations(valid)}
+    sites = deployed_sites(first.user_attrs)
+    second = max(others, key=lambda t: (deployed_sites(t.user_attrs) != sites, scores[t.number]))
+    result = select(study, [first, second], session, scorer, seed, limit,
+                    Finalists(2, config.passes, config.passes), pilot=True, preselected=True)
+    return [{key: r[key] for key in ("trial", "matches", "draws")}
+            for r in result["rounds"][0]["results"]]
+
+
+def _memory(t, parent, limit):
+    """Interpolate toward feasibility or vary one gain around a successful edit."""
+    p = t.user_attrs["parameters"]
+    kl = t.user_attrs["mean_kl"]
+    if kl >= limit:
+        scale = min(.9, sqrt(limit / kl))
+        yield dict(p, read=p["read"] * scale, write=p["write"] * scale)
+        return
+    if t.value <= parent.value and t.score <= parent.score:
+        return
+    if upper := t.user_attrs.get("memory_upper"):
+        # Narrow the bracket left by the last deployment backtrack.
+        yield dict(p, read=(p["read"] + upper["read"]) / 2,
+                   write=(p["write"] + upper["write"]) / 2)
+    for ratio in (.5, 1.5):
+        for axis in ("read", "write"):
+            if p[axis] and isfinite(p[axis] * ratio):
+                yield dict(p, **{axis: p[axis] * ratio})
+
+
+def _subsets(t):
+    p = t.user_attrs["parameters"]
+    active = deployed_sites(t.user_attrs)
+    if len(active) < 2:
+        return
+    # Preserve the original backfit order and calibration axis.
+    writers = [w for w in p["writers"] if tuple(w) in active]
+
+    def subset(kept):
+        q = dict(p, writers=kept, subset=p.get("subset", p["writers"]))
+        if len(kept) == 1:
+            q.pop("clip_feedback", None)
+        return q
+
+    layers = list(dict.fromkeys(i for i, _ in writers))
+    width = len(layers) // 2
+    while width:
+        for start in range(0, len(layers), width):
+            omit = layers[start:start + width]
+            yield subset([w for w in writers if w[0] not in omit])
+        width //= 2
+    for site in writers:
+        yield subset([w for w in writers if w != site])
+
+
+def _slide(t, rows, limit):
+    p = t.user_attrs["parameters"]
+    fixed = {k: v for k, v in p.items() if k != "slide"}
+    peers = [r for r in rows if r.number != t.number and
+             r.user_attrs["parameters"].get("location") == p.get("location") and
+             {k: v for k, v in r.user_attrs["parameters"].items() if k != "slide"} == fixed]
+    if not peers:
+        return
+    if "slide" not in p:
+        # Recover a failed first slide without assuming the gated baseline
+        # is equivalent to a constant displacement of zero.
+        failed = [r.user_attrs["parameters"]["slide"] for r in peers
+                  if r.user_attrs["mean_kl"] >= limit and "slide" in r.user_attrs["parameters"]]
+        if failed and min(failed) > .1:
+            yield dict(p, slide=max(.1, min(failed) / 2))
+        return
+    x = p["slide"]
+    for r in sorted(peers, key=lambda r: abs(x - r.user_attrs["parameters"].get("slide", 0.))):
+        y = r.user_attrs["parameters"].get("slide", 0.)
+        if r.user_attrs["mean_kl"] < limit and r.value >= t.value:
+            continue
+        # A gated request and a constant slide are different targets. Only
+        # interpolate between two measured constant displacements.
+        if y:
+            advance = x * sqrt(x / y)
+            if .1 <= advance <= 2:
+                yield dict(p, slide=advance)
+            yield dict(p, slide=sqrt(x * y))
+        for ratio in (sqrt(2), 1 / sqrt(2)):
+            value = x * ratio
+            if .1 <= value <= 2:
+                yield dict(p, slide=value)
+
+
+def refine(done, history, limit, *, session=None):
+    """Alternate matched moves with ordinary sampling, skipping attempted recipes."""
+    if not done or limit is None:
+        return None
+    measured = {r["trial"]: r["matches"] / r["draws"] for t in history
+                for r in t.user_attrs.get("sparrow_pilot", ())}
+    rows = [replace(t, score=measured.get(t.number, t.score)) for t in done]
+    by_id = {t.number: t for t in rows}
+    tried = {proposal_key(p) for t in history for p in (
+        t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ())) if p}
+    visits = Counter(t.user_attrs.get("sparrow_parent") for t in history)
+    counts = Counter(t.user_attrs.get("phase_reason") for t in history)
+    groups = {"memory_gain": [], "slide_step": [], "writer_prune": []}
+
+    def priority(t):
+        # Discount repeatedly visited parents without forcing a sweep of weak fits.
+        return -t.value / sqrt(1 + visits[t.number] / sqrt(len(rows))), t.number
+
+    slide_windows = {t.user_attrs["parameters"].get("location") for t in rows
+                     if "slide" in t.user_attrs["parameters"]}
+    for t in sorted(rows, key=priority):
+        p = t.user_attrs["parameters"]
+        if t.score <= 0 or p["fit"] != "sparrow":
+            continue
+        if "parent" in p:
+            parent = by_id.get(p["parent"])
+            if (parent and parent.user_attrs["mean_kl"] < limit and t.score >= parent.score
+                    and (session is None or getattr(session, "memory", None))):
+                groups["memory_gain"].append((t, _memory(t, parent, limit)))
+        elif t.user_attrs["mean_kl"] < limit:
+            if p.get("location") in slide_windows:
+                groups["slide_step"].append((t, _slide(t, rows, limit)))
+            groups["writer_prune"].append((t, _subsets(t)))
+    for kind in sorted(groups, key=counts.__getitem__):
+        for t, moves in groups[kind]:
+            for q in moves:
+                if proposal_key(q) in tried:
+                    continue
+                if session is not None and kind == "writer_prune":
+                    from lucid2.modifiers.shared_subspace_steering import sparrow
+
+                    try:
+                        sparrow.validate(session, q)
+                    except ValueError:
+                        # A subset can lose a required router, filter or stream.
+                        continue
+                return q, t.number, kind
+    return None

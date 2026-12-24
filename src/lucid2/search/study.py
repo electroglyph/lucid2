@@ -318,6 +318,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         bindings["sparrow_schedule"] = getattr(session, "sparrow_protocol", 5)
         bindings["sparrow_plan"] = propose.sparrow_plan
         bindings["sparrow_trials"] = propose.sparrow_trials
+        if getattr(propose, "sparrow_refinement", False):
+            bindings["sparrow_refinement"] = 1
     if stock - principal:
         bindings["stock"] = [list(k) for k in sorted(stock)]
     if principal:
@@ -424,6 +426,14 @@ def run_study(
             token = _next_sparrow(budget, token_budget, started + attempts, token_used, base_stopped)
             trial.set_user_attr("sparrow_attempt", token)
             token_used += token
+            if token and finalists and getattr(propose, "sparrow_refinement", False):
+                from .sparrow_refine import pilot
+
+                rows = [t for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+                        if t.user_attrs.get("phase") != "composition" and sparrow_attempt(t)]
+                evidence = pilot(study, rows, session, scorer, seed, limit, finalists)
+                if evidence:
+                    trial.set_user_attr("sparrow_pilot", evidence)
         if diagnostics is not None and audit_start is None:
             # Number starts by journal trial, including prior refinement attempts.
             audit_start = trial.number

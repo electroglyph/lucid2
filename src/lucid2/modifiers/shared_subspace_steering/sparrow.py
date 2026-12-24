@@ -263,6 +263,14 @@ def _linear_attention(session, i):
 
 
 def _valid_window(session, p):
+    if "subset" in p:
+        full = p.copy()
+        writers = full["writers"] = full.pop("subset")
+        if not isinstance(writers, list) or not _valid_window(session, full):
+            return False
+        # Backfit order is part of the edit. Reject repeats and permutations.
+        retained = p["writers"]
+        return len(retained) < len(writers) and retained == [w for w in writers if w in retained]
     if "attention_group" in p:
         return ("branches" not in p and len(p["writers"]) >= 2 and
                 p["writers"] == _subset(session, p["source"], p["span"], p["attention_group"]))
@@ -297,7 +305,7 @@ def validate(session, p):
         "passes",
     }
     allowed = required | {"location", "storage_policy", "axis_modes", "aligned_modes"}
-    allowed.update(("benign_null", "slide"))
+    allowed.update(("benign_null", "slide", "subset"))
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     else:

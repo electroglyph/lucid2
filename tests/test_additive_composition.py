@@ -1863,3 +1863,82 @@ def test_disjoint_sparrow_backtracking_uses_same_attempt_on_resume():
     remaining = list(active)
     assert remaining == list(choices())
     assert [s["gain"] for p in remaining if (s := p["composition"])["anchor_trial"] == 0] == [.125]
+
+
+def test_attenuated_native_anchor_replay(native_retry):
+    import torch
+    session, params, w = native_retry
+    spec = params["composition"]
+    spec.update(anchor_gain=.5, gain=.25)
+    digest = session.apply(params)
+    assert torch.all(w == 3) and not session.factors
+    session.restore()
+    assert torch.all(w == 1)
+    assert session.apply(params) == digest
+    session.restore()
+    spec["anchor_gain"] = float("nan")
+    with pytest.raises(ValueError, match="anchor"):
+        session.apply(params)
+    assert torch.all(w == 1)
+
+
+def test_sparrow_budget_pair_order_and_identity():
+    from lucid2.search.composition import _identity, budget_pairs
+    rows = [row(i, [[i, 0]], score, kl)
+            for i, (score, kl) in enumerate([(.9, .009), (.85, .001), (1., .01)])]
+    for r in rows:
+        r.user_attrs["parameters"]["fit"] = "sparrow"
+    specs = [p["composition"] for p in budget_pairs(rows, .01)]
+    assert specs[0]["anchor_trial"] == 1 and specs[0]["donor_trial"] == 0
+    assert 0 < specs[0]["gain"] < 1
+    assert any(0 < s.get("anchor_gain", 1) < 1 for s in specs)
+    assert all(2 not in (s["anchor_trial"], s["donor_trial"]) for s in specs)
+    assert _identity(specs[0]) != _identity(dict(specs[0], anchor_gain=.5))
+
+
+def test_attenuation_retries_restore_and_reject_projected_weights(native_retry):
+    import torch
+    from lucid2.search.composition import deploy
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    session, params, w = native_retry
+    params["composition"]["anchor_gain"] = .5
+    attrs = {}
+    measurements = iter([.2, .07])
+    assert deploy(session, NS(set_user_attr=attrs.__setitem__), params, .1,
+                  lambda: ([], {"raw": next(measurements)}), set())
+    assert torch.all(w == 4)
+    assert attrs["composition"]["anchor_gain"] == .5
+    assert attrs["composition"]["gain"] == .5
+    session.restore()
+    assert session.apply(params) == attrs["digest"]
+    session.restore()
+    session.local.model.s3_project = lambda x: x
+    with pytest.raises(IneligibleFit, match="projected"):
+        session.apply(params)
+    assert torch.all(w == 1) and not session.original
+
+
+def test_budget_pairs_resume_and_disabled_backend():
+    from lucid2.search.composition import candidates
+    from lucid2.search.finalists import Finalists
+
+    base = [row(i, [[i, 0]], score, kl)
+            for i, (score, kl) in enumerate([(.9, .009), (.85, .001)])]
+    for t in base:
+        t.user_attrs.update(matches=9-t.number)
+        t.user_attrs["parameters"]["fit"] = "sparrow"
+    journal = []
+    study = NS(get_trials=lambda **kwargs: journal)
+
+    def proposals(**kw):
+        return [p["composition"] for p in candidates(
+            study, base, NS(**kw), None, 42, .01, Finalists(1, 1, 1)
+        ) if "anchor_gain" in p["composition"]]
+
+    assert not proposals()
+    assert not proposals(sparrow_refinement=1, codec=object())
+    initial = proposals(sparrow_refinement=1)
+    assert len(initial) >= 2
+    journal.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": initial[0]}))
+    assert proposals(sparrow_refinement=1) == initial[1:]

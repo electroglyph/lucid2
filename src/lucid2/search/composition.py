@@ -4,7 +4,7 @@
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from itertools import chain, takewhile, zip_longest
-from math import isfinite
+from math import isfinite, sqrt
 from time import perf_counter
 
 from .balance import deployed_sites, observations
@@ -356,6 +356,8 @@ def _identity(spec):
             sorted(tuple(m["move"]) for m in spec["transfers"])
         )
     key = spec["anchor_digest"], spec["donor_digest"]
+    if spec.get("anchor_gain", 1.) != 1.:
+        key += (spec["anchor_gain"],)
     return (*key, spec["requested_gain"]) if "requested_gain" in spec else key
 
 
@@ -399,7 +401,7 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         seen.add(key)
         if "requested_gain" in spec:
             for probe in trial.user_attrs.get("composition_probes", ()):
-                seen.add((*key[:2], probe["gain"]))
+                seen.add((*key[:-1], probe["gain"]))
 
     for trial in study.get_trials(deepcopy=False):
         remember(trial)
@@ -409,6 +411,11 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         _block_probes(session, trials, base, results, limit),
     )
     streams = [principal, _additive(base, results, limit)]
+    balanced = getattr(session, "sparrow_refinement", 0) and not (
+        getattr(session, "codec", None) is not None or hasattr(session, "capture_composition")
+    )
+    if balanced:
+        streams.append(budget_pairs(base, limit, results))
     if folding:
         streams.insert(0, _fold_candidates(study, limit))
         # Continue after the last issued family, even when a new fold has
@@ -416,7 +423,8 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         for trial in reversed(study.get_trials(deepcopy=False)):
             spec = trial.user_attrs.get("composition")
             if spec and trial.state.name in ("COMPLETE", "PRUNED"):
-                offset = 1 if "fold" in spec else 2 if "transfers" in spec else 0
+                offset = (1 if "fold" in spec else 2 if "transfers" in spec
+                          else 3 if balanced and "anchor_gain" not in spec else 0)
                 streams = streams[offset:] + streams[:offset]
                 break
 
@@ -473,6 +481,45 @@ def _complementary_donors(base, pool, anchor, results, limit):
         if count > best:
             best = count
             yield donor, .25
+
+
+def budget_pairs(base, limit, results=()):
+    """Pair a balanced SPARROW fit with a compliance leader at independent gains."""
+    valid = [t for t in base if t.user_attrs["parameters"]["fit"] == "sparrow"
+             and t.user_attrs.get("digest") and not t.user_attrs.get("encoded_projections")
+             and t.values[0] > 0 and 0 <= t.values[1] < limit and deployed_sites(t.user_attrs)]
+    if len(valid) < 2:
+        return
+    scores = {t.number: t.value for t in observations(valid)}
+    hits = {r["trial"]: r["matches"] for r in results}
+    anchors = sorted(valid, key=lambda t: (-scores[t.number], t.values[1], t.number))
+    donors = sorted((t for t in valid if "parent" not in t.user_attrs["parameters"]),
+                    key=lambda t: (-hits.get(t.number, -1), -t.values[0], t.values[1], t.number))
+    for a in anchors:
+        left = a.user_attrs
+        d = next((t for t in donors if t.user_attrs["digest"] != left["digest"]
+                  and t.number != left["parameters"].get("parent")), None)
+        if d is None:
+            continue
+        right = d.user_attrs
+        # Use a quadratic KL estimate only to initialize the gains. The
+        # deployed sum must pass the ordinary measured KL check.
+        target = min(limit, max(a.values[1], d.values[1]))
+
+        def scale(kl, fraction):
+            return min(1., sqrt(target * fraction / kl)) if kl else 1.
+
+        for share in (.5, .25):
+            anchor_gain = scale(a.values[1], share)
+            gain = scale(d.values[1], 1 - share)
+            if anchor_gain == gain == 1.:
+                continue
+            yield dict(left["parameters"], composition=dict(
+                anchor_trial=a.number, donor_trial=d.number,
+                anchor_digest=left["digest"], donor_digest=right["digest"],
+                donor=right["parameters"], anchor_gain=anchor_gain,
+                requested_gain=gain, gain=gain,
+            ))
 
 
 def _additive(base, results, limit):

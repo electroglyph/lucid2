@@ -314,6 +314,9 @@ def _sparrow_lines(params, capture):
         params.get("branches"), "Attention"
     )
     lines = [f"- **Token writers** {group} outputs."]
+    if params.get("subset"):
+        lines.append(f"- **Writer omission** Retained {len(params['writers'])} of "
+                     f"{len(params['subset'])} proposed sites before fitting.")
     if params.get("attention_group"):
         kind = "Recurrent" if params["attention_group"] == "recurrent" else "Remaining"
         lines.append(f"- **Attention subset** {kind} attention outputs.")
@@ -437,6 +440,8 @@ def _method_lines(row, title, modes):
             f"{spec['gain']:g} × the deployed weight change from "
             f"trial {spec['donor_trial']} ({donor['fit']})."
         )
+        if "anchor_gain" in spec:
+            lines.append(f"  - **Anchor gain** {spec['anchor_gain']:g} × the deployed anchor change.")
         if spec.get("requested_gain", spec["gain"]) != spec["gain"]:
             lines.append(f"  - **Initial donor gain** {spec['requested_gain']:g} before KL backtracking.")
         if donor["fit"] == "sparrow":

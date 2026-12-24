@@ -1495,6 +1495,16 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     for p in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
                 )):
             probe = refits[0]
+        local_move = None
+        if (token_phase and propose.sparrow_refinement and not planned and done
+                and history[-1].state.name == "COMPLETE"
+                and "sparrow_parent" not in history[-1].user_attrs
+                and any(t.user_attrs.get("phase") == "refinement" for t in done)):
+            from .sparrow_refine import refine
+
+            local_move = refine(done, [*history, trial], max_kld, session=session)
+            if local_move:
+                probe = local_move[0]
         if not planned and adaptive and probe is None and propose.update_limit:
             probe = update_limit_probe(done, history, max_kld)
         special, details = None, {}
@@ -1528,7 +1538,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             else:
                 step, strength_parent = strength_step(done, max_kld)
         variant = None
-        if (token_phase and not planned and step is None and memory is None
+        if (token_phase and not planned and probe is None and step is None and memory is None
                 and history and history[-1].state.name == "COMPLETE"
                 and getattr(session, "sparrow_protocol", 5) >= 5
                 and any(t.user_attrs.get("phase") == "refinement" for t in done)
@@ -1701,7 +1711,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                         parent = parents.get(details["packed_parents"][0])
                     probes = []
                     retries = ()
-                    readout = p.get("protect_read")
+                    readout = p.get("protect_read") or (
+                        propose.sparrow_refinement and p["fit"] == "sparrow" and "parent" in p
+                    )
                     if readout:
                         base = parents[p["parent"]].user_attrs.get("mean_kl")
                         if base is not None and base < max_kld:
@@ -1720,9 +1732,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                             if key in tried:
                                 break
                             tried.add(key)
-                            if not readout:
+                            if not readout or (propose.sparrow_refinement and p["fit"] == "sparrow"):
                                 rejected.append(candidate)
                             attempts += 1
+                            if local_move and p is probe:
+                                probe = candidate
                             if p is step:
                                 step = candidate
                             elif p is special:
@@ -1746,6 +1760,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                                 strength_history.append(reading)
                         probes.append(reading)
                         if measured < max_kld:
+                            if (readout and propose.sparrow_refinement and p["fit"] == "sparrow"
+                                    and len(probes) > 1):
+                                trial.set_user_attr("memory_upper", {
+                                    axis: probes[-2][axis] for axis in ("read", "write")
+                                })
                             break
                         misses[digest] = measured
                         seen.add(digest)
@@ -1788,6 +1807,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                         else f"rejected_{recovery}_parent"
                     )
                     trial.set_user_attr(name, strength_parent)
+                if local_move and p is probe:
+                    reason = local_move[2]
+                    trial.set_user_attr("sparrow_parent", local_move[1])
                 if variant and p is variant[0]:
                     reason = "matched_variant"
                     trial.set_user_attr("variant_parent", variant[1])
@@ -1831,6 +1853,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     propose.continuation = any("continuation_protection" in p for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.sparrow_trials = token_budget
+    propose.sparrow_refinement = bool(token_budget and max_kld and getattr(session, "sparrow_refinement", 0))
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]

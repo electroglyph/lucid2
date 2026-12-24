@@ -121,6 +121,11 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].sparrow_stats.stream_layers` | Source block indices using validated transfer in the fit. Omitted in compact reports when none were used. Probe tensors and gate activations stay private. |
 | `trials[].sparrow_stats.temporal_writers` | Fitted sites in a completed temporal fit. Each entry records `site` as [layer, slot], `taps` including the current token and `visits` per forward. Check writer statistics for actual changes. The compact report omits probe tensors and capture digests. |
 | `trials[].sparrow_stats.feedback_clipped` | Distinct writers capped on any fitting pass, including zero when none were capped. Omitted when feedback is inactive. Check `writer_stats` for the final deployment. |
+| `architecture.sparrow_refinement` | Version 1 enables matched parent refinement. Absent on legacy runs. |
+| `trials[].sparrow_parent` | Parent used for a completed `writer_prune`, `slide_step` or `memory_gain` proposal. |
+| `trials[].sparrow_pilot` | Paired trial numbers, matches and draws measured before this attempt. |
+| `trials[].memory_upper` | Last rejected read and write gains before a successful backtrack. |
+| `trials[].parameters.composition.anchor_gain` | Multiplier on the verified anchor change. Defaults to one. |
 | `trials[].variant_parent` | Earlier SPARROW leader used for a matched variant comparison. Check `phase_reason` and compare the two recipes. |
 | `trials[].parameters.slide`, `benign_null`, `gain_aware` | Optional displacement in group gaps, protected input energy share and output gain compensation. See [variant definitions](/search#matched-sparrow-variants). |
 | `trials[].writer_stats[site].fold_scale` | Scale applied to the combined writer update to respect its norm cap. This is separate from the fold gain. |

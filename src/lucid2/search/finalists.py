@@ -222,14 +222,16 @@ def compare_round(ranked, tolerance, last):
     return promoted, leader
 
 
-def select(study, trials, session, scorer, seed, limit, config, *, pilot=False):
+def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, preselected=False):
     """Journal each fresh pass separately from screening and resume by trial and seed."""
     cache = study.user_attrs
     base_count = sum(t.user_attrs.get("phase") != "composition" for t in trials)
     evidence = () if pilot else cache.get(f"composition_pilot/{base_count}/{config.count}", ())
     modern = config.tolerance is not None and not pilot
     count = max(1, config.count)
-    if modern:
+    if pilot and preselected:
+        active = trials
+    elif modern:
         active = adaptive_pool(trials, limit, count, len(scorer.prompts), evidence)
     else:
         active = shortlist(trials, limit, count, evidence=evidence)

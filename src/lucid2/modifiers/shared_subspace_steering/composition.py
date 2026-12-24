@@ -114,6 +114,27 @@ def _anchor(session, anchor, spec, cache):
             )
 
 
+def _attenuate(session, gain):
+    """Scale native deployed deltas after verifying the original anchor digest."""
+    if session.codec is not None or hasattr(session, "capture_composition"):
+        raise IneligibleFit("Anchor attenuation requires native weights")
+    for module in session.local.model.modules():
+        if (hasattr(module, "s3_grid") or hasattr(module, "s3_project")) and (
+            module._parameters.get("weight") in session.original
+            or getattr(module, "s3_storage", None) in session.original
+        ):
+            raise IneligibleFit("Cannot attenuate a projected anchor")
+    for w, stock in session.original.items():
+        if w.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise IneligibleFit("Unsupported anchor storage")
+        original = stock.to(w.device)
+        target = torch.lerp(original.float(), w.float(), gain).to(w.dtype)
+        if not target.isfinite().all() or torch.equal(target, original):
+            raise IneligibleFit("Anchor attenuation lost a deployed writer")
+        w.copy_(target)
+        session.factors.pop(w, None)
+
+
 @torch.no_grad()
 def compose(session, params):
     anchor = params.copy()
@@ -121,6 +142,9 @@ def compose(session, params):
     gain = spec["gain"]
     if not math.isfinite(gain) or gain <= 0 or not session.supports_composition:
         raise ValueError("Invalid additive composition")
+    anchor_gain = spec.get("anchor_gain", 1.)
+    if not 0 < anchor_gain <= 1 or ("anchor_gain" in spec and "donor" not in spec):
+        raise ValueError("Invalid anchor gain")
     cache = _retry_cache(session, anchor, spec)
     try:
         if "fold" in spec:
@@ -149,7 +173,11 @@ def compose(session, params):
                 cache["donor"] = merge, donor_stats
             session.restore()
         _anchor(session, anchor, spec, cache)
+        if anchor_gain < 1:
+            _attenuate(session, anchor_gain)
         digest = merge(gain)
+        if digest and "anchor_gain" in spec:
+            session.writer_stats["composition"]["anchor_gain"] = anchor_gain
         # Keep the anchor's fitting details on shared sites. Add statistics
         # for donor-only sites when their update survived deployment.
         stats = session.writer_stats

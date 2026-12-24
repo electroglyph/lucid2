@@ -763,6 +763,9 @@ def run_search(
                     session.sparrow_sites = tuple(i for i in session.sparrow_sites if (i, 0) not in paths)
                     session.sparrow_ff_sites = tuple(k for k in session.sparrow_ff_sites if k not in paths)
                     session.sparrow_paths = {}
+            session.sparrow_refinement = (
+                recorded.get("sparrow_refinement", 0) if (recovery or previous).get("study") else 1
+            )
             if pool is not None:
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
                     raise ValueError("Compliance folding requires native independent linear weights")

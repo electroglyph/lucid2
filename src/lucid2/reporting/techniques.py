@@ -127,6 +127,8 @@ def _tested_features(p):
         yield from _stock_features(_stock_settings(p))
     if fit == "sparrow":
         yield "token-level backfitting"
+        if p.get("subset"):
+            yield "SPARROW writer omission"
         if p.get("attention_group"):
             yield ("recurrent attention subset" if p["attention_group"] == "recurrent"
                    else "remaining attention subset")
@@ -238,6 +240,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "additive composition"
         if "requested_gain" in p["composition"]:
             yield "Refinements", "SPARROW additive refinement"
+            if "anchor_gain" in p["composition"]:
+                yield "Refinements", "KL-guided SPARROW pairing"
             if p["composition"].get("disjoint"):
                 yield "Refinements", "early SPARROW pairing on disjoint writers"
             if {p["fit"], p["composition"]["donor"]["fit"]} == {"sparrow", "joint"}:

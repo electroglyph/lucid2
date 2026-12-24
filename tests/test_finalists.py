@@ -503,3 +503,24 @@ def test_challenger_reservation_keeps_composition_representation():
     trials = [row(0, 1, .002), row(1, 1, .003), row(2, 1, .009), row(3, .99, .001)]
     trials[2].user_attrs["phase"] = "composition"
     assert [t.number for t in adaptive_pool(trials, .01, 3, 100, ())] == [0, 2, 3]
+
+
+def test_sparrow_pilot_uses_distinct_windows_and_reuses_full_passes():
+    from lucid2.search.sparrow_refine import pilot
+    attrs = {}
+    study = NS(user_attrs=attrs, set_user_attr=attrs.__setitem__)
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+    session = Session()
+    rows = [row(i, score, kl, fit="sparrow", writers=[[i, 0]])
+            for i, (score, kl) in enumerate([(1, .08), (.9, .001), (.7, .03), (.5, .1)])]
+    def run(config, history=rows):
+        return pilot(study, history, session, scorer, 10, .1, config)
+    assert not run(Finalists(1, 2, 4))
+    assert not run(Finalists(2, 2, 4), rows[:3])
+    result = run(Finalists(2, 2, 4))
+    assert {r["trial"] for r in result} == {0, 1}
+    assert len(session.calls) == 4 and session.edit is None
+    assert run(Finalists(2, 2, 4)) == result
+    rows[1].values[0] = 1
+    select(study, rows, session, scorer, 10, .1, Finalists(2, 2, 2))
+    assert len(session.calls) == 4

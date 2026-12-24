@@ -1612,3 +1612,95 @@ def test_capture_recovers_malformed_checksum(tmp_path):
     save_file({"checksum": torch.zeros(2, 32, dtype=torch.uint8)}, path)
     assert capture_group(*args, lambda: {0: torch.zeros(1)})[0].item() == 0
     assert capture_group(*args, lambda: pytest.fail("cache miss"))[0].item() == 0
+
+
+def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch):
+    pytest.importorskip("optuna")
+    from lucid2.search import study, audit
+    from lucid2.search.finalists import Finalists
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+    from lucid2.search.replay import replay
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    s = fixture(monkeypatch)
+    s.sparrow_refinement = 1
+    s.local.settings = NS(batch_size=2, drift_tokens=None, kl_mode="first")
+    calls = []
+    def generate(prompts, seed):
+        calls.append(seed)
+        return ["yes"] * len(prompts)
+    s.generate = generate
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [.003])
+    scorer = ComplianceScorer([dict(text="private-pilot-fixture-54894", keywords=["yes"])] * 2)
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+
+    def run():
+        return study.run_study(
+            tmp_path, identity={"fixture": 1}, budget=0, seed=10, session=s,
+            scorer=scorer, applied=True, propose=scheduler(s, None, 10, max_kld=.1, sparrow_trials=12),
+            sampler=pytest.importorskip("optuna").samplers.RandomSampler(seed=10),
+            kl_prompts=("control",), finalists=Finalists(2, 2, 2, .01), refinement_trials=0,
+        )
+
+    winner = run()
+    report = study.ranking(tmp_path)
+    assert report["attempts"] == 12
+    assert report["projection_bindings"]["sparrow_refinement"] == 1
+    pilots = [t for t in report["trials"] if t.get("sparrow_pilot")]
+    assert [t["trial"] for t in sorted(pilots, key=lambda t: t["trial"])] == [4, 8]
+    checkpoint = audit.payload(report)
+    assert checkpoint["architecture"]["sparrow_refinement"] == 1
+    assert b"private-pilot-fixture-54894" not in audit.encode(checkpoint)
+    count = len(calls)
+    assert run().number == winner.number and len(calls) == count
+    assert all(torch.equal(v, stock[k]) for k, v in s.local.model.state_dict().items())
+    row = next(t for t in report["trials"] if t["phase_reason"] == "writer_prune")
+    assert replay(s, row) == row["digest"]
+    assert "omission" in " ".join(_sparrow_lines(row["parameters"], row["sparrow_stats"]))
+    assert any(
+        name == "SPARROW writer omission" for _, name in trial_techniques(row))
+    s.save(tmp_path)
+    clone = torch.nn.Sequential(Block(), Block())
+    clone.load_state_dict(torch.load(tmp_path / "state", weights_only=True))
+    assert all(torch.equal(v, clone.state_dict()[k]) for k, v in s.local.model.state_dict().items())
+    s.restore()
+    assert all(torch.equal(v, stock[k]) for k, v in s.local.model.state_dict().items())
+
+
+def test_ordinary_sparrow_read_backtracks_in_one_attempt(monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    s = fixture(monkeypatch)
+    s.memory = {1: object()}
+    s.sparrow_refinement = 1
+    s.sparrow_stats = {}
+    monkeypatch.setattr(s, "apply", lambda p: str(p["read"]))
+    propose = scheduler(s, None, 18, max_kld=.01, sparrow_trials=2)
+    study = optuna.create_study(directions=["maximize", "minimize"])
+    trial = study.ask()
+    trial.set_user_attr("parameters", params(s))
+    trial.set_user_attr("mean_kl", .002)
+    trial.set_user_attr("cursor", 1000)
+    study.tell(trial, [.8, .002])
+    trial = study.ask()
+    p = propose(trial, probe_kl=lambda d: .002 + .015 * float(d)**2)
+    assert 0 < p["read"] < 1 and p["write"] == 0 and trial.number == 1
+    probes = trial.user_attrs["readout_probes"]
+    assert probes[0]["mean_kl"] >= .01 > probes[-1]["mean_kl"]
+    assert trial.user_attrs["digest"] == str(p["read"])
+
+
+def test_subset_rejects_foreign_repeated_and_reordered_sites(monkeypatch):
+    s = fixture(monkeypatch)
+    p = params(s)
+    original = p["writers"]
+    subset = dict(p, writers=original[:1], subset=original)
+    subset.pop("clip_feedback", None)
+    sparrow.validate(s, subset)
+    for sites in ([[99, 0]], original[:1] * 2, original[::-1], original):
+        with pytest.raises(ValueError, match="Invalid SPARROW"):
+            sparrow.validate(s, dict(subset, writers=sites))
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.reporting.techniques import trial_techniques
+    assert "omission" not in " ".join(_sparrow_lines(p, None))
+    assert not any(name == "SPARROW writer omission" for _, name in trial_techniques({"parameters": p}))

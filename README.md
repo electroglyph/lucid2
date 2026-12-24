@@ -26,6 +26,8 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
+New SPARROW studies from 0.15.15 can refine memory gains, remove writers, tune slide and compare parents on paired passes. Native floating-point edits can also use independent anchor and donor gains. The attempt budgets stay fixed. [Paired checks](https://electroglyph.github.io/lucid2/docs/search/#sparrow-parent-refinement) can add generation time. CPU fixtures verify these paths. Full-model compliance gains remain unverified.
+
 Version 0.15.12 checks whether removing an attention write changes the router’s logits. It also tests gate values and token alignment before admitting shared writers. Extra writers discovered through this probe stay exclusive to SPARROW. Existing studies retain their recorded schedule and must pass the current safety checks.
 
 With `--sparrow`, version 0.15.11 adds attention windows grouped by recurrent capability and a matched router protection trial on eligible native models. Both use the existing budget. A reduced hybrid fixture covers fitting, replay and reload. Isolated checkpoint tests measured expert selection on synthetic activations. Full-model compliance and KL effects remain unverified.
