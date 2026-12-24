@@ -94,6 +94,16 @@ On recurrent models with eligible memory writers and a KL limit, the scheduler c
 
 When a two-pass window improves, the optimizer can compare gate zero at the same settings. When a leading fit actually clipped a writer, it can also compare fitting without clipping feedback. Deployment still applies the cap. Rejected probes leave the other comparisons available. Matched two-pass neighbors carry the leading clipping rule. The optimizer keeps the better fitting rule for that window and separates the two histories when tuning continuous parameters.
 
+### Hybrid attention windows and router protection
+
+Schedule 8 applies to new native SPARROW studies with a verified router or a mixture of recurrent and other attention outputs. Earlier studies keep their original plan. The SPARROW attempt limit, compliance score and KL rule stay unchanged.
+
+**Window coverage.** Within the same target and span, Lucid2 can keep only attention writers with a supported recurrent layout or only the remaining attention writers. Each extra window needs at least two writers. The planner removes duplicates by target and ordered sites, then interleaves three existing windows with one from each available subset. On a 40-block layout with all sites eligible, three recurrent blocks followed by one indexed block per group and one feed-forward writer per block, this adds 245 recurrent and 62 indexed windows. Actual coverage depends on calibration and the budget.
+
+**Router protection.** The first stock calibration batch must expose a single downstream linear router in the same block. Lucid2 checks the logits and selected top-k indices against the observed input and weight. For a KL-eligible leader, the optimizer can compare a protected fit at the same strength. It projects eligible attention directions into the router’s null space on CPU and rescales them to retain the original contrasts across streams. A collapsed contrast skips the fit. This variant excludes temporal fits and output gain compensation. Other writers in a mixed fit keep their usual directions.
+
+The projection applies before clipping and storage rounding. Intervening normalization and stream mixing can still change expert selection. Router weights stay frozen. Every candidate goes through the usual scoring and KL checks.
+
 ### Shared gates and stream propagation
 
 From 0.15.10, schedule 7 enables these checks automatically on applicable models with SPARROW enabled. Earlier schedules preserve their writer inventory and carry rule.
@@ -136,6 +146,8 @@ The optimizer can compare one change at a time against a KL-eligible SPARROW lea
 
 | Recipe field | How to interpret a completed trial |
 | --- | --- |
+| `attention_group` | `recurrent` retains supported recurrent writers. `other` retains the remaining attention writers. Absent for the original windows. |
+| `protect_router` | Requests the matched router protection variant. Check `sparrow_stats.router_layers` for fitted blocks. |
 | `branches` | Absent for attention alone. `feed_forward` selects feed-forward outputs. `mixed` fits both against one residual, visiting attention first within each block. |
 | `gate` | Continuous from 0 to 0.6 in new studies. Zero disables the threshold. A gated-out position stays in the fit with zero requested movement. |
 | `slide` | Requests a constant shift toward the reference side on active tokens. The initial comparison uses one projected group gap per unit strength. Without it, movement depends on each token’s projection. |

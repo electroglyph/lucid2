@@ -127,6 +127,9 @@ def _tested_features(p):
         yield from _stock_features(_stock_settings(p))
     if fit == "sparrow":
         yield "token-level backfitting"
+        if p.get("attention_group"):
+            yield ("recurrent attention subset" if p["attention_group"] == "recurrent"
+                   else "remaining attention subset")
         if p.get("branches") == "feed_forward":
             yield "feed-forward token fitting"
         if p.get("branches") == "mixed":
@@ -198,6 +201,8 @@ def trial_techniques(trial):
     if trial.get("composition_probes"):
         yield "Refinements", "composition gain screening"
     stats = trial.get("sparrow_stats", {})
+    if stats.get("router_layers"):
+        yield "Additional techniques", "router-protected attention"
     if stats.get("gated_writers"):
         yield "Additional techniques", "gated shared output fitting"
     if stats.get("stream_layers"):

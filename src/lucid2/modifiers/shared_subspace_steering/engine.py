@@ -162,7 +162,7 @@ def inventory(layers, *, shared=None):
 
 @torch.no_grad()
 def capture(
-    local, writers, rows, *, guards=None, visits=None, trace=None, trace_split=None
+    local, writers, rows, *, guards=None, visits=None, trace=None, trace_split=None, routers=None
 ):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
@@ -251,7 +251,12 @@ def capture(
                 )
             current = defaultdict(list)
             execution = []
-            local.get_logits(batch)
+            if routers is not None and not start:
+                from .routing import observe
+                with observe(local.get_layers(), writers, routers):
+                    local.get_logits(batch)
+            else:
+                local.get_logits(batch)
             if trace is not None:
                 if start and execution != [k for k, *_ in trace]:
                     raise ValueError("Inconsistent decoder visit order")
@@ -332,6 +337,8 @@ class Session:
             raise ValueError("Incomplete packed writer coverage")
         from .properties import delta_writers
 
+        discover = (getattr(local.settings, "sparrow", False) and self.codec is None
+                    and getattr(local, "sparrow_protocol", 8) >= 8)
         self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}
         if self.codec is not None:
             self.codec.record = True
@@ -351,6 +358,7 @@ class Session:
             self.unverified_gates = set()
             if getattr(local, "sparrow_protocol", 7) >= 7:
                 self.sparrow_gates = transfer.gated_sites(self, rows, shared)
+        self.sparrow_routers = {}
         guard_rows = defaultdict(list)
         self.visits = {}
         self.trace = []
@@ -359,6 +367,7 @@ class Session:
             self.writers,
             rows,
             guards=guard_rows,
+            routers=self.sparrow_routers if discover else None,
             visits=self.visits,
             trace=self.trace
             if getattr(local.settings, "joint_writers", True)
@@ -431,6 +440,18 @@ class Session:
                 self.sparrow_protocol = 7
             self.sparrow_sites = sparrow.sites(self, measured)
             self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
+            if discover:
+                from .properties import recurrent_output
+
+                self.sparrow_recurrent = {
+                    i for i in self.sparrow_sites if recurrent_output(layers[i], self.writers[i][0])
+                }
+                self.sparrow_routers = {
+                    i: w for i, w in self.sparrow_routers.items()
+                    if i in self.sparrow_sites and (i, 0) not in self.visits
+                }
+                if self.sparrow_routers or 0 < len(self.sparrow_recurrent) < len(self.sparrow_sites):
+                    self.sparrow_protocol = 8
         self.principal_sites = sites(self)
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}

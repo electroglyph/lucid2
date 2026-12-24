@@ -554,7 +554,7 @@ def payload(report):
                     trial[key]["feedback_clipped"] = stats["feedback_clipped"]
                 for field in (
                     "normalized_writers", "linear_attention_writers", "gain_writers",
-                    "generated_positions", "temporal_writers", "stream_layers", "gated_writers",
+                    "generated_positions", "temporal_writers", "stream_layers", "gated_writers", "router_layers",
                 ):
                     if stats.get(field):
                         trial[key][field] = stats[field]

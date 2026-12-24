@@ -1308,7 +1308,7 @@ def token_variant(session, done, history, limit):
     variants = [dict(benign_null=.5), dict(slide=1.)]
     if not hasattr(session, "sparrow_matrices") and isinstance(getattr(session, "local", None), Local):
         try:
-            if not base.get("temporal") and gains(session, base)[0]:
+            if not base.get("temporal") and not base.get("protect_router") and gains(session, base)[0]:
                 variants.insert(0, dict(gain_aware=True))
         except IneligibleFit:
             pass
@@ -1317,6 +1317,9 @@ def token_variant(session, done, history, limit):
             if base.get("axis_modes"):
                 variants.append(dict(rendering="think"))
             variants.append(dict(rendering="multiturn", turn_weight=2.))
+    from lucid2.modifiers.shared_subspace_steering import routing
+    if routing.eligible(session, base):
+        variants.insert(0, dict(protect_router=True))
     previous = [p for t in history for p in (
         t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ())
     ) if "parent" not in p]
@@ -1833,6 +1836,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         windows = [p for p in plan if p["fit"] == "sparrow"]
         if getattr(session, "sparrow_protocol", 5) >= 6:
             from lucid2.modifiers.shared_subspace_steering.temporal import visits
+            if getattr(session, "sparrow_protocol", 5) >= 8:
+                windows.append(dict(recurrent=sorted(session.sparrow_recurrent),
+                                    routers=sorted(session.sparrow_routers)))
             if getattr(session, "sparrow_protocol", 5) >= 7:
                 windows.append(dict(gates=sorted(session.sparrow_gates)))
             sites = sorted(session.sparrow_paths)

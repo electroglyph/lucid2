@@ -26,6 +26,8 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 ### SPARROW token fitting
 
+With `--sparrow`, version 0.15.11 adds attention windows grouped by recurrent capability and a matched router protection trial on eligible native models. Both use the existing budget. A reduced hybrid fixture covers fitting, replay and reload. Isolated checkpoint tests measured expert selection on synthetic activations. Full-model compliance and KL effects remain unverified.
+
 From 0.15.10, SPARROW can fit shared outputs with a verified scalar sigmoid gate. When a window spans multiple blocks with parallel residual streams, it checks whether measured stream mixing predicts downstream changes better than standard carry. A reduced Qwen4 MoE fixture covers combined fitting. Isolated checks used checkpoint BF16 components from all 40 blocks. Full AutoRound inference and export remain unverified.
 
 From 0.15.8, SPARROW can fit a native projection followed by a verified causal depthwise filter, including a projection used on several decoder passes. It learns one update per weight. Inkling-2-Mini checks covered the real filters, cache slots and sampled BF16 projections. Combined fitting, replay and reload were tested on synthetic looped blocks. Full-model SPARROW quality remains unmeasured.
