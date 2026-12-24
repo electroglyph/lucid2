@@ -3,7 +3,7 @@
 """Paired finalist selection adapted from electroglyph's ternary branch at 3c24d48."""
 
 from dataclasses import asdict, dataclass
-from math import ceil, isfinite, sqrt
+from math import ceil, inf, isfinite, nextafter, sqrt
 from statistics import median, stdev
 from time import monotonic
 
@@ -173,7 +173,10 @@ def adaptive_pool(trials, limit, count, draws, evidence):
             challengers.append(t)
             if len(challengers) >= max(1, count - len(leaders)):
                 break
-    return leaders[:count - len(challengers)] + challengers
+    if len(leaders) + len(challengers) > count:
+        # Allocate base and composition slots after reserving the challenge.
+        leaders = shortlist(trials, limit, count - len(challengers), evidence=evidence)
+    return leaders + challengers
 
 
 def compare_round(ranked, tolerance, last):
@@ -186,7 +189,9 @@ def compare_round(ranked, tolerance, last):
         gaps = [a - b for a, b in zip(leader["hits_by_seed"], row["hits_by_seed"], strict=True)]
         gap = sum(gaps)
         margin = 2 * stdev(gaps) * sqrt(len(gaps)) if len(gaps) > 1 else None
-        allowance = tolerance * row["draws"]
+        # Allow one rounding step at an inclusive decimal boundary (e.g. .29 * 200).
+        allowance = nextafter(tolerance * row["draws"], inf)
+        proven = margin is not None and gap + margin <= allowance
         frontier = row["mean_kl"] < best_kl
         best_kl = min(best_kl, row["mean_kl"])
         row.update(leader=leader["trial"], gap=gap, two_se=margin, frontier=frontier)
@@ -196,12 +201,15 @@ def compare_round(ranked, tolerance, last):
             reason = "close"
         elif frontier and gap <= allowance + margin:
             reason = "competitive_frontier"
+        elif proven and row["mean_kl"] < leader["mean_kl"]:
+            # A noisier frontier edit may itself fail the paired tolerance.
+            reason = "within_tolerance"
         else:
             row["reason"] = "outside_margin"
             continue
         promoted.add(row["trial"])
         row["reason"] = reason
-        if row is not leader and margin is not None and gap + margin <= allowance:
+        if row is not leader and proven:
             candidates.append(row)
     if last or len(promoted) == 1:
         winner = min(candidates, key=lambda r: (r["mean_kl"], -r["score"], r["trial"]))

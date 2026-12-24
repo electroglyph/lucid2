@@ -468,3 +468,30 @@ def test_v3_reuses_legacy_draws_and_exposes_only_round_aggregates():
     assert Finalists.resolve(previous=legacy["config"]).record() == legacy["config"]
     with pytest.raises(ValueError, match="tolerance"):
         Finalists.resolve(tolerance=float("nan"))
+
+
+def test_proven_challenger_survives_noisy_frontier():
+    from lucid2.search.finalists import compare_round
+
+    rows = [dict(trial=i, mean_kl=kl, hits_by_seed=hits, draws=1000, score=sum(hits)/1000)
+            for i, (kl, hits) in enumerate([
+                (.003, [90]*10), (.001, [80, 99]*5), (.002, [89]*10),
+            ])]
+    assert compare_round(rows, .01, False)[0] == {0, 1, 2}
+    assert compare_round(rows, .01, True)[1]["trial"] == 2
+
+
+def test_inclusive_paired_tolerance_at_decimal_boundary():
+    from lucid2.search.finalists import compare_round
+
+    rows = [dict(trial=i, mean_kl=kl, hits_by_seed=[hits]*2, draws=200, score=hits/100)
+            for i, (kl, hits) in enumerate([(.003, 100), (.002, 71)])]
+    assert compare_round(rows, .29, True)[1]["trial"] == 1
+
+
+def test_challenger_reservation_keeps_composition_representation():
+    from lucid2.search.finalists import adaptive_pool
+
+    trials = [row(0, 1, .002), row(1, 1, .003), row(2, 1, .009), row(3, .99, .001)]
+    trials[2].user_attrs["phase"] = "composition"
+    assert [t.number for t in adaptive_pool(trials, .01, 3, 100, ())] == [0, 2, 3]
