@@ -434,6 +434,8 @@ def _method_lines(row, title, modes):
         )
         if row.get("fold_version", 1) >= 2:
             lines.append("  - Writers in the same block share one correction target.")
+        if row.get("fold_version", 1) >= 3 and params.get("protect_router"):
+            lines.append("  - Fold corrections preserve router protection at eligible attention writers.")
     elif spec:
         donor = spec["donor"]
         lines.append(

@@ -12,6 +12,9 @@ from .finalists import Finalists, select, shortlist
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 
+FOLD_VERSION = 3
+
+
 def pairs(trials, results, limit):
     """Prefer strong memory descendants but borrow only their stock-fit parent."""
     valid = {
@@ -702,7 +705,7 @@ def _deploy(session, trial, params, limit, measure, seen, rejected, timing):
                     trial.set_user_attr("digest", digest)
                     trial.set_user_attr("writer_stats", session.writer_stats)
                     if "fold" in spec:
-                        trial.set_user_attr("fold_version", getattr(session, "fold_version", 2))
+                        trial.set_user_attr("fold_version", FOLD_VERSION)
                     if params.get("fit") == "sparrow":
                         trial.set_user_attr("sparrow_stats", session.sparrow_stats)
                     if spec.get("donor", {}).get("fit") == "sparrow":

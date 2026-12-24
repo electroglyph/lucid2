@@ -129,3 +129,110 @@ def test_replay_rejects_unscheduled_gated_temporal_fit(monkeypatch):
     assert not any(q["writers"] == p["writers"] for q in sparrow.locations(s))
     with pytest.raises(ValueError, match="SPARROW"):
         sparrow.validate(s, dict(p, temporal=1))
+
+
+def test_fold_skips_memory_replaced_factors(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fold
+
+    s = fixtures.fixture(monkeypatch)
+    fixtures.enable_token_forward(s, monkeypatch)
+    s.refinement_pool = NS(prompts=["1", "2"])
+    p = fixtures.params(s)
+    s.apply(p)
+    (i, j), other = p["writers"]
+    w = s.writers[i][j].weight
+    del s.factors[w]  # A recurrent read update replaces this factorization.
+    args = (s, p, [True, True], [True, False], [[1], [2]])
+    assert set(fold.fit(*args)) == {tuple(other)}
+    s.factors.clear()
+    with pytest.raises(IneligibleFit, match="independent"):
+        fold.fit(*args)
+    s.restore()
+
+
+def test_fold_respects_protected_router(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fold
+
+    s = fixtures.fixture(monkeypatch)
+    s.refinement_pool = NS(prompts=["1", "2"])
+    s.sparrow_protocol = 9
+    p = fixtures.params(s)
+    s.apply(p)
+    i, _ = p["writers"][0]
+    layer = s.local.get_layers()[i]
+    layer.router = nn.Linear(4, 1, bias=False)
+    with torch.no_grad():
+        layer.router.weight.copy_(torch.tensor([[1., 0., 0., 0.]]))
+    s.sparrow_routers = {i: layer.router.weight}
+    p = dict(p, protect_router=True)
+    monkeypatch.setattr(fold, "generated_plan", lambda *a, **kw: ([], torch.arange(2), ""))
+    monkeypatch.setattr(sparrow, "_capture", lambda session, plan, layer, keys, **kw: {
+        "projection": torch.tensor([[1., 1., 0., 0.], [0., 0., 0., 0.]]),
+        **{k: torch.ones(2, 4) for k in keys}})
+    args = (s, p, [True, True], [True, False], [[1], [2]])
+    axis, _ = fold.fit(*args)[i, 0]
+    assert axis.norm() and torch.allclose(axis @ layer.router.weight.T, torch.zeros(1, 1), atol=1e-6)
+    assert fold.fit(s, dict(p, protect_router=False), *args[2:])[i, 0][0][0, 0] > 0
+    s.restore()
+
+
+@pytest.mark.parametrize("gate", [0., .3])
+def test_slide_rejects_nonfinite_projections(gate):
+    with pytest.raises(IneligibleFit, match="Nonfinite"):
+        sparrow.request(torch.tensor([float("nan"), 2.]), 0., 1., gate, slide=1.)
+
+
+def test_auxiliary_input_change_invalidates_capture(monkeypatch, tmp_path):
+    session = fixtures.fixture(monkeypatch)
+    session.sparrow_cache = tmp_path
+    p = fixtures.params(session)
+    original = session.local.batch
+    offset = 0
+
+    def batch(rows):
+        inputs = original(rows)
+        inputs["position_ids"] = torch.full_like(inputs["input_ids"], offset)
+        return inputs
+
+    def forward(rows):
+        inputs = batch(rows)
+        ids = inputs["input_ids"].float() + inputs["position_ids"]
+        return session.local.model(torch.stack((ids, ids.sin(), ids.square(), ids.cos()), -1))
+
+    session.local.batch = batch
+    session.local.get_logits = forward
+    first = session.apply(p)
+    session.restore()
+    offset = 2
+    second = session.apply(p)
+    session.restore()
+    session.sparrow_cache = None
+    session.release_caches()
+    fresh = session.apply(p)
+    assert fresh != first and second == fresh
+    session.restore()
+
+
+def test_fold_protocol_survives_progress_without_completed_folds():
+    import json
+
+    from lucid2.search import audit
+
+    report = dict(study="fixture", baseline={}, max_kld=.01, convergence={}, early_stop=False,
+                  trials=[], metadata={"fold_version": 3, "private": "omitted"})
+    data = audit.expand(json.loads(audit.encode(audit.payload(report))))
+    assert data["architecture"] == {"fold_version": 3}
+
+
+@pytest.mark.parametrize("progress", [False, True])
+def test_reject_incompatible_fold_before_model_load(tmp_path, monkeypatch, progress):
+    from lucid2.search import runner
+
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}")
+    monkeypatch.setattr(runner, "has_journal", lambda work: not progress)
+    monkeypatch.setattr(runner, "ranking", lambda work: dict(study="fixture", metadata={"fold_version": 2}))
+    recovery = dict(study="fixture", architecture={}) if progress else None
+    with pytest.raises(ValueError, match="Incompatible SPARROW fold protocol"):
+        runner.run_search(model, work_dir=tmp_path / "study", refinement_pool="fixture", recovery=recovery)

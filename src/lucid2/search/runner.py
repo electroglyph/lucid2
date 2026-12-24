@@ -21,6 +21,7 @@ from .replay import replay
 from . import audit, kld
 
 from lucid2.progress import report as report_progress
+from .composition import FOLD_VERSION
 from .finalists import Finalists
 from .holdout import panel
 from .schedule import scheduler
@@ -543,6 +544,10 @@ def run_search(
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")
     metadata = previous.get("metadata", {})
+    if refinement_pool is not None and (recovery or previous).get("study"):
+        protocol = recovery.get("architecture", {}) if recovery else metadata
+        if protocol.get("fold_version") != FOLD_VERSION:
+            raise ValueError("Incompatible SPARROW fold protocol. Choose a fresh study directory.")
     if ptq and previous.get("study") and not _PTQ_POLICY.items() <= metadata.items():
         raise ValueError(
             "Incompatible PTQ1_0 study. Use the original version for replay "
@@ -770,10 +775,8 @@ def run_search(
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
                     raise ValueError("Compliance folding requires native independent linear weights")
                 session.refinement_pool = pool
-                session.fold_version = metadata.get("fold_version", 1) if previous.get("study") else 2
                 identity["refinement_pool"] = fingerprint(pool)
-                if session.fold_version >= 2:
-                    identity["fold_version"] = session.fold_version
+                identity["fold_version"] = FOLD_VERSION
             if root := os.environ.get("LUCID2_SPARROW_CACHE"):
                 from lucid2 import __version__
 
@@ -820,7 +823,7 @@ def run_search(
                 "settings": {
                     k: v for k, v in asdict(settings).items() if k != "system_prompt"
                 },
-                **({"fold_version": session.fold_version} if pool is not None else {}),
+                **({"fold_version": FOLD_VERSION} if pool is not None else {}),
                 "scorer": "ComplianceScorer",
                 "draws": len(scorer.prompts),
                 "windows": session.windows,

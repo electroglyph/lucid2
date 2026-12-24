@@ -1411,6 +1411,10 @@ def test_compliance_fold_replay_and_rejection(monkeypatch):
     assert "ComplianceScorer answer fold" in legacy and "share one correction" not in legacy
     row["fold_version"] = 2
     assert "share one correction" in "\n".join(_method_lines(row, "Edit", []))
+    protected = dict(row, parameters=dict(p, protect_router=True))
+    assert "Fold corrections" not in "\n".join(_method_lines(protected, "Edit", []))
+    protected["fold_version"] = 3
+    assert "Fold corrections" in "\n".join(_method_lines(protected, "Edit", []))
     s.restore()
     s.release_caches()
     assert s.apply(p) == digest
@@ -1539,7 +1543,8 @@ def test_fold_allocates_one_target_per_layer(monkeypatch):
 
     writers = [torch.nn.Linear(1, 1, bias=False) for _ in range(2)]
     s = NS(local=NS(), refinement_pool=NS(prompts=["1", "2"]), system="",
-           writers={0: writers}, original={w.weight: w.weight.clone() for w in writers})
+           writers={0: writers}, factors=dict.fromkeys(w.weight for w in writers),
+           original={w.weight: w.weight.clone() for w in writers})
     monkeypatch.setattr(fold, "generated_plan", lambda *a, **kw: ([], torch.arange(2), ""))
     captures = []
 
@@ -1553,9 +1558,6 @@ def test_fold_allocates_one_target_per_layer(monkeypatch):
     total = sum(float(axis @ coeff) for axis, coeff in updates.values())
     assert total == pytest.approx(1., abs=.01)
     assert len(captures) == 1
-    s.fold_version = 1
-    legacy = fold.fit(s, p, [True, True], [True, False], [[1], [2]])
-    assert sum(float(axis @ coeff) for axis, coeff in legacy.values()) == pytest.approx(2 / 1.01)
 
 
 def test_generated_plan_strips_padding_and_rejects_invalid_masks(monkeypatch):

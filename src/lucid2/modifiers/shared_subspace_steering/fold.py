@@ -3,7 +3,7 @@
 
 import torch
 
-from . import sparrow
+from . import routing, sparrow
 from .engine import Prompt, deployed_digest
 from .local import generate_with_tokens
 from .projection import IneligibleFit
@@ -27,24 +27,24 @@ def fit(session, anchor, ever_missed, hits, ids):
     positive, negative = target & matched, target & ~matched
     if not positive.any() or not negative.any():
         raise IneligibleFit("Compliance fold needs both recovered hits and current misses with answer tokens")
-    joint = getattr(session, "fold_version", 2) >= 2
+    protected = set(routing.eligible(session, anchor)) if anchor.get("protect_router") else set()
     groups = {}
     for i, j in anchor["writers"]:
         module = session.writers[i][j]
         if (type(module) is not torch.nn.Linear or module.weight not in session.original
+                # Memory updates can replace the low-rank edit on this writer.
+                or module.weight not in session.factors
                 or any(hasattr(module, attr) for attr in ("s3_deploy", "s3_project"))):
             continue
-        if not joint and hasattr(module, "s3_grid"):
-            continue
-        groups.setdefault((i, None if joint else j), []).append([i, j])
+        groups.setdefault(i, []).append([i, j])
 
     updates = {}
-    for (i, _), writers in groups.items():
+    for i, writers in groups.items():
         # Every writer in a block reaches the same measured exit state.
         # Allocate the remaining displacement instead of repeating it per slot.
         keys = [sparrow.writer_key(*site) for site in writers]
         scales, norms = {}, {}
-        if joint and anchor.get("gain_aware"):
+        if anchor.get("gain_aware"):
             scales, norms = sparrow.gains(session, dict(writers=writers, source=i))
         capture = sparrow._capture(session, plan, i, keys, states=True, norms=norms)
         states = capture.pop("projection")
@@ -76,6 +76,8 @@ def fit(session, anchor, ever_missed, hits, ids):
             axis = (delta / gap).view(factors[key].size(1), -1)
             if axis.size(1) != session.writers[i][j].out_features:
                 raise IneligibleFit("Incompatible compliance fold output")
+            if j == 0 and i in protected:
+                axis = routing.protect(axis, routing.live_weight(session, i))
             updates[i, j] = axis / scales.get(key, 1.), factors[key].float().T
     if not updates:
         raise IneligibleFit("No independent active linear writer for compliance folding")

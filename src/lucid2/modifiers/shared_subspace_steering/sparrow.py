@@ -401,9 +401,14 @@ def _plan(session, limit=None):
             raise IneligibleFit("SPARROW requires a binary attention mask")
         mask = mask.bool()
         ids = ids.cpu().long()
-        layout.update(torch.tensor(mask.shape, dtype=torch.int64).numpy().tobytes())
-        layout.update(mask.contiguous().numpy().tobytes())
-        layout.update(ids.contiguous().numpy().tobytes())
+        # Physical captures also depend on position IDs and other decoder inputs.
+        for name, value in sorted(inputs.items()):
+            if value is None:
+                continue
+            if not torch.is_tensor(value):
+                raise IneligibleFit("Unsupported SPARROW decoder input")
+            layout.update(repr((name, tuple(value.shape), value.dtype)).encode())
+            layout.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
         sizes = mask.sum(1)
         if not sizes.all():
             raise IneligibleFit("Empty SPARROW calibration row")
@@ -630,6 +635,8 @@ def axis_and_target(good, bad):
 
 
 def request(projections, center, gap, gate, slide=None):
+    if not torch.isfinite(projections).all():
+        raise IneligibleFit("Nonfinite SPARROW projection")
     shift = center - projections
     active = -shift / gap > gate if gate > 0 else None
     if slide is not None:
