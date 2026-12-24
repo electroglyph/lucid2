@@ -60,6 +60,10 @@ class NativeLocal(Local):
     def get_layers(self):
         return self.model.model.layers
 
+    @torch.no_grad()
+    def forward_all_tokens(self, rows):
+        self.capture_tokens(self.batch(rows))
+
     def capture_tokens(self, inputs):
         # Native decoding has no use_cache keyword. Omitting cache runs prefill.
         self.model(**inputs)

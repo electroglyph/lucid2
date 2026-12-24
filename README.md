@@ -28,6 +28,8 @@ Lucid2 measures how each output projection writes into the residual stream. Thos
 
 Version 0.15.18 refreshes generated SPARROW calibration when generation settings change and validates all earlier fold gains before replay.
 
+Version 0.15.19 fixes SPARROW stream probes on native decoders. On NemoChonk-Nano-95B-A7B-Preview, synthetic changes to all 40 block-scaled output matrices matched independent FP8 rounding for both anchor and donor gains. A composed SPARROW edit across five matrices reproduced its digest on replay and preserved multi-token KL exactly after export and reload. Compliance was not measured.
+
 New SPARROW studies from 0.15.15 can refine memory gains, remove writers, tune slide and compare parents on paired passes. Version 0.15.16 extends independent anchor and donor gains to supported encoded writers. CPU fixtures cover native block scales, shared packed MoE writers, NVFP4, ModelOpt FP4, FP8, INT8, fractional Q4, rotated ternary and PTQ1_0. The attempt budgets stay fixed. [Paired checks](https://electroglyph.github.io/lucid2/docs/search/#sparrow-parent-refinement) can add generation time. CPU fixtures verify these paths. Full-model compliance gains remain unverified.
 
 Version 0.15.12 checks whether removing an attention write changes the router’s logits. It also tests gate values and token alignment before admitting shared writers. Extra writers discovered through this probe stay exclusive to SPARROW. Existing studies retain their recorded schedule and must pass the current safety checks.

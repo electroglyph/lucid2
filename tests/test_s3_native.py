@@ -324,6 +324,20 @@ def native_session(*, extended=False, sparrow=False):
     return Session(model, ["12", "3"], ["45", "6"])
 
 
+def test_native_full_token_probe():
+    from lucid2.modifiers.shared_subspace_steering.engine import Prompt
+
+    local = native_session(extended=True, sparrow=True).local
+    seen = []
+    with local.get_layers()[0].attention.wo.register_forward_hook(
+        lambda _, args, out: seen.append(out.detach().clone())
+    ):
+        rows = [Prompt("", "123"), Prompt("", "4")]
+        local.capture_tokens(local.batch(rows))
+        local.forward_all_tokens(rows)
+    assert len(seen) == 2 and torch.equal(*seen)
+
+
 def test_native_token_batches_and_stream_edit():
     from lucid2.search.schedule import locations
 
