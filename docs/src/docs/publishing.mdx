@@ -87,11 +87,13 @@ When `audit.json` is available, the final model commit publishes it at both `aud
 
 Diagnostics add synchronization, hashing and memory transfers. Cache sizes count logical tensor bytes and may count shared storage more than once. The audit and progress reports exclude raw prompts, generated text, per-row results and the journal. The separate `s3.json` replay manifest can contain per-row measurements. A failed progress upload leaves the search running.
 
+The opt-in reports omit refinement prompts, accepted phrases, generated answers and activation tensors. A [study archive](/export#reproduce-a-study) includes the refinement pool even when a different method wins. `--archive-repo` publishes that ZIP separately. New archive repositories default to public visibility unless you request `--private`.
+
 ### Reading compact diagnostics
 
 For PTQ1_0, `packed_action="expand"` identifies a completed window expansion and `packed_parents` names the parent trial. A fallback with `rejected_packed_action="expand"` does not count as a completed expansion. The model card lists expansion among tested techniques when it ran and identifies the parent when the exported trial itself was an expansion.
 
-The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank. Selection snapshots preserve the attempt counts, budgets and KL noise measurements for historical replay. From 0.12.24, the optional `attempts` field counts all base and refinement attempts, including failures and prunes. Subtract `refinement_attempts` to recover base attempts. Use `completed` for the number of scored trials.
+The regular S³ progress and audit reports use schema 2. Read trial parameters, scores, KL, weight digests, writer statistics and packed projection choices directly from `trials`. Each trial keeps its journal number even when the report is sorted by rank. Selection snapshots preserve the attempt counts, budgets and KL noise measurements for historical replay. From 0.12.24, the optional `attempts` field counts base, SPARROW and additive attempts, including failures and prunes. Subtract `refinement_attempts` to recover combined screening attempts. Use `completed` for the number of scored trials.
 
 | Field | What it tells you |
 | --- | --- |
@@ -104,8 +106,11 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. A window may have trials both with and without feedback. |
 | `trials[].writer_stats` | A `skipped` reason marks an inactive projection. For packed projections keyed by tensor name, `site` gives the skipped layer and slot as a zero-based pair. |
 | `trials[].sparrow_stats.feedback_clipped` | Distinct writers capped on any fitting pass, including zero when none were capped. Omitted when feedback is inactive. Check `writer_stats` for the final deployment. |
+| `trials[].variant_parent` | Earlier SPARROW leader used for a matched variant comparison. Check `phase_reason` and compare the two recipes. |
+| `trials[].parameters.slide`, `benign_null`, `gain_aware` | Optional displacement in group gaps, protected input energy share and output gain compensation. See [variant definitions](/search#matched-sparrow-variants). |
+| `trials[].writer_stats[site].fold_scale` | Scale applied to the combined writer update to respect its norm cap. This is separate from the fold gain. |
 | `trials[].parameters.branches` | For SPARROW, `mixed` combines both writer groups and `feed_forward` identifies a feed-forward window. An absent field selects attention. `parent` identifies a memory correction. Check `composition.donor.fit` for mixed edits. |
-| `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The fit residual is measured before this normalization. Older reports omit the field. |
+| `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The standard residual is measured before normalization. Check `gain_writers` for compensated sites. Older reports omit the field. |
 | `trials[].fold_version` | Version 2 fits a shared correction per block. Version 1 fits writers independently. Earlier fold records without this field use version 1. |
 | `trials[].parameters.composition.fold` | Earlier fold stages. An empty list marks round one. The current stage records its own parent digest and gain. |
 | `trials[].parameters.rendering` | Optional `think` or `multiturn` calibration. `sparrow_stats.generated_positions` counts extra retained positions. |
@@ -115,7 +120,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `reasoning_modes` | Paired stock and winner counts after selection in multimode SPARROW studies. In the journal report and the winner’s manifest, look under `validation.reasoning_modes`. Each mode reports phrase matches, draws and repetitions. `repeated` counts responses with three consecutive copies of an eight-token block. |
 | `trials[].sparrow_stats.linear_attention_writers` | Zero-based indices of fitted linear attention outputs. Added in 0.13.4 and omitted when none were fitted. The same field can appear in donor statistics. |
 | `trials[].donor_sparrow_stats` | Same measurements for a SPARROW donor. Compact diagnostics omit capture digests, but an uploaded replay manifest can contain them. |
-| `trials[].parameters.composition.requested_gain` | Starting donor multiplier for a SPARROW pair. Compare with `gain` for the deployed multiplier after KL checks. |
+| `trials[].parameters.composition.requested_gain` | Starting multiplier for a SPARROW pair or answer fold. Compare with `gain` for the deployed multiplier after KL checks. |
 | `trials[].parameters.update_limit` | Requested regression update norm as a maximum fraction of the original writer norm before packing. Compare `requested`, `applied` and `clipped` in `writer_stats` to see where it took effect. |
 | `trials[].parameters.residual_fit` | A true value requests residual ridge correction. Check `writer_stats` for each writer’s `residual_scale` (1 means unclipped) and any skip reason. The technique summary counts completed trials. |
 | `coverage` | Completed trials, KL-eligible trials, distinct recorded deployment digests and distinct requested writer sets per fit. A set includes both windows of a paired edit. Different omissions can share a location number. |

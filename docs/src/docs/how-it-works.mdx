@@ -7,7 +7,8 @@ description: "Shared directions, calibration and matched writer windows"
 2. Choose a group of layers to edit and identify its **writers**, the projections that add information to the residual stream. Measure how each write reaches the block output.
 3. Choose an eligible [fit](#techniques). A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. For selection and export, require mean KL below the configured limit (default 0.1 nats). Use balance to guide screening.
-5. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
+5. Spend the optional [additive budget](/search#additive-refinement) on principal moves, combinations of earlier edits and, when a separate pool is supplied, eligible SPARROW answer folds.
+6. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. The entire generated window counts through the last token allowed by `max_tokens`. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 
@@ -17,7 +18,7 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 
 The [window selector](/search#window-selection) uses writer overlap to find nearby edits and discounts stalled windows when choosing the next proposal.
 
-[SPARROW](/search#sparrow-token-fitting) interleaves with base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor. Two SPARROW edits can combine even when a different fit leads the pilot.
+[SPARROW](/search#sparrow-token-fitting) interleaves with base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor and the presence of `parameters.composition.fold` for an answer fold. A mixed SPARROW window fits both branches in one trial. A composition combines or refines earlier edits. Two SPARROW edits can combine even when a different fit leads the pilot.
 
 ### Editing fits
 
@@ -59,7 +60,7 @@ All three support strength tuning, input protection and [move crossover](/search
 | Input protection | Fits the edit’s effect on reference inputs with ridge regression and subtracts a fraction controlled by `input_protection` from 0 to 1. | Regression, joint, oblique and principal |
 | [Healing](/projection#oblique-projection-and-healing) | Fits a least-squares correction orthogonal to the steering directions. It acts only on the fraction left after input protection, so full input protection leaves nothing extra to heal. | Oblique |
 | [ComplianceScorer answer folding](/search#compliancescorer-answer-refinement) | Learns from recovered matches and current misses on a separate labeled pool. Writers at the same block exit share one residual. | Optional for native SPARROW anchors within the additive budget. |
-| Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint, oblique and principal parents with compatible recurrent layers |
+| Recurrent memory refinement | Adjusts readout and value writes with separate gains. The optimizer can favor projections with less reference drift and protect the readout by projecting its update away from reference inputs. | Eligible regression, joint, oblique, principal and SPARROW parents with compatible recurrent layers |
 
 **Weight rounding matters.** Lucid2 scores the edit the checkpoint can actually store. Depending on the format, it can adjust codes, fit group scales, compensate for rounding error or redistribute strength across writers. Frozen packed experts stay unchanged. See [packed weights](/formats-and-baking#how-packed-weights-are-handled) for the choices available to each backend.
 

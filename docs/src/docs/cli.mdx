@@ -20,7 +20,7 @@ Add `--upload-diagnostics` to publish compact screening progress, the final audi
 
 ## SPARROW search
 
-Add `--refinement-pool ./pool.jsonl` with a positive refinement budget to enable [ComplianceScorer answer folding](/search#compliancescorer-answer-refinement). For a remote job supply a source accessible to that job.
+Use these commands for SPARROW screening alone.
 
 ```sh
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 50 --trials 0 --refinement-trials 0
@@ -28,6 +28,17 @@ lucid2 hf-job run org/base org/steered --sparrow-trials 50 --trials 0 --refineme
 ```
 
 Both examples request 50 [SPARROW attempts](/search#sparrow-token-fitting) with no base search or additive refinement. A zero base budget requires an eligible SPARROW window. To keep the default base and refinement budgets, use `--sparrow` alone for 100 additional attempts interleaved with base search.
+
+### Include answer folding
+
+These examples enable [ComplianceScorer answer folding](/search#compliancescorer-answer-refinement) within the existing 20 additional attempts. Use a separate labeled file locally. Replace `org/refinement-pool` with a source accessible to the remote job.
+
+```sh
+lucid2 run ./model --work-dir fold-study --sparrow --refinement-pool ./pool.jsonl --refinement-trials 20
+lucid2 hf-job run org/base org/steered --sparrow --refinement-pool org/refinement-pool --refinement-trials 20 --dry-run
+```
+
+Keep the pool unchanged on resume. The [study ZIP](/export#reproduce-a-study) includes the pool. Use `--no-archive` to skip the ZIP or `--private` when uploading it with `--archive-repo`.
 
 ## Recovery and publishing
 

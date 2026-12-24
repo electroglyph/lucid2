@@ -25,7 +25,7 @@ compact_edit = true
 | `--sparrow` | Add experimental [token-level ridge fitting](/search#sparrow-token-fitting) alongside normal search (100 extra attempts). |
 | `--sparrow-trials N` | Override the switch. A positive count enables SPARROW and zero disables it. |
 | `--temperature`, `--top-p`, `--top-k` | Sampling defaults are 0.7, 0.95 and 0 (disabled). |
-| `--no-joint-writers` | Skip joint and oblique fitting. SPARROW still probes attention paths and calibrates available reasoning modes. |
+| `--no-joint-writers` | Skip joint and oblique fitting. SPARROW still probes eligible attention and feed-forward paths, including mixed windows, and calibrates available reasoning modes. |
 | `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
 | `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
 | `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |

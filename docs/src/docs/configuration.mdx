@@ -52,7 +52,7 @@ When moving from the pre-S³ pipeline, start a fresh study with the inputs and s
 
 ## Python and CLI settings
 
-Load the same file with `S3Settings.load`. Keep the base and additive budgets, KL ceiling and output directory outside the TOML block. The [SPARROW count](/search#sparrow-token-fitting) can go in TOML. An explicit `sparrow_trials` count overrides the boolean switch, even across sources. If TOML sets a positive count, pass `--sparrow-trials 0` to disable it. In Python, `realign(..., sparrow_trials=N)` overrides `settings.sparrow_trials`. Model code execution requires explicit opt-in with `--custom-code` or `custom_code=True` in Python.
+Load the same file with `S3Settings.load`. Keep the base and additive budgets, refinement pool, KL ceiling and output directory outside the TOML block. The [SPARROW count](/search#sparrow-token-fitting) can go in TOML. An explicit `sparrow_trials` count overrides the boolean switch, even across sources. If TOML sets a positive count, pass `--sparrow-trials 0` to disable it. In Python, `realign(..., sparrow_trials=N)` overrides `settings.sparrow_trials`. Model code execution requires explicit opt-in with `--custom-code` or `custom_code=True` in Python.
 
 ```python
 from lucid2 import S3Settings, realign
@@ -68,6 +68,7 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | `--sparrow-trials` | `sparrow_trials` or `settings.sparrow_trials` | Unset. Positive enables SPARROW, zero disables it |
 | `--reasoning-calibration` | `settings.reasoning_calibration` | On. Use distinct reasoning modes when available |
 | `--temperature`, `--top-p`, `--top-k` | `settings.temperature`, `settings.top_p`, `settings.top_k` | 0.7, 0.95, 0 (top-k disabled) |
+| `--refinement-pool` | `refinement_pool` | Unset. A separate labeled source enables [answer folding](/search#compliancescorer-answer-refinement) with SPARROW and a positive additive budget |
 | `--refinement-trials` | `refinement_trials` | 20 additional attempts, 0 disables additive refinement |
 | `--startup` | `n_startup_trials` or `settings.startup` | Adaptive |
 | `--max-kld` | `max_kld` | 0.1 nats, exclusive |
@@ -76,4 +77,18 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | `--trial` | `trial` | Search or resume |
 | `--out` | `output` | No local model export unless requested or needed for upload |
 
-In Python, `good`, `bad` and `evaluation` accept ordered lists of sources. A source can be a path or a specification with `dataset`, `split`, `column`, `prefix` and an optional Hub `revision`. Plain files do not accept splits or revisions. Evaluation rows require a nonblank prompt and a nonempty list of nonblank strings in `keywords`. Calibration removes duplicate prompts and excludes evaluation prompts. For model testing, leave evaluation at the full default `electroglyph/rainbows`. Repeated evaluation rows remain separate draws.
+In Python, `good`, `bad`, `evaluation` and `refinement_pool` accept ordered lists of sources. A source can be a path or a specification with `dataset`, `split`, `column`, `prefix` and an optional Hub `revision`. Plain files do not accept splits or revisions. Evaluation and refinement rows require a nonblank prompt and a nonempty list of nonblank strings in `keywords`. Calibration removes duplicate prompts and excludes evaluation prompts. For model testing, leave evaluation at the full default `electroglyph/rainbows`. Repeated evaluation rows remain separate draws.
+
+## SPARROW inputs and cache
+
+In the GUI, set **Interleaved SPARROW trials** to a positive count or enable **SPARROW token fitting** with the count blank. For answer folding, fill in **SPARROW refinement pool** and leave **Additional refinement trials** positive. Use a source accessible to the worker for HF Jobs. The pool alone does not enable SPARROW.
+
+The optimizer chooses the [fitting variants](/search#matched-sparrow-variants). Fields such as `slide` and `benign_null` describe trial recipes. They are unavailable as TOML settings or CLI switches.
+
+To reuse token captures on the same machine, set `LUCID2_SPARROW_CACHE` in the worker environment. Use a dedicated private directory. Leaving the variable unset disables persistent caching.
+
+```sh
+LUCID2_SPARROW_CACHE=./private-cache lucid2 run ./model --work-dir cached-study --sparrow
+```
+
+Each namespace has a soft 8 GiB limit. Different package versions and study inputs can create separate namespaces. Once a namespace fills, additional captures run without being saved. Deleting the cache leaves the journal and exported weights intact.

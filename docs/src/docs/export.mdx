@@ -21,6 +21,14 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 For SPARROW studies started on 0.13.19 through 0.13.21, resume with the original KL settings (previous defaults `--kl-mode first --kl-tokens 32`). Use a fresh directory for studies from earlier versions. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
 
+For a study created with a pool, repeat the same pool even if a different fit won. For example, replay a local export with its original work directory and inputs.
+
+```sh
+lucid2 reproduce ./export/s3.json --model ./model --work-dir fold-study --refinement-pool ./pool.jsonl -o rebuilt
+```
+
+After `restore-study`, `lucid2 reproduce` picks up `refinement_pool.jsonl` from the restored directory automatically. You can omit the pool flag in that case. Persistent captures are optional.
+
 Keep the source checkpoint, journal, original inputs and compatible backend. Manual replay restores the recorded SPARROW switch and count, joint writer and reasoning calibration switches, and sampling settings. This applies even when a base trial wins. Keep the other study settings unchanged.
 
 | What to check in `s3.json` | Meaning |
@@ -28,10 +36,14 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.fit` | The selected fit, or the anchor fit for an additive edit. |
 | `window_source` | Optional screening trial that suggested the writer window. Replay uses the saved recipe directly. |
 | `parameters.source`, `span`, `writers` | For SPARROW, the zero-based target block, requested block span and ordered writer pairs. The highest-numbered writer can precede the target. |
-| `parameters.branches` | For a SPARROW recipe, `feed_forward` selects feed-forward outputs. Absence selects attention. The two branches use separate windows. |
+| `parameters.branches` | For SPARROW, `mixed` fits attention and feed-forward outputs together. `feed_forward` selects feed-forward only. Absence selects attention only. |
 | `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. When absent, the cap applies only during deployment. |
 | `parameters.parent` | A SPARROW memory refinement records its parent trial, read and write gains, balance and optional readout protection. Replay applies the correction after fitting the parent. |
 | `parameters.axis_modes` | Additional modes used for a shared direction. Absent for primary-only fitting. |
+| `parameters.gate`, `slide`, `benign_null`, `gain_aware` | Gate threshold and optional constant shift, protected reference energy share and gain compensation. See [matched variants](/search#matched-sparrow-variants). |
+| `parameters.rendering`, `turn_weight` | Optional generated calibration and the reference multiplier for final turns. Replay regenerates calibration inputs from stock. |
+| `parameters.composition.fold` | Earlier fold stages, in replay order. An empty list marks the first fold. The current stage uses `anchor_digest` and `gain` in the composition. |
+| `fold_version` | Version 2 shares one correction per block. A fold from 0.15.0 without this field uses version 1. |
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |
 | `sparrow_stats`, `donor_sparrow_stats` | Capture measurements for each SPARROW component. Check `writer_stats` for skipped writers when comparing the requested window with the deployed edit. |
 
@@ -84,7 +96,7 @@ result = replay_s3(record, model="./model", work_dir="study", output="rebuilt")
 
 Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
 
-The ZIP contains the system prompt, input rows, journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
+The ZIP contains the system prompt, input rows (including `refinement_pool.jsonl` when supplied), journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
 
 For the [first study](/getting-started), replace the ZIP path with the one printed at the end of your run.
 

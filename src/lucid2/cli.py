@@ -568,7 +568,11 @@ def build_parser() -> argparse.ArgumentParser:
             "--holdout", type=str, help="Separate held-out evaluation JSONL or dataset"
         )
         command.add_argument(
-            "--refinement-pool", help="Separate text and keywords source for SPARROW compliance folds"
+            "--refinement-pool",
+            help=(
+                "Separate JSONL or Hub source with text and keywords for SPARROW answer folds. "
+                "Requires SPARROW and uses the additional refinement budget. Included in the study ZIP."
+            ),
         )
         archives = command.add_mutually_exclusive_group()
         archives.add_argument(
@@ -701,7 +705,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--good")
     sp.add_argument("--bad")
     sp.add_argument("--evaluation")
-    sp.add_argument("--refinement-pool")
+    sp.add_argument(
+        "--refinement-pool",
+        help="Original SPARROW refinement source. Restored archives supply it automatically.",
+    )
     sp.add_argument("--system-prompt")
     sp.add_argument(
         "--custom-code",

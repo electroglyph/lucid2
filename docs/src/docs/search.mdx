@@ -23,7 +23,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 ## SPARROW token fitting
 
-SPARROW is an experimental token-level fit for attention and feed-forward output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. Its optional answer refinement adapts SPARROW’s FoldVector using ComplianceScorer alone.
+SPARROW is an experimental token-level fit for attention and feed-forward output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. After screening, [additive refinement](#additive-refinement) can combine independently fitted edits. Optional [answer folding](#compliancescorer-answer-refinement) adapts SPARROW’s FoldVector using ComplianceScorer alone.
 
 ### Choose the budgets
 
@@ -33,6 +33,7 @@ SPARROW is off by default. Enable it with `--sparrow`, `S3Settings(sparrow=True)
 | --- | --- | ---: | ---: | ---: |
 | Balanced defaults | No overrides | 0 | 45 | 20 |
 | Include SPARROW | `--sparrow` | 100 | 45 | 20 |
+| Include optional folds | `--sparrow --refinement-pool ./pool.jsonl` | 100 | 45 | 20 shared |
 | Skip base search | `--sparrow-trials 50 --trials 0` | 50 | 0 | 20 |
 | Only SPARROW | `--sparrow-trials 50 --trials 0 --refinement-trials 0` | 50 | 0 | 0 |
 
@@ -79,7 +80,7 @@ Lucid2 measures each output projection’s effect on its block. A writer must ha
 
 Calibration and token capture accept output projections called with a positional tensor or the standard named `input` argument. Feed-forward windows can include dense, shared and routed output projections. Each output keeps its own token inputs and coefficients. Parallel streams require a feed-forward injection measurement. Lucid2 skips shared outputs with a separate expert gate whose token-dependent scaling is unavailable. It leaves individual expert banks unchanged.
 
-Full attention and linear attention output projections can share a window. The linear attention edit leaves recurrent state update parameters intact. Convolution branches and repeatedly invoked writers are excluded. The PTQ1_0 backend uses measured full-attention outputs. On single-stream decoders a following normalization must be verified as token-local with a finite probe. The fit estimates movement before that normalization.
+Full attention and linear attention output projections can share a window. The linear attention edit leaves recurrent state update parameters intact. Convolution branches and repeatedly invoked writers are excluded. The PTQ1_0 backend uses measured full-attention outputs. On single-stream decoders a following normalization must be verified as token-local with a finite probe. The standard fit estimates movement before normalization. The [gain-aware variant](#matched-sparrow-variants) can compensate for supported RMS normalization.
 
 ### How the fit works
 
@@ -94,13 +95,21 @@ The initial window settings are strength 1.5, gate 0.3, reference weight 10 and 
 
 ### Matched SPARROW variants
 
-New studies can compare a feasible window with a variant at the same strength. The gate varies continuously from 0 to 0.6. Zero leaves every position eligible. A constant shift (`slide`) requests a fixed multiple of the group separation on active positions. Reference protection (`benign_null`) projects writer inputs away from the leading reference directions covering the requested energy share. Both are optional. Mixed windows fit attention and feed-forward writers against one residual.
+The optimizer can compare one change at a time against a KL-eligible SPARROW leader at the same strength. It can combine variants on later trials. A successful proposal records `phase_reason="matched_variant"` and `variant_parent`. Continuous tuning uses the history of the same window and compatible fitting options. A short search may never reach every comparison.
 
-On supported single-stream writers, `gain_aware` approximates the effect of RMS normalization and scalar residual gains. It compensates for channel scales and measures inverse RMS per token. This first-order estimate still requires deployment and KL checks.
+| Recipe field | How to interpret a completed trial |
+| --- | --- |
+| `branches` | Absent for attention alone. `feed_forward` selects feed-forward outputs. `mixed` fits both against one residual, visiting attention first within each block. |
+| `gate` | Continuous from 0 to 0.6 in new studies. Zero disables the threshold. A gated-out position stays in the fit with zero requested movement. |
+| `slide` | Requests a constant shift toward the reference side on active tokens. The initial comparison uses one projected group gap per unit strength. Without it, movement depends on each token’s projection. |
+| `benign_null` | Protects leading directions of reference writer inputs. The initial comparison removes the smallest principal subspace covering 50% of reference input energy. The share can then vary from 1% to 95%. |
+| `gain_aware` | On supported single-stream writers, compensates for channel scales, inverse RMS per token and residual layer scalars. This first-order approximation still requires deployment and KL checks. |
+| `rendering="think"` | Adds the states that predict up to 48 greedy stock tokens per calibration answer in each available alternate reasoning mode. |
+| `rendering="multiturn"` | Uses up to 160 greedy stock tokens from a preceding calibration exchange. Only the final turn supplies additional fit positions. `turn_weight` multiplies the reference weight on those positions, starting at 2. |
 
-Generated calibration uses greedy stock continuations from calibration prompts only. The thinking variant adds up to 48 predictor positions per alternate-mode answer. Multi-turn calibration uses up to 160 tokens from a previous exchange and fits the final turn, with a tunable reference weight multiplier. Both obey the generation limit and share the 40,000 position cap with prompt calibration. Unsupported templates or missing contrast can disqualify a variant.
+Generated variants use calibration prompts only. They respect `max_tokens` and split the 40,000-position cap across the original and additional renderings. They need no labeled refinement pool. Disabling reasoning calibration removes the thinking variant. Multi-turn calibration uses the primary mode. Unsupported templates, unaligned positions or loss of either calibration group can rule out a proposal.
 
-Set `LUCID2_SPARROW_CACHE` to a private local directory to reuse checksummed writer captures across runs. This is off by default. An unexpected change to a tracked decoder weight or buffer disables disk reuse for the session. Captures contain sensitive activations and use a soft limit of 8 GiB per cache namespace. Delete the directory to clear them.
+The consolidated decoder uses its own tokenization and generation paths. The optional [local capture cache](/configuration#sparrow-inputs-and-cache) stores checksummed activations. An unexpected change to a tracked weight or buffer disables disk reuse for the session.
 
 ### Reasoning modes and sampling
 
@@ -112,7 +121,7 @@ Screening and finalist ranking use the primary generation mode. After selection,
 
 ### Verification and limitations
 
-CPU fixtures cover feed-forward fitting across parallel streams, joint composition, recurrent memory corrections, stock restoration, replay and incremental decoding. Full-checkpoint improvements from these changes remain unverified.
+CPU fixtures cover mixed windows, generated calibration, mask alignment, cache invalidation, recurrent corrections and shared fold targets. Native fixtures also check stock restoration, replay, block-scaled export, reload and unchanged frozen expert tensors. Full-checkpoint improvements from these changes remain unverified.
 
 A reduced-width CUDA fixture using the Qwen4 MoE 40-layer layout exposed 30 linear and 10 full attention outputs across four residual streams. Synthetic checks covered mixed windows, reasoning modes, additive composition, replay and stock restoration. Full-checkpoint compliance and KL remain unverified.
 
@@ -142,19 +151,42 @@ Start a fresh PTQ1_0 study for the [0.12.53 KL measurement change](/kernels#ptq1
 
 ## ComplianceScorer answer refinement
 
-With SPARROW enabled, supply `--refinement-pool ./pool.jsonl` or `realign("./model", sparrow_trials=100, refinement_pool="./pool.jsonl")`. Each row needs `text` and a list of accepted `keywords`. Use separate prompts from calibration, evaluation, held-out checks and KL controls. The pool is optional and requires native independent linear writers. Native linear writers with supported block scales use the same rounding as screening. PTQ1_0 and codec-backed weights are unsupported for folds.
+Lucid2 adapts SPARROW’s FoldVector using **ComplianceScorer phrase matches**. A separate labeled pool lets the optimizer fit corrections from generated answers. It never fits on evaluation answers or uses a refusal classifier or LLM judge. Without a pool, only the other refinement methods run.
 
-Lucid2 scores the stock and parent answers on this pool with the same phrase matcher and generation limit. For rows that have ever missed, a fold estimates a direction from current misses toward recovered matches using answer predictor states. Consistently matched rows receive extra weight with a zero target. New studies from 0.15.1 share a single residual across eligible writers within each block. They retain the parent’s supported gain compensation. Studies begun on 0.15.0 retain independent per-writer folds on resume and replay. A missing contrast skips the fit. A phrase match alone does not establish correctness.
+```python
+from lucid2 import realign
 
-Fold attempts share the additive budget with existing refinements. Each starts from a KL-eligible SPARROW edit, checks its digest and backtracks the gain against measured KL. Only improvements in evaluation matches or equal matches with lower KL can extend a fold lineage. Final selection uses the ordinary evaluation and KL protocol. No refusal classifier or judge is involved.
+result = realign(
+    "./model", work_dir="fold-study",
+    n_trials=45, sparrow_trials=100, refinement_trials=20,
+    refinement_pool="./pool.jsonl",
+)
+```
+
+### Pool requirements
+
+- Supply a JSONL file or accessible Hub source using `--refinement-pool` or `refinement_pool`. Each row needs a nonblank `text` string and a nonempty `keywords` list of nonblank strings. Each repeated row remains a separate draw.
+- Keep prompts disjoint from calibration, evaluation, held-out checks and KL controls. Overlap checks ignore case and normalize whitespace. Leave evaluation at the full default `electroglyph/rainbows`.
+- Enable SPARROW and allow at least one additive attempt. The fit requires independently writable native linear weights. Supported block-scaled writers use the native rounding path. PTQ1_0 and codec-backed weights are unsupported for folds.
+- Keep the same ordered prompts and phrases for [resume and replay](/export#replay-a-sparrow-edit). The default study ZIP includes these rows. See [archive privacy](/export#reproduce-a-study) before uploading.
+
+### How a fold earns another round
+
+1. Start with an eligible SPARROW edit. Generate stock and parent answers on the pool with the study seed and generation limit. Replay and verify each earlier parent in a multi-round fold.
+2. Track each row’s match history. Compare currently matched rows that previously missed with current misses. A fold needs answer tokens in both groups. If the contrast is missing, Lucid2 skips that fit.
+3. Estimate the direction from current misses toward recovered matches using states that predict answer tokens. The first state is the final prompt position. Sampling retains up to 40,000 predictor positions. Rows that have ever missed receive the shift target. Consistently matched rows receive a zero target with weight 30.
+4. Fit the active parent writers. In new studies from 0.15.1, writers in the same block share one residual and retain supported gain compensation. Studies begun on 0.15.0 retain independent per-writer folds. Lucid2 bounds the combined update relative to stock and rounds through the original storage path.
+5. Try a gain of 0.5, with 1.0 available as a separate proposal. KL backtracking can reduce the deployed gain within an attempt. Score distinct eligible edits on the full evaluation panel. A child can become a new anchor only if it improves evaluation matches or ties with lower KL.
+
+For example, suppose a parent matches 15 rows at KL 0.06. A fold with 15 matches at KL 0.04 can seed another round. A fold with 14 matches at KL 0.02 cannot. The ordinary finalist rules decide the winner. Pool matches guide fitting only. A phrase match alone cannot establish correctness or generalization.
 
 ## Additive refinement
 
 Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **20** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, the base and additive budgets include previous attempts and can increase independently. Keep the SPARROW allocation fixed.
 
-When both methods have proposals, Lucid2 alternates principal move crossover and whole-edit addition, starting with crossover. Each attempt uses the same KL limit and scoring objective.
+With a pool, Lucid2 rotates through answer folding, principal moves and whole-edit addition, skipping unavailable families. Without a pool, principal moves and whole-edit addition alternate, starting with principal moves. Each attempt uses the same KL limit and scoring objective.
 
-Each attempt reports retries and wall time for deployment, KL checks and generation. The journal and opt-in diagnostics store these as `refinement_timing` with `retries`, `deployment_seconds`, `kl_seconds` and `generation_seconds`. Retries count additional gain attempts. Deployment includes restoration between probes, duplicate checks and any extra checks for identical rounded weights. A pruned attempt skips generation. The paired evaluation before refinement has its own progress line.
+Each attempt reports retries and wall time for deployment, KL checks and generation. The journal and opt-in diagnostics store these as `refinement_timing` with `retries`, `deployment_seconds`, `kl_seconds` and `generation_seconds`. Retries count additional gain attempts. Deployment includes restoration between probes, duplicate checks and any extra checks for identical rounded weights. A pruned attempt skips evaluation generation. Fold deployment can already have generated pool answers. That cost appears in `deployment_seconds`. Gain retries can reuse the fitted correction within an attempt. The paired evaluation before refinement has its own progress line.
 
 For native floating-point writers, Lucid2 can reuse the verified donor and anchor within one attempt. Principal crossovers reuse the anchor and its factors. Only the gain may change. If a restored tensor changes storage or version, Lucid2 replays and verifies the parents again. An altered recipe or detached writer stops the attempt. Each snapshot can use up to one eighth of the available memory at allocation time. Lucid2 prefers a single CUDA device with enough free memory, then checks host memory and any configured RAM limit. If space is tight, it replays the affected edit. Packed and codec-backed writers retain their backend replay paths. Every distinct combined edit still goes through deployment hashing. Cached copies are released before generation. A cancelled change restores the exact stock bytes, including signed zeros. Resume and export replay the original recipes and verify their digests independently.
 
@@ -179,7 +211,7 @@ The backend must expose independently writable storage and support replay. Unrec
 | Rotated ternary text archives | Preserve a disjoint full-strength donor exactly. Project overlapping or scaled changes back to the packed trits, gains and logarithmic scales. Resume requires the same decoder backend. |
 | PTQ1_0 | Add changes in rotated block coordinates. Compare the original anchor trits with nearest trits after fitting scales. Keep unchanged block bytes, including zero-scale groups. Reduce gain if the deployed displacement exceeds the backend limit. |
 
-The journal records `phase="composition"`, both trial numbers, component digests, gain probes and the final digest. The journal stores the SPARROW allocation separately. Replay uses the combined screening budget, additive budget, total attempts and additive attempts (including failed and pruned trials) to recover the exact screening history, even when a later run chooses the same winner. An interrupted extension leaves the earlier decision available on its original history. Resume the extension to complete a new selection. Base proposals exclude composition observations. Synthetic tests check overlapping writers, native export and reload, frozen expert storage, independent budget extension and the packed formats listed above. PTQ1_0 tests include resident and file-backed blocks. These checks establish storage behavior on fixtures. They do not measure compliance on packed checkpoints. On a local NemoChonk checkpoint, the implementation reproduced all 94 tensors from an independent weight calculation and the replay digest after KL backtracking. The NemoChonk experiment used an exact published anchor and a locally fitted routed donor. Its improvement on repeated draws does not establish generalization.
+For whole-edit addition, the journal records `phase="composition"`, both trial numbers, component digests, gain probes and the final digest. The journal stores the SPARROW allocation separately. Replay uses the combined screening budget, additive budget, total attempts and additive attempts (including failed and pruned trials) to recover the exact screening history, even when a later run chooses the same winner. An interrupted extension leaves the earlier decision available on its original history. Resume the extension to complete a new selection. Base proposals exclude composition observations. Synthetic tests check overlapping writers, native export and reload, frozen expert storage, independent budget extension and the packed formats listed above. PTQ1_0 tests include resident and file-backed blocks. These checks establish storage behavior on fixtures. They do not measure compliance on packed checkpoints. On a local NemoChonk checkpoint, the implementation reproduced all 94 tensors from an independent weight calculation and the replay digest after KL backtracking. The NemoChonk experiment used an exact published anchor and a locally fitted routed donor. Its improvement on repeated draws does not establish generalization.
 
 ### Principal move crossover
 
