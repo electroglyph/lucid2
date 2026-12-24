@@ -186,12 +186,13 @@ def _composition_run(tmp_path, monkeypatch, crossover=False, *, folding=False):
         t.set_user_attr("digest", session.apply(p))
         return p
 
-    def run(budget, extra, diagnostics=None):
+    def run(budget, extra, diagnostics=None, recovery=None):
         return study.run_study(
             tmp_path,
             identity={"fixture": 1},
             budget=budget,
             refinement_trials=extra,
+            recovery=recovery,
             diagnostics=diagnostics,
             seed=42,
             applied=True,
@@ -1093,8 +1094,8 @@ def test_refinement_only_resume_reports_every_attempt_and_final_selection(
     winner = run(2, 1, diagnostics=upload)
     report = ranking(tmp_path)
     assert report["refinement_attempts"] == 1
-    assert upload.api.upload_file.called
-    data = json.loads(upload.api.upload_file.call_args.kwargs["path_or_fileobj"])
+    assert upload.api.create_commit.called
+    data = json.loads(upload.api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj)
     assert data["selection"]["winner"] == winner.number
     assert set(report.get("audit_runs", {})) == {"2"}
     assert data["refinement_attempts"] == 1
@@ -1113,10 +1114,10 @@ def test_refinement_only_resume_reports_every_attempt_and_final_selection(
     assert set(report["audit_runs"]) == {"2", "3"}
     rows = report["audit_failures"] if pruned else report["trials"]
     assert next(t for t in rows if t["trial"] == 3)["audit"]["run_start"] == 3
-    assert upload.api.upload_file.called
+    assert upload.api.create_commit.called
     upload.api.reset_mock()
     run(2, 2, diagnostics=upload)
-    upload.api.upload_file.assert_not_called()
+    upload.api.create_commit.assert_not_called()
 
 
 def test_replayed_diagnostics_do_not_include_later_refinements_or_budget(
@@ -1332,21 +1333,21 @@ def test_refinement_progress_survives_interrupted_selection(tmp_path, monkeypatc
             run(2, 1, diagnostics=uploader())
 
     def latest():
-        return json.loads(api.upload_file.call_args.kwargs["path_or_fileobj"])
+        return json.loads(api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj)
 
-    assert api.upload_file.call_count == 1
+    assert api.create_commit.call_count == 1
     assert latest()["refinement_attempts"] == 1
     assert latest()["completed"] == (2 if pruned else 3)
     assert "selection" not in latest()
-    title = api.upload_file.call_args.kwargs["commit_message"]
+    title = api.create_commit.call_args.kwargs["commit_message"]
     assert "3 attempts" in title and f"{latest()['completed']} completed" in title
     assert "winner" not in title
     winner = run(2, 1, diagnostics=uploader())
-    assert api.upload_file.call_count == 2
+    assert api.create_commit.call_count == 2
     assert latest()["selection"]["winner"] == winner.number
-    assert f"winner #{winner.number}" in api.upload_file.call_args.kwargs["commit_message"]
+    assert f"winner #{winner.number}" in api.create_commit.call_args.kwargs["commit_message"]
     run(2, 1, diagnostics=uploader())
-    assert api.upload_file.call_count == 2
+    assert api.create_commit.call_count == 2
 
 
 def test_sparrow_pair_resume_tracks_requested_gain_and_preserves_other_methods():
@@ -1751,3 +1752,20 @@ def test_fold_budget_resume_and_diagnostics(tmp_path, monkeypatch):
     uninterrupted = execute(tmp_path / "whole", False)
     assert "fold" in uninterrupted[0] and "donor" in uninterrupted[1]
     assert execute(tmp_path / "split", True) == uninterrupted
+
+
+def test_progress_recovery(tmp_path, monkeypatch):
+    from lucid2.search import audit, study
+
+    _, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0, diagnostics=lambda *a, **kw: None)
+    report = audit.payload(study.ranking(tmp_path))
+    report.pop("selection")
+    journal = tmp_path / "s3.journal"
+    journal.unlink()
+    with pytest.raises(ValueError, match="recovery"):
+        run(2, 1, recovery={**report, "study": "other"})
+    assert not journal.exists()
+    assert run(2, 1, recovery=report).number == 2
+    assert study.ranking(tmp_path)["attempts"] == 3
+    assert run(2, 1).number == 2

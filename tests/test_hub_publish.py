@@ -976,3 +976,15 @@ def test_card_marks_only_recorded_refinements():
                   "principal direction probe", "composition gain screening", "from trial 0"):
         assert label in body.split("## Screening trials")[1]
     assert "strength refinement" not in body
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_final_journal_upload(tmp_path, hub, enabled):
+    export = tmp_path / "export"
+    export.mkdir()
+    write_safetensors_file(export / "model.safetensors", {"w": ("U8", (1,), b"x")})
+    record_format(export, export)
+    journal = tmp_path / "s3.journal"
+    journal.write_bytes(b"study records")
+    lucid2.push_model_to_hub(export, "org/model", api=hub, upload_diagnostics=enabled, journal_path=journal)
+    assert hub.files.get("diagnostics/s3.journal") == (journal.read_bytes() if enabled else None)

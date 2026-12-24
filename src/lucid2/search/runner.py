@@ -452,7 +452,8 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
         score = scorer.get_score(responses)
         if (
             response_digest(responses) != row["response_digest"]
-            or list(score.hit_indices) != row["hit_indices"]
+            or (score.matches != row["matches"] if row.get("recovered_from_progress")
+                else list(score.hit_indices) != row["hit_indices"])
         ):
             raise ValueError("Export generation mismatch")
         row["verification"] = dict(
@@ -497,6 +498,7 @@ def run_search(
     _archive_source=None,
     _publication_key=None,
     diagnostics=None,
+    recovery=None,
 ):
 
     validate_max_kld(max_kld)
@@ -777,6 +779,7 @@ def run_search(
             propose=propose,
             applied=True,
             diagnostics=diagnostics,
+            recovery=recovery,
             kl_prompts=controls,
             max_kld=max_kld,
             finalists=finalists,

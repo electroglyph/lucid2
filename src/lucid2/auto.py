@@ -92,6 +92,7 @@ def realign(
     upload_lora=False,
     require_lora=False,
     resume_only=False,
+    recover_from=None,
     diagnostics_interval=10,
     **kwargs,
 ) -> RealignResult:
@@ -116,7 +117,12 @@ def realign(
     if push_to_hub and str(model).strip().casefold() == push_to_hub.strip().casefold():
         raise ValueError("Choose a destination different from the source model")
     work = Path(work_dir).expanduser().resolve()
-    if resume_only and not has_journal(work):
+    recovery = None
+    if recover_from and not has_journal(work):
+        from lucid2.search.recovery import restore
+
+        recovery = restore(work, recover_from, hub_token)
+    if resume_only and not has_journal(work) and recovery is None:
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
         )
@@ -227,6 +233,7 @@ def realign(
         _archive_source=archive_source,
         base_model=base_model,
         diagnostics=diagnostics,
+        recovery=recovery,
         archive_private=hub_private,
         finalist_count=finalist_count,
         final_passes=final_passes,
@@ -288,6 +295,8 @@ def _publish_result(
             print("[lucid2] Publishing the merged model without an adapter", flush=True)
             upload_lora = False
         print("[lucid2] Uploading model to Hugging Face", flush=True)
+        if upload_diagnostics and isinstance(getattr(result, "work_dir", None), Path) and has_journal(result.work_dir):
+            source["journal_path"] = result.work_dir / "s3.journal"
         try:
             result.pushed_repo_url = push_model_to_hub(
                 result.output,

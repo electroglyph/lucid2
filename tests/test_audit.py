@@ -361,8 +361,8 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
     upload = PeriodicDiagnostics("org/model", interval=1)
     upload.api = api
-    upload(NS(user_attrs={"budget": 20}), len(report["trials"]))
-    raw = api.upload_file.call_args.kwargs["path_or_fileobj"]
+    upload(NS(user_attrs={"budget": 20}, _lucid2_journal=Mock(read_bytes=lambda: b"journal")), len(report["trials"]))
+    raw = api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj
     assert b"private" not in raw
     snapshot = audit.expand(json.loads(raw))
     assert snapshot["trials"][7]["refinement_timing"] == timing
@@ -404,8 +404,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
     upload = PeriodicDiagnostics("org/model", interval=1)
     upload.api = api
-    upload(NS(user_attrs={"budget": 20}), len(report["trials"]))
-    raw = api.upload_file.call_args.kwargs["path_or_fileobj"]
+    upload(NS(user_attrs={"budget": 20}, _lucid2_journal=Mock(read_bytes=lambda: b"journal")), len(report["trials"]))
+    raw = api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj
     assert b"private" not in raw
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"

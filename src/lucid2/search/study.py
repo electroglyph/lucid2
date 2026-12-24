@@ -347,6 +347,7 @@ def run_study(
     min_improvement=None,
     ram_limit_gib=None,
     diagnostics=None,
+    recovery=None,
     refinement_trials=20,
 ) -> FrozenTrial | None:
     """Return the best completed trial under the journal’s selection rule.
@@ -529,8 +530,14 @@ def run_study(
 
     with FileLock(f"{path}.runner", timeout=0), ExitStack() as screening_resources:
         replay = budget is None
+        target = directory
+        if recovery is not None:
+            from tempfile import TemporaryDirectory
+            if replay or has_journal(directory) or not kl_prompts or not composition_enabled:
+                raise ValueError("Progress recovery requires an empty work directory and paired refinement")
+            target = Path(screening_resources.enter_context(TemporaryDirectory(dir=directory)))
         study = _open_study(
-            directory, sampler=sampler, directions=None if replay else _directions(kl_prompts)
+            target, sampler=sampler, directions=None if replay else _directions(kl_prompts)
         )
         attrs = study.user_attrs
         if replay and "identity" not in attrs:
@@ -577,6 +584,8 @@ def run_study(
             return None
 
         # Validate the complete resume request before writing any attributes.
+        if attrs.get("recovered_budget", budget) != budget:
+            raise ValueError("Recovered progress cannot extend base screening")
         if requested_refinements < attrs.get("refinement_trials", 0):
             raise ValueError("A resumed refinement budget can only increase")
         if budget < attrs.get("budget", 0):
@@ -610,6 +619,14 @@ def run_study(
         if finalists is not None and attrs.get("paired_v1") != vars(finalists):
             study.set_user_attr("paired_v1", vars(finalists))
         study.set_user_attr("refinement_trials", requested_refinements)
+        if recovery is not None:
+            from .recovery import salvage
+            salvage(study, recovery, digest, protocol, bindings, budget,
+                    refinement_trials, scorer, session, seed)
+            (target / path.name).replace(path)
+            study = _open_study(directory, sampler=sampler)
+            attrs = study.user_attrs
+        study._lucid2_journal = path
         # A process can die between Optuna opening a trial and objective
         # entry. Recover its allocation before an extension changes the ratio.
         previous_budget = attrs.get("budget", budget)
@@ -633,6 +650,8 @@ def run_study(
                     optuna.trial.Trial(study, trial._trial_id).set_user_attr("sparrow_attempt", token)
             study.tell(trial.number, state=TrialState.FAIL)
         study.set_user_attr("budget", budget)
+        if recovery is not None and diagnostics is not None:
+            diagnostics(study, recovery["completed"], final=True)
         trim_heap()
         pre_baseline = audit.observe(audit.resources) if diagnostics is not None else None
         if "baseline" not in attrs:

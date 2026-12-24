@@ -199,6 +199,7 @@ def push_model_to_hub(
     upload_diagnostics=False,
     upload_lora=False,
     source_model=None,
+    journal_path=None,
     base_model=None,
 ) -> str:
     """Publish an export or one GGUF. Opt in to include the raw diagnostic files."""
@@ -217,6 +218,10 @@ def push_model_to_hub(
     # Stage beside the export so even large models can use hard links.
     with TemporaryDirectory(dir=source.parent) as tmp:
         _stage(source, Path(tmp), upload_diagnostics, repo_id if upload_lora else None, base_model)
+        if upload_diagnostics and journal_path is not None:
+            journal = Path(tmp) / "diagnostics/s3.journal"
+            journal.parent.mkdir(exist_ok=True)
+            shutil.copyfile(journal_path, journal)
         verify_staged(source, Path(tmp), source_model)
         if ternary.supports(Path(tmp)):
             ternary.verify(Path(tmp))
@@ -232,7 +237,7 @@ def push_model_to_hub(
                     raise ValueError(f"Missing or unsafe adapter file: lora/{name}")
                 shutil.copyfile(path, dest / name)
         for path in Path(tmp).rglob("*"):
-            if path.suffix in {".json", ".md", ".jinja", ".py"} and path.is_file():
+            if path.suffix in {".journal", ".json", ".md", ".jinja", ".py"} and path.is_file():
                 check_credentials(path.read_bytes(), token)
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True
@@ -272,7 +277,7 @@ def validate_diagnostics_interval(interval):
 
 
 class PeriodicDiagnostics:
-    """Upload cumulative screening results, keeping prompts and the journal local."""
+    """Upload cumulative screening results, including the resumable journal."""
 
     def __init__(self, repo_id, *, interval=10, private=False, token=None):
         validate_diagnostics_interval(interval)
@@ -322,9 +327,15 @@ class PeriodicDiagnostics:
             status = f"{payload.get('attempts', completed)} attempts, {completed} completed trials"
             if payload.get("selection"):
                 status += f", winner #{payload['selection']['winner']}"
-            self.api.upload_file(
-                path_or_fileobj=data,
-                path_in_repo=_PROGRESS,
+            from huggingface_hub import CommitOperationAdd
+
+            journal = study._lucid2_journal.read_bytes()
+            check_credentials(journal, self.token)
+            self.api.create_commit(
+                operations=[
+                    CommitOperationAdd(path_in_repo=_PROGRESS, path_or_fileobj=data),
+                    CommitOperationAdd(path_in_repo="diagnostics/s3.journal", path_or_fileobj=journal),
+                ],
                 repo_id=self.repo_id,
                 repo_type="model",
                 commit_message=f"update lucid2 diagnostics after {status}",

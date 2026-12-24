@@ -132,6 +132,7 @@ def test_completed_publication_skips_snapshot_and_search(completed):
         token=None,
         private=True,
         base_model="org/source",
+        journal_path=options["work_dir"] / "s3.journal",
         upload_diagnostics=True,
         upload_lora=False,
     )

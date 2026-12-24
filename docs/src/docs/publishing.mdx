@@ -75,7 +75,13 @@ To include a PEFT adapter in the same repository, use `--upload-lora` or `upload
 
 ## Diagnostic uploads
 
-With `--upload-diagnostics`, Lucid2 updates `diagnostics/progress.json` every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. A multimode SPARROW run sends another update after the paired reasoning checks. Identical successful uploads are skipped within a run.
+With `--upload-diagnostics`, Lucid2 commits `diagnostics/progress.json` and `diagnostics/s3.journal` together every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. A multimode SPARROW run sends another update after the paired reasoning checks. Identical successful uploads are skipped within a run.
+
+The journal contains per-row measurements, rejected proposals and replay metadata. Anyone with repository access can download it. Use a private destination for restricted studies.
+
+To recover after losing notebook storage, repeat the original Python call with `recover_from="org/model", resume_only=True`. Use a trusted repository. A nonempty local journal takes priority. Otherwise Lucid2 downloads the journal from a single Hub revision and applies the normal resume checks.
+
+For older schema 2 reports without a journal, recovery supports finished screening with paired additive refinement before finalist selection. Use the original settings and budgets. Lucid2 checks the study fingerprint, search protocol, reported bindings and stock responses, restores numbered trials and reruns paired scoring. Missing per-row data, SPARROW capture hashes and sampler history cannot be restored. Base screening cannot be extended. Weight and response digests still apply during export.
 
 Upload messages show total attempts, completed trials and the winner once selected. To check for missing trials, combine the trial numbers in `trials` and `audit_failures`. A pruned refinement appears in `audit_failures` with its `skip_reason`. It increases `attempts` without increasing `completed`.
 
@@ -145,7 +151,7 @@ print(report.get("coverage", {}))
 print(report.get("techniques", {}))
 ```
 
-Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. The journal stays local. Turning diagnostics off later leaves previously uploaded files and history intact.
+Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. Automatic publication also uploads the journal with the final model. Standalone export uploads only include files available in the export. Turning diagnostics off later leaves previously uploaded files and history intact.
 
 ## Retry a failed upload
 

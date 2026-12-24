@@ -412,7 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--upload-diagnostics",
         action="store_true",
-        help="Publish compact screening progress, the final audit and the replay manifest",
+        help="Publish screening progress, the resumable journal with per-row metrics, the final audit and the replay manifest",
     )
     sp.add_argument(
         "--diagnostics-interval",
@@ -627,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument(
         "--upload-diagnostics",
         action="store_true",
-        help="Publish compact screening progress, the final audit and the replay manifest",
+        help="Publish screening progress, the resumable journal with per-row metrics, the final audit and the replay manifest",
     )
     sp_hfr.add_argument(
         "--diagnostics-interval",
