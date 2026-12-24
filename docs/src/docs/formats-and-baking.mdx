@@ -23,19 +23,42 @@ Lucid2 checks each decoder block for output projections that write into the resi
 
 ## Weight formats and editing
 
-| Checkpoint layout | Execution and export |
-| --- | --- |
-| Floating-point Transformers weights | The standard path uses BF16 working weights. Lucid2 supports built-in architectures and explicitly enabled custom model code. |
-| Fractional INT4 Safetensors | Keeps eligible linears packed in groups of 256 with FP16 scales and offsets. Scores requantized edits and patches the original shards. |
-| NVFP4 Safetensors | Handles 16-value E2M1 blocks with E4M3 scales, including supported compressed-tensors and ModelOpt layouts. Preserves the original quantization grid. |
-| Mixed NVFP4 and MXFP8 expert banks | Keeps stacked experts frozen and packed. Edits mapped floating-point writers and retains auxiliary prediction weights. |
-| Companion FP8 and INT8 tensors | The NVFP4 loader recognizes channel-scaled FP8 and symmetric packed INT8 with per-row scales. This support is specific to compatible mixed checkpoints. |
-| Consolidated MXFP4 experts | Runs packed routed experts and patches eligible projections and associated scale tensors. |
-| Ternary expert archives | Reads base-3 expert shards, requantizes changed shared groups and preserves frozen expert files byte for byte. |
-| Rotated ternary text archives | Reads `glimmer-ternary-v2` from `pack.json` with either the original per-layer shards or an explicit shard list. Scores and exports packed attention and MLP writes. Unsigned tables use INT3 for embeddings and INT4 for projections. Signed INT8 tables work in either role. INT8 embeddings have synthetic coverage. The Loyal-Puli-30B checkpoint uses INT3 embeddings. |
-| PTQ1_0 GGUF | Scores edits to rotated ternary values, scales or both. Other GGUF encodings require separate support. |
+**Check the container, encoding and role of the tensor.** For example, Lucid2 can edit a fractional INT4 output projection, but an INT4 lookup table in a rotated archive stays frozen. A checkpoint with MXFP4 experts can be edited through its shared projections while the experts keep their original bytes.
 
-See [packed weight handling](#how-packed-weights-are-handled) for export details and [optional backends](#optional-backends) for installation requirements. The [component tests](#lucid2-component-tests) describe what has been verified.
+To identify the layout, check `config.json` and any `hf_quant_config.json` sidecar for Transformers models, `pack.json` for ternary archives or `consolidated.safetensors.index.json` and `params.json` for the native hybrid decoder. For GGUF, check the block type of each tensor.
+
+The tables below describe storage support. A projection also needs independent storage and a measured effect on the decoder before Lucid2 can select it for an edit.
+
+### Editable weights
+
+| Tensor type | Where to find it | How Lucid2 applies the edit |
+| --- | --- | --- |
+| BF16, FP16, FP32 | Floating-point Transformers weights | Computes in BF16. For directly mapped Safetensors, patches the original shards in the source dtype and checks that it can reproduce the scored weights. |
+| Fractional INT4 (Q4) | Indexed Safetensors with `quant_method=fractional_q4`, `bits=4` and `group_size=256` | Reads two unsigned codes per byte. Each group uses `(code + offset) × scale` with FP16 offsets and scales. Refits codes and parameters, then scores the BF16 reconstruction of the packed result. |
+| [NVFP4](#nvfp4-safetensors) | Compressed-tensors or ModelOpt Safetensors | Rounds each group of 16 E2M1 values to its original grid. Preserves E4M3 block scales and the format’s global scale. |
+| FP8 E4M3 | Companion linear weights in mixed NVFP4 checkpoints | Divides by the original per-channel or scalar scale, rounds to E4M3 and scores the decoded projection. |
+| Symmetric INT8 | Mixed NVFP4 checkpoints with an 8-bit `pack-quantized` group | Rounds with the original per-row scale and packs four codes into each INT32 word. Preserves padding in the last word. |
+| BF16 without block scales | Consolidated hybrid decoder | Writes the edited BF16 projection directly into its original shard. |
+| Block-scaled FP8 (MXFP8) | Consolidated hybrid decoder with BF16 weights and `qscale_weight` tensors | Uses the configured block width and E4M3 rounding. Keeps scales when the edit fits and updates affected scales when needed. Exports the edited weights and corresponding scales. |
+| Grouped 8-bit shared weights | `pack-of-pups` version 2 archive | Decodes unsigned codes centered at 127. Requantizes changed groups and writes the shared codes and scales back to the archive. |
+| Rotated ternary | Text-only `glimmer-ternary-v2` archive | Compares encoded edits to each eligible projection, including changes to base-3 digits, group scales and two-bit gains. Keeps the original bytes on ties. |
+| PTQ1_0 | GGUF with the [Bonsai backend](#optional-backends) | Fits ternary values, scales or both in rotated groups of 128. Scores the packed edit and patches only selected blocks. |
+
+### Frozen and auxiliary tensors
+
+| Tensor type | Where to find it | How Lucid2 uses it |
+| --- | --- | --- |
+| MXFP4 | Consolidated routed experts | Reads two E2M1 values per byte with one exponent scale per 32 weights. Triton runs the selected experts directly from packed buffers. The editable projections are separate from these experts. |
+| NVFP4 and MXFP8 | Stacked expert banks in mixed Safetensors | Keeps the banks packed. NVFP4 uses 16-value blocks with E4M3 scales and an expert-specific multiplier. MXFP8 uses E4M3 values with an exponent scale per 32 weights. Export patches mapped floating-point writers and preserves the banks. |
+| Affine INT4 and symmetric INT8 | Auxiliary linear layers in fractional Q4 checkpoints | Decodes groups of 32. INT4 uses `code × scale + minimum` and INT8 uses `code × scale`. Neither uses the fractional offset formula above. |
+| Unsigned INT3, unsigned INT4 and signed INT8 | Tables in rotated ternary archives | Embeddings accept INT3 or INT8. Projection tables accept INT4 or INT8. Only the rotated ternary projections participate in packed editing. INT8 embeddings have synthetic coverage. |
+| Packed ternary experts and lookup tables | `pack-of-pups` version 2 archive | Reads five trits per byte. Experts use scales and two-bit step codes. Lookup rows use FP16 scales. Frozen files remain byte-identical. |
+
+A label such as “4-bit” does not identify a compatible layout. The fractional Q4 path does not provide a general GPTQ, AWQ, AutoRound or bitsandbytes editor. The FP8 and INT8 companion paths require the mixed checkpoint layouts above. See [GGUF format checks](#gguf-format-checks) for the separate list of block types the upload verifier recognizes.
+
+Before upload, Lucid2 checks the staged layout against the source or its recorded layout. This includes tensor names, shapes, dtypes, shard assignments and packing metadata. The verifier also reads PyTorch `.bin` state dictionaries for layout checks.
+
+See [packed weight handling](#how-packed-weights-are-handled) for export details, [optional backends](#optional-backends) for installation requirements and [component tests](#lucid2-component-tests) for the distinction between checkpoint and synthetic checks.
 
 ## Chat templates and cached decoding
 
@@ -107,7 +130,7 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 
 - **Rotated archive layout.** The loader builds a causal decoder or a text branch inside an image-text model and checks the actual layer count against `pack.json`. The original layout uses `embedding.st`, `head.st`, `scales.st` and one `layer-XX.st` per layer. Alternatively, a `files` array can list distinct top-level shards, all `.st` or all `.safetensors`. In this layout every tensor uses its full decoder path, such as `model.layers.0.self_attn.o_proj.weight.q`. Components can span shards. A synthetic Llama decoder exercises this layout with plain embeddings and biased linear layers. Both layouts require the same rotated encoding.
 
-- **Rotated ternary archives.** For each compatible writer, Lucid2 rotates the desired change into the stored coordinates and compares encodings of each 128-weight group. Five base-3 digits share a byte. Each group has a logarithmic scale and eight two-bit gains. The projector compares the starting weights, a scale-only correction and the combined proposal after BF16 decoding for each 512-column rotation block. It keeps the starting bytes on ties and freezes row factors and rotation vectors. Version 0.12.44 changes tiled gradient accumulation for rotated writers. Start a fresh rotated study and use the original Lucid2 version to replay earlier studies. Embeddings use three bits, the output head uses four, and auxiliary key and value matrices can use four or eight. The decoder runs directly from the packed files without a dense conversion.
+- **Rotated ternary archives.** For each compatible writer, Lucid2 rotates the desired change into the stored coordinates and compares encodings of each 128-weight group. Five base-3 digits share a byte. Each group has a logarithmic scale and eight two-bit gains. The projector compares the starting weights, a scale-only correction and the combined proposal after BF16 decoding for each 512-column rotation block. It keeps the starting bytes on ties and freezes row factors and rotation vectors. Version 0.12.44 changes tiled gradient accumulation for rotated writers. Start a fresh rotated study and use the original Lucid2 version to replay earlier studies. The Loyal-Puli-30B checkpoint uses three-bit embeddings. See [table encodings](#frozen-and-auxiliary-tensors) for the supported alternatives. The decoder runs directly from the packed files without a dense conversion.
 - **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
 - **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Triton runs the selected experts directly from packed weights. Export updates edited projections and any affected scale tensors while preserving packed expert data.
@@ -118,7 +141,19 @@ If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the chan
 
 ### GGUF format checks
 
-The upload verifier reads tensor offsets, shapes, block sizes and alignment. It can check more layouts than the S³ editor can modify. Direct GGUF editing uses the PTQ1_0 backend. Other packed formats need their own reader, writer and replay checks.
+**Only `PTQ1_0` supports direct S³ editing in GGUF.** The upload verifier also reads tensor offsets, shapes, block sizes and alignment for the following built-in types. For example, recognizing an MXFP4 block in a GGUF file does not enable the consolidated decoder’s expert backend.
+
+| Layout family | Additional GGUF types recognized for verification |
+| --- | --- |
+| Floating point | `F64`, `F32`, `F16`, `BF16`, `F8_E4M3` |
+| Integer | `I64`, `I32`, `I16`, `I8` |
+| Quantized blocks | `Q1_0`, `Q2_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1` |
+| K-quants | `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K` |
+| IQ blocks | `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_NL`, `IQ4_XS` |
+| Ternary blocks | `TQ1_0`, `TQ2_0` |
+| Four-bit floating point | `MXFP4`, `NVFP4` |
+
+If installed, the optional `gguf` package can supply additional block sizes for layout checks. This does not extend editing support.
 
 ## Adaptive PTQ1_0 edits
 

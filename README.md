@@ -4,6 +4,8 @@
 
 Lucid2 edits a language model’s weights using two groups of example prompts. **Shared Subspace Steering (S³)** learns directions that distinguish the groups, then searches for weight changes that steer the model while limiting changes on separate control prompts.
 
+[Tensor formats and editing support](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#weight-formats-and-editing) covers INT4, INT8, MXFP4, NVFP4, FP8, MXFP8, ternary and GGUF layouts. It identifies which weights Lucid2 can edit, which stay frozen and which it can only verify.
+
 ## Run a study
 
 Use Python 3.10 or newer. Replace `./model` with a local chat model directory or a Hugging Face model ID. Lucid2 runs each study on one device. Check the [memory guide](https://electroglyph.github.io/lucid2/docs/multi-gpu-and-large-models/) and [optional backend requirements](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#optional-backends) before loading a packed model.
