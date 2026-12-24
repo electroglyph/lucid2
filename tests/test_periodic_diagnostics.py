@@ -169,3 +169,20 @@ def test_legacy_report_forwarded_without_starting_a_new_study(tmp_path):
         )
         realign(tmp_path, work_dir=tmp_path / "work", recover_from="org/model", resume_only=True)
         assert run.call_args.kwargs["recovery"] == json.loads(report.read_text())
+
+
+def test_journal_only_update_is_uploaded_once(tmp_path):
+    journal = tmp_path / "s3.journal"
+    journal.write_bytes(b"initial")
+    study = Mock(user_attrs={"budget": 1}, _lucid2_journal=journal)
+    upload = PeriodicDiagnostics("org/model")
+    upload.api = Mock()
+    with patch("lucid2.search.study._ranking", return_value={}), patch(
+        "lucid2.search.audit.payload", side_effect=lambda report: {}
+    ):
+        upload(study, 1, final=True)
+        journal.write_bytes(b"verified")
+        upload(study, 1, final=True)
+        upload(study, 1, final=True)
+    assert [c.kwargs["operations"][1].path_or_fileobj
+            for c in upload.api.create_commit.call_args_list] == [b"initial", b"verified"]

@@ -335,6 +335,12 @@ def test_expand_interrupted_pool_reuses_passes_and_replaces_winner(
 
     session.generate = replies
 
+    checkpoints = []
+
+    def checkpoint(study, completed, *, final=False):
+        if final:
+            checkpoints.append(study._lucid2_journal.read_bytes())
+
     def run(count):
         return study.run_study(
             tmp_path,
@@ -348,9 +354,11 @@ def test_expand_interrupted_pool_reuses_passes_and_replaces_winner(
             sampler=optuna.samplers.RandomSampler(seed=10),
             kl_prompts=("control",),
             finalists=Finalists(count, 2, 4),
+            diagnostics=checkpoint,
         )
 
     assert run(2).number == 1
+    assert checkpoints[-1] == (tmp_path / "s3.journal").read_bytes()
     original = study.ranking(tmp_path)
     session.calls.clear()
     session.fail = (2, 14)

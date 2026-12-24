@@ -305,10 +305,12 @@ class PeriodicDiagnostics:
             data = audit.encode(payload)
             # A finalist decision or a pruned refinement can arrive at the
             # same completed count. Only skip a successful identical upload.
-            digest = hashlib.sha256(data).digest()
+            journal = study._lucid2_journal.read_bytes()
+            digest = hashlib.sha256(data).digest(), hashlib.sha256(journal).digest()
             if digest == self._uploaded:
                 return
             check_credentials(data, self.token)
+            check_credentials(journal, self.token)
             if self.api is None:
                 api = HfApi(token=self.token or os.environ.get("HF_TOKEN") or None)
                 api.create_repo(
@@ -329,8 +331,6 @@ class PeriodicDiagnostics:
                 status += f", winner #{payload['selection']['winner']}"
             from huggingface_hub import CommitOperationAdd
 
-            journal = study._lucid2_journal.read_bytes()
-            check_credentials(journal, self.token)
             self.api.create_commit(
                 operations=[
                     CommitOperationAdd(path_in_repo=_PROGRESS, path_or_fileobj=data),

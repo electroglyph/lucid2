@@ -75,7 +75,7 @@ To include a PEFT adapter in the same repository, use `--upload-lora` or `upload
 
 ## Diagnostic uploads
 
-With `--upload-diagnostics`, Lucid2 commits `diagnostics/progress.json` and `diagnostics/s3.journal` together every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. A multimode SPARROW run sends another update after the paired reasoning checks. Identical successful uploads are skipped within a run.
+With `--upload-diagnostics`, Lucid2 commits `diagnostics/progress.json` and `diagnostics/s3.journal` together every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. New holdout or validation results trigger another checkpoint, including any SPARROW reasoning checks. Lucid2 skips a repeat upload only when both files match the last successful upload in the run.
 
 The journal contains per-row measurements, rejected proposals and replay metadata. Anyone with repository access can download it. Use a private destination for restricted studies.
 

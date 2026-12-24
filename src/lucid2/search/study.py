@@ -968,6 +968,7 @@ def run_study(
             # A resume may finish selection without running another trial.
             if diagnostics is not None and (new_boundary or new_selection):
                 diagnostics(study, len(completed), final=True)
+            measured = False
             if held_out is not None:
                 key = f"holdout_v1/{winner.number}"
                 if key not in attrs:
@@ -978,6 +979,7 @@ def run_study(
                         seed + (finalists.maximum + 1) * len(scorer.prompts),
                     )
                     study.set_user_attr(key, evaluation)
+                    measured = True
             settings = getattr(getattr(session, "local", None), "settings", None)
             key = f"validation_v1/{decision}"
             if getattr(settings, "drift_tokens", None) is not None and key not in attrs:
@@ -990,8 +992,9 @@ def run_study(
 
                     validation["reasoning_modes"] = mode_checks(session, winner, scorer, check_seed)
                 study.set_user_attr(key, validation)
-                if diagnostics is not None and "reasoning_modes" in validation:
-                    diagnostics(study, len(completed), final=True)
+                measured = True
+            if diagnostics is not None and measured:
+                diagnostics(study, len(completed), final=True)
             return winner
         leader = _leader(completed, limit)
         if leader is None:
