@@ -27,9 +27,9 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
-Schedule 8 records the attention subset and the ordered writer sites. A protected trial rebuilds the projected directions from stock router weights. Replay checks their capture digest and the deployed edit. The router itself stays unchanged. A protected fit can still change routing during generation.
+From schedule 8, the journal records the attention subset and the ordered writer sites. A protected trial rebuilds the projected directions from stock router weights. Replay checks their capture digest and the deployed edit. The router itself stays unchanged. A protected fit can still change routing during generation.
 
-Schedule 7 rechecks gated output bindings on stock weights. For `stream_probe=true`, replay repeats the signed interventions and checks the capture digest, which includes accepted propagation matrices. Check `gated_writers` and `stream_layers` in the component statistics, then use `writer_stats` and the deployed digest to confirm the exported changes. The gates and transfer matrices are never added to the checkpoint.
+Replay rechecks gated output bindings on stock weights. Version 0.15.12 also verifies token alignment and router dependence. If an old binding fails these checks, replay stops before publishing. For `stream_probe=true`, replay repeats the signed interventions and checks the capture digest, which includes accepted propagation matrices. Check `gated_writers` and `stream_layers` in the component statistics, then use `writer_stats` and the deployed digest to confirm the exported changes. The gates and transfer matrices are never added to the checkpoint.
 
 For `parameters.temporal=1`, replay remeasures the filter and signed visit gains. The private capture digest includes both. Check `sparrow_stats.temporal_writers` for fitted sites and `writer_stats` for deployed changes. A repeated projection is saved once in its original storage precision. The filter stays frozen.
 

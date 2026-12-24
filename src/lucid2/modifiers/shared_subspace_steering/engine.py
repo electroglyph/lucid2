@@ -330,6 +330,7 @@ class Session:
         layers = local.get_layers()
         shared = _shared_tensors([raw])
         self.writers = inventory(layers, shared=shared)
+        base_counts = {i: len(group) for i, group in self.writers.items()}
         self.codec = getattr(raw, "s3_codec", None)
         if self.codec is not None and any(
             not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
@@ -359,6 +360,7 @@ class Session:
             if getattr(local, "sparrow_protocol", 7) >= 7:
                 self.sparrow_gates = transfer.gated_sites(self, rows, shared)
         self.sparrow_routers = {}
+        self.router_effects = set()
         guard_rows = defaultdict(list)
         self.visits = {}
         self.trace = []
@@ -431,7 +433,19 @@ class Session:
         if getattr(local.settings, "sparrow", False):
             from . import sparrow, temporal
 
-            measured = sparrow.measured_sites(self, self.writers)
+            measured = sparrow.measured_sites(self, self.writers).copy()
+            # Extra projections discovered by token gating need per-token scaling.
+            # Other fits must retain the original inventory and eligibility.
+            for site in self.sparrow_gates:
+                i, j = site
+                if j >= base_counts[i]:
+                    self.joint.pop(site, None)
+                    self.oblique_sites.pop(site, None)
+                    self.eligible.discard(site)
+                    self.convolutions.discard(site)
+            self.oblique = bool(self.oblique_sites)
+            if len(self.joint) < 2:
+                self.joint.clear()
             self.sparrow_paths = temporal.discover(self, measured, consumers)
             if self.sparrow_paths:
                 self.sparrow_protocol = 6
@@ -448,10 +462,16 @@ class Session:
                 }
                 self.sparrow_routers = {
                     i: w for i, w in self.sparrow_routers.items()
-                    if i in self.sparrow_sites and (i, 0) not in self.visits
+                    if i in self.sparrow_sites and (i, 0) not in self.visits and i in self.router_effects
                 }
                 if self.sparrow_routers or 0 < len(self.sparrow_recurrent) < len(self.sparrow_sites):
                     self.sparrow_protocol = 8
+                # Keep old journals on their recorded inventory. New discoveries
+                # and revised temporal eligibility get a separate study identity.
+                if (getattr(local, "sparrow_protocol", 9) >= 9
+                        and (self.sparrow_paths or self.sparrow_routers
+                             or self.sparrow_gates or self.unverified_gates)):
+                    self.sparrow_protocol = 9
         self.principal_sites = sites(self)
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}

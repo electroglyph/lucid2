@@ -82,6 +82,13 @@ def eligible(session, p):
     return [i for i, j in p["writers"] if not j and i in routers]
 
 
+def live_weight(session, i):
+    weight = session.sparrow_routers[i]
+    if not any(t is weight for t in session.local.get_layers()[i].parameters()):
+        raise IneligibleFit("SPARROW router changed since calibration")
+    return weight
+
+
 def protect(axis, weight):
     """Keep all inner products with the original axes, including dependent streams."""
     r = weight.detach().to(device="cpu", dtype=torch.float64)
@@ -114,3 +121,24 @@ def residual_energy(residual, axis, axes, contributions):
             coefficients.append((reach[:, :, None] * prediction[:, None, :]).flatten(0, 1))
     x, directions = torch.cat(coefficients, 1), torch.cat(basis)
     return ((x.T @ x) * (directions @ directions.T)).sum()
+
+
+def monitor(stack, layers, routers, scores):
+    """Observe router scores during stock and attention-ablated calibration."""
+    for i, weight in routers.items():
+        def record(module, args, kwargs, output, i=i, weight=weight):
+            inputs = args[0] if args else next(iter(kwargs.values()), None)
+            if i in scores or not torch.is_tensor(inputs) or inputs.shape[-1:] != (weight.size(1),):
+                scores[i] = None
+                return
+            scores[i] = torch.nn.functional.linear(inputs.to(weight), weight).detach().to("cpu", copy=True)
+
+        for module in layers[i].modules():
+            if any(t is weight for t in module.parameters(recurse=False)):
+                stack.enter_context(module.register_forward_hook(record, with_kwargs=True))
+
+
+def probe_options(session):
+    if not getattr(session, "sparrow_routers", None):
+        return {}
+    return dict(routers=session.sparrow_routers, effects=session.router_effects)

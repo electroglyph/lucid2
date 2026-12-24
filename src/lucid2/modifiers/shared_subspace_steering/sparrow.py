@@ -65,12 +65,13 @@ def measured_sites(session, writers):
     if not getattr(session.local.settings, "joint_writers", True):
         from .engine import Prompt
         from .joint import active_paths
+        from .routing import probe_options
 
         measured = {}
         for text in (session.good[0], session.bad[0]):
             try:
                 measured.update(
-                    active_paths(session.local, writers, [Prompt(session.system, text)])
+                    active_paths(session.local, writers, [Prompt(session.system, text)], **probe_options(session))
                 )
             except IneligibleFit:
                 return {}
@@ -144,6 +145,12 @@ def _temporal(session, source, writers):
         any(tuple(site) in paths for site in writers)
         or (source, 0) in session.visits
     )
+
+
+def _temporal_supported(session, writers):
+    gates = getattr(session, "sparrow_gates", {})
+    return all((i, j) not in gates and session.specs.get(i, {}).get(j, {}).get("kind") != "norm"
+               for i, j in writers)
 
 
 def _probe_streams(session, source, writers):
@@ -223,10 +230,7 @@ def _locations(session):
                     continue
                 seen.add(key)
                 temporal = _temporal(session, t, writers)
-                if temporal and any(tuple(k) in getattr(session, "sparrow_gates", {}) for k in writers):
-                    continue
-                if temporal and any(session.specs.get(i, {}).get(j, {}).get("kind") == "norm"
-                                    for i, j in writers):
+                if temporal and not _temporal_supported(session, writers):
                     continue
                 feedback = len(writers) > 1 and not hasattr(session, "sparrow_matrices")
                 yield {
@@ -329,7 +333,8 @@ def validate(session, p):
         or ("stream_probe" in p and (p["stream_probe"] is not True
                                      or not _probe_streams(session, p["source"], p["writers"])))
         or p.get("temporal") != (1 if _temporal(session, p["source"], p["writers"]) else None)
-        or ("temporal" in p and (type(p["temporal"]) is not int or "gain_aware" in p))
+        or ("temporal" in p and (type(p["temporal"]) is not int or "gain_aware" in p
+                                 or not _temporal_supported(session, p["writers"])))
         or type(p["passes"]) is not int
         or p["passes"] not in (1, 2)
         or any(
@@ -879,7 +884,7 @@ def prepare(session, p, cache):
     axes = {i: axis / scale for i, scale in scales.items()}
     if p.get("protect_router"):
         from . import routing, temporal
-        axes = {i: routing.protect(axis, session.sparrow_routers[i])
+        axes = {i: routing.protect(axis, routing.live_weight(session, i))
                 for i in routing.eligible(session, p)}
         digest = temporal.fingerprint(digest, {i: (v,) for i, v in axes.items()})
     turns = None

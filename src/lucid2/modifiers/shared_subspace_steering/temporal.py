@@ -47,7 +47,8 @@ def response(module):
 
 
 def _native(writer):
-    return (isinstance(writer, torch.nn.Linear) and writer.weight.is_floating_point()
+    from .properties import plain_linear
+    return (plain_linear(writer) and writer.weight.is_floating_point()
             and not hasattr(writer, "s3_deploy") and not hasattr(writer, "s3_project")
             and getattr(writer, "s3_grid", None) is None)
 
@@ -198,10 +199,10 @@ def backfit(session, shift, reference, inputs, p, paths, axis, turns):
                 feedback(key, z, 1)
             q, r = torch.linalg.qr((h * direction).T, mode="reduced")
             design = (r @ z).flatten(0, 1)
-            if p.get("benign_null"):
-                design = remove_reference(design, reference.repeat_interleave(len(h)), p["benign_null"])
             target = (residual @ q).reshape(-1, 1)
             try:
+                if p.get("benign_null"):
+                    design = remove_reference(design, reference.repeat_interleave(len(h)), p["benign_null"])
                 factors[key], _ = ridge(design, target, weights.repeat_interleave(len(h)), p["ridge"])
                 feedback(key, z, -1)
             except InactiveWriter:

@@ -64,11 +64,20 @@ def gated_sites(session, rows, shared):
         bindings[site], connection = matches[0]
         if connection is not None:
             session.gate_connections[site] = connection
-    for i, choices in candidates.items():
-        for j, writer in enumerate(session.writers[i]):
-            if j and (i, j) not in bindings and any(writer is w for w, _ in choices):
-                session.unverified_gates.add((i, j))
-                print(f"[lucid2] Skipping SPARROW writer {i}.{j}: cannot verify scalar gate")
+    # A scalar sibling may be an independent additive path. Keep an existing
+    # writer only if a separate writer-only intervention verifies direct carry.
+    for j in range(1, max(map(len, session.writers.values()), default=0)):
+        pending = {
+            i: (writer, None) for i, choices in candidates.items() for writer, _ in choices
+            if (i, j) not in bindings and len(session.writers[i]) > j
+            and session.writers[i][j] is writer
+        }
+        if not pending:
+            continue
+        direct = _verify(local, rows[:local.batch_size], pending)
+        for i in pending.keys() - direct.keys():
+            session.unverified_gates.add((i, j))
+            print(f"[lucid2] Skipping SPARROW writer {i}.{j}: cannot verify scalar gate")
     return bindings
 
 
@@ -76,6 +85,7 @@ def _verify(local, rows, candidates):
     """Match the actual block delta to a unique gate and optional stream injection."""
     layers = local.get_layers()
     stock, gates, changes, verified = {}, {}, {}, {}
+    generator = torch.Generator().manual_seed(5731)
     connections = {i: {} for i in candidates}
     invalid = set()
 
@@ -91,9 +101,21 @@ def _verify(local, rows, candidates):
             return
         # Match the probe to the residual scale so BF16 addition retains the change.
         step = stock[site].float().square().mean().sqrt().clamp_min(1e-5).to(output.device)
-        sign = torch.arange(output.size(-1), device=output.device) % 2 * 2 - 1
-        changed = (output.float() + step * sign).to(output)
-        save(site, changed.float() - output.float(), changes)
+        # A channel-only pattern cannot detect a permutation of token positions.
+        sign = torch.randint(2, output.shape, generator=generator, dtype=torch.int8)
+        changed = (output.float() + step * sign.mul_(2).sub_(1).to(output.device)).to(output)
+        save(site, output, changes)
+        if site not in invalid:
+            changes[site] = changes[site], changed.cpu()
+        return changed
+
+    def perturb_gate(site, output):
+        save(site, output, gates)
+        if site in invalid:
+            return
+        # Force a change even when the stock gate saturates or is constant.
+        changed = torch.where(output >= 0, -2., 2.).to(output)
+        gates[site] = gates[site], changed.cpu()
         return changed
 
     def observe(site, module, out):
@@ -112,13 +134,21 @@ def _verify(local, rows, candidates):
             invalid.add(site)
             return
         original = stock[site].to(out)
-        if site in gates and site in changes:
-            gate, delta = gates[site], changes[site]
+        direct = candidates[site][1] is None
+        if (direct or site in gates) and site in changes:
+            before, after = changes.pop(site)
             width = candidates[site][0].out_features
-            if (gate.shape[-1:] == (1,) and gate.numel() * width == delta.numel()
-                    and delta.size(-1) == width and out.numel() % delta.numel() == 0):
-                streams = out.numel() // delta.numel()
-                expected = delta.reshape(-1, 1, width) * gate.sigmoid().float().reshape(-1, 1, 1)
+            if before.shape[-1:] == (width,) and before.numel() and out.numel() % before.numel() == 0:
+                streams = out.numel() // before.numel()
+                before = before.float().reshape(-1, 1, width)
+                after = after.float().reshape_as(before)
+                if not direct:
+                    gate, alternate = gates.pop(site)
+                    if gate.shape[-1:] != (1,) or gate.numel() != len(before):
+                        return (original, *output[1:]) if isinstance(output, tuple) else original
+                    after = after * alternate.sigmoid().float().reshape(-1, 1, 1)
+                    before = before * gate.sigmoid().float().reshape(-1, 1, 1)
+                expected = after - before
                 actual = (out.float() - original.float()).cpu().reshape(-1, streams, width)
                 options = connections[site] if streams > 1 else {None: torch.ones(len(actual), 1)}
                 matches = []
@@ -145,8 +175,9 @@ def _verify(local, rows, candidates):
             for site, (writer, gate) in candidates.items():
                 layer = layers[site]
                 if probe:
-                    stack.enter_context(gate.register_forward_hook(
-                        lambda m, a, out, k=site: save(k, out, gates)))
+                    if gate is not None:
+                        stack.enter_context(gate.register_forward_hook(
+                            lambda m, a, out, k=site: perturb_gate(k, out)))
                     stack.enter_context(writer.register_forward_hook(
                         lambda m, a, out, k=site: perturb(k, out)))
                     for module in layer.children():
