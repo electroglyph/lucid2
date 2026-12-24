@@ -116,6 +116,8 @@ The upload verifier reads tensor offsets, shapes, block sizes and alignment. It 
 
 ## Adaptive PTQ1_0 edits
 
+From 0.15.3, packed regression can use [stock continuation protection](/search#stock-continuation-protection). Planned windows start at zero. Positive values suppress changes along stock decoder inputs before rotation. Scale solvers that accept guard rows also target zero change on these inputs, weighted by the protection fraction. Rounding can still alter the deployed response. Attention redirection uses its own target and skips protection.
+
 With at least three calibration examples per group, the packed search can compare five additional methods. They fit the stored FP16 scales while keeping the ternary codes fixed. Each writer must improve reconstruction on separate calibration probes. The search still ranks the deployed model by compliance and checks the configured KL limit.
 
 | Journal projection | What changes |

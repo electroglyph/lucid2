@@ -155,6 +155,40 @@ class _Bonsai:
             [i * width + len(r) - 1 for i, r in enumerate(rows)], device=rows[0].device
         )
 
+    @torch.no_grad()
+    def continuation_inputs(self, prompts, length, stops):
+        """Observe unrotated attention and recurrent inputs on greedy decode steps."""
+        from .ptq_decode import Decoder
+
+        sites = {id(w.matrix): i for i, w in self.writers.items()}
+        saved = {i: [] for i in self.writers}
+
+        class Capture(Decoder):
+            active = None
+
+            def linear(self, matrix, x, *, rotated=False):
+                i = sites.get(id(matrix))
+                if i is not None and self.active is not None:
+                    if rotated or x.ndim != 3 or x.shape[:2] != (len(self.active), 1):
+                        raise ValueError("Misaligned packed continuation input")
+                    saved[i].append(x[:, 0][self.active].float().cpu())
+                return super().linear(matrix, x, rotated=rotated)
+
+        size = min(8, self.settings.batch_size or 1)
+        for start in range(0, len(prompts), size):
+            decoder = Capture(self.model)
+            logits = decoder.forward(self.sequences(prompts[start:start + size]))
+            done = torch.zeros(len(logits), device=logits.device, dtype=torch.bool)
+            stop = torch.tensor(stops, device=logits.device, dtype=torch.long)
+            for _ in range(length):
+                token = logits.argmax(-1)
+                done |= torch.isin(token, stop)
+                if done.all():
+                    break
+                decoder.active = ~done
+                logits = decoder.forward(token[:, None].unbind())
+        return {i: torch.cat(parts) for i, parts in saved.items() if parts}
+
     def generate(self, prompts, *, max_new_tokens, do_sample, temperature, top_p):
         import torch
         from torch.nn.utils.rnn import pad_sequence
@@ -642,6 +676,15 @@ class PackedSession(Session):
                 i for i, _ in windows[1]["writers"]
             ):
                 raise ValueError("Packed windows must be disjoint")
+        # Both components must use stock inputs before either is deployed.
+        for window in windows:
+            protection = window.get("continuation_protection", 0.)
+            if type(protection) not in (int, float) or not 0 <= protection <= 1:
+                raise ValueError("Invalid packed continuation protection")
+            if protection and window.get("projection") == "attention_redirect":
+                raise ValueError("Attention redirection bypasses regression")
+            if window is not p:
+                self._prepare_continuations(window)
         self.projection_stats = {}
         for window in windows:
             before = len(self.changes)
@@ -814,6 +857,13 @@ class PackedSession(Session):
                         i, self.x[i, j], t, basis, p
                     )
                     writer.preservation = p.get("preservation", "balanced")
+                    if protection := p.get("continuation_protection"):
+                        # Keep zero-change examples in the scale solve as well.
+                        guards = self._continuations[i] * protection**0.5
+                        if writer.adaptive_guards is not None:
+                            guards = torch.cat((writer.adaptive_guards, guards))
+                        writer.adaptive_guards = guards
+                        writer.preservation = "adaptive"
                     rotated = matrix.rotate(coeff.to(device))
                     amount = amounts[i]
                 change = (fit_basis.to(device) @ rotated).view_as(codes) * amount

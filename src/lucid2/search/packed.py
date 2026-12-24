@@ -228,7 +228,7 @@ def compare_projection(done, methods, limit, *, attention_sites=None, seed=0):
             return method not in tried, confidence(list(scores), counts[fit])
 
         for method in sorted(choices, key=method_priority, reverse=True):
-            if method == "attention_redirect" and base.get("input_protection"):
+            if method == "attention_redirect" and (base.get("input_protection") or base.get("continuation_protection")):
                 continue
             if method == base.get("projection", "stochastic"):
                 continue

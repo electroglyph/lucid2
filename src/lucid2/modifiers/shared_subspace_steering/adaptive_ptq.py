@@ -268,7 +268,13 @@ class AdaptiveWindow:
                 self.cumulative_probe, live[self.probe], stock[self.probe]
             )
 
+        if protection := self.params.get("continuation_protection"):
+            guards = session._continuations[i].to(x) * protection**0.5
+            x = torch.cat((x, writer.matrix.rotate(guards)))
+
         def solve(target, replay=None):
+            if protection:
+                target = torch.nn.functional.pad(target, (0, 0, 0, len(guards)))
             return fit_scales(
                 codes,
                 scales,

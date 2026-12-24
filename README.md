@@ -42,7 +42,7 @@ New studies from 0.15.1 share one fold target across writers in the same block. 
 
 ### Other search options
 
-Eligible single-stream regression fits can [protect stock continuations](https://electroglyph.github.io/lucid2/docs/search/#stock-continuation-protection) before packing. The centered rotated ternary proposal starts at full protection. Use a new study directory for eligible searches from 0.15.2.
+Eligible single-stream regression fits can [protect stock continuations](https://electroglyph.github.io/lucid2/docs/search/#stock-continuation-protection) before packing. The centered rotated ternary proposal starts at full protection. PTQ1_0 regression supports protection from 0.15.3. Start a fresh study when protection becomes available.
 
 Single-stream regression with exact storage projection searches update norm limits from 20% to 60% per writer. Eligible rotated ternary windows get an early regression trial at 45%. Other windows start at 40%.
 

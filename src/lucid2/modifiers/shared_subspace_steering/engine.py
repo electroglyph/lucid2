@@ -632,6 +632,25 @@ class Session:
             self._composition_cache.clear()
             del self._composition_cache
 
+    def _prepare_continuations(self, p):
+        if p.get("continuation_protection"):
+            from .continuation import capture
+
+            settings = self.local.settings
+            key = (
+                self.system,
+                tuple(self.good[:8]),
+                self.local.batch_size,
+                getattr(settings, "batch_size", None),
+                settings.seed,
+                settings.max_tokens,
+                repr(getattr(self.local, "template_options", {})),
+            )
+            if getattr(self, "_continuations", None) is None or self._continuation_key != key:
+                self._continuations = capture(self)
+                self._continuation_key = key
+                self._fit_cache = {}
+
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
@@ -752,6 +771,7 @@ class Session:
         if fit == "redirection" and self.gradients is None:
             self.gradients = self.redirect()
         try:
+            self._prepare_continuations(p)
             return self._edit(p)
         except BaseException:
             self._fit_versions, self._fit_cache = {}, {}
@@ -1146,16 +1166,6 @@ class Session:
             from . import principal
 
             directions = principal.prepare(self, p, [tuple(k) for k in p["writers"]])
-        if p.get("continuation_protection"):
-            from .continuation import capture
-
-            settings = self.local.settings
-            key = (self.system, tuple(self.good[:8]), self.local.batch_size,
-                   settings.seed, settings.max_tokens, repr(getattr(self.local, "template_options", {})))
-            if getattr(self, "_continuations", None) is None or self._continuation_key != key:
-                self._continuations = capture(self)
-                self._continuation_key = key
-                self._fit_cache = {}
         cache = self._local_fit(p)
         if p["fit"] == "sparrow":
             from . import sparrow

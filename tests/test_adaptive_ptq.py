@@ -320,6 +320,30 @@ def test_packed_joint_discovery_reasoning_and_replay(monkeypatch):
     monkeypatch.setitem(
         sys.modules, "bonsai_trainer.codec", NS(pack=pack, unpack=unpack)
     )
+    local.tokenizer.eos_token_id = 7
+    local.tokenizer.pad_token_id = 0
+    captured = []
+
+    def capture(*args):
+        captured.append(True)
+        return {0: torch.eye(128)[:1]}
+
+    monkeypatch.setattr(local, "continuation_inputs", capture)
+    reg = next(q for q in locations(session) if q["fit"] == "regression")
+    assert reg["continuation_protection"] == 0.
+    for method in ("bounded_scales", "iterative"):
+        recipe = dict(reg, projection=method, continuation_protection=1.)
+        edited = session.apply(recipe)
+        if method == "bounded_scales":
+            assert edited
+        stats = session.projection_stats
+        session.restore()
+        assert replay(session, {"parameters": recipe, "encoded_projections": stats}) == edited
+        session.restore()
+        assert block.attn_output.packed is None
+    assert len(captured) == 1
+    with pytest.raises(ValueError, match="bypasses regression"):
+        session.apply(dict(recipe, projection="attention_redirect"))
     digest = session.apply(p)
     assert digest and set(session.changes) == set(names)
     record = session.projection_stats

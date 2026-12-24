@@ -812,9 +812,10 @@ def proposals(
                     count = ceil(visits * params["width"])
                 axes = count * streams * (modes if params.get("modes") else 1)
                 params["rank"] = min(params["rank"], axes)
-            if params.get("projection") == "attention_redirect":
-                params.pop("input_protection", None)
             candidate = {**base, **params}
+            if candidate.get("projection") == "attention_redirect":
+                candidate.pop("input_protection", None)
+                candidate.pop("continuation_protection", None)
             yield candidate
             # Only reached on retry. Keep the same fit viable when stock
             # capture fails or protection rounds to a duplicate deployment.

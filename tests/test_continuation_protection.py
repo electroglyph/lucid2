@@ -160,3 +160,34 @@ def test_sampler_keeps_unprotected_refinement_available():
     first = next(draws)
     assert first["continuation_protection"] > 0
     assert next(draws) == dict(first, continuation_protection=0.)
+
+
+def test_packed_continuations_skip_prefill_and_stopped_rows(monkeypatch):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    local = ptq._Bonsai.__new__(ptq._Bonsai)
+    local.settings = NS(batch_size=2)
+    local.model = object()
+    local.sequences = lambda rows: [torch.arange(n) for n in rows]
+    local.writers = {i: NS(matrix=object()) for i in range(2)}
+    outputs = iter([[1, 2], [7, 3], [4, 0], [7]])
+
+    class Decoder:
+        def __init__(self, model):
+            assert model is local.model
+
+        def linear(self, matrix, x, *, rotated):
+            return x
+
+        def forward(self, rows):
+            x = torch.nn.utils.rnn.pad_sequence(rows, batch_first=True).unsqueeze(-1)
+            for i, writer in local.writers.items():
+                self.linear(writer.matrix, x + i)
+            return torch.nn.functional.one_hot(torch.tensor(next(outputs)), 8)
+
+    monkeypatch.setitem(sys.modules, ptq.__package__ + ".ptq_decode", NS(Decoder=Decoder))
+    assert cp.eligible(NS(local=local, good=[1], projections=["probe_reconstruct"]))
+    captured = local.continuation_inputs([3, 2, 1], 16, [0, 7])
+    assert captured[0].flatten().tolist() == [1, 2, 3]
+    assert captured[1].flatten().tolist() == [2, 3, 4]

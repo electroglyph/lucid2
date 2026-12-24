@@ -16,10 +16,15 @@ def eligible(session):
     return (
         not getattr(session, "injection", None)
         and not getattr(session, "visits", None)
-        and not hasattr(session, "projections")
-        and callable(getattr(local, "draw", None))
-        and callable(getattr(local, "batch", None))
-        and callable(getattr(local, "model", None))
+        and (
+            callable(getattr(local, "continuation_inputs", None))
+            or (
+                not hasattr(session, "projections")
+                and callable(getattr(local, "draw", None))
+                and callable(getattr(local, "batch", None))
+                and callable(getattr(local, "model", None))
+            )
+        )
         and bool(getattr(session, "good", None))
     )
 
@@ -36,6 +41,8 @@ def capture(session):
     size = min(8, local.batch_size)
     length = min(16, settings.max_tokens)
     stops = generation_stops(local)
+    if callable(getattr(local, "continuation_inputs", None)):
+        return local.continuation_inputs(rows, length, stops)
     saved = {i: [] for i in session.writers}
     for start in range(0, len(rows), size):
         prompts = rows[start : start + size]

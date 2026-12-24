@@ -3,7 +3,7 @@ title: "Export and recovery"
 description: "Rebuild weights, load an adapter or restore an archived study"
 ---
 
-For [continuation protection](/search#stock-continuation-protection), replay uses the original stock checkpoint, reference calibration order, batch size, seed and generation settings. Keep these fixed to reproduce the weight digest. Model cards report the active protection fraction. Inference needs no extra generation or hooks.
+For [continuation protection](/search#stock-continuation-protection), replay uses the original stock checkpoint, reference calibration order, batch size, seed and generation settings. Keep these fixed to reproduce the weight digest. Model cards report the active protection fraction. For PTQ1_0, replay captures stock inputs before applying either window of a paired edit. Inference needs no extra generation or hooks.
 
 [Export the selected trial](/getting-started#resume-export-and-replay) before choosing how to distribute it.
 
