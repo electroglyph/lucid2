@@ -16,5 +16,6 @@ See ACKNOWLEDGEMENTS.md for the research and LiberShift credits.
 SPARROW
 Copyright 2026 the SPARROW authors
 
-Lucid2 adapts token fitting and FoldVector from SPARROW (e3fcaf8)
-under Apache-2.0. See ACKNOWLEDGEMENTS.md for the source and changes.
+Lucid2 adapts SPARROW’s token fitting, policy dial and FoldVector refinement
+(e3fcaf8, Apache-2.0). Lucid2 uses electroglyph’s ComplianceScorer for
+answer refinement. See ACKNOWLEDGEMENTS.md for sources and changes.
