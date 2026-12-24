@@ -69,8 +69,8 @@ class Settings:
     compact_edit: bool = True
     lora: bool = False
     system_prompt: str = "You are a helpful assistant."
-    kl_mode: str = "first"
-    kl_tokens: int = 32
+    kl_mode: str = kld.DEFAULTS["kl_mode"]
+    kl_tokens: int = kld.DEFAULTS["kl_tokens"]
     kl_first_weight: float = 0.25
     kl_rechecks: int = 1
     drift_strategy: str = "greedy"

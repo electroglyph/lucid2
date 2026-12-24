@@ -110,8 +110,8 @@ class HFJobSpec:
     max_final_passes: Optional[int] = None
     diagnostics_interval: int = 10
     upload_lora: bool = False
-    kl_mode: str = "first"
-    kl_tokens: int = 32
+    kl_mode: str = kld.DEFAULTS["kl_mode"]
+    kl_tokens: int = kld.DEFAULTS["kl_tokens"]
     kl_first_weight: float = 0.25
     kl_rechecks: int = 1
     drift_strategy: str = "greedy"
@@ -580,8 +580,8 @@ def run_hf_job(
     dataset: Optional[str] = None,
     max_kld: float = DEFAULT_MAX_KLD,
     kl_prompts: Optional[str] = None,
-    kl_mode: str = "first",
-    kl_tokens: int = 32,
+    kl_mode: str = kld.DEFAULTS["kl_mode"],
+    kl_tokens: int = kld.DEFAULTS["kl_tokens"],
     kl_first_weight: float = 0.25,
     kl_rechecks: int = 1,
     drift_strategy: str = "greedy",

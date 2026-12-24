@@ -119,7 +119,7 @@ def _composition_run(tmp_path, monkeypatch, crossover=False):
 
     class Session:
         supports_composition = True
-        local = NS()
+        local = NS(settings=NS(kl_mode="first"))
 
         def __init__(self):
             self.writer_stats = {}

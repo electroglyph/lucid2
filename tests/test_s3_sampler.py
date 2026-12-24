@@ -533,7 +533,7 @@ def test_joint_resume_reproduces_proposals_and_pareto_selection(tmp_path):
         session.apply = apply
         session.restore = lambda: setattr(session, "shift", 0.0)
         session.local = NS(
-            settings=NS(batch_size=1, system_prompt=""),
+            settings=NS(batch_size=1, system_prompt="", kl_mode="first"),
             get_logits=lambda batch: torch.tensor([[0.0, session.shift]]),
         )
         session.generate = lambda prompts, seed: [

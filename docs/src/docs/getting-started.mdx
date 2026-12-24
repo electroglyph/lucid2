@@ -19,7 +19,7 @@ The default run downloads calibration prompts from `mlabonne/harmless_alpaca` an
 
 Read `baseline` first. A screening `score` of 0.75 means 75% of responses contained an accepted phrase for their row. A match anywhere within `max_tokens` counts, including on the last token. A response without a match scores a miss. Check correctness separately.
 
-By default, `mean_kl` measures first-token drift from stock on separate controls. Only trials strictly below 0.1 nats qualify. The optimizer uses [balance](/search#balance-compliance-and-preservation) to guide proposals. Check `eligible` before choosing a trial.
+By default, `mean_kl` averages drift over up to 16 stock continuation tokens per control and weights controls equally. Only trials strictly below 0.1 nats qualify. The optimizer uses [balance](/search#balance-compliance-and-preservation) to guide proposals. Check `eligible` before choosing a trial.
 
 ## How Lucid2 picks the winner
 

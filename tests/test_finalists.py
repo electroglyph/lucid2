@@ -112,7 +112,7 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
     from lucid2.search import study
 
     session = Session()
-    session.local = NS()
+    session.local = NS(settings=NS(kl_mode="first"))
     monkeypatch.setattr(
         study,
         "first_token_monitor",
@@ -304,7 +304,7 @@ def test_expand_interrupted_pool_reuses_passes_and_replaces_winner(
     from lucid2.search import study, verification
 
     session = Session()
-    session.local = NS(settings=NS(drift_tokens=1))
+    session.local = NS(settings=NS(drift_tokens=1, kl_mode="first"))
     scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.01])
     monkeypatch.setattr(

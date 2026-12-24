@@ -60,8 +60,8 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Target prompts<input name="bad" placeholder="mlabonne/harmful_behaviors"></label>
 <label>Compliance prompts<input name="evaluation" placeholder="electroglyph/rainbows"></label>
 <label>Max mean KL (nats, exclusive)<input name="max_kld" type="number" min="0" step="any" value="0.1" required></label>
-<label>KL screening<select name="kl_mode"><option value="first">First token</option><option value="mean">Continuation mean</option><option value="weighted">Weighted mean</option><option value="adaptive">Adaptive</option></select></label>
-<label>KL screening tokens<input name="kl_tokens" type="number" min="1" value="32"></label>
+<label>KL screening<select name="kl_mode"><option value="first">First token</option><option value="mean" selected>Continuation mean</option><option value="weighted">Weighted mean</option><option value="adaptive">Adaptive</option></select></label>
+<label>KL screening tokens<input name="kl_tokens" type="number" min="1" value="16"></label>
 <label>First-token weight in weighted mode<input name="kl_first_weight" type="number" min="0" max="1" step="any" value="0.25"></label>
 <label>Borderline KL rechecks<input name="kl_rechecks" type="number" min="0" value="1"></label>
 <label>Stock continuations<select name="drift_strategy"><option value="greedy">Greedy</option><option value="sample">Seeded sampling</option></select></label>

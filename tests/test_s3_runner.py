@@ -380,9 +380,12 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(
         study, "first_token_monitor", lambda *_: lambda: [next(measurements)]
     )
+    kwargs["settings"] = S3Settings(kl_mode="first", kl_tokens=32)
     kwargs["work_dir"] = tmp_path / "limited"
     assert realign(path, n_trials=2, **kwargs).selected_trial == 0
     assert ranking(kwargs["work_dir"])["metadata"]["settings"]["startup"] is None
+    with pytest.raises(ValueError, match="Incompatible KL.*first.*32"):
+        realign(path, n_trials=3, **dict(kwargs, settings=S3Settings()))
     rejected = tmp_path / "rejected"
     with pytest.raises(ValueError, match="max_kld"):
         realign(path, trial=1, output=rejected, **kwargs)

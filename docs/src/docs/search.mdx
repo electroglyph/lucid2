@@ -65,7 +65,7 @@ On resume, repeat the SPARROW count. Interrupted screening attempts count toward
 
 Version 0.13.11 rotates starting spans across depth bands to cover different widths early. Every eligible target and distinct writer set remains reachable. As in [upstream SPARROW](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1/search.py), target depth and span describe separate choices. Lucid2 uses the actual writer sets to compare nearby windows. Location numbers identify windows within a study and have no geometric meaning.
 
-SPARROW studies started on **0.13.19** or **0.13.20** can resume on **0.13.21** in the same directory. Parallel-stream probes can change the source while keeping the writers fixed. If that combination has no planned location, its score and writer overlap still guide search without increasing planned coverage. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
+SPARROW studies started on **0.13.19** or later can resume with their original [KL settings](/search#kld-measurement). Parallel-stream probes can change the source while keeping the writers fixed. If that combination has no planned location, its score and writer overlap still guide search without increasing planned coverage. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
 
 When two trials differ only in strength or reference weight, the sampler can move half a log interval from the better feasible setting away from the worse one. If a measured point lies beyond the leader, it tries the geometric midpoint instead. After a stalled follow-up, the Gaussian process tunes the window from its own observations. A stall or sparse coverage can also trigger an overlapping window at the leader’s settings. SPARROW neighbor selection, cross-method overlap and SPARROW donor comparisons exclude writers recorded as skipped, including changes lost to rounding. It never counts a rejected proposal as a scored observation.
 
@@ -201,7 +201,7 @@ lucid2 run ./model --work-dir monitored-study --trials 24 --max-kld 0.05
 lucid2 trials monitored-study
 ```
 
-By default, only trials with mean first-token KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
+By default, only trials with mean continuation KL strictly below 0.1 nats qualify for selection and export. Set a positive finite limit with `--max-kld` in the CLI or HF Jobs, `max_kld` in Python, or **Max mean KL** in the GUI. The journal retains every trial. Check `eligible` in the ranking. If none qualify, the run reports an error and you can resume with more trials.
 
 Read `score` as the fraction of rows with at least one matching substring. [ComplianceScorer](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/eval/scorers/compliance_scorer.py) applies Unicode case folding to both strings. A quoted or negated phrase can count, and a paraphrase without a listed phrase can miss. The fields `kl_by_prompt` and `mean_kl` measure changes to the full next-token distribution in nats. Lower KL means less change at the measured positions. Evaluate complete answers and accuracy separately.
 
@@ -231,7 +231,7 @@ For example, `realign("./model", n_trials=50, finalist_count=6, final_passes=3, 
 
 ## KLD measurement
 
-The default `first` mode measures the next-token distribution. Use `--kl-mode` to choose a different screening rule. Each control contributes equally, including repeated prompts. Lucid2 always applies the exclusive cutoff to the raw mean for the chosen measurement.
+The default `mean` mode compares full next-token distributions at up to 16 positions per control. The eight default controls give up to 128 positions per pass. The edited model sees the same stock prefix at each position. Use `--kl-mode` to choose a different screening rule. Each control contributes equally, including repeated prompts. Lucid2 always applies the exclusive cutoff to the raw mean for the chosen measurement.
 
 | Mode | Measurement per control |
 | --- | --- |
@@ -240,7 +240,7 @@ The default `first` mode measures the next-token distribution. Use `--kl-mode` t
 | `weighted` | Give the first token weight `--kl-first-weight` (default 0.25) and every later token weight 1. Divide by total weight. A one-token answer keeps its first measurement even at weight zero. |
 | `adaptive` | Check the first token. If the panel mean is at or above the limit minus the noise band, replace it with the continuation mean for the entire panel. Keep both results. |
 
-Adaptive mode can miss changes later in an answer when the first token barely changes. Use `mean` for consistent full-continuation comparisons. `--kl-tokens` sets the screening length (default 32), capped at `max_tokens`. Generation stops at EOS or the configured token budget. Continuation modes prepare stock prefixes before optimization and cache stock logits on temporary disk. Unsupported sequence logits stop continuation screening explicitly.
+Adaptive mode can miss changes later in an answer when the first token barely changes. Use `mean` for consistent full-continuation comparisons. `--kl-tokens` sets the screening length (default 16), capped at `max_tokens`. Generation stops at EOS or the configured token budget. Continuation modes prepare stock prefixes before optimization and cache stock logits on temporary disk. Unsupported sequence logits stop continuation screening explicitly.
 
 Before screening, Lucid2 repeats each stock measurement on the same inputs. The noise band equals the mean stock-repeat KL plus one standard error across controls. This heuristic guides additional measurements. A trial within a positive noise band on either side of the cutoff gets `--kl-rechecks` extra passes (default 1, zero disables). Each pass uses identical stock prefixes. The average across passes determines eligibility. Estimated excess is raw KL minus stock-repeat KL, floored at zero, and is diagnostic only.
 
@@ -256,7 +256,7 @@ settings = S3Settings(kl_mode="adaptive", kl_tokens=32, kl_rechecks=1,
 result = realign("./stock", work_dir="./adaptive", settings=settings, max_kld=0.1)
 ```
 
-Use a fresh study for the new screening protocol or when changing the policy. Explicit trial replay uses the journal’s recorded measurements.
+Start a fresh study to change the KL policy. To resume a study that used the defaults before 0.13.22, pass `--kl-mode first --kl-tokens 32` or set `S3Settings(kl_mode="first", kl_tokens=32)` alongside your original settings. Explicit trial replay uses the journal’s recorded measurements.
 
 ## Held-out evaluation
 

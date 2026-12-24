@@ -204,3 +204,29 @@ def test_parameter_round_trip():
     )[0]
     for args in (_lucid2_run_cli_args(spec, use_env=False)[1:], run[3:], job[3:]):
         assert kld.policy(parser.parse_args(args)) == options
+
+
+def test_default_screening_counts_late_drift_on_eight_controls():
+    from lucid2.infra.hf_jobs import HFJobSpec
+
+    class LateDrift(Decoder):
+        def draw(self, rows, seed, length, *, sample):
+            assert length == 16 and not sample
+            return torch.ones((1, length), dtype=torch.long)
+
+        def teacher_logits(self, row, tokens):
+            self.reads.append(len(tokens))
+            logits = torch.zeros(len(tokens), 2)
+            logits[-1, 1] = self.edit
+            return logits
+
+    local = LateDrift("first")
+    local.settings = S3Settings(batch_size=8)
+    assert kld.policy(local.settings) == kld.policy(HFJobSpec("org/input", "org/output")) == kld.DEFAULTS
+    with kld.monitor(local, ["control"] * 8, 888, .1, study.first_token_monitor) as (measure, _):
+        local.reads.clear()
+        local.edit = 1.
+        values, report = measure()
+    assert report["measured"] == "mean"
+    assert local.reads == [16] * 8
+    assert values == pytest.approx([0.120114506958 / 16] * 8)

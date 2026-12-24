@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
+from types import SimpleNamespace as NS
+
 import pytest
 
 optuna = pytest.importorskip("optuna")
@@ -139,7 +141,7 @@ def test_readout_gain_probes_use_one_scored_trial_and_replay_exactly(
             self.memory = {0: object()}
             self.readout_sites = {0: 0}
             self.eligible = set()
-            self.local = object()
+            self.local = NS(settings=NS(kl_mode="first"))
 
         def apply(self, params):
             assert self.edit is None
@@ -209,7 +211,7 @@ def test_kl_controls_are_ordered_and_replayable(tmp_path, capability):
 
     setattr(model, capability, True)
     model.local = SimpleNamespace(
-        settings=SimpleNamespace(batch_size=2, system_prompt=""), get_logits=logits
+        settings=SimpleNamespace(batch_size=2, system_prompt="", kl_mode="first"), get_logits=logits
     )
 
     def study(budget, controls=("first", "second", "first")):
@@ -312,7 +314,7 @@ def test_kl_limit_excludes_boundary_and_preserves_scores(tmp_path, monkeypatch):
     from lucid2.search import study
 
     model = Model()
-    model.local = object()
+    model.local = NS(settings=NS(kl_mode="first"))
     monkeypatch.setattr(
         study, "first_token_monitor", lambda *_: lambda: [0.0 if model.edit is None else (0.099, 0.1, 0.2)[model.edit]]
     )
@@ -542,7 +544,7 @@ def test_reject_changed_finalist_and_holdout_protocols(tmp_path, monkeypatch):
     from lucid2.search import study
 
     model = Model()
-    model.local = object()
+    model.local = NS(settings=NS(kl_mode="first"))
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
     panel = ComplianceScorer([{"text": "other", "keywords": ["yes"]}])
     args = dict(
@@ -583,7 +585,6 @@ def test_screening_progress_reports_adaptive_rechecks(tmp_path, monkeypatch, cap
 
 
 def test_misaligned_lengths_and_logits_fail_closed(tmp_path):
-    from types import SimpleNamespace as NS
     from lucid2.search import study
 
     torch = pytest.importorskip("torch")
@@ -695,7 +696,7 @@ def test_local_strength_backtracking_is_one_resumable_trial(tmp_path, monkeypatc
         windows = [(0, [0])]
         eligible = set()
         memory = None
-        local = object()
+        local = NS(settings=NS(kl_mode="first"))
 
         def apply(self, p):
             assert self.edit is None
@@ -828,7 +829,7 @@ def test_wrong_objectives_stop_before_adopting_an_empty_journal(
     from lucid2.search import study
 
     model = Model()
-    model.local = object()
+    model.local = NS(settings=NS(kl_mode="first"))
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
     backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     storage = optuna.storages.JournalStorage(backend)
@@ -867,7 +868,7 @@ def test_empty_journal_recovers_from_interrupted_objective_initialization(
     from lucid2.search import study
 
     model = Model()
-    model.local = object()
+    model.local = NS(settings=NS(kl_mode="first"))
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [0.0])
     backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     storage = optuna.storages.JournalStorage(backend)

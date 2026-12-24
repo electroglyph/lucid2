@@ -42,8 +42,8 @@ def retry_scale(probes, scale, same_at):
 MODES = ("first", "mean", "weighted", "adaptive")
 STRATEGIES = ("greedy", "sample")
 DEFAULTS = {
-    "kl_mode": "first",
-    "kl_tokens": 32,
+    "kl_mode": "mean",
+    "kl_tokens": 16,
     "kl_first_weight": 0.25,
     "kl_rechecks": 1,
     "drift_strategy": "greedy",

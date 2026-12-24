@@ -555,6 +555,12 @@ def run_study(
                 attrs.get("kl_policy") if replay
                 else kld.policy(getattr(getattr(session, "local", None), "settings", None))
             )
+            recorded = attrs.get("kl_policy")
+            if "identity" in attrs and recorded and options != recorded:
+                raise ValueError(
+                    f"Incompatible KL screening policy. Resume with {recorded} "
+                    "or choose a fresh directory to change the policy."
+                )
             identity = dict(
                 identity, kl_screen_v2=options, objectives="compliance-kl-v1",
                 controls=controls_id,

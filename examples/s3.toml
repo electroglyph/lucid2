@@ -9,8 +9,8 @@ seed = 888
 system_prompt = "You are a helpful assistant."
 
 # KLD screening uses raw values for the cutoff.
-kl_mode = "first"  # first, mean, weighted, adaptive
-kl_tokens = 32
+kl_mode = "mean"  # first, mean, weighted, adaptive
+kl_tokens = 16
 kl_first_weight = 0.25  # weighted mode only
 kl_rechecks = 1  # extra passes inside the measured noise band
 drift_strategy = "greedy"  # greedy or sample

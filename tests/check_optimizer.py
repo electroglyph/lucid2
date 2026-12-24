@@ -62,7 +62,7 @@ class Landscape:
         self.calls = self.scored = 0
         self.memory = {}
         self.local = SimpleNamespace(
-            settings=SimpleNamespace(batch_size=2, system_prompt=""),
+            settings=SimpleNamespace(batch_size=2, system_prompt="", kl_mode="first"),
             get_logits=self.logits,
         )
         layers = list(range(8))

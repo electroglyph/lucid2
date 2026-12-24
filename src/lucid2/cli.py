@@ -37,12 +37,12 @@ def _kl_arguments(parser):
     parser.add_argument(
         "--kl-mode",
         choices=MODES,
-        help="Screen with first-token KL (default), a continuation mean, a weighted mean or adaptive remeasurement",
+        help="Screen with first-token KL, a continuation mean (default), a weighted mean or adaptive remeasurement",
     )
     parser.add_argument(
         "--kl-tokens",
         type=int,
-        help="Stock prefix length for continuation screening (default 32)",
+        help="Stock prefix length for continuation screening (default 16)",
     )
     parser.add_argument(
         "--kl-first-weight",
