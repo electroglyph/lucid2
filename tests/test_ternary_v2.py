@@ -1109,7 +1109,8 @@ def test_rotated_kernel_rejects_incomplete_tiles():
         tk.matvec(torch.ones(1, 1025, device="cuda"), *args, parts["d"].cuda(), 3)
 
 
-def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path):
+@pytest.mark.parametrize("fit", ["sparrow", "regression"])
+def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path, fit):
     from types import SimpleNamespace as NS
     from lucid2.modifiers.shared_subspace_steering import engine, ternary_archive
     from lucid2.search.runner import Settings
@@ -1131,7 +1132,12 @@ def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path):
                tokenizer=NS(), settings=Settings(sparrow=True, reasoning_calibration=False), batch_size=3)
     monkeypatch.setattr(engine.scan, "measure", lambda *a: {})
     s = engine.Session(local, ["0", "1", "2"], ["3", "4", "5"])
-    p = next(p for p in locations(s) if p["fit"] == "sparrow")
+    if fit == "regression":
+        local.tokenizer = NS(eos_token_id=7, pad_token_id=0)
+        local.draw = lambda rows, *a, **kw: torch.tensor([[1, 2, 3]] * len(rows))
+    p = next(p for p in locations(s) if p["fit"] == fit)
+    if fit == "regression":
+        p = dict(p, continuation_protection=1.0)
     assert p["storage_policy"] == "exact"
     writer = s.writers[p["writers"][0][0]][0]
     stock = writer.s3_storage.clone()
@@ -1139,11 +1145,11 @@ def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path):
     assert digest
     expected = writer.s3_storage.clone()
     assert not torch.equal(expected, stock)
-    s.save(tmp_path / "sparrow")
+    s.save(tmp_path / fit)
     s.restore()
     assert torch.equal(writer.s3_storage, stock)
     assert s.apply(p) == digest
     s.restore()
-    restored, _ = ternary_archive.load(tmp_path / "sparrow", "cpu")
+    restored, _ = ternary_archive.load(tmp_path / fit, "cpu")
     loaded = restored.model.language_model.layers[p["writers"][0][0]]
     assert torch.equal(loaded.self_attn.o_proj.s3_storage, expected)

@@ -349,6 +349,7 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
     report.pop("selection")
     report["projection_bindings"] = {
         "principal_plan": "plan-id",
+        "continuation_protection": 1,
         "unrelated": "private",
     }
     timing = dict(retries=2, deployment_seconds=1.5, kl_seconds=2.5, generation_seconds=3.5)
@@ -367,6 +368,7 @@ def test_progress_upload_counts_actual_writer_sets_and_excludes_private_fields(
     assert snapshot["trials"][7]["refinement_timing"] == timing
     assert "refinement_timing" not in snapshot["trials"][0]
     assert snapshot["architecture"]["principal_plan"] == "plan-id"
+    assert snapshot["architecture"]["continuation_protection"] == 1
     assert snapshot["coverage"]["principal"]["writer_sets"] == 2
     assert snapshot["techniques"]["Packed projections"] == {"iterative": 1}
     assert "selection" not in snapshot

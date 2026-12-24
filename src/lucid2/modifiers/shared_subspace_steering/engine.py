@@ -603,6 +603,7 @@ class Session:
         self._fit_cache = {}
         self.ridge_cache.clear()
         self._ridge_stock.clear()
+        self._continuations = None
         self._basis_stamp = None
         getattr(self, "joint_cache", {}).clear()
         self.memory_cache = None
@@ -634,19 +635,21 @@ class Session:
     def apply(self, p):
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
-        if getattr(self, "sparrow_cache", None) is not None:
+        model = getattr(getattr(self, "local", None), "model", None)
+        if getattr(self, "sparrow_cache", None) is not None or (
+            p.get("continuation_protection") and isinstance(model, torch.nn.Module)
+        ):
             # A persistent checkpoint key cannot detect an in-process mutation.
             # Only restore() may advance the expected stock version of a writer.
-            model = self.local.model
             current = {
                 id(t): None if t.is_inference() else tensor_stamp(t)
                 for t in chain(model.parameters(), model.buffers())
             }
             if None in current.values() or current != getattr(self, "_capture_stock", current):
                 self.sparrow_cache = None
-                self._capture_stock = {}
-            else:
-                self._capture_stock = current
+                self._continuations = None
+                self._fit_cache = {}
+            self._capture_stock = current
         if "composition" in p:
             from .composition import compose
 
@@ -666,6 +669,13 @@ class Session:
             or not MIN_UPDATE_LIMIT <= limit <= MAX_UPDATE_LIMIT
         ):
             raise ValueError("Invalid regression update limit")
+        if "continuation_protection" in p:
+            from .continuation import eligible
+
+            amount = p["continuation_protection"]
+            if (fit != "regression" or not eligible(self)
+                    or type(amount) not in (int, float) or not 0 <= amount <= 1):
+                raise ValueError("Invalid continuation protection")
         if "input_protection" in p and (
             fit not in ("regression", "joint", "oblique", "principal")
             or not 0 <= p["input_protection"] <= 1
@@ -947,7 +957,12 @@ class Session:
         guards = None
         if p.get("preservation") == "adaptive":
             coeff, guards = adaptive_protect(x[:n], coeff, basis)
-        return basis, protect(x[:n], coeff, p), guards
+        coeff = protect(x[:n], coeff, p)
+        if amount := p.get("continuation_protection"):
+            from .continuation import protect as protect_continuation
+
+            coeff = protect_continuation(coeff, self._continuations.get(i), amount)
+        return basis, coeff, guards
 
     @cached_property
     def ridge_cache(self):
@@ -1131,6 +1146,16 @@ class Session:
             from . import principal
 
             directions = principal.prepare(self, p, [tuple(k) for k in p["writers"]])
+        if p.get("continuation_protection"):
+            from .continuation import capture
+
+            settings = self.local.settings
+            key = (self.system, tuple(self.good[:8]), self.local.batch_size,
+                   settings.seed, settings.max_tokens, repr(getattr(self.local, "template_options", {})))
+            if getattr(self, "_continuations", None) is None or self._continuation_key != key:
+                self._continuations = capture(self)
+                self._continuation_key = key
+                self._fit_cache = {}
         cache = self._local_fit(p)
         if p["fit"] == "sparrow":
             from . import sparrow

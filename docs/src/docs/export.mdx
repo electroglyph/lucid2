@@ -3,6 +3,8 @@ title: "Export and recovery"
 description: "Rebuild weights, load an adapter or restore an archived study"
 ---
 
+For [continuation protection](/search#stock-continuation-protection), replay uses the original stock checkpoint, reference calibration order, batch size, seed and generation settings. Keep these fixed to reproduce the weight digest. Model cards report the active protection fraction. Inference needs no extra generation or hooks.
+
 [Export the selected trial](/getting-started#resume-export-and-replay) before choosing how to distribute it.
 
 For a study with [answer refinement](/search#compliancescorer-answer-refinement), repeat the original `--refinement-pool` on resume and export. The pool fingerprint participates in study identity. Replay rebuilds the fold lineage and checks each parent digest. Native folds on block-scaled writers use the recorded scale layout. Replay uses the study’s original fold version. Restored study archives include the labeled pool, so keep those archives private. Exported weights need no pool at inference.

@@ -61,6 +61,8 @@ def proposal_key(p):
 
     def normalize(window):
         defaults = WINDOW_DEFAULTS
+        if window.get("fit") == "regression" and "continuation_protection" in window:
+            defaults = dict(defaults, continuation_protection=0.0)
         if window.get("storage_policy") == "exact" and window.get("fit") == "regression":
             defaults = dict(defaults, update_limit=DEFAULT_UPDATE_LIMIT)
         return {
@@ -649,6 +651,8 @@ def proposals(
         )
         if fit == "sparrow" and sparrow_protocol < 5:
             space["gate"] = CategoricalDistribution([0., .15, .3, .45, .6])
+        if fit == "regression" and "continuation_protection" in choices[0]:
+            space["continuation_protection"] = FloatDistribution(0., 1.)
         if fit == "regression" and "update_limit" in choices[0]:
             space["update_limit"] = FloatDistribution(MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT)
         if fit in ("joint", "oblique"):
@@ -727,6 +731,7 @@ def proposals(
             p = {
                 **WINDOW_DEFAULTS,
                 "update_limit": DEFAULT_UPDATE_LIMIT,
+                "continuation_protection": 0.0,
                 "output_mix": 0.0,
                 "orientation": "contrast",
                 "ranking": "power",
@@ -809,7 +814,12 @@ def proposals(
                 params["rank"] = min(params["rank"], axes)
             if params.get("projection") == "attention_redirect":
                 params.pop("input_protection", None)
-            yield {**base, **params}
+            candidate = {**base, **params}
+            yield candidate
+            # Only reached on retry. Keep the same fit viable when stock
+            # capture fails or protection rounds to a duplicate deployment.
+            if candidate.get("continuation_protection"):
+                yield dict(candidate, continuation_protection=0.0)
             attempt += 1
 
     streams = [draws(fit) for fit in ordered]

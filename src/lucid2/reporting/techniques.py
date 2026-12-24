@@ -150,6 +150,8 @@ def _tested_features(p):
     if fit == "convolution":
         yield "row norm restoration"
     if fit == "regression":
+        if p.get("continuation_protection"):
+            yield "stock continuation protection"
         if p.get("update_limit", DEFAULT_UPDATE_LIMIT) != DEFAULT_UPDATE_LIMIT:
             yield "adjusted regression update limit"
         for key, label in (

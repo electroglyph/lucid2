@@ -251,6 +251,9 @@ def storage_policy(session):
 
 
 def locations(session):
+    from ..modifiers.shared_subspace_steering.continuation import eligible
+
+    continuation = eligible(session)
     policy = storage_policy(session)
     counters = {}
     parallel = bool(getattr(session, "injection", None))
@@ -280,6 +283,8 @@ def locations(session):
         p.update(policy)
         if policy and not parallel and fit == "regression" and "center" in p:
             p.setdefault("update_limit", DEFAULT_UPDATE_LIMIT)
+        if continuation and fit == "regression":
+            p["continuation_protection"] = float(p.get("update_limit") == ROTATED_START_LIMIT)
         p["location"] = counters.get(fit, 0)
         counters[fit] = p["location"] + 1
         yield p
@@ -1781,6 +1786,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         None,
     )
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
+    propose.continuation = any("continuation_protection" in p for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.sparrow_trials = token_budget
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))

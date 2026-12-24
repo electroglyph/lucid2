@@ -306,6 +306,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         modes=list(getattr(session, "modes", {})) if sites else [],
         trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
     )
+    if getattr(propose, "continuation", False):
+        bindings["continuation_protection"] = 1
     if getattr(propose, "centered_regression", None):
         bindings["centered_regression"] = propose.centered_regression
     if getattr(propose, "sparrow_plan", None):

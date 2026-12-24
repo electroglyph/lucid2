@@ -3,6 +3,16 @@ title: "Search and selection"
 description: "Set the budget, interpret screening scores and compare finalists"
 ---
 
+## Stock continuation protection
+
+Lucid2 0.15.2 adds `continuation_protection` to eligible single-stream regression trials. The optimizer can vary it continuously from 0 to 1. The centered rotated ternary proposal starts at 1. Other planned regression windows start at 0, which skips the extra capture. All entry points use these rules automatically. Use a fresh study directory for eligible searches.
+
+Lucid2 greedily generates up to 16 tokens per prompt, bounded by `max_tokens`, on the first eight available reference calibration rows in batches of at most eight. A stock forward pass captures the input to each output writer at generated positions before the first stop or padding token. These rows are independent of the evaluation and KL controls. The capture is reused across windows. The model must support batched generation and aligned left-padded text inputs. Reused writers, parallel streams and the PTQ1_0 backend are excluded. A positive setting requires valid continuation rows for every selected writer. If an adaptive proposal fails or duplicates a deployment, the sampler offers the same fit without protection on retry.
+
+For unit-normalized activation rows Z and regression coefficients C, subtract the chosen fraction of C Zᵀ (Z Zᵀ + 0.01 I)⁻¹ Z before applying the update limit and encoding the weights. This discourages changes on the captured continuations. Always check the KL of the deployed model. A single Loyal-Puli-30B experiment on layers 22–28 preserved 15/16 phrase matches and lowered 16-position mean KL from 0.05657 to 0.00607. This is one seed and one window.
+
+Opt-in diagnostics show availability as `architecture.continuation_protection = 1` and the actual setting under each trial’s `parameters.continuation_protection`. An absent or zero trial setting means inactive. No generated calibration tokens or activations are included in those fields.
+
 ## Set the trial budget
 
 For single-stream regression with exact storage projection, the optimizer varies `update_limit` continuously from 0.2 to 0.6. When a window clips at its starting limit (0.45 for the centered rotated ternary proposal, otherwise 0.4), scores a match and meets the KL constraint, adaptive search can try both endpoints with the other settings held fixed. These trials count toward the base budget.
