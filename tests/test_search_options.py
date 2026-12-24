@@ -38,14 +38,14 @@ def record(n, p, **attrs):
     )
 
 
-def ask(session, rows, startup=0):
+def ask(session, rows, startup=0, *, legacy=False):
     attrs = {}
     trial = NS(
         number=len(rows),
         set_user_attr=attrs.__setitem__,
         study=NS(get_trials=lambda *, deepcopy: rows),
     )
-    proposal = schedule.scheduler(session, startup, 123, max_kld=0.1)(trial)
+    proposal = schedule.scheduler(session, startup, 123, max_kld=0.1, legacy=legacy)(trial)
     return proposal, attrs
 
 
@@ -59,7 +59,7 @@ def test_every_conditional_option_is_reachable():
         trace=[1, 2],
         visits={0: 1},
     )
-    plan = list(schedule.locations(session))
+    plan = list(schedule.locations(session, legacy=True))
     assert {p["fit"] for p in plan} == {
         "regression",
         "joint",
@@ -225,7 +225,7 @@ def test_gradient_restart_exhausts_and_restores(monkeypatch):
     session = fixture(
         eligible={(0, 0)}, apply=unavailable, restore=lambda: restored.append(1)
     )
-    plan = list(schedule.locations(session))
+    plan = list(schedule.locations(session, legacy=True))
     calls = []
 
     def draws(active, *args, **kwargs):
@@ -233,13 +233,13 @@ def test_gradient_restart_exhausts_and_restores(monkeypatch):
         yield plan[-1]
 
     monkeypatch.setattr(sampler, "proposals", draws)
-    p, attrs = ask(session, [record(i, v) for i, v in enumerate(plan[:-1])])
+    p, attrs = ask(session, [record(i, v) for i, v in enumerate(plan[:-1])], legacy=True)
     assert (
         p is None and restored == [1] and attrs["redirect_unavailable"] == "unsupported"
     )
     assert len(calls) == 2 and "redirection" not in calls[-1]
     with pytest.raises(GradientUnavailable):
-        ask(session, [], startup=1)
+        ask(session, [], startup=1, legacy=True)
 
 
 def test_rejected_packed_tune_falls_back_to_optimizer():
@@ -1212,7 +1212,7 @@ def test_stock_plateau_retries_do_not_jump_past_a_viable_gain(monkeypatch, round
         next(schedule.locations(session)), fit="principal", basis="stock", strength=1.0
     )
     fallback = next(schedule.locations(session))
-    monkeypatch.setattr(schedule, "locations", lambda _: iter([base, fallback]))
+    monkeypatch.setattr(schedule, "locations", lambda _, **kw: iter([base, fallback]))
     attrs = {}
 
     def apply(p):
@@ -1396,7 +1396,7 @@ def test_pruned_base_resume_skips_known_attempts_and_keeps_real_scores(monkeypat
 def test_pruned_redirection_failure_is_not_retried_on_resume(monkeypatch):
     calls = []
     session = fixture(eligible={(0, 0)})
-    *plan, redir = schedule.locations(session)
+    *plan, redir = schedule.locations(session, legacy=True)
     history = [record(i, p) for i, p in enumerate(plan)]
     monkeypatch.setattr(sampler, "proposals", lambda *a, **kw: iter([redir]))
 
@@ -1405,10 +1405,10 @@ def test_pruned_redirection_failure_is_not_retried_on_resume(monkeypatch):
         raise GradientUnavailable("no gradients")
 
     session.apply = apply
-    chosen, attrs = ask(session, history)
+    chosen, attrs = ask(session, history, legacy=True)
     assert chosen is None
     history.append(NS(number=len(history), state=NS(name="PRUNED"), user_attrs=attrs))
-    assert ask(session, history)[0] is None
+    assert ask(session, history, legacy=True)[0] is None
     assert calls == [redir]
 
 
@@ -1510,3 +1510,70 @@ def test_centered_rotated_regression_uses_screened_window_and_endpoint():
     session.writers[15] = [writer]
     session.windows.pop(2)
     assert next(schedule.locations(session))["source"] == 14
+
+
+def test_retired_fits_and_local_startup():
+    session = fixture(eligible={(0, 0)}, joint={(0, 0), (1, 1)}, oblique=True,
+                      injection={}, modes={}, trace=[0, 1])
+    current = schedule.scheduler(session, None, 123, max_kld=.1)
+    assert "redirection" not in current.plan_counts
+    old = schedule.scheduler(session, None, 123, max_kld=.1, legacy=True)
+    assert old.plan_counts["redirection"]
+    rows = []
+    for _ in range(sum(current.plan_counts.values())):
+        p, attrs = ask(session, rows, startup=100)
+        assert p["fit"] != "redirection"
+        if p["fit"] in ("joint", "oblique"):
+            assert p["basis"] == "local"
+        trial = record(len(rows), p)
+        trial.user_attrs.update(attrs)
+        rows.append(trial)
+    plan = [p for p in schedule.locations(session) if p["fit"] == "oblique"]
+    draws = list(sampler.proposals(plan, [], 42, depth_shape=(2, 1, 1), max_kld=.1))
+    assert "depth" not in {p["basis"] for p in draws}
+
+
+def test_projection_exploration_tracks_feasible_results():
+    def row(basis, score, kl=.01):
+        return Observation(0, dict(parameters=dict(basis=basis), mean_kl=kl), score, .1)
+
+    local = row("local", .5)
+    shared = row("shared", .2)
+    assert sampler.allocate_basis("shared", [local], .1) == "shared"
+    assert sampler.allocate_basis("shared", [local, shared], .1) == "local"
+    assert sampler.allocate_basis("shared", [local, row("shared", .9)], .1) == "shared"
+    assert sampler.allocate_basis("shared", [local, row("shared", .9, .2)], .1) == "local"
+    assert sampler.allocate_basis("depth", [local, local, shared], .1) == "local"
+    rows = [local, local, local, shared, row("agreement", .1)]
+    assert sampler.allocate_basis("depth", rows, .1) == "depth"
+    assert sampler.allocate_basis("depth", rows + [row("depth", .2)], .1) == "local"
+    assert sampler.allocate_basis("depth", rows + [row("depth", .9)], .1) == "depth"
+
+
+def test_suppression_follows_evidence_and_can_rescue_duplicates():
+    session = fixture(windows=[(0, [0]), (1, [1]), (2, [2])], eligible={(0, 0), (1, 0)})
+    plan = list(schedule.locations(session))
+    rows = [record(i, p, cursor=i + 1) for i, p in enumerate(plan[:3])]
+    assert plan[3]["fit"] == "suppression"
+    assert ask(session, rows, startup=5)[0] == plan[3]  # tied
+    rows[1].values = [.1, .01]
+    assert ask(session, rows, startup=5)[0] == plan[4]
+    session.apply = lambda p: "fresh" if p["fit"] == "suppression" else rows[0].user_attrs["digest"]
+    assert ask(session, rows, startup=5)[0]["fit"] == "suppression"
+    rows[1].values = [.9, .01]
+    assert ask(session, rows, startup=5)[0] == plan[3]
+
+
+def test_policy_protocol_and_diagnostics():
+    from lucid2.search import audit, study
+
+    session = fixture(eligible={(0, 0)})
+    for legacy in (True, False):
+        propose = schedule.scheduler(session, None, 1, legacy=legacy)
+        protocol, bindings = study._search_plan(
+            session, propose, kl=True, applied=True, composition=False, paired=True,
+        )
+        assert bool(protocol & (1 << study.LOCAL_FIRST_BIT)) is not legacy
+        report = dict(study="id", baseline=0, max_kld=.1, convergence={}, early_stop=None,
+                      trials=[], projection_bindings=bindings)
+        assert bool(audit.payload(report)["architecture"].get("local_first")) is not legacy

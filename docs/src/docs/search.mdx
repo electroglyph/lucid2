@@ -3,6 +3,16 @@ title: "Search and selection"
 description: "Set the budget, interpret screening scores and compare finalists"
 ---
 
+## Technique allocation
+
+New studies from 0.15.5 retire the gradient-guided ridge fit (`redirection`) and the `depth` basis of `oblique` projection. Packed regression’s `attention_redirect` option remains available. These changes apply to both planned trials and adaptive proposals.
+
+- Joint and oblique coverage starts with `local`. Within each fit, the optimizer explores `shared` and `agreement` when local observations outnumber all alternatives combined. Joint `depth` also needs fewer observations than each of those alternatives. A suggested basis with better KL-eligible balance than local can continue regardless of those counts.
+- Automatic coverage puts suppression last among fits at the same location index. After a completed suppression trial, Lucid2 defers further suppression when another fit has a better KL-eligible balance. Ties keep suppression in contention. If other proposals fail or duplicate deployed weights, suppression can still supply an edit.
+- Regression, principal and local projections compete within the existing base budget. SPARROW retains its configured allocation. Additive refinement and principal move crossover retain their separate shared budget. Ranking and KL eligibility are unchanged.
+
+The [Lucid2 tests collection](https://huggingface.co/collections/electroglyph/lucid2-tests) motivated this change. Across eight 0.13.13 studies, none of 49 ridge redirection or 66 oblique depth trials reached a model’s ten highest-ranked eligible base edits. Only two studies tried ridge redirection. Synthetic tests cover scheduling and replay. Equal-budget performance on real checkpoints remains unverified.
+
 ## Stock continuation protection
 
 Lucid2 0.15.2 adds `continuation_protection` to eligible single-stream regression trials. The optimizer can vary it continuously from 0 to 1. The centered rotated ternary proposal starts at 1. Other planned regression windows start at 0, which skips the extra capture. All entry points use these rules automatically. Use a fresh study directory for eligible searches.

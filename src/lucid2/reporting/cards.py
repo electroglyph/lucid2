@@ -362,6 +362,8 @@ def _method_lines(row, title, modes):
     elif fit in _FITS:
         lines.extend(["", _FITS[fit]])
     lines.append("")
+    if fit == "redirection" or (fit == "oblique" and params.get("basis") == "depth"):
+        lines.extend(["This technique was retired from new searches in Lucid2 0.15.5. Existing studies retain replay support.", ""])
     refinements = sorted({name for group, name in trial_techniques(row) if group == "Refinements"})
     if refinements:
         lines.append("- **Refinements** " + ", ".join(refinements) + ".")

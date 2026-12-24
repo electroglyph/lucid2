@@ -68,7 +68,8 @@ def test_explore_branch_subsets_and_widths():
         "routed",
     }
     assert max(len(p["writers"]) for p in plans) == 9
-    assert {p["basis"] for p in plans} == {"local", "shared"}
+    assert {p["basis"] for p in plans} == {"local"}
+    assert {p["basis"] for p in locations(sess, legacy=True) if p["fit"] == "joint"} == {"local", "shared"}
     assert {p["rank"] for p in plans} == {1, 2}
     assert [p["location"] for p in plans] == list(range(len(plans)))
 
@@ -631,3 +632,17 @@ def test_residual_fit_corrects_missing_contrast_and_preserves_plain_projection()
     s.x[0, 0] = x[:-1]
     with pytest.raises(IneligibleFit, match="aligned"):
         joint.projection(s, 0, 0, weight, corrected)
+
+
+@pytest.mark.parametrize("fit,basis,retired", [
+    ("oblique", "depth", True), ("oblique", "local", False),
+    ("joint", "depth", False), ("redirection", None, True),
+    ("suppression", None, False),
+])
+def test_retired_technique_card(fit, basis, retired):
+    from lucid2.reporting.cards import s3_card
+
+    row = dict(trial=0, baseline=0., score=1., matches=1, draws=1,
+               parameters=dict(fit=fit, basis=basis, writers=[[1, 0]], source=1,
+                               rank=1, branches="attention", weighted=False, protection=.5))
+    assert ("retired from new searches" in s3_card(row, [])) == retired

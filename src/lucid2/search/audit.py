@@ -526,6 +526,7 @@ def payload(report):
     bindings = report.get("projection_bindings", {})
     for key in (
         "sparrow_plan",
+        "local_first",
         "continuation_protection",
         "principal_plan",
         "principal",

@@ -1003,7 +1003,7 @@ def test_joint_protected_memory_with_token_donor_export(tmp_path):
     net = s.local.model
     net.source = tmp_path
     stock = [w.clone() for w in net.parameters()]
-    plans = list(locations(s))
+    plans = list(locations(s, legacy=True))
     joint = next(p for p in plans if p["fit"] == "joint" and p["branches"] == "feed_forward"
                  and p["basis"] == "shared" and {i for i, _ in p["writers"]} == {0, 1})
     anchor = dict(joint, basis="shared", parent=0, read=2.15, write=.35,

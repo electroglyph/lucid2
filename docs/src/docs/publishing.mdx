@@ -108,6 +108,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].window_source` | Trial number whose writer set suggested this window. Present for successful cross-method proposals with `phase_reason="shared_window"`. |
 | `sparrow_trials` | Number of screening attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |
+| `architecture.local_first` | A value of 1 identifies the 0.15.5 [allocation policy](/search#technique-allocation). Plan counts describe available locations. Check `trials[].parameters.fit` and `basis` for completed edits and the winner’s manifest for the deployed recipe. |
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |
 | `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. A window may have trials both with and without feedback. |
 | `trials[].writer_stats` | A `skipped` reason marks an inactive projection. For packed projections keyed by tensor name, `site` gives the skipped layer and slot as a zero-based pair. |

@@ -26,6 +26,7 @@ from .holdout import panel
 from .schedule import scheduler
 from .study import (
     DEFAULT_MAX_KLD,
+    LOCAL_FIRST_BIT,
     has_journal,
     ranking,
     run_study,
@@ -761,8 +762,11 @@ def run_search(
 
                 key = json.dumps([__version__, identity], sort_keys=True).encode()
                 session.sparrow_cache = Path(root).expanduser() / hashlib.sha256(key).hexdigest()
+        # Continue old journals and pre-journal diagnostics under their original policy.
+        saved = recovery or previous
         propose = scheduler(
             session, settings.startup, settings.seed, max_kld=max_kld,
+            legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
         )
         run_study(

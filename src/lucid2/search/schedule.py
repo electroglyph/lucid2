@@ -250,7 +250,8 @@ def storage_policy(session):
     return {}
 
 
-def locations(session):
+def locations(session, *, legacy=False):
+    """Enumerate planned fits under the study’s recorded policy."""
     from ..modifiers.shared_subspace_steering.continuation import eligible
 
     continuation = eligible(session)
@@ -280,6 +281,11 @@ def locations(session):
         if p is None:
             continue
         fit = p["fit"]
+        if not legacy:
+            if fit == "redirection":
+                continue
+            if fit in ("joint", "oblique"):
+                p["basis"] = "local"
         p.update(policy)
         if policy and not parallel and fit == "regression" and "center" in p:
             p.setdefault("update_limit", DEFAULT_UPDATE_LIMIT)
@@ -1343,10 +1349,34 @@ def sparrow_attempt(trial):
     return p.get("fit") == "sparrow"
 
 
-def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
+def defer_suppression(done, limit):
+    """Keep a first probe, then prefer competitive fits before ridge retries."""
+    if limit is None or not any(t.user_attrs["parameters"]["fit"] == "suppression" for t in done):
+        return False
+    best = {}
+    for t in done:
+        if t.user_attrs["mean_kl"] < limit:
+            fit = t.user_attrs["parameters"]["fit"]
+            best[fit] = max(best.get(fit, 0), t.value)
+    return bool(best) and best.get("suppression", -1) < max(best.values())
+
+
+def suppression_last(indexed, count):
+    """Preserve coverage indices and allow ridge fallback on exhausted alternatives."""
+    fallback = []
+    for index, candidate in indexed:
+        if candidate["fit"] == "suppression":
+            fallback.append(candidate)
+        else:
+            yield index, candidate
+    for candidate in fallback:
+        yield count, candidate
+
+
+def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legacy=False):
     from .sampler import proposal_key as signature
 
-    plan = list(locations(session))
+    plan = list(locations(session, legacy=legacy))
     packed = bool(getattr(session, "projections", ())) and max_kld is not None
     if packed:
         from .packed import Expansion
@@ -1363,7 +1393,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         depth_shape = visits, streams, len(session.modes) + 1
     if startup is None:
         # Interleave fits without disturbing the screened order within each.
-        plan.sort(key=lambda p: p["location"])
+        plan.sort(key=lambda p: (p["location"], not legacy and p["fit"] == "suppression"))
 
     token_plan = [p for p in plan if p["fit"] == "sparrow"]
     normal_plan = [p for p in plan if p["fit"] != "sparrow"]
@@ -1396,11 +1426,14 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         i = len(local)
         history = [t for t in local if t.state.name in ("COMPLETE", "PRUNED")]
         done = observations([t for t in history if t.state.name == "COMPLETE"])
+        defer = not legacy and not token_phase and defer_suppression(done, max_kld)
         cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
         # Matched neighbor probes can screen windows ahead of the coverage
         # cursor. Keep the original plan indices for replay and later tuning.
         covered = {t.user_attrs["parameters"]["location"] for t in done} if token_phase else set()
-        while covered and cursor < len(plan) and plan[cursor]["location"] in covered:
+        while cursor < len(plan) and (
+            plan[cursor]["location"] in covered or defer and plan[cursor]["fit"] == "suppression"
+        ):
             cursor += 1
         disabled = next(
             (
@@ -1416,7 +1449,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             remaining = {
                 p["fit"]
                 for p in plan[cursor:]
-                if not disabled or p["fit"] != "redirection"
+                if (not disabled or p["fit"] != "redirection")
+                and (not defer or p["fit"] != "suppression")
             }
             reason = startup_decision(done, remaining)
             continuing = reason == "refining"
@@ -1543,6 +1577,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 attention_sites=getattr(session, "writes", None),
                 depth_shape=depth_shape,
                 sparrow_protocol=getattr(session, "sparrow_protocol", 5),
+                legacy=legacy,
             ):
                 yield candidate
 
@@ -1632,7 +1667,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
             return same_deployment(session, candidate, digest)
 
         # A cross-method probe leaves the normal coverage cursor in place.
-        for attempt, p in enumerate(candidates, start=-1 if transfer else 0):
+        indexed = enumerate(candidates, start=-1 if transfer else 0)
+        if defer:
+            indexed = suppression_last(indexed, count)
+        for attempt, p in indexed:
             if covered and attempt < count and p["location"] in covered:
                 continue
             if p.get("template_digest") in unavailable:
@@ -1781,6 +1819,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
         trial.set_user_attr("skip_reason", reason)
         return None
 
+    propose.local_first = not legacy
     propose.centered_regression = next(
         (p for p in plan if p.get("update_limit") == ROTATED_START_LIMIT),
         None,

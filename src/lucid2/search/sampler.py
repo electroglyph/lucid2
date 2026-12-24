@@ -3,6 +3,7 @@
 """Conditional GP proposals adapted from electroglyph's ternary branch (raven_sampler.py)."""
 
 import json
+from collections import Counter
 from math import ceil, isqrt
 from random import Random
 from sys import float_info
@@ -306,6 +307,24 @@ def stream_space(space, base, *, attention_sites=None):
     return active
 
 
+def allocate_basis(suggested, history, limit):
+    """Explore other bases behind local, and promote measured improvements."""
+    if suggested == "local" or limit is None:
+        return suggested
+    counts = Counter()
+    best = {}
+    for t in history:
+        basis = t.user_attrs["parameters"]["basis"]
+        counts[basis] += 1
+        if t.user_attrs["mean_kl"] < limit:
+            best[basis] = max(best.get(basis, 0), t.value)
+    if best.get(suggested, -1) > best.get("local", -1):
+        return suggested
+    if suggested == "depth" and counts["depth"] >= min(counts["shared"], counts["agreement"]):
+        return "local"
+    return suggested if 2 * counts["local"] > len(history) else "local"
+
+
 def preferred_basis(suggested, history, limit):
     """Redirect an over-sampled basis only on stronger observed evidence."""
     if limit is None:
@@ -445,7 +464,6 @@ def token_family(p):
 
 def sparrow_choices(choices, history, limit, *, attempts=None):
     """Compare neighboring writer sets at matched settings, then tune locally."""
-    from collections import Counter
 
     best = {}
     stalls = Counter()
@@ -573,6 +591,7 @@ def proposals(
     depth_shape=None,
     attempts=None,
     sparrow_protocol=5,
+    legacy=False,
 ):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -588,8 +607,6 @@ def proposals(
             history[fit].append(t)
 
     # Rejected attempts consume effort without adding synthetic GP measurements.
-    from collections import Counter
-
     failures = Counter(
         p["fit"]
         for t in completed
@@ -664,6 +681,7 @@ def proposals(
                 space.update(
                     basis=CategoricalDistribution(
                         ["local", "shared", "depth", "agreement"]
+                        if legacy or fit == "joint" else ["local", "shared", "agreement"]
                     ),
                     start=FloatDistribution(0.0, 1.0),
                     width=FloatDistribution(float_info.min, 1.0),
@@ -804,6 +822,8 @@ def proposals(
                             params.pop(name, None)
                     if len(base["writers"]) == 1:
                         params.pop("normalize", None)
+            if not legacy and fit in ("joint", "oblique") and "basis" in params:
+                params["basis"] = allocate_basis(params["basis"], history[fit], max_kld)
             if depth_shape and fit in ("joint", "oblique"):
                 # Each selected visit contributes one contrast per active
                 # stream and calibration mode. The SVD removes dependencies.

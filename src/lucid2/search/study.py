@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from optuna.trial import FrozenTrial
 
 
+LOCAL_FIRST_BIT = 63
 DEFAULT_MAX_KLD = 0.1
 BUDGET_PRESETS = {
     "fast": {"n_trials": 20},
@@ -265,6 +266,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
 
     enable(streams, 0)
     enable(streams and getattr(propose, "sparrow_plan", None), 57)
+    enable(getattr(propose, "local_first", False), LOCAL_FIRST_BIT)
     enable(kl and memory, 1)
     enable(measured, 4)
     enable(getattr(session, "adaptive_ptq", False), 5)
@@ -306,6 +308,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         modes=list(getattr(session, "modes", {})) if sites else [],
         trace=[i for i, *_ in getattr(session, "trace", ())] if sites else [],
     )
+    if getattr(propose, "local_first", False):
+        bindings["local_first"] = 1
     if getattr(propose, "continuation", False):
         bindings["continuation_protection"] = 1
     if getattr(propose, "centered_regression", None):

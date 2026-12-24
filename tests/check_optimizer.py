@@ -24,7 +24,7 @@ import torch
 
 from lucid2 import __version__
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
-from lucid2.modifiers.shared_subspace_steering.targets import GradientUnavailable
+from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 from lucid2.search.sampler import S3Sampler
 from lucid2.search.schedule import locations, scheduler
 from lucid2.search.study import ranking, run_study
@@ -73,6 +73,7 @@ class Landscape:
             ]
         dense = case in ("mixed", "unavailable")
         self.eligible = {(i, 0) for i in layers} if dense else set()
+        self.convolutions = self.eligible
         self.injection = {} if dense else {i: torch.ones(2, 3) for i in layers}
         self.guards = {}
         self.g = {i: torch.eye(3).unsqueeze(0) for i in layers}
@@ -83,10 +84,12 @@ class Landscape:
         self.optimal_level = Random(seed).randrange(2, 7)
         self.domain = {}
         for base, idx in product(locations(self), range(len(LEVELS))):
-            if case == "unavailable" and base["fit"] == "redirection":
+            if case == "unavailable" and base["fit"] == "convolution":
                 continue
             if base["fit"] == "regression":
                 p = dict(base, strength=LEVELS[idx])
+            elif base["fit"] == "convolution":
+                p = dict(base, strength=.1 * 40 ** (idx / (len(LEVELS) - 1)))
             else:
                 p = dict(base, preserve=10 ** (-3 + 5 * idx / (len(LEVELS) - 1)))
             self.domain.setdefault(self.key(p), p)
@@ -98,6 +101,8 @@ class Landscape:
             idx = min(
                 range(len(LEVELS)), key=lambda j: abs(log(LEVELS[j] / p["strength"]))
             )
+        elif fit == "convolution":
+            idx = round(log(p["strength"] / .1, 40) * (len(LEVELS) - 1))
         else:
             idx = round((log(p["preserve"], 10) + 3) * (len(LEVELS) - 1) / 5)
         if self.case == "clipping":
@@ -107,7 +112,7 @@ class Landscape:
     def outcome(self, key, seed):
         fit, source, writers, level = key
         width = len(writers)
-        preferred = {"mixed": "redirection", "unavailable": "suppression"}.get(
+        preferred = {"mixed": "convolution", "unavailable": "suppression"}.get(
             self.case, "regression"
         )
         error = (
@@ -140,8 +145,8 @@ class Landscape:
     def apply(self, p):
         assert self.current is None, "stock was not restored"
         self.calls += 1
-        if self.case == "unavailable" and p["fit"] == "redirection":
-            raise GradientUnavailable("fixture has no differentiable readout")
+        if self.case == "unavailable" and p["fit"] == "convolution":
+            raise IneligibleFit("fixture has no usable convolution")
         self.current = self.key(p)
         assert self.current in self.truth
         return repr(self.current)

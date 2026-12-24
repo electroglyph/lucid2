@@ -555,7 +555,6 @@ def test_measured_ternary_fits(archive, tmp_path, device):
         "oblique",
         "joint",
         "suppression",
-        "redirection",
         "principal",
     }
     assert all(p["storage_policy"] == "exact" for p in proposals)

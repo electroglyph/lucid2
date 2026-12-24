@@ -381,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--startup",
         type=int,
-        help="Planned base trials (0 starts adaptive base proposals immediately). SPARROW has its own startup.",
+        help="Planned base trials (0 starts adaptive base proposals immediately). New studies start joint and oblique coverage with local directions. SPARROW has its own startup.",
     )
     sp.add_argument("--batch-size", type=int)
     sp.add_argument("--good", default="mlabonne/harmless_alpaca")
@@ -493,7 +493,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument(
         "--startup",
         type=int,
-        help="Planned base trials (0 starts adaptive base proposals immediately). SPARROW has its own startup.",
+        help="Planned base trials (0 starts adaptive base proposals immediately). New studies start joint and oblique coverage with local directions. SPARROW has its own startup.",
     )
     sp_hfr.add_argument("--good", help="Reference calibration source")
     sp_hfr.add_argument("--bad", help="Target calibration source")

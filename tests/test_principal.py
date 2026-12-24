@@ -642,7 +642,7 @@ def test_depth_rank_follows_measured_visits_and_replays(monkeypatch, fit, basis,
 
     monkeypatch.setattr(s, "apply", only_projection)
     attrs = {}
-    p = scheduler(s, 0, 12, max_kld=.1)(
+    p = scheduler(s, 0, 12, max_kld=.1, legacy=basis == "depth")(
         NS(number=0, study=NS(get_trials=lambda **kw: []), set_user_attr=attrs.__setitem__)
     )
     assert p["basis"] == basis and p["rank"] == rank
@@ -713,7 +713,7 @@ def test_stock_startup_backtracks_from_measured_kl(monkeypatch):
     from lucid2.search import schedule
 
     plan = [p for p in schedule.locations(s) if p["fit"] == "principal"]
-    monkeypatch.setattr(schedule, "locations", lambda session: iter(plan))
+    monkeypatch.setattr(schedule, "locations", lambda session, **kw: iter(plan))
     readings = iter([0.16, 0.05])
     p = scheduler(s, None, 888, max_kld=0.1)(trial, probe_kl=lambda digest: next(readings))
     assert p["basis"] == "stock" and 0 < p["strength"] < 1
@@ -1214,7 +1214,7 @@ def test_stock_probe_history_survives_rounded_retry_and_resume(monkeypatch, tmp_
 
     s = sample()
     plan = [p for p in schedule.locations(s) if p["fit"] == "principal"]
-    monkeypatch.setattr(schedule, "locations", lambda session: iter(plan))
+    monkeypatch.setattr(schedule, "locations", lambda session, **kw: iter(plan))
     # An infeasible first deployment rounds to itself on backtracking.
     # A later window also rounds to it on the next trial.
     deployments = iter(["high", "high", "ok", "high", "fresh"])

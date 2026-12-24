@@ -52,7 +52,7 @@ def test_duplicate_startup_skips_to_next_window():
             self.restored += 1
 
     s = Session()
-    ask = scheduler(s, 4, 11)
+    ask = scheduler(s, 4, 11, legacy=True)
     done = NS(state=NS(name="COMPLETE"), user_attrs={"cursor": 1, "digest": "same"})
     attrs = {}
     p = ask(NS(number=1, study=NS(get_trials=lambda *, deepcopy: [done]), set_user_attr=attrs.__setitem__))
@@ -88,7 +88,7 @@ def test_unavailable_redirect_keeps_next_regression_in_budget():
     )
     t = NS(user_attrs={"cursor": 2, "digest": "old"}, state=NS(name="COMPLETE"))
     attrs = {}
-    p = scheduler(session, 4, 1)(
+    p = scheduler(session, 4, 1, legacy=True)(
         NS(study=NS(get_trials=lambda *, deepcopy: [t]), number=2, set_user_attr=attrs.__setitem__)
     )
     assert p["fit"] == "regression" and attrs["redirect_unavailable"] == "detached"
@@ -102,7 +102,7 @@ def test_compliance_optimizer_ignores_kl_and_resumes_without_mutating_study():
     from lucid2.search.sampler import proposals
     from lucid2.search.schedule import locations
 
-    plan = list(locations(NS(windows=[(1, [1])], eligible={(1, 0)})))
+    plan = list(locations(NS(windows=[(1, [1])], eligible={(1, 0)}), legacy=True))
     history = [NS(value=0.1, user_attrs={"parameters": p, "kl": 99}) for p in plan]
     history[1].value = 0.9
     history.append(NS(value=1.0, user_attrs={"parameters": dict(plan[0], parent=0)}))
@@ -143,10 +143,10 @@ def test_duplicate_or_unavailable_fit_does_not_exhaust_other_fits():
             value=float(i == 0),
             user_attrs={"digest": "old", "parameters": p},
         )
-        for i, p in enumerate(locations(session))
+        for i, p in enumerate(locations(session, legacy=True))
     ]
     attrs = {}
-    p = scheduler(session, 3, 42)(
+    p = scheduler(session, 3, 42, legacy=True)(
         NS(study=NS(get_trials=lambda *, deepcopy: history), number=3, set_user_attr=attrs.__setitem__)
     )
     assert p["fit"] == "redirection"
@@ -209,7 +209,7 @@ def test_endpoint_shortlist_keeps_winners_and_retains_alternatives():
     session = SimpleNamespace(windows=planned, eligible={(3, 0)})
     fits = [p["fit"] for p in locations(session)]
     assert fits.count("regression") == len(ranked)
-    assert fits.count("redirection") == fits.count("suppression") == 1
+    assert "redirection" not in fits and fits.count("suppression") == 1
 
 
 def test_only_redirection_uses_orientation_and_ranking():
@@ -864,7 +864,7 @@ def test_window_selection_respects_kl_and_responds_to_evidence(fit):
     sites = {(0, 0), (3, 0)}
     s = stream_session() if parallel else NS(eligible=sites, convolutions=sites)
     s.windows = [(i, [i]) for i in (0, 3)]
-    plan = [p for p in locations(s) if p["fit"] == ("regression" if parallel else fit)]
+    plan = [p for p in locations(s, legacy=fit == "redirection") if p["fit"] == ("regression" if parallel else fit)]
     for winner in [0, 1]:
         history = [
             Observation(i, dict(parameters=p, mean_kl=.01 if i == winner else .1),

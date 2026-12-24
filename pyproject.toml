@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.15.4"
+version = "0.15.5"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
