@@ -256,7 +256,7 @@ settings = S3Settings(kl_mode="adaptive", kl_tokens=32, kl_rechecks=1,
 result = realign("./stock", work_dir="./adaptive", settings=settings, max_kld=0.1)
 ```
 
-Start a fresh study to change the KL policy. To resume a study that used the defaults before 0.13.22, pass `--kl-mode first --kl-tokens 32` or set `S3Settings(kl_mode="first", kl_tokens=32)` alongside your original settings. Explicit trial replay uses the journal’s recorded measurements.
+Start a fresh study to change the KL policy. To resume a study that used the defaults before 0.14.0, pass `--kl-mode first --kl-tokens 32` or set `S3Settings(kl_mode="first", kl_tokens=32)` alongside your original settings. Explicit trial replay uses the journal’s recorded measurements.
 
 ## Held-out evaluation
 
