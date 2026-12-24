@@ -1614,7 +1614,8 @@ def test_capture_recovers_malformed_checksum(tmp_path):
     assert capture_group(*args, lambda: pytest.fail("cache miss"))[0].item() == 0
 
 
-def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", [1, 2])
+def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, policy):
     pytest.importorskip("optuna")
     from lucid2.search import study, audit
     from lucid2.search.finalists import Finalists
@@ -1624,7 +1625,7 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch):
     from lucid2.reporting.techniques import trial_techniques
 
     s = fixture(monkeypatch)
-    s.sparrow_refinement = 1
+    s.sparrow_refinement = policy
     s.local.settings = NS(batch_size=2, drift_tokens=None, kl_mode="first")
     calls = []
     def generate(prompts, seed):
@@ -1646,11 +1647,11 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch):
     winner = run()
     report = study.ranking(tmp_path)
     assert report["attempts"] == 12
-    assert report["projection_bindings"]["sparrow_refinement"] == 1
+    assert report["projection_bindings"]["sparrow_refinement"] == policy
     pilots = [t for t in report["trials"] if t.get("sparrow_pilot")]
     assert [t["trial"] for t in sorted(pilots, key=lambda t: t["trial"])] == [4, 8]
     checkpoint = audit.payload(report)
-    assert checkpoint["architecture"]["sparrow_refinement"] == 1
+    assert checkpoint["architecture"]["sparrow_refinement"] == policy
     assert b"private-pilot-fixture-54894" not in audit.encode(checkpoint)
     count = len(calls)
     assert run().number == winner.number and len(calls) == count

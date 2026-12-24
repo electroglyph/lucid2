@@ -115,20 +115,42 @@ def _anchor(session, anchor, spec, cache):
 
 
 def _attenuate(session, gain):
-    """Scale native deployed deltas after verifying the original anchor digest."""
-    if session.codec is not None or hasattr(session, "capture_composition"):
-        raise IneligibleFit("Anchor attenuation requires native weights")
+    """Scale a verified anchor using the same storage path as a fractional donor."""
+    capture = getattr(session, "capture_composition", None)
+    if session.codec is not None or capture is not None:
+        # Reproject from stock, including resident and streamed block overrides.
+        # A failed projection must never leave a partially applied anchor.
+        writers = set(session.original)
+        apply_anchor = capture() if capture else _capture(session)
+        session.restore()
+        try:
+            digest = apply_anchor(gain)
+        except GainTooLarge as exc:
+            # Reducing the donor cannot fix an invalid anchor.
+            raise IneligibleFit("Anchor exceeds the storage displacement limit") from exc
+        if not digest or writers != session.original.keys():
+            raise IneligibleFit("Anchor attenuation lost a deployed writer")
+        return
+    projections = {}
     for module in session.local.model.modules():
-        if (hasattr(module, "s3_grid") or hasattr(module, "s3_project")) and (
-            module._parameters.get("weight") in session.original
-            or getattr(module, "s3_storage", None) in session.original
-        ):
-            raise IneligibleFit("Cannot attenuate a projected anchor")
+        weight = module._parameters.get("weight")
+        if weight not in session.original and getattr(module, "s3_storage", None) not in session.original:
+            continue
+        if hasattr(module, "s3_project") or hasattr(module, "s3_grid"):
+            if (weight not in session.original or hasattr(module, "s3_deploy")
+                    or (hasattr(module, "s3_project") and not getattr(module, "s3_combined", False))):
+                raise IneligibleFit("Cannot attenuate a projected anchor")
+            projections[weight] = module
     for w, stock in session.original.items():
         if w.dtype not in (torch.float16, torch.bfloat16, torch.float32):
             raise IneligibleFit("Unsupported anchor storage")
         original = stock.to(w.device)
-        target = torch.lerp(original.float(), w.float(), gain).to(w.dtype)
+        target = torch.lerp(original.float(), w.float(), gain)
+        module = projections.get(w)
+        target = _round(module, w, target)
+        if hasattr(module, "s3_grid"):
+            # Fused value updates must not requantize untouched query/key rows.
+            target = torch.where((w == original).all(dim=1, keepdim=True), original, target)
         if not target.isfinite().all() or torch.equal(target, original):
             raise IneligibleFit("Anchor attenuation lost a deployed writer")
         w.copy_(target)
@@ -386,7 +408,11 @@ def _project(w, stock, donor, gain, codec, module, keys):
     if not target.isfinite().all():
         raise IneligibleFit("Nonfinite combined writer")
     if codec is None:
-        return _round(module, w, target)
+        update = _round(module, w, target)
+        if hasattr(module, "s3_grid"):
+            unchanged = (donor.to(w.device) == stock.to(w.device)).all(dim=1, keepdim=True)
+            update = torch.where(unchanged, w, update)
+        return update
     previous = {k: codec.edited[k] for k in keys if k in codec.edited}
     update = _round(module, w, target, codec=codec)
     if hasattr(module, "s3_deploy"):

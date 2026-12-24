@@ -289,8 +289,8 @@ def test_registered_composition_backends(backend):
 
 
 @pytest.mark.parametrize("kind", ["nvfp4", "modelopt", "fp8", "int8", "q4", "dense"])
-@pytest.mark.parametrize("gain", [1.0, 0.5, None])
-def test_codec_sum_export_and_replay(tmp_path, kind, gain):
+@pytest.mark.parametrize("gain,anchor_gain", [(1., 1.), (.5, 1.), (None, 1.), (.5, .5)])
+def test_codec_sum_export_and_replay(tmp_path, kind, gain, anchor_gain):
     import json
     from contextlib import ExitStack
     from functools import partial
@@ -417,6 +417,11 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
                 "gain": gain,
             },
         }
+        # Use a representable intermediate on every grid. In particular the
+        # INT8 fixture rounds a half-unit change to an integer.
+        if anchor_gain != 1:
+            params["change"] = 2
+            params["composition"].update(anchor_digest="2", anchor_gain=anchor_gain)
         if gain is None:
             session = Session.__new__(Session)
             session.local = NS(model=model)
@@ -428,7 +433,7 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
         assert digest
         if gain is not None:
             assert session.writer_stats["composition"]["layers"] == [0, 1]
-            assert torch.equal(model.first.weight, stock + 1 + 2 * gain)
+            assert torch.equal(model.first.weight, stock + params["change"] * anchor_gain + 2 * gain)
             assert torch.equal(model.second.weight, stock + 2 * gain)
         out = tmp_path / "export"
         codec.export(out, model, session.original)
@@ -460,9 +465,9 @@ def test_codec_sum_export_and_replay(tmp_path, kind, gain):
         session.restore()
 
 
-@pytest.mark.parametrize("gain", [1.0, 0.5])
+@pytest.mark.parametrize("gain,anchor_gain", [(1., 1.), (.5, 1.), (.5, .5)])
 @pytest.mark.parametrize("resident", [True, False])
-def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident):
+def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident, anchor_gain):
     torch = pytest.importorskip("torch")
     codec = pytest.importorskip("bonsai_trainer.codec")
     from bonsai_trainer.gguf import GGUF, PTQ1_0
@@ -531,6 +536,8 @@ def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident):
             "gain": gain,
         },
     )
+    if anchor_gain != 1:
+        params["composition"]["anchor_gain"] = anchor_gain
     digest = session.apply(params)
     assert digest
     assert session.writer_stats["composition"]["layers"] == [0]
@@ -544,7 +551,7 @@ def test_ternary_composition_keeps_codes_and_scales(tmp_path, gain, resident):
         _, actual = codec.unpack(m.packed.numpy())
         assert torch.equal(
             torch.from_numpy(actual.copy())[1],
-            units[1] * (1 + ((i == 0) + gain * 2) / 64),
+            units[1] * (1 + ((i == 0) * anchor_gain + gain * 2) / 64),
         )
         assert (
             saved.blocks(saved.tensors[names[i]]).tobytes()
@@ -1938,7 +1945,38 @@ def test_budget_pairs_resume_and_disabled_backend():
 
     assert not proposals()
     assert not proposals(sparrow_refinement=1, codec=object())
+    assert not proposals(sparrow_refinement=2, codec=object())
+    for t in base:
+        t.user_attrs["encoded_projections"] = {"fixture": t.number}
+    packed = proposals(sparrow_refinement=2, capture_composition=lambda: None)
+    assert packed and all(s["donor"]["_encoded_projections"]["fixture"] == s["donor_trial"]
+                          for s in packed)
+    for t in base:
+        del t.user_attrs["encoded_projections"]
     initial = proposals(sparrow_refinement=1)
     assert len(initial) >= 2
     journal.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": initial[0]}))
     assert proposals(sparrow_refinement=1) == initial[1:]
+
+
+def test_block_scaled_anchor_preserves_unedited_fused_rows():
+    torch = pytest.importorskip("torch")
+    from lucid2.modifiers.shared_subspace_steering.composition import _attenuate
+
+    module = torch.nn.Linear(4, 3, bias=False)
+    module.s3_grid = (torch.ones(3, 1), 4)
+    w = module.weight
+    with torch.no_grad():
+        w.fill_(.12345)
+        original = w.clone()
+        w[-1].fill_(1.)
+        s = NS(local=NS(model=module), codec=None, factors={}, original={w: original})
+        _attenuate(s, .5)
+        assert torch.equal(w[:-1], original[:-1])
+        assert torch.all(w[-1] == .5625)
+        from lucid2.modifiers.shared_subspace_steering.composition import _project
+        donor = original.clone()
+        donor[-1].fill_(2.)
+        update = _project(w, original, donor, .5, None, module, ())
+        assert torch.equal(update[:-1], original[:-1])
+        assert torch.all(update[-1] > w[-1])

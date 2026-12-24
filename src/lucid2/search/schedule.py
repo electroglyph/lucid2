@@ -1853,7 +1853,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     propose.continuation = any("continuation_protection" in p for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.sparrow_trials = token_budget
-    propose.sparrow_refinement = bool(token_budget and max_kld and getattr(session, "sparrow_refinement", 0))
+    propose.sparrow_refinement = getattr(session, "sparrow_refinement", 0) if token_budget and max_kld else 0
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]

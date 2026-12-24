@@ -53,7 +53,7 @@ def _memory(t, parent, limit):
                 yield dict(p, **{axis: p[axis] * ratio})
 
 
-def _subsets(t):
+def _subsets(t, session=None):
     p = t.user_attrs["parameters"]
     active = deployed_sites(t.user_attrs)
     if len(active) < 2:
@@ -65,6 +65,10 @@ def _subsets(t):
         q = dict(p, writers=kept, subset=p.get("subset", p["writers"]))
         if len(kept) == 1:
             q.pop("clip_feedback", None)
+        if session is not None and getattr(session, "sparrow_refinement", 0) >= 2:
+            from lucid2.modifiers.shared_subspace_steering.sparrow import subset_options
+
+            subset_options(session, q)
         return q
 
     layers = list(dict.fromkeys(i for i, _ in writers))
@@ -144,7 +148,7 @@ def refine(done, history, limit, *, session=None):
         elif t.user_attrs["mean_kl"] < limit:
             if p.get("location") in slide_windows:
                 groups["slide_step"].append((t, _slide(t, rows, limit)))
-            groups["writer_prune"].append((t, _subsets(t)))
+            groups["writer_prune"].append((t, _subsets(t, session)))
     for kind in sorted(groups, key=counts.__getitem__):
         for t, moves in groups[kind]:
             for q in moves:

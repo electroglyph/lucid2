@@ -243,7 +243,7 @@ def test_routed_packed_experts(monkeypatch, width, inner, index_dtype):
     assert not can_fuse(m)
 
 
-@pytest.mark.parametrize("crossover", [False, True])
+@pytest.mark.parametrize("crossover", [False, True, "attenuate"])
 def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
     import json
     from safetensors.torch import save_file
@@ -308,8 +308,19 @@ def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
             gain=0.5,
             transfers=[dict(move=[0, 0, "output", 0, 1, 0.65])],
         )
-        assert s.apply(p)
+        if crossover == "attenuate":
+            donor = dict(p, strength=.65)
+            donor.pop("composition")
+            donor_digest = s.apply(donor)
+            s.restore()
+            p["composition"] = dict(anchor_digest=digest, donor=donor, donor_digest=donor_digest,
+                                    anchor_gain=.75, gain=.5)
+        deployed = s.apply(p)
+        assert deployed
         scored = model.weight.clone()
+        s.restore()
+        assert torch.equal(model.weight, pack.shared("weight"))
+        assert s.apply(p) == deployed
     else:
         scored = pack.project("weight", torch.linspace(-1.0, 2.0, 256).view(2, 128))
         with torch.no_grad():

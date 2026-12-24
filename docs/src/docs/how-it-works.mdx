@@ -18,7 +18,7 @@ The trial journal records the base method in `parameters.fit`. For example, an `
 
 The [window selector](/search#window-selection) uses writer overlap to find nearby edits and discounts stalled windows when choosing the next proposal.
 
-[SPARROW parent refinement](/search#sparrow-parent-refinement) uses paired evidence to guide writer omission, slide tuning and memory gain changes.
+[SPARROW parent refinement](/search#sparrow-parent-refinement) uses paired evidence to guide writer omission, slide tuning and memory gain changes. Eligible native and encoded writers support separate anchor and donor gains during [whole-edit addition](/search#whole-edit-addition).
 
 [SPARROW](/search#sparrow-token-fitting) interleaves with base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor and the presence of `parameters.composition.fold` for an answer fold. A mixed SPARROW window fits both branches in one trial. A composition combines or refines earlier edits. Two SPARROW edits can combine even when a different fit leads the pilot. If their deployed writers are disjoint, the scheduler can try a full-strength sum early. It measures the combined KL before scoring the edit.
 

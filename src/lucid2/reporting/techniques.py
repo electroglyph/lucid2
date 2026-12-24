@@ -41,6 +41,15 @@ def _recorded_projections(row):
         yield item.replace("_", " ")
 
 
+def _sparrow_branches(p):
+    """Describe the retained sites even when the parent window was mixed."""
+    if p.get("subset") and p.get("branches") == "mixed":
+        slots = {bool(j) for _, j in p["writers"]}
+        if len(slots) == 1:
+            return "feed_forward" if True in slots else "attention"
+    return p.get("branches")
+
+
 def _reported_window(p):
     """Include implicit startup settings used by the actual fit."""
     if p["fit"] == "regression" and p.get("projection") != "attention_redirect":
@@ -132,9 +141,10 @@ def _tested_features(p):
         if p.get("attention_group"):
             yield ("recurrent attention subset" if p["attention_group"] == "recurrent"
                    else "remaining attention subset")
-        if p.get("branches") == "feed_forward":
+        branches = _sparrow_branches(p)
+        if branches == "feed_forward":
             yield "feed-forward token fitting"
-        if p.get("branches") == "mixed":
+        if branches == "mixed":
             yield "joint attention and feed-forward token fitting"
         if p.get("benign_null"):
             yield "reference subspace protection"

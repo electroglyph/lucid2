@@ -574,6 +574,9 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         leader = best[k].user_attrs["parameters"]
         if leader.get("subset"):
             base = dict(base, writers=leader["writers"], subset=leader["subset"])
+            for flag in ("stream_probe", "temporal"):
+                if flag not in leader:
+                    base.pop(flag, None)
         ordered.append({**base, **{key: leader[key] for key in TOKEN_OPTIONS if key in leader}})
     ordered.extend(sorted(
         (p for p in choices if p["location"] not in best),

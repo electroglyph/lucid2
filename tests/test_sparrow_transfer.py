@@ -193,3 +193,17 @@ def test_unknown_scalar_does_not_bypass_gate_verification(monkeypatch):
     monkeypatch.setattr(fixtures, "Block", Other)
     s = fixtures.fixture(monkeypatch)
     assert s.sparrow_ff_sites == ()
+
+
+def test_pruned_mixed_branch_reporting():
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    for slot, label in [(0, "Attention"), (1, "Feed-forward")]:
+        p = dict(fit="sparrow", gate=.1, branches="mixed", writers=[[0, slot]],
+                 source=0, span=1, reference_weight=10., passes=2,
+                 subset=[[0, 0], [0, 1]])
+        assert _sparrow_lines(p, None)[0].endswith(f"{label} outputs.")
+        names = {name for _, name in trial_techniques({"parameters": p})}
+        assert "joint attention and feed-forward token fitting" not in names
+        assert ("feed-forward token fitting" in names) == bool(slot)

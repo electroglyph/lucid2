@@ -53,7 +53,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.branches` | For SPARROW, `mixed` fits attention and feed-forward outputs together. `feed_forward` selects feed-forward only. Absence selects attention only. |
 | `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. When absent, the cap applies only during deployment. |
 | `parameters.subset` | For SPARROW, the original ordered writer list before pruning. Replay checks that `writers` is a proper ordered subset and refits only retained sites. |
-| `parameters.composition.anchor_gain` | Native SPARROW pairing scales the verified anchor delta toward stock before adding the donor. Replay uses the recorded gains and checks the combined digest. |
+| `parameters.composition.anchor_gain` | SPARROW pairing scales the verified anchor delta toward stock before adding the donor. Policy 2 uses the backend projection for encoded weights. Both components retain their recorded packing choices. Replay uses the recorded gains and checks the combined digest. |
 | `parameters.parent` | A SPARROW memory refinement records its parent trial, read and write gains, balance and optional readout protection. Replay applies the correction after fitting the parent. |
 | `parameters.axis_modes` | Additional modes used for a shared direction. Absent for primary-only fitting. |
 | `parameters.gate`, `slide`, `benign_null`, `gain_aware` | Gate threshold and optional constant shift, protected reference energy share and gain compensation. See [matched variants](/search#matched-sparrow-variants). |

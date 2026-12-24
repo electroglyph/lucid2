@@ -319,7 +319,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         bindings["sparrow_plan"] = propose.sparrow_plan
         bindings["sparrow_trials"] = propose.sparrow_trials
         if getattr(propose, "sparrow_refinement", False):
-            bindings["sparrow_refinement"] = 1
+            bindings["sparrow_refinement"] = propose.sparrow_refinement
     if stock - principal:
         bindings["stock"] = [list(k) for k in sorted(stock)]
     if principal:

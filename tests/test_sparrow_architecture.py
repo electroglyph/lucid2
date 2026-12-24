@@ -123,10 +123,21 @@ def test_filtered_window_fits_and_reloads(tmp_path):
     rows = list(torch.randint(3, 120, (8, 8)))
     s = Session(local, rows[:4], rows[4:])
     assert s.sparrow_recurrent == {0, 2}
+    s.sparrow_refinement = 2
     plan = list(sparrow.locations(s))
     for group in ("recurrent", "other"):
         p = next(p for p in plan if p.get("attention_group") == group)
         p = dict(p, protect_router=True)
+        from lucid2.search.sparrow_refine import _subsets
+        from types import SimpleNamespace
+        for q in _subsets(SimpleNamespace(user_attrs={"parameters": p}), s):
+            digest = s.apply(q)
+            assert digest and s.sparrow_stats["router_layers"] == [q["writers"][0][0]]
+            row = dict(parameters=q, sparrow_stats=s.sparrow_stats)
+            s.restore()
+            s.release_caches()
+            assert replay(s, row) == digest
+            s.restore()
         with pytest.raises(ValueError):
             s.apply(dict(p, attention_group="other" if group == "recurrent" else "recurrent"))
         digest = s.apply(p)

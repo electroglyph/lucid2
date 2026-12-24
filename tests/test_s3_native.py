@@ -993,7 +993,8 @@ def test_sparrow_parallel_feed_forward_and_joint_replay():
 
 
 @torch.no_grad()
-def test_joint_protected_memory_with_token_donor_export(tmp_path):
+@pytest.mark.parametrize("anchor_gain", [1., .75])
+def test_joint_protected_memory_with_token_donor_export(tmp_path, anchor_gain):
     from lucid2.search.schedule import locations
     from lucid2.search.replay import replay
 
@@ -1002,6 +1003,9 @@ def test_joint_protected_memory_with_token_donor_export(tmp_path):
     s = native_session(extended=True, sparrow=True)
     net = s.local.model
     net.source = tmp_path
+    value = s.memory[0].wv
+    source = load_file(tmp_path / "fixture.safetensors")
+    value.s3_grid = (source[value.native_key.removesuffix("weight") + "qscale_weight"], 4)
     stock = [w.clone() for w in net.parameters()]
     plans = list(locations(s, legacy=True))
     joint = next(p for p in plans if p["fit"] == "joint" and p["branches"] == "feed_forward"
@@ -1015,7 +1019,7 @@ def test_joint_protected_memory_with_token_donor_export(tmp_path):
     assert s.writer_stats["0.o_proj"]["protected_rank"] > 0
     s.restore()
     params = dict(anchor, composition=dict(donor=donor, anchor_digest=anchor_digest,
-                  donor_digest=donor_digest, gain=.25, requested_gain=.25,
+                  donor_digest=donor_digest, gain=.25, requested_gain=.25, anchor_gain=anchor_gain,
                   anchor_trial=1, donor_trial=2))
     digest = s.apply(params)
     assert digest

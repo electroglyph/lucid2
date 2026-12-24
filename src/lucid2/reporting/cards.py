@@ -14,6 +14,7 @@ from lucid2.reporting.techniques import (
     _projection_name,
     _recorded_projections,
     _reported_window,
+    _sparrow_branches,
     _stock_features,
     _stock_settings,
     technique_counts,
@@ -311,7 +312,7 @@ def _window_lines(params, packed):
 
 def _sparrow_lines(params, capture):
     group = {"feed_forward": "Feed-forward", "mixed": "Attention and feed-forward"}.get(
-        params.get("branches"), "Attention"
+        _sparrow_branches(params), "Attention"
     )
     lines = [f"- **Token writers** {group} outputs."]
     if params.get("subset"):

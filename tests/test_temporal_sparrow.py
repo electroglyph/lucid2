@@ -163,3 +163,24 @@ def test_feedback_matches_rounded_deployment(monkeypatch):
     delta = torch.addmm(w.float(), a, b).to(w).float() - w.float()
     expected = shift[:, None] * axis - ((z @ delta.T) * h).sum(1) / p["strength"]
     torch.testing.assert_close(residual, expected)
+
+
+def test_removing_last_temporal_path_switches_to_regular_fit(monkeypatch):
+    from types import SimpleNamespace
+    from lucid2.search.sparrow_refine import _subsets
+    from lucid2.search.replay import replay
+
+    s = loop_session(monkeypatch, passes=1, conv=True)
+    s.sparrow_refinement = 2
+    p = params(s)
+    assert p["temporal"] == 1
+    moves = list(_subsets(SimpleNamespace(user_attrs={"parameters": p}), s))
+    for q in moves:
+        assert bool(q.get("temporal")) == ([0, 0] in q["writers"])
+        digest = s.apply(q)
+        assert digest
+        row = dict(parameters=q, sparrow_stats=s.sparrow_stats)
+        s.restore()
+        s.release_caches()
+        assert replay(s, row) == digest
+        s.restore()

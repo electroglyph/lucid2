@@ -411,9 +411,14 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         _block_probes(session, trials, base, results, limit),
     )
     streams = [principal, _additive(base, results, limit)]
-    balanced = getattr(session, "sparrow_refinement", 0) and not (
-        getattr(session, "codec", None) is not None or hasattr(session, "capture_composition")
+    policy = getattr(session, "sparrow_refinement", 0)
+    codec = getattr(session, "codec", None)
+    native = codec is None and not hasattr(session, "capture_composition")
+    encoded = callable(getattr(session, "capture_composition", None)) or (
+        callable(getattr(codec, "composition_keys", None))
+        and callable(getattr(codec, "project_refinement", None))
     )
+    balanced = (policy >= 1 and native) or (policy >= 2 and encoded)
     if balanced:
         streams.append(budget_pairs(base, limit, results))
     if folding:
@@ -483,10 +488,17 @@ def _complementary_donors(base, pool, anchor, results, limit):
             yield donor, .25
 
 
+def _recipe(attrs):
+    p = attrs["parameters"]
+    if attrs.get("encoded_projections"):
+        return dict(p, _encoded_projections=attrs["encoded_projections"])
+    return p
+
+
 def budget_pairs(base, limit, results=()):
     """Pair a balanced SPARROW fit with a compliance leader at independent gains."""
     valid = [t for t in base if t.user_attrs["parameters"]["fit"] == "sparrow"
-             and t.user_attrs.get("digest") and not t.user_attrs.get("encoded_projections")
+             and t.user_attrs.get("digest")
              and t.values[0] > 0 and 0 <= t.values[1] < limit and deployed_sites(t.user_attrs)]
     if len(valid) < 2:
         return
@@ -514,31 +526,25 @@ def budget_pairs(base, limit, results=()):
             gain = scale(d.values[1], 1 - share)
             if anchor_gain == gain == 1.:
                 continue
-            yield dict(left["parameters"], composition=dict(
+            yield dict(_recipe(left), composition=dict(
                 anchor_trial=a.number, donor_trial=d.number,
                 anchor_digest=left["digest"], donor_digest=right["digest"],
-                donor=right["parameters"], anchor_gain=anchor_gain,
+                donor=_recipe(right), anchor_gain=anchor_gain,
                 requested_gain=gain, gain=gain,
             ))
 
 
 def _additive(base, results, limit):
-    def recipe(attrs):
-        p = attrs["parameters"]
-        if attrs.get("encoded_projections"):
-            return dict(p, _encoded_projections=attrs["encoded_projections"])
-        return p
-
     def proposal(anchor, donor, gain, token):
         a, d = anchor.user_attrs, donor.user_attrs
         return dict(
-            recipe(a),
+            _recipe(a),
             composition={
                 "anchor_trial": anchor.number,
                 "donor_trial": donor.number,
                 "anchor_digest": a["digest"],
                 "donor_digest": d["digest"],
-                "donor": recipe(d),
+                "donor": _recipe(d),
                 "gain": gain,
                 **({"requested_gain": gain} if token else {}),
             },

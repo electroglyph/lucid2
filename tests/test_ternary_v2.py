@@ -318,7 +318,8 @@ def test_rotated_linear_accelerated_and_fallback(bits, monkeypatch):
         )
 
 
-def test_packed_regression_composition_and_failed_replay(archive):
+@pytest.mark.parametrize("anchor_gain", [1., .75])
+def test_packed_regression_composition_and_failed_replay(archive, anchor_gain):
     from types import SimpleNamespace
 
     from lucid2.modifiers.shared_subspace_steering import engine, ternary_archive
@@ -372,6 +373,7 @@ def test_packed_regression_composition_and_failed_replay(archive):
             "gain": 0.5,
         },
     )
+    params["composition"]["anchor_gain"] = anchor_gain
     digest = apply(params)
     assert replay(s, {"parameters": params}) == digest
     s.restore()

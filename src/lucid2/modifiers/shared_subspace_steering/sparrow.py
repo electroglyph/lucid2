@@ -262,6 +262,14 @@ def _linear_attention(session, i):
     return _attention_branch(session.local.get_layers()[i], session.writers[i][0]) == "linear_attn"
 
 
+def subset_options(session, p):
+    """Drop dependencies that no longer exist after a writer omission."""
+    if p.get("stream_probe") and not _probe_streams(session, p["source"], p["writers"]):
+        del p["stream_probe"]
+    if p.get("temporal") and not _temporal(session, p["source"], p["writers"]):
+        del p["temporal"]
+
+
 def _valid_window(session, p):
     if "subset" in p:
         full = p.copy()

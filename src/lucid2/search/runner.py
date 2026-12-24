@@ -764,7 +764,7 @@ def run_search(
                     session.sparrow_ff_sites = tuple(k for k in session.sparrow_ff_sites if k not in paths)
                     session.sparrow_paths = {}
             session.sparrow_refinement = (
-                recorded.get("sparrow_refinement", 0) if (recovery or previous).get("study") else 1
+                recorded.get("sparrow_refinement", 0) if (recovery or previous).get("study") else 2
             )
             if pool is not None:
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
