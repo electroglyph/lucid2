@@ -652,6 +652,9 @@ def run_search(
         else:
             from lucid2.modifiers import MODIFIERS
 
+            if settings.sparrow and (recovery or previous).get("study"):
+                bindings = (recovery or {}).get("architecture", previous.get("projection_bindings", {}))
+                loaded.sparrow_protocol = bindings.get("sparrow_schedule", 5)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
             **kernel_info,

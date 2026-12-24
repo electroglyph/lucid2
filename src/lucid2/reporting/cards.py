@@ -314,6 +314,11 @@ def _sparrow_lines(params, capture):
         params.get("branches"), "Attention"
     )
     lines = [f"- **Token writers** {group} outputs."]
+    if params.get("attention_group"):
+        kind = "Recurrent" if params["attention_group"] == "recurrent" else "Remaining"
+        lines.append(f"- **Attention subset** {kind} attention outputs.")
+    if params.get("protect_router") and capture and capture.get("router_layers"):
+        lines.append("- **Router-protected attention layers** " + ", ".join(map(str, capture["router_layers"])))
     if params.get("benign_null"):
         lines.append(f"- **Reference energy protected** {params['benign_null']:.2%} requested.")
     if params.get("slide"):
@@ -342,6 +347,13 @@ def _sparrow_lines(params, capture):
             f"- **Calibration positions** {capture['active']} of {capture['positions']} "
             "requested a nonzero change."
         )
+        if gated := capture.get("gated_writers"):
+            lines.append("- **Gated shared outputs** " + ", ".join(f"{i}.{j}" for i, j in gated))
+        if params.get("stream_probe"):
+            layers = capture.get("stream_layers")
+            lines.append("- **Stream propagation** " + (
+                "Measured from blocks " + ", ".join(map(str, layers)) if layers else "Standard carry retained."
+            ))
         if linear := capture.get("linear_attention_writers"):
             lines.append("- **Linear attention output layers** " + ", ".join(map(str, linear)))
         if normalized := capture.get("normalized_writers"):

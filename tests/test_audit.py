@@ -401,6 +401,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     row["sparrow_stats"] = dict(
         capture_digest="private", positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
         temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
+        gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
         normalized_writers=[1], linear_attention_writers=[1],
     )
     row["donor_sparrow_stats"] = dict(row["sparrow_stats"], active=3, feedback_clipped=1)
@@ -420,6 +421,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert data["trials"][0]["sparrow_stats"] == dict(
         positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
         temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
+        gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
         normalized_writers=[1], linear_attention_writers=[1]
     )
     assert data["reasoning_modes"] == report["validation"]["reasoning_modes"]

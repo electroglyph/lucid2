@@ -454,12 +454,15 @@ def _sparrow_direction(leader, rows, limit):
     return None
 
 
-TOKEN_OPTIONS = ("slide", "benign_null", "rendering", "turn_weight", "gain_aware")
+TOKEN_OPTIONS = ("protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware")
 
 
 def token_family(p):
-    return (p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
-            "slide" in p, "benign_null" in p)
+    return (
+        p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
+        p.get("temporal"), p.get("clip_feedback"), p.get("rendering"),
+        p.get("gain_aware"), "slide" in p, "benign_null" in p,
+    )
 
 
 def sparrow_choices(choices, history, limit, *, attempts=None):

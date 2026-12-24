@@ -162,7 +162,7 @@ def inventory(layers, *, shared=None):
 
 @torch.no_grad()
 def capture(
-    local, writers, rows, *, guards=None, visits=None, trace=None, trace_split=None
+    local, writers, rows, *, guards=None, visits=None, trace=None, trace_split=None, routers=None
 ):
     planes, inputs, outputs = defaultdict(list), defaultdict(list), defaultdict(list)
 
@@ -251,7 +251,12 @@ def capture(
                 )
             current = defaultdict(list)
             execution = []
-            local.get_logits(batch)
+            if routers is not None and not start:
+                from .routing import observe
+                with observe(local.get_layers(), writers, routers):
+                    local.get_logits(batch)
+            else:
+                local.get_logits(batch)
             if trace is not None:
                 if start and execution != [k for k, *_ in trace]:
                     raise ValueError("Inconsistent decoder visit order")
@@ -325,6 +330,7 @@ class Session:
         layers = local.get_layers()
         shared = _shared_tensors([raw])
         self.writers = inventory(layers, shared=shared)
+        base_counts = {i: len(group) for i, group in self.writers.items()}
         self.codec = getattr(raw, "s3_codec", None)
         if self.codec is not None and any(
             not hasattr(m, "s3_project") for ws in self.writers.values() for m in ws
@@ -332,6 +338,8 @@ class Session:
             raise ValueError("Incomplete packed writer coverage")
         from .properties import delta_writers
 
+        discover = (getattr(local.settings, "sparrow", False) and self.codec is None
+                    and getattr(local, "sparrow_protocol", 8) >= 8)
         self.memory = delta_writers(local) if min(len(good), len(bad)) >= 3 else {}
         if self.codec is not None:
             self.codec.record = True
@@ -345,6 +353,14 @@ class Session:
         self.system = local.settings.system_prompt
         self.good, self.bad = good, bad
         rows = [Prompt(self.system, t) for t in good + bad]
+        if getattr(local.settings, "sparrow", False):
+            from . import transfer
+            self.sparrow_gates = {}
+            self.unverified_gates = set()
+            if getattr(local, "sparrow_protocol", 7) >= 7:
+                self.sparrow_gates = transfer.gated_sites(self, rows, shared)
+        self.sparrow_routers = {}
+        self.router_effects = set()
         guard_rows = defaultdict(list)
         self.visits = {}
         self.trace = []
@@ -353,6 +369,7 @@ class Session:
             self.writers,
             rows,
             guards=guard_rows,
+            routers=self.sparrow_routers if discover else None,
             visits=self.visits,
             trace=self.trace
             if getattr(local.settings, "joint_writers", True)
@@ -416,12 +433,45 @@ class Session:
         if getattr(local.settings, "sparrow", False):
             from . import sparrow, temporal
 
-            measured = sparrow.measured_sites(self, self.writers)
+            measured = sparrow.measured_sites(self, self.writers).copy()
+            # Extra projections discovered by token gating need per-token scaling.
+            # Other fits must retain the original inventory and eligibility.
+            for site in self.sparrow_gates:
+                i, j = site
+                if j >= base_counts[i]:
+                    self.joint.pop(site, None)
+                    self.oblique_sites.pop(site, None)
+                    self.eligible.discard(site)
+                    self.convolutions.discard(site)
+            self.oblique = bool(self.oblique_sites)
+            if len(self.joint) < 2:
+                self.joint.clear()
             self.sparrow_paths = temporal.discover(self, measured, consumers)
             if self.sparrow_paths:
                 self.sparrow_protocol = 6
+            if (getattr(local, "sparrow_protocol", 7) >= 7
+                    and (self.sparrow_gates or self.unverified_gates or (self.injection and len(self.writers) > 1))):
+                self.sparrow_protocol = 7
             self.sparrow_sites = sparrow.sites(self, measured)
             self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
+            if discover:
+                from .properties import recurrent_output
+
+                self.sparrow_recurrent = {
+                    i for i in self.sparrow_sites if recurrent_output(layers[i], self.writers[i][0])
+                }
+                self.sparrow_routers = {
+                    i: w for i, w in self.sparrow_routers.items()
+                    if i in self.sparrow_sites and (i, 0) not in self.visits and i in self.router_effects
+                }
+                if self.sparrow_routers or 0 < len(self.sparrow_recurrent) < len(self.sparrow_sites):
+                    self.sparrow_protocol = 8
+                # Keep old journals on their recorded inventory. New discoveries
+                # and revised temporal eligibility get a separate study identity.
+                if (getattr(local, "sparrow_protocol", 9) >= 9
+                        and (self.sparrow_paths or self.sparrow_routers
+                             or self.sparrow_gates or self.unverified_gates)):
+                    self.sparrow_protocol = 9
         self.principal_sites = sites(self)
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}

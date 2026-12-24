@@ -215,6 +215,14 @@ def _memory_layout_supported(module):
     )
 
 
+def recurrent_output(layer, writer):
+    """Classify an active attention output independently of memory-edit eligibility."""
+    return any(
+        writer in owner.children() and _memory_layout_supported(owner)
+        for owner in layer.modules()
+    )
+
+
 def delta_writers(model):
     found = {}
     if not callable(getattr(model, "batch", None)):

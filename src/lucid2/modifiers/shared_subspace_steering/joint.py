@@ -10,7 +10,7 @@ from .projection import IneligibleFit
 
 
 @torch.no_grad()
-def active_paths(local, writers, rows):
+def active_paths(local, writers, rows, *, routers=None, effects=None):
     """Ablate one branch per block, restoring its stock exit before the next block."""
     layers = local.get_layers()
     saved = defaultdict(list)
@@ -23,7 +23,11 @@ def active_paths(local, writers, rows):
 
         return hook
 
+    stock_scores = {}
     with ExitStack() as stack:
+        if routers:
+            from .routing import monitor
+            monitor(stack, layers, routers, stock_scores)
         for i in writers:
             stack.enter_context(layers[i].register_forward_hook(save(i)))
         local.get_logits(rows)
@@ -50,6 +54,9 @@ def active_paths(local, writers, rows):
             return hook
 
         with ExitStack() as stack:
+            if routers and j == 0:
+                ablated = {}
+                monitor(stack, layers, routers, ablated)
             for i, group in writers.items():
                 if j < len(group) and saved[i]:
                     stack.enter_context(
@@ -59,6 +66,13 @@ def active_paths(local, writers, rows):
                     )
                     stack.enter_context(layers[i].register_forward_hook(reset(i)))
             local.get_logits(rows)
+        if routers and j == 0:
+            for i, before in stock_scores.items():
+                after = ablated.get(i)
+                if (before is not None and after is not None and before.shape == after.shape
+                        and before.isfinite().all() and after.isfinite().all()
+                        and not torch.equal(before, after)):
+                    effects.add(i)
         if any(
             count[i] != len(saved[i]) for i, group in writers.items() if j < len(group)
         ):
@@ -125,10 +139,11 @@ def calibrate(session, rows, capture, *, writers=None):
         if getattr(local.settings, "sparrow", False):
             _calibrate_modes(session, rows, capture, writers, batches)
         return
+    from .routing import probe_options
     gains = {}
     try:
         for batch in batches:
-            for site, gain in active_paths(local, writers, batch).items():
+            for site, gain in active_paths(local, writers, batch, **probe_options(session)).items():
                 gains[site] = max(gain, gains.get(site, 0.0))
     except IneligibleFit as exc:
         print(f"[lucid2] Skipping joint fit: {exc}")

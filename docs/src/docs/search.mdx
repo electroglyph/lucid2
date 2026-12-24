@@ -94,13 +94,34 @@ On recurrent models with eligible memory writers and a KL limit, the scheduler c
 
 When a two-pass window improves, the optimizer can compare gate zero at the same settings. When a leading fit actually clipped a writer, it can also compare fitting without clipping feedback. Deployment still applies the cap. Rejected probes leave the other comparisons available. Matched two-pass neighbors carry the leading clipping rule. The optimizer keeps the better fitting rule for that window and separates the two histories when tuning continuous parameters.
 
+### Hybrid attention windows and router protection
+
+Schedule 8 introduced native SPARROW studies with a verified router or a mixture of recurrent and other attention outputs. Earlier studies keep their original plan. The SPARROW attempt limit, compliance score and KL rule stay unchanged.
+
+Version 0.15.12 uses schedule 9 for new native studies with temporal writers, measured routers or shared gate bindings and exclusions. A resumed study keeps its recorded schedule. Discovery still checks the live model. A changed inventory can prevent resume.
+
+**Window coverage.** Within the same target and span, Lucid2 can keep only attention writers with a supported recurrent layout or only the remaining attention writers. Each extra window needs at least two writers. The planner removes duplicates by target and ordered sites, then interleaves three existing windows with one from each available subset. On a 40-block layout with all sites eligible, three recurrent blocks followed by one indexed block per group and one feed-forward writer per block, this adds 245 recurrent and 62 indexed windows. Actual coverage depends on calibration and the budget.
+
+**Router protection.** The first stock calibration batch must expose a single downstream linear router in the same block. Lucid2 checks the logits and selected top-k indices against the observed input and weight. During the existing writer probe, removing the attention output must change the router logits. A replaced router parameter invalidates the fit. For a KL-eligible leader, the optimizer can compare a protected fit at the same strength. It projects eligible attention directions into the router’s null space on CPU and rescales them to retain the original contrasts across streams. A collapsed contrast skips the fit. This variant excludes temporal fits and output gain compensation. Other writers in a mixed fit keep their usual directions.
+
+The projection applies before clipping and storage rounding. Intervening normalization and stream mixing can still change expert selection. Router weights stay frozen. Every candidate goes through the usual scoring and KL checks.
+
+### Shared gates and stream propagation
+
+From 0.15.10, schedule 7 enables these checks automatically on applicable models with SPARROW enabled. Earlier schedules preserve their writer inventory and carry rule.
+
+- **Shared outputs.** Discovery looks for scalar projections and independent dense output matrices within the same branch. Lucid2 changes the gate and perturbs the candidate output independently across tokens and channels. The block response must match the predicted sigmoid scaling and stream injection. If an existing writer has an unrelated scalar sibling, a writer-only probe can verify direct carry. Each tested block returns its stock output before the next block runs. Ambiguous matches are skipped. The fit multiplies the writer input at each retained token by its measured gate. Gate and individual expert weights stay frozen.
+- **Parallel streams.** For writers upstream of the target, SPARROW probes the selected block exits together along the strongest stream contrast. Opposite perturbations on one primary calibration batch estimate a matrix per exit. Two more forwards use independent signs to check the prediction. The fit uses the matrices only when they beat both standard carry and a zero prediction. Insufficient rank or an inconclusive result keeps standard carry. This approximation measures same-token movement along one direction.
+
+These checks use calibration inputs and leave the trial budget and scoring objective unchanged. See [diagnostic fields](/publishing) for the distinction between a requested probe and a fitted change.
+
 ### Temporal SPARROW
 
-New studies from 0.15.8 use schedule 6 when discovery finds supported post-writer filters or repeated projections. Earlier studies retain their original windows. The existing SPARROW switch enables discovery. This path requires independent native floating-point projections on a single residual stream. Packed weights, following normalization and answer folding are excluded from temporal fits.
+Version 0.15.8 introduced schedule 6 when discovery finds supported post-writer filters or repeated projections. Earlier studies retain their original windows. The existing SPARROW switch enables discovery. This path requires independent native floating-point projections on a single residual stream. Packed weights, separately gated shared outputs, following normalization and answer folding are excluded from temporal fits. Replay enforces the same restrictions.
 
 Lucid2 checks the complete causal depthwise filter against an impulse and a separate sequence, including any skip and scale. It compensates each channel using its immediate response and total tap energy. Four extra forwards per writer on one primary calibration batch estimate signed gains to the final target visit and check them with independent signs. Unstable visits, insufficient rank or a failed validation skip the fit.
 
-The solver gathers preceding tokens within each sequence, combines visits and fits one matrix per physical writer. Each pass subtracts the predicted effect after clipping and casting the weight to storage precision. The residual measures a local approximation. Screening still uses generated phrase matches and control KL.
+Temporal fitting requires the standard dense linear operation. If reference protection removes one writer’s usable inputs, the remaining writers can still fit the residual. The solver gathers preceding tokens within each sequence, combines visits and fits one matrix per physical writer. Each pass subtracts the predicted effect after clipping and casting the weight to storage precision. The residual measures a local approximation. Screening still uses generated phrase matches and control KL.
 
 ### Which writers qualify
 
@@ -115,7 +136,7 @@ Full attention and linear attention output projections can share a window. The l
 1. At the target block, compute the reference and target means at the last valid prompt token. Normalize the target mean minus the reference mean. For multiple modes, normalize each direction before averaging, normalize the average and project the average group means onto this shared direction.
 2. Retain up to 40,000 non-padding calibration positions across modes, splitting the cap evenly. Sampling uses the study seed. Both groups must contribute positions in each mode.
 3. For a positive gate, request movement toward the reference mean only when the token’s projection exceeds the reference projection by **more than** the gate times the projected group separation. Other positions stay in the solve with zero requested movement. Gate zero disables this threshold. Reference positions can also request movement.
-4. Fit the remaining movement with weighted ridge regression from the newest writer to the oldest. A single writer gets one pass. Multiple writers get two passes, replacing each writer’s estimate on the second pass. A zero contribution on the first pass can become useful after another writer changes the residual. Writers still contributing zero on the final pass are skipped. Nonfinite fits invalidate the proposal. Parallel streams use measured injection weights and available fixed retention.
+4. Fit the remaining movement with weighted ridge regression from the newest writer to the oldest. A single writer gets one pass. Multiple writers get two passes, replacing each writer’s estimate on the second pass. A zero contribution on the first pass can become useful after another writer changes the residual. Writers still contributing zero on the final pass are skipped. Nonfinite fits invalidate the proposal. Parallel streams use measured injection weights with validated stream propagation or available fixed retention.
 5. For multi-writer windows with `clip_feedback`, subtract only the contribution allowed by each writer’s update cap (40% of its stock weight norm). Later writers fit the remainder. Changing strength can change the fitted directions even if every writer was capped. Single writers and PTQ1_0 retain the deployment-only cap.
 6. Deploy through the original storage backend and score the deployed edit. Normalization and weight encoding can still change the realized effect.
 
@@ -127,6 +148,8 @@ The optimizer can compare one change at a time against a KL-eligible SPARROW lea
 
 | Recipe field | How to interpret a completed trial |
 | --- | --- |
+| `attention_group` | `recurrent` retains supported recurrent writers. `other` retains the remaining attention writers. Absent for the original windows. |
+| `protect_router` | Requests the matched router protection variant. Check `sparrow_stats.router_layers` for fitted blocks. |
 | `branches` | Absent for attention alone. `feed_forward` selects feed-forward outputs. `mixed` fits both against one residual, visiting attention first within each block. |
 | `gate` | Continuous from 0 to 0.6 in new studies. Zero disables the threshold. A gated-out position stays in the fit with zero requested movement. |
 | `slide` | Requests a constant shift toward the reference side on active tokens. The initial comparison uses one projected group gap per unit strength. Without it, movement depends on each token’s projection. |

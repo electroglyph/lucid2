@@ -65,12 +65,13 @@ def measured_sites(session, writers):
     if not getattr(session.local.settings, "joint_writers", True):
         from .engine import Prompt
         from .joint import active_paths
+        from .routing import probe_options
 
         measured = {}
         for text in (session.good[0], session.bad[0]):
             try:
                 measured.update(
-                    active_paths(session.local, writers, [Prompt(session.system, text)])
+                    active_paths(session.local, writers, [Prompt(session.system, text)], **probe_options(session))
                 )
             except IneligibleFit:
                 return {}
@@ -86,13 +87,18 @@ def feed_forward_sites(session, measured):
     for i, group in sorted(session.writers.items()):
         if len(group) < 2:
             continue
-        if session.injection and connection(layers[i], "mlp", i) is None:
-            continue
         ff = feed_forward(layers[i], group[0])
         for j in range(1, len(group)):
-            # A separate shared-expert gate changes reach at each position.
-            if ff is None or (j == 1 and ff.gate is not None):
+            if (i, j) in getattr(session, "unverified_gates", ()):
                 continue
+            if (i, j) in getattr(session, "sparrow_gates", {}):
+                if session.injection and (i, j) not in session.gate_connections:
+                    continue
+            else:
+                if session.injection and connection(layers[i], "mlp", i) is None:
+                    continue
+                if ff is None or (j == 1 and ff.gate is not None) or group[j] not in (ff.output, ff.routed):
+                    continue
             if _aligned(session, measured, i, j):
                 result.append((i, j))
     return tuple(sorted(result, key=lambda site: -site[0]))
@@ -141,7 +147,59 @@ def _temporal(session, source, writers):
     )
 
 
+def _temporal_supported(session, writers):
+    gates = getattr(session, "sparrow_gates", {})
+    return all((i, j) not in gates and session.specs.get(i, {}).get(j, {}).get("kind") != "norm"
+               for i, j in writers)
+
+
+def _probe_streams(session, source, writers):
+    return (getattr(session, "sparrow_protocol", 5) >= 7
+            and bool(session.injection) and any(i < source for i, _ in writers))
+
+
+def _subset(session, source, span, group):
+    recurrent = getattr(session, "sparrow_recurrent", set())
+    if (getattr(session, "sparrow_protocol", 5) < 8 or group not in ("recurrent", "other")
+            or not 0 < len(recurrent) < len(session.sparrow_sites)):
+        return []
+    return [[i, j] for i, j in window(session.sparrow_sites, source, span)
+            if (i in recurrent) == (group == "recurrent")]
+
+
 def locations(session):
+    """Interleave homogeneous subsets with the existing windows at the same budget."""
+    recurrent = getattr(session, "sparrow_recurrent", set())
+    if (getattr(session, "sparrow_protocol", 5) < 8
+            or not 0 < len(recurrent) < len(session.sparrow_sites)):
+        yield from _locations(session)
+        return
+    ordinary = list(_locations(session))
+
+    def identity(p):
+        return p["source"], tuple(map(tuple, p["writers"]))
+
+    seen = {identity(p) for p in ordinary}
+    groups = {"other": [], "recurrent": []}
+    for p in ordinary:
+        if "branches" in p or p.get("temporal"):
+            continue
+        for name, options in groups.items():
+            writers = _subset(session, p["source"], p["span"], name)
+            if len(writers) < 2:
+                continue
+            candidate = dict(p, writers=writers, attention_group=name)
+            key = identity(candidate)
+            if key not in seen:
+                options.append(candidate)
+                seen.add(key)
+    # Keep the original attention, feed-forward and mixed sequence intact.
+    cursor = iter(ordinary)
+    for row in zip_longest(cursor, cursor, cursor, *groups.values()):
+        yield from (p for p in row if p is not None)
+
+
+def _locations(session):
     valid, scores = residual_contrasts(session.g, session.b)
     targets = sorted(valid, key=scores.get, reverse=True)
     # Interleave depth bands before revisiting a target with a different span.
@@ -172,12 +230,12 @@ def locations(session):
                     continue
                 seen.add(key)
                 temporal = _temporal(session, t, writers)
-                if temporal and any(session.specs.get(i, {}).get(j, {}).get("kind") == "norm"
-                                    for i, j in writers):
+                if temporal and not _temporal_supported(session, writers):
                     continue
                 feedback = len(writers) > 1 and not hasattr(session, "sparrow_matrices")
                 yield {
                     "fit": "sparrow",
+                    **({"stream_probe": True} if _probe_streams(session, t, writers) else {}),
                     **({"temporal": 1} if temporal else {}),
                     **({"branches": branch} if branch != "attention" else {}),
                     **({"clip_feedback": True} if feedback else {}),
@@ -205,6 +263,9 @@ def _linear_attention(session, i):
 
 
 def _valid_window(session, p):
+    if "attention_group" in p:
+        return ("branches" not in p and len(p["writers"]) >= 2 and
+                p["writers"] == _subset(session, p["source"], p["span"], p["attention_group"]))
     if p.get("branches") == "mixed":
         return p["writers"] == _mixed_window(session, p["source"], p["span"])
     if "branches" in p:
@@ -223,6 +284,7 @@ def _valid_window(session, p):
 
 
 def validate(session, p):
+    from . import routing
     required = {
         "fit",
         "source",
@@ -239,7 +301,7 @@ def validate(session, p):
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     else:
-        allowed.add("temporal")
+        allowed.update(("temporal", "stream_probe", "attention_group", "protect_router"))
         allowed.update(("branches", "clip_feedback", "gain_aware", "rendering", "turn_weight"))
         if "parent" in p and getattr(session, "memory", None):
             allowed.update(("parent", "read", "write", "balance", "protect_read"))
@@ -267,8 +329,12 @@ def validate(session, p):
         or not p["writers"]
         or ("clip_feedback" in p and (p["clip_feedback"] is not True or len(p["writers"]) < 2))
         or not _valid_window(session, p)
+        or ("protect_router" in p and (p["protect_router"] is not True or not routing.eligible(session, p)))
+        or ("stream_probe" in p and (p["stream_probe"] is not True
+                                     or not _probe_streams(session, p["source"], p["writers"])))
         or p.get("temporal") != (1 if _temporal(session, p["source"], p["writers"]) else None)
-        or ("temporal" in p and (type(p["temporal"]) is not int or "gain_aware" in p))
+        or ("temporal" in p and (type(p["temporal"]) is not int or "gain_aware" in p
+                                 or not _temporal_supported(session, p["writers"])))
         or type(p["passes"]) is not int
         or p["passes"] not in (1, 2)
         or any(
@@ -364,10 +430,14 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
         for key in writers:
             i, j = _site(key)
             if j:
-                spec = connection(layers[i], "mlp", i)
+                spec = getattr(session, "gate_connections", {}).get((i, j))
+                if spec is None:
+                    spec = connection(layers[i], "mlp", i)
                 if spec is None:
                     raise IneligibleFit("Missing feed-forward stream connection")
                 connections[key] = spec
+    gates = {key: session.sparrow_gates[_site(key)] for key in writers
+             if _site(key) in getattr(session, "sparrow_gates", {})}
     saved = {}
     count = sum(len(positions) for _, _, positions, _ in plan)
     start = 0
@@ -458,6 +528,12 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
                 record(i, writer_input(args, kwargs), session.x[_site(i)].size(-1))
 
             stack.enter_context(writer.register_forward_pre_hook(capture_input, with_kwargs=True))
+            if i in gates:
+                def gate_hook(module, args, out, i=i):
+                    if not torch.is_tensor(out) or out.shape[-1:] != (1,) or not out.isfinite().all():
+                        raise IneligibleFit("Invalid shared expert gate")
+                    record(("gate", i), out.sigmoid(), 1)
+                stack.enter_context(gates[i].register_forward_hook(gate_hook))
             if norms and i in norms:
                 def rms(module, args, out, i=i):
                     if not torch.is_tensor(out) or out.size(-1) != width:
@@ -515,10 +591,15 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
                 counts.get(key) != len(paths[key][2]) for key in writers
             )):
                 raise IneligibleFit("Inconsistent SPARROW visit count")
-            expected = 1 + len(writers) * (2 if connections else 1)
+            expected = 1 + len(gates) + len(writers) * (2 if connections else 1)
             if len(current) != expected + sum(i in (norms or {}) for i in writers):
                 raise IneligibleFit("Missing SPARROW capture")
             start += b if axis is None and not states else len(positions)
+    for key in gates:
+        weight = saved.pop(("gate", key))
+        if weight.shape[0] != count:
+            raise IneligibleFit("Misaligned shared expert gate")
+        saved[key].mul_(weight)
     return saved
 
 
@@ -610,7 +691,7 @@ def ridge(z, y, weights, penalty, factor=None):
     return result, factor
 
 
-def backfit(shift, reference, inputs, p, *, scale=None, turns=None):
+def backfit(shift, reference, inputs, p, *, scale=None, turns=None, contributions=None):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
     weights[reference] = p["reference_weight"]
@@ -655,6 +736,8 @@ def backfit(shift, reference, inputs, p, *, scale=None, turns=None):
             predictions[i] = z @ factor.to(z)
             if scale is not None:
                 predictions[i] *= fraction
+            if contributions is not None and step + 1 == p["passes"]:
+                contributions[i] = a, predictions[i]
             residual -= a[:, :, None] * predictions[i][:, None, :]
             del z
     if not factors:
@@ -765,6 +848,7 @@ def prepare(session, p, cache):
     if cache.get("sparrow_capture") != capture_key:
         cache.pop("token_inputs", None)
         cache.pop("temporal_paths", None)
+        cache.pop("stream_maps", None)
     elif not feedback or cache.get("fit_strength") == p["strength"]:
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
@@ -787,10 +871,22 @@ def prepare(session, p, cache):
             cache["temporal_paths"] = temporal.paths(session, p, plans[0][0], axis)
         paths = cache["temporal_paths"]
         digest = temporal.fingerprint(digest, paths)
+    maps = {}
+    if p.get("stream_probe"):
+        from . import transfer, temporal
+        if "stream_maps" not in cache:
+            cache["stream_maps"] = transfer.stream_maps(session, p, plans[0][0], axis)
+        maps = cache["stream_maps"]
+        digest = temporal.fingerprint(digest, {k: (v,) for k, v in maps.items()})
     scales, norms = gains(session, p) if p.get("gain_aware") else ({}, {})
     if p.get("gain_aware") and not scales:
         raise IneligibleFit("No measured SPARROW output gain")
     axes = {i: axis / scale for i, scale in scales.items()}
+    if p.get("protect_router"):
+        from . import routing, temporal
+        axes = {i: routing.protect(axis, routing.live_weight(session, i))
+                for i in routing.eligible(session, p)}
+        digest = temporal.fingerprint(digest, {i: (v,) for i, v in axes.items()})
     turns = None
     if rendering == "multiturn":
         turns = torch.zeros_like(reference)
@@ -798,6 +894,9 @@ def prepare(session, p, cache):
 
     def collect(group):
         key = (capture_key, source, norms, digest) if paths else (capture_key, source, norms)
+        gated = tuple(i for i in group if _site(i) in getattr(session, "sparrow_gates", {}))
+        if gated:
+            key = key, "sigmoid", gated
         return capture_group(session, key, group, axis, lambda: capture(group))
 
     def capture(group):
@@ -844,7 +943,12 @@ def prepare(session, p, cache):
             return data[i], reach, reach
         raw = data["reach", i]
         reach = raw
-        if session.retention is not None:
+        if _site(i)[0] in maps:
+            reach = raw @ maps[_site(i)[0]]
+            # In the transported least-squares system the effective gain sets
+            # both the target projection and the observation weight.
+            return data[i], reach, reach
+        elif session.retention is not None:
             reach = raw * session.retention[_site(i)[0] + 1 : source + 1].prod(0)
         return data[i], raw, reach
 
@@ -868,9 +972,16 @@ def prepare(session, p, cache):
         )
         energy = residual.double().square().sum()
     else:
-        factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None, turns=turns)
-        small = residual.flatten(0, 1)
-        energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
+        contributions = {} if p.get("protect_router") else None
+        factors, residual = backfit(
+            shift, reference, inputs, p, scale=scale if feedback else None,
+            turns=turns, contributions=contributions,
+        )
+        if contributions is not None:
+            energy = routing.residual_energy(residual, axis, axes, contributions)
+        else:
+            small = residual.flatten(0, 1)
+            energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
     stats = {
         "positions": len(shift),
         "active": int(shift.count_nonzero()),
@@ -882,6 +993,15 @@ def prepare(session, p, cache):
             dict(site=list(_site(key)), taps=len(h), visits=len(gain))
             for key, (_, h, gain) in paths.items() if key in factors
         ]
+    if p.get("protect_router"):
+        stats["router_layers"] = sorted(set(factors) & axes.keys())
+        if not stats["router_layers"]:
+            raise IneligibleFit("No active router-protected writer")
+    if p.get("stream_probe"):
+        stats["stream_layers"] = sorted({_site(k)[0] for k in factors if _site(k)[0] in maps})
+    gated = [list(_site(k)) for k in factors if _site(k) in getattr(session, "sparrow_gates", {})]
+    if gated:
+        stats["gated_writers"] = gated
     if scales:
         stats["gain_writers"] = [list(_site(i)) for i in factors if i in scales]
     if rendering:

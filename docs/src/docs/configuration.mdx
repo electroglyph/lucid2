@@ -93,4 +93,4 @@ LUCID2_SPARROW_CACHE=./private-cache lucid2 run ./model --work-dir cached-study 
 
 Each namespace has a soft 8 GiB limit. Different package versions and study inputs can create separate namespaces. Once a namespace fills, additional captures run without being saved. Deleting the cache leaves the journal and exported weights intact.
 
-From 0.15.10, Lucid2 copies verified disk captures into PyTorch storage before fitting. This keeps CPU memory alignment consistent with fresh captures. Earlier cached fits can fail digest verification on replay. Start a fresh study if verification fails.
+From 0.15.13, Lucid2 copies verified disk captures into PyTorch storage before fitting. This keeps CPU memory alignment consistent with fresh captures. Earlier cached fits can fail digest verification on replay. Start a fresh study if verification fails.

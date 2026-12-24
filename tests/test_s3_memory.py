@@ -812,6 +812,7 @@ def test_sparrow_mixed_attention_replay(multimodal, reasoning, tmp_path):
 
     s = fused_session(multimodal, sparrow=True, reasoning=reasoning)
     assert s.sparrow_sites == (0, 1)
+    assert s.sparrow_ff_sites == ((1, 1), (0, 1))
     model = s.local.model
     stock = {name: w.clone() for name, w in model.named_parameters()}
     windows = [p for p in locations(s) if p["fit"] == "sparrow"]
@@ -846,6 +847,7 @@ def test_sparrow_mixed_attention_replay(multimodal, reasoning, tmp_path):
     # The same two-layer window only selected full attention in older journals.
     legacy = dict(next(p for p in windows if len(p["writers"]) == 2), writers=[[1, 0]], passes=1)
     legacy.pop("clip_feedback")
+    legacy.pop("stream_probe", None)
     assert replay(s, {"parameters": legacy})
     s.restore()
     model.config.model_type = "renamed"
