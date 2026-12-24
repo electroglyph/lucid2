@@ -104,8 +104,11 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. A window may have trials both with and without feedback. |
 | `trials[].writer_stats` | A `skipped` reason marks an inactive projection. For packed projections keyed by tensor name, `site` gives the skipped layer and slot as a zero-based pair. |
 | `trials[].sparrow_stats.feedback_clipped` | Distinct writers capped on any fitting pass, including zero when none were capped. Omitted when feedback is inactive. Check `writer_stats` for the final deployment. |
-| `trials[].parameters.branches` | For SPARROW, `feed_forward` identifies a feed-forward window. An absent field selects attention. `parent` identifies a memory correction. Check `composition.donor.fit` for mixed edits. |
+| `trials[].parameters.branches` | For SPARROW, `mixed` combines both writer groups and `feed_forward` identifies a feed-forward window. An absent field selects attention. `parent` identifies a memory correction. Check `composition.donor.fit` for mixed edits. |
 | `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The fit residual is measured before this normalization. Older reports omit the field. |
+| `trials[].parameters.composition.fold` | Earlier fold stages. An empty list marks round one. The current stage records its own parent digest and gain. |
+| `trials[].parameters.rendering` | Optional `think` or `multiturn` calibration. `sparrow_stats.generated_positions` counts extra retained positions. |
+| `trials[].sparrow_stats.gain_writers` | Fitted layer and slot pairs using output gain compensation. |
 | `trials[].parameters.axis_modes` | Additional reasoning modes sharing the primary SPARROW direction. |
 | `trials[].parameters.aligned_modes` | Three-mode fits with this flag require positive separation in all three modes. Older fits use the pooled check. |
 | `reasoning_modes` | Paired stock and winner counts after selection in multimode SPARROW studies. In the journal report and the winner’s manifest, look under `validation.reasoning_modes`. Each mode reports phrase matches, draws and repetitions. `repeated` counts responses with three consecutive copies of an eight-token block. |

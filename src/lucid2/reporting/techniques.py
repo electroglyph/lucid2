@@ -129,6 +129,18 @@ def _tested_features(p):
         yield "token-level backfitting"
         if p.get("branches") == "feed_forward":
             yield "feed-forward token fitting"
+        if p.get("branches") == "mixed":
+            yield "joint attention and feed-forward token fitting"
+        if p.get("benign_null"):
+            yield "reference subspace protection"
+        if p.get("slide"):
+            yield "constant SPARROW displacement"
+        if p.get("gain_aware"):
+            yield "SPARROW output gain compensation"
+        if p.get("rendering") == "think":
+            yield "generated reasoning calibration"
+        if p.get("rendering") == "multiturn":
+            yield "multi-turn calibration"
         if p.get("clip_feedback"):
             yield "clipping-aware backfitting"
         if p["gate"] > 0:
@@ -199,7 +211,9 @@ def trial_techniques(trial):
         yield "Additional techniques", "packed projection comparison"
     if p.get("axis_modes"):
         yield "Additional techniques", "SPARROW shared reasoning axis"
-    if p.get("composition", {}).get("probe"):
+    if "fold" in p.get("composition", {}):
+        yield "Refinements", "ComplianceScorer answer folding"
+    elif p.get("composition", {}).get("probe"):
         yield "Additional techniques", "principal block probe"
     elif "transfers" in p.get("composition", {}):
         yield "Additional techniques", "principal move crossover"

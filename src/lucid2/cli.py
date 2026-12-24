@@ -114,6 +114,7 @@ def _cmd_run(args):
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        refinement_pool=args.refinement_pool,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -189,6 +190,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         ram_limit_gib=args.ram_limit_gib,
         min_improvement=args.min_improvement,
         holdout=args.holdout,
+        refinement_pool=args.refinement_pool,
         archive=args.archive,
         archive_repo=args.archive_repo,
         finalist_count=args.finalist_count,
@@ -273,7 +275,7 @@ def _cmd_hf_job_flavors(_args: argparse.Namespace) -> int:
 def _cmd_reproduce(args: argparse.Namespace) -> int:
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     options = {
-        k: getattr(args, k) for k in ("good", "bad", "evaluation") if getattr(args, k)
+        k: getattr(args, k) for k in ("good", "bad", "evaluation", "refinement_pool") if getattr(args, k)
     }
     result = replay_s3(
         manifest,
@@ -565,6 +567,9 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--holdout", type=str, help="Separate held-out evaluation JSONL or dataset"
         )
+        command.add_argument(
+            "--refinement-pool", help="Separate text and keywords source for SPARROW compliance folds"
+        )
         archives = command.add_mutually_exclusive_group()
         archives.add_argument(
             "--no-archive",
@@ -696,6 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--good")
     sp.add_argument("--bad")
     sp.add_argument("--evaluation")
+    sp.add_argument("--refinement-pool")
     sp.add_argument("--system-prompt")
     sp.add_argument(
         "--custom-code",

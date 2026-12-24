@@ -120,7 +120,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
             space["projection"] = CategoricalDistribution(joint_projections(projections))
         space.update(
             strength=FloatDistribution(1.0, 3.5, log=True),
-            gate=CategoricalDistribution([0.0, 0.15, 0.3, 0.45, 0.6]),
+            gate=FloatDistribution(0., .6),
             reference_weight=FloatDistribution(2.0, 200.0, log=True),
         )
     elif fit == "principal":
@@ -433,6 +433,14 @@ def _sparrow_direction(leader, rows, limit):
     return None
 
 
+TOKEN_OPTIONS = ("slide", "benign_null", "rendering", "turn_weight", "gain_aware")
+
+
+def token_family(p):
+    return (p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
+            "slide" in p, "benign_null" in p)
+
+
 def sparrow_choices(choices, history, limit, *, attempts=None):
     """Compare neighboring writer sets at matched settings, then tune locally."""
     from collections import Counter
@@ -525,7 +533,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
             key=distance, default=None,
         )
         if neighbor is not None:
-            keys = ("strength", "gate", "reference_weight", "projection")
+            keys = ("strength", "gate", "reference_weight", "projection", "slide", "benign_null")
             matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
             if anchor.get("passes") == 2 and not anchor.get("clip_feedback"):
                 matched.pop("clip_feedback", None)
@@ -539,7 +547,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
         base = by_location[k]
         if base.get("clip_feedback") and not best[k].user_attrs["parameters"].get("clip_feedback"):
             base = {name: v for name, v in base.items() if name != "clip_feedback"}
-        ordered.append(base)
+        leader = best[k].user_attrs["parameters"]
+        ordered.append({**base, **{key: leader[key] for key in TOKEN_OPTIONS if key in leader}})
     ordered.extend(sorted(
         (p for p in choices if p["location"] not in best),
         key=lambda p: attempted[p["location"]],
@@ -561,6 +570,7 @@ def proposals(
     attention_sites=None,
     depth_shape=None,
     attempts=None,
+    sparrow_protocol=5,
 ):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
     fits = list(dict.fromkeys(p["fit"] for p in plan))
@@ -637,6 +647,8 @@ def proposals(
             projections=projections,
             guarded=guarded,
         )
+        if fit == "sparrow" and sparrow_protocol < 5:
+            space["gate"] = CategoricalDistribution([0., .15, .3, .45, .6])
         if fit == "regression" and "update_limit" in choices[0]:
             space["update_limit"] = FloatDistribution(MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT)
         if fit in ("joint", "oblique"):
@@ -676,8 +688,14 @@ def proposals(
                 rows = [
                     t for t in rows
                     if (p := t.user_attrs["parameters"])["location"] == base["location"]
-                    and p.get("clip_feedback") == base.get("clip_feedback")
+                    and token_family(p) == token_family(base)
                 ]
+                if "benign_null" in base:
+                    active["benign_null"] = FloatDistribution(.01, .95)
+                if "slide" in base:
+                    active["slide"] = FloatDistribution(.1, 2., log=True)
+                if "turn_weight" in base:
+                    active["turn_weight"] = FloatDistribution(1., 30., log=True)
             if fit == "principal":
                 family = principal_family(base)
                 rows = [

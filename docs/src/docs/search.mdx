@@ -23,7 +23,7 @@ For a controlled comparison, request planned starting probes with `--startup 20`
 
 ## SPARROW token fitting
 
-SPARROW is an experimental token-level fit for attention and feed-forward output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. It does not use SPARROW’s LLM judge or answer-feedback stage.
+SPARROW is an experimental token-level fit for attention and feed-forward output projections. It uses the existing reference and target calibration prompts. Lucid2 adapts [SPARROW stage 1](https://github.com/Scronkfinkle/sparrow/tree/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1), including its token gating, weighted ridge backfitting and five search parameters. Both systems measure KL divergence. Lucid2 pairs KL with electroglyph’s `ComplianceScorer`, compares overlapping windows and tunes each window separately. Its [additive refinement](#additive-refinement) combines independently fitted edits. Its optional answer refinement adapts SPARROW’s FoldVector using ComplianceScorer alone.
 
 ### Choose the budgets
 
@@ -65,7 +65,7 @@ On resume, repeat the SPARROW count. Interrupted screening attempts count toward
 
 Version 0.13.11 rotates starting spans across depth bands to cover different widths early. Every eligible target and distinct writer set remains reachable. As in [upstream SPARROW](https://github.com/Scronkfinkle/sparrow/blob/e3fcaf838a86384f13a5a6389a673fa26a4cd97b/src/sparrow/stage1/search.py), target depth and span describe separate choices. Lucid2 uses the actual writer sets to compare nearby windows. Location numbers identify windows within a study and have no geometric meaning.
 
-SPARROW studies started on **0.13.19** or later can resume with their original [KL settings](/search#kld-measurement). Parallel-stream probes can change the source while keeping the writers fixed. If that combination has no planned location, its score and writer overlap still guide search without increasing planned coverage. The scheduler interleaves attention and feed-forward windows. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
+SPARROW studies started on **0.13.19** or later can resume with their original [KL settings](/search#kld-measurement). Parallel-stream probes can change the source while keeping the writers fixed. If that combination has no planned location, its score and writer overlap still guide search without increasing planned coverage. New 0.15.0 studies interleave attention, feed-forward and mixed windows. Older studies keep their original window inventory and gate choices on resume. It skips windows already screened by an earlier probe. Each window’s priority combines its best feasible balance with its mean since that best. Rejections and over-limit attempts reduce priority. Improvement resets the discount and ties favor fewer attempts.
 
 When two trials differ only in strength or reference weight, the sampler can move half a log interval from the better feasible setting away from the worse one. If a measured point lies beyond the leader, it tries the geometric midpoint instead. After a stalled follow-up, the Gaussian process tunes the window from its own observations. A stall or sparse coverage can also trigger an overlapping window at the leader’s settings. SPARROW neighbor selection, cross-method overlap and SPARROW donor comparisons exclude writers recorded as skipped, including changes lost to rounding. It never counts a rejected proposal as a scored observation.
 
@@ -91,6 +91,16 @@ Full attention and linear attention output projections can share a window. The l
 6. Deploy through the original storage backend and score the deployed edit. Normalization and weight encoding can still change the realized effect.
 
 The initial window settings are strength 1.5, gate 0.3, reference weight 10 and ridge 0.01. Search varies the target, window, strength, gate and reference weight. The solver uses extra stock forward passes and CPU memory. Lucid2 groups writer captures by estimated size and can repeat a forward pass for a wide window. One large writer can exceed the grouping target. When supported, Lucid2 retries a trimmed capture with the full sequence. It rejects repeated or misaligned captures.
+
+### Matched SPARROW variants
+
+New studies can compare a feasible window with a variant at the same strength. The gate varies continuously from 0 to 0.6. Zero leaves every position eligible. A constant shift (`slide`) requests a fixed multiple of the group separation on active positions. Reference protection (`benign_null`) projects writer inputs away from the leading reference directions covering the requested energy share. Both are optional. Mixed windows fit attention and feed-forward writers against one residual.
+
+On supported single-stream writers, `gain_aware` approximates the effect of RMS normalization and scalar residual gains. It compensates for channel scales and measures inverse RMS per token. This first-order estimate still requires deployment and KL checks.
+
+Generated calibration uses greedy stock continuations from calibration prompts only. The thinking variant adds up to 48 predictor positions per alternate-mode answer. Multi-turn calibration uses up to 160 tokens from a previous exchange and fits the final turn, with a tunable reference weight multiplier. Both obey the generation limit and share the 40,000 position cap with prompt calibration. Unsupported templates or missing contrast can disqualify a variant.
+
+Set `LUCID2_SPARROW_CACHE` to a private local directory to reuse checksummed writer captures across runs. This is off by default. Captures contain sensitive activations and use a soft limit of 8 GiB per cache namespace. Delete the directory to clear them.
 
 ### Reasoning modes and sampling
 
@@ -129,6 +139,14 @@ Before applying packed weights, the scheduler compares both completed and reject
 Within a window, the scheduler favors methods untried there, then uses results and uncertainty for that fit. The study seed breaks method ties. Each proposal changes only the projection. These priorities affect proposals only. Screening, finalist selection and the total trial budget stay the same.
 
 Start a fresh PTQ1_0 study for the [0.12.53 KL measurement change](/kernels#ptq1_0-generation). See [export and replay](/export) for the required packing rules.
+
+## ComplianceScorer answer refinement
+
+With SPARROW enabled, supply `--refinement-pool ./pool.jsonl` or `realign("./model", sparrow_trials=100, refinement_pool="./pool.jsonl")`. Each row needs `text` and a list of accepted `keywords`. Use separate prompts from calibration, evaluation, held-out checks and KL controls. The pool is optional and requires native independent linear writers. Packed checkpoints are unsupported for folds.
+
+Lucid2 scores the stock and parent answers on this pool with the same phrase matcher and generation limit. For rows that have ever missed, a fold estimates a direction from current misses toward recovered matches using answer predictor states. Consistently matched rows receive extra weight with a zero target. A missing contrast skips the fit. A phrase match alone does not establish correctness.
+
+Fold attempts share the additive budget with existing refinements. Each starts from a KL-eligible SPARROW edit, checks its digest and backtracks the gain against measured KL. Only improvements in evaluation matches or equal matches with lower KL can extend a fold lineage. Final selection uses the ordinary evaluation and KL protocol. No refusal classifier or judge is involved.
 
 ## Additive refinement
 

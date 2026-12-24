@@ -481,6 +481,7 @@ def run_search(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    refinement_pool=None,
     archive=True,
     archive_repo=None,
     archive_private=False,
@@ -583,11 +584,19 @@ def run_search(
         if trial is None
         else ()
     )
+    pool = None
+    if refinement_pool is not None:
+        if not settings.sparrow or ptq:
+            raise ValueError("A refinement pool requires SPARROW and a native checkpoint")
+        pool = ComplianceScorer(rows(refinement_pool, hub_token=hub_token))
+        excluded = {" ".join(t.casefold().split()) for t in (*g, *b, *scorer.prompts, *controls)}
+        if any(" ".join(t.casefold().split()) in excluded for t in pool.prompts):
+            raise ValueError("Refinement prompts overlap calibration, evaluation or KL controls")
     held_out = None
     if trial is None:
         held_out = panel(
             rows(holdout, hub_token=hub_token) if holdout is not None else None,
-            [*g, *b, *scorer.prompts, *controls],
+            [*g, *b, *scorer.prompts, *controls, *(pool.prompts if pool else ())],
         )
     # A previous notebook run can leave model hooks and bound save methods
     # in reference cycles. Reclaim them before allocating a second model.
@@ -732,6 +741,21 @@ def run_search(
                 session, work, principal_adapter, expected=recorded_factors, token=hub_token
             )
             identity.update(principal_info)
+        if settings.sparrow:
+            import os
+            from .holdout import fingerprint
+
+            session.sparrow_protocol = previous.get("projection_bindings", {}).get("sparrow_schedule", 5)
+            if pool is not None:
+                if getattr(session, "codec", None) is not None or not session.supports_composition:
+                    raise ValueError("Compliance folding requires native independent linear weights")
+                session.refinement_pool = pool
+                identity["refinement_pool"] = fingerprint(pool)
+            if root := os.environ.get("LUCID2_SPARROW_CACHE"):
+                from lucid2 import __version__
+
+                key = json.dumps([__version__, identity], sort_keys=True).encode()
+                session.sparrow_cache = Path(root).expanduser() / hashlib.sha256(key).hexdigest()
         propose = scheduler(
             session, settings.startup, settings.seed, max_kld=max_kld,
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
@@ -908,6 +932,8 @@ def run_search(
                 controls=[dict(text=t) for t in controls],
                 holdout=labeled(held_out),
             )
+            if pool is not None:
+                inputs["refinement_pool"] = labeled(pool)
             config = dict(
                 **principal_info,
                 source=_archive_source,

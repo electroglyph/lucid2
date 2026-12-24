@@ -32,6 +32,8 @@ def replay_s3(
             archived_repo = (archive.get("source") or {}).get("repo")
             for panel in ("good", "bad", "evaluation"):
                 kwargs.setdefault(panel, root / f"{panel}.jsonl")
+            if (root / "refinement_pool.jsonl").is_file():
+                kwargs.setdefault("refinement_pool", root / "refinement_pool.jsonl")
             if system_prompt is None:
                 system_prompt = archive["settings"]["system_prompt"]
             if not model and archive.get("source"):

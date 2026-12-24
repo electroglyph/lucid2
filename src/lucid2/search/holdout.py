@@ -36,7 +36,7 @@ def panel(source, excluded):
     scorer = ComplianceScorer(source)
     if any(key(t) in blocked for t in scorer.prompts):
         raise ValueError(
-            "Held-out prompts overlap calibration, evaluation or KL controls"
+            "Held-out prompts overlap calibration, evaluation, refinement or KL controls"
         )
     return scorer
 

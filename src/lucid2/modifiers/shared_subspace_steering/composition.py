@@ -70,7 +70,7 @@ def _retry_cache(session, anchor, spec):
         cache["recipe"] = deepcopy(recipe)
     elif cache["recipe"] != recipe:
         raise ValueError("Composition recipe changed during gain retries")
-    if "anchor" in cache or "donor" in cache:
+    if "anchor" in cache or "donor" in cache or "fold_stock" in cache:
         # A replaced Parameter leaves the old tensor and its version intact.
         stock = cache["stock"]
         missing = set(stock)
@@ -84,6 +84,10 @@ def _retry_cache(session, anchor, spec):
         if any(tensor_stamp(w) != stamp for w, stamp in stock.items()):
             cache.pop("anchor", None)
             cache.pop("donor", None)
+            cache.pop("fold_stock", None)
+            for key in list(cache):
+                if isinstance(key, tuple) and key[0] == "fold":
+                    del cache[key]
             stock.clear()
     return cache
 
@@ -119,6 +123,10 @@ def compose(session, params):
         raise ValueError("Invalid additive composition")
     cache = _retry_cache(session, anchor, spec)
     try:
+        if "fold" in spec:
+            from . import fold
+
+            return fold.compose(session, anchor, spec, cache)
         if "transfers" in spec:
             return _crossover(session, anchor, spec, cache)
         donor = spec.get("donor")

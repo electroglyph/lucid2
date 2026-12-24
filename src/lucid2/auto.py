@@ -74,6 +74,7 @@ def realign(
     ram_limit_gib=None,
     min_improvement=None,
     holdout=None,
+    refinement_pool=None,
     archive=True,
     archive_repo=None,
     finalist_count=None,
@@ -102,6 +103,8 @@ def realign(
     overrides settings.sparrow_trials and the switch. Zero disables SPARROW.
     Use n_trials=0 to skip base search when SPARROW is eligible. Set refinement_trials=0
     to skip the separate additive phase, which defaults to 20 attempts.
+    Supply refinement_pool with disjoint text and keywords rows to let native
+    SPARROW edits compete for answer folds within that same additive budget.
     require_lora=True requests adapter upload and prevents merged-only publication.
     If required LoRA export fails, the result includes the saved export and no Hub URL.
     For local models, base_model="org/model" links the source on the model card.
@@ -154,6 +157,7 @@ def realign(
             push_to_hub
             and not archive_repo
             and principal_adapter is None
+            and refinement_pool is None
             and not kwargs.get("interactive")
             and kwargs.get("trial") is None
             and kwargs.keys()
@@ -217,6 +221,7 @@ def realign(
         ram_limit_gib=ram_limit_gib,
         min_improvement=min_improvement,
         holdout=holdout,
+        refinement_pool=refinement_pool,
         archive=archive,
         archive_repo=archive_repo,
         _archive_source=archive_source,

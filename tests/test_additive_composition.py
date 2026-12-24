@@ -111,7 +111,7 @@ def test_overlap_restore_and_replay(tmp_path):
         session.apply(params)
 
 
-def _composition_run(tmp_path, monkeypatch, crossover=False):
+def _composition_run(tmp_path, monkeypatch, crossover=False, *, folding=False):
     optuna = pytest.importorskip("optuna")
     pytest.importorskip("torch")
     from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
@@ -132,7 +132,9 @@ def _composition_run(tmp_path, monkeypatch, crossover=False):
             c = p.get("composition")
             if c and getattr(self, "unchanged", False):
                 return ""
-            if c and crossover:
+            if c and "fold" in c:
+                self.edit = (p["i"], "fold", c["gain"])
+            elif c and crossover:
                 self.edit = (p["i"], c["transfers"][0]["trial"], c["gain"])
             else:
                 self.edit = (p["i"], c["donor_trial"], c["gain"]) if c else (p["i"],)
@@ -153,10 +155,14 @@ def _composition_run(tmp_path, monkeypatch, crossover=False):
             return [
                 0.01
                 if len(self.edit) == 1
-                else (0.30 if crossover else 0.15) * self.edit[-1]
+                else (0.30 if crossover else 0.05 if folding else 0.15) * self.edit[-1]
             ]
 
     session = Session()
+    if folding:
+        session.refinement_pool = object()
+        session.sparrow_stats = dict(positions=4, active=1, residual_ratio=.5, generated_positions=2, capture_digest="private")
+        session.donor_sparrow_stats = session.sparrow_stats
     monkeypatch.setattr(study, "first_token_monitor", lambda *_: session.kl)
 
     def propose(t):
@@ -168,6 +174,8 @@ def _composition_run(tmp_path, monkeypatch, crossover=False):
             "writers": [[t.number, 0]],
             "location": t.number,
         }
+        if folding:
+            p.update(fit="sparrow", span=1, source=t.number, gate=.3, strength=1., passes=1)
         if crossover:
             p.update(
                 fit="principal",
@@ -1719,3 +1727,26 @@ def test_joint_memory_can_anchor_ordinary_pair_when_only_token_fit_reaches_pilot
     specs = [p["composition"] for p in _additive(trials, [dict(trial=0, matches=10)], .1)]
     assert (specs[1]["anchor_trial"], specs[1]["donor_trial"]) == (2, 3)
     assert all(s["donor_trial"] != 2 for s in specs)
+
+
+def test_fold_budget_resume_and_diagnostics(tmp_path, monkeypatch):
+    from lucid2.search import audit, study
+
+    def execute(path, split):
+        session, run = _composition_run(path, monkeypatch, folding=True)
+        if split:
+            run(2, 1)
+        run(2, 3)
+        assert session.edit is None
+        report = study.ranking(path)
+        assert report["refinement_attempts"] == 3
+        payload = audit.payload(report)
+        trials = sorted(payload["trials"], key=lambda t: t["trial"])
+        assert len(trials) == 5
+        assert trials[2]["sparrow_stats"]["generated_positions"] == 2
+        assert "capture_digest" not in trials[2]["sparrow_stats"]
+        return [t["parameters"]["composition"] for t in trials[2:]]
+
+    uninterrupted = execute(tmp_path / "whole", False)
+    assert "fold" in uninterrupted[0] and "donor" in uninterrupted[1]
+    assert execute(tmp_path / "split", True) == uninterrupted

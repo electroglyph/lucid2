@@ -308,8 +308,20 @@ def _window_lines(params, packed):
 
 
 def _sparrow_lines(params, capture):
-    group = "Feed-forward" if params.get("branches") == "feed_forward" else "Attention"
+    group = {"feed_forward": "Feed-forward", "mixed": "Attention and feed-forward"}.get(
+        params.get("branches"), "Attention"
+    )
     lines = [f"- **Token writers** {group} outputs."]
+    if params.get("benign_null"):
+        lines.append(f"- **Reference energy protected** {params['benign_null']:.2%} requested.")
+    if params.get("slide"):
+        lines.append(f"- **Constant displacement** {params['slide']:g} calibration gaps per unit strength.")
+    if params.get("gain_aware"):
+        lines.append("- **Output gain compensation** Enabled for supported writers.")
+    if params.get("rendering") == "think":
+        lines.append("- **Generated reasoning calibration** Enabled.")
+    if params.get("rendering") == "multiturn":
+        lines.append(f"- **Multi-turn calibration** Reference multiplier {params.get('turn_weight', 1):g}.")
     if params.get("clip_feedback"):
         lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
         if capture and "feedback_clipped" in capture:
@@ -390,6 +402,11 @@ def _method_lines(row, title, modes):
                 f"  - {source} · writer {i}.{j} · "
                 f"{side} [{lo}, {hi}) · {spec['gain']:g} × {amount:.8g}"
             )
+    elif spec and "fold" in spec:
+        lines.append(
+            f"- **ComplianceScorer answer fold** Round {len(spec['fold']) + 1} on trial "
+            f"{spec['anchor_trial']} at gain {spec['gain']:g} using a separate labeled pool."
+        )
     elif spec:
         donor = spec["donor"]
         lines.append(

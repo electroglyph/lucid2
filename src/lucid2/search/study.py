@@ -309,7 +309,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     if getattr(propose, "centered_regression", None):
         bindings["centered_regression"] = propose.centered_regression
     if getattr(propose, "sparrow_plan", None):
-        bindings["sparrow_schedule"] = 4
+        bindings["sparrow_schedule"] = getattr(session, "sparrow_protocol", 5)
         bindings["sparrow_plan"] = propose.sparrow_plan
         bindings["sparrow_trials"] = propose.sparrow_trials
     if stock - principal:
@@ -434,7 +434,9 @@ def run_study(
 
                 trial.set_user_attr(
                     "phase_reason",
-                    "principal block probe"
+                    "compliance fold"
+                    if "fold" in refinement["composition"]
+                    else "principal block probe"
                     if refinement["composition"].get("probe")
                     else "principal move crossover"
                     if "transfers" in refinement["composition"]
@@ -836,7 +838,9 @@ def run_study(
                     )
                     study.set_user_attr("kl_noise", floors)
                 spec = params["composition"]
-                if spec.get("probe"):
+                if "fold" in spec:
+                    donors = "compliance fold"
+                elif spec.get("probe"):
                     donors = "principal block probe"
                 elif "transfers" in spec:
                     donors = ", ".join(f"#{m['trial']}" for m in spec["transfers"])

@@ -146,7 +146,7 @@ def _verify_members(bundle, stage=None, *, token=None):
             raise ValueError("Unexpected archive contents")
         for name, expected in checks.items():
             if not re.fullmatch(
-                r"(?:s3\.journal|s3\.json|run\.json|principal-[0-9a-f]{64}\.safetensors|(?:good|bad|evaluation|controls|holdout)\.jsonl|source/lucid2/(?:[\w-]+/)*[\w-]+\.(?:py|txt))",
+                r"(?:s3\.journal|s3\.json|run\.json|principal-[0-9a-f]{64}\.safetensors|(?:good|bad|evaluation|controls|holdout|refinement_pool)\.jsonl|source/lucid2/(?:[\w-]+/)*[\w-]+\.(?:py|txt))",
                 name,
             ):
                 raise ValueError("Invalid archive path")

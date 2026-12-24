@@ -466,6 +466,7 @@ def payload(report):
         "phase",
         "phase_reason",
         "window_source",
+        "variant_parent",
         "direction_probe",
         "endpoint_parent",
         "protection_parent",
@@ -539,7 +540,7 @@ def payload(report):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
                 if "feedback_clipped" in stats:
                     trial[key]["feedback_clipped"] = stats["feedback_clipped"]
-                for field in ("normalized_writers", "linear_attention_writers"):
+                for field in ("normalized_writers", "linear_attention_writers", "gain_writers", "generated_positions"):
                     if stats.get(field):
                         trial[key][field] = stats[field]
         if source.get("rejected"):

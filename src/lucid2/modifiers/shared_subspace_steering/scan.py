@@ -270,6 +270,22 @@ def measure(raw, layers, writers, tok, good, system, planes, outputs):
             cached = outputs.get((li, wi))
             if spec["kind"] == "norm":
                 spec["pointwise"] = pointwise_norm(post, wmod.out_features)
+                # Probe the effective scale, including centered RMS weights.
+                if (spec["pointwise"] and not isinstance(post, nn.LayerNorm)
+                        and isinstance(getattr(post, "weight", None), Tensor)):
+                    eps = getattr(post, "variance_epsilon", getattr(post, "eps", None))
+                    if eps is None and isinstance(post, nn.RMSNorm):
+                        eps = torch.finfo(post.weight.dtype).eps
+                    if isinstance(eps, (int, float)) and eps > 0:
+                        with torch.no_grad():
+                            ones = torch.ones_like(post.weight)[None]
+                            try:
+                                scale = post(ones).float().flatten() * (1 + eps) ** .5
+                            except (ValueError, TypeError, RuntimeError, AttributeError):
+                                scale = None
+                            if (scale is not None and scale.isfinite().all()
+                                    and scale.numel() == wmod.out_features):
+                                spec.update(rms_scale=scale.tolist(), rms_eps=float(eps))
             if (
                 spec["kind"] == "norm"
                 and cached is not None

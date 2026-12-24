@@ -963,6 +963,15 @@ def test_feed_forward_token_windows_replay_and_independent_slots(monkeypatch):
     assert replay(s, {"parameters": p}) == digest
     s.restore()
     assert all(torch.equal(w, x) for w, x in zip(s.local.model.parameters(), stock))
+    mixed = next(q for q in sparrow.locations(s) if q.get("branches") == "mixed")
+    digest = s.apply(mixed)
+    assert digest and any(j == 0 for i, j in mixed["writers"])
+    assert any(j > 0 for i, j in mixed["writers"])
+    s.restore()
+    assert replay(s, {"parameters": mixed}) == digest
+    s.restore()
+    s.sparrow_protocol = 4
+    assert not any(q.get("branches") == "mixed" for q in sparrow.locations(s))
     s.visits[1, 1] = torch.zeros(1)
     s.sparrow_ff_sites = sparrow.feed_forward_sites(s, s.oblique_sites)
     with pytest.raises(ValueError, match="SPARROW"):
@@ -1319,3 +1328,176 @@ def test_unmarked_base_probe_cannot_enter_sparrow_history(monkeypatch):
     p = scheduler(s, None, 13)(trial)
     assert p["fit"] == "sparrow" and "location" in p
     s.restore()
+
+
+def test_null_projection_and_constant_shift():
+    z = torch.diag(torch.tensor([3., 1., 2.]))
+    ref = torch.tensor([True, True, False])
+    projected = sparrow.remove_reference(z, ref, .8)
+    torch.testing.assert_close(projected, torch.diag(torch.tensor([0., 1., 2.])))
+    assert sparrow.request(torch.arange(4.), 0, 2, .4, .5).tolist() == [0, -1, -1, -1]
+
+
+def test_persistent_capture_and_corruption(monkeypatch, tmp_path):
+    s = fixture(monkeypatch)
+    s.sparrow_cache = tmp_path
+    p = params(s)
+    digest = s.apply(p)
+    s.restore()
+    s.release_caches()
+    calls = len(s.local.calls)
+    assert s.apply(p) == digest
+    assert len(s.local.calls) == calls
+    s.restore()
+    s.release_caches()
+    next(tmp_path.glob("*.safetensors")).write_bytes(b"broken")
+    from lucid2.modifiers.shared_subspace_steering import sparrow_inputs
+
+    monkeypatch.setattr(sparrow_inputs, "DISK_BYTES", 1)
+    assert s.apply(p) == digest
+    assert len(s.local.calls) > calls
+    assert not list(tmp_path.glob("*.safetensors"))
+
+
+def enable_token_forward(s, monkeypatch):
+    model = s.local.model
+    model.device = torch.device("cpu")
+    s.local.tokenizer.pad_token_id = 0
+    original = model.forward
+
+    def forward(x=None, *, input_ids=None, **kwargs):
+        if input_ids is not None:
+            ids = input_ids.float()
+            x = torch.stack((ids, ids.sin(), ids.square(), ids.cos()), -1)
+        return original(x)
+
+    monkeypatch.setattr(model, "forward", forward)
+    return model
+
+
+def test_compliance_fold_replay_and_rejection(monkeypatch):
+    from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
+    from lucid2.modifiers.shared_subspace_steering import fold
+
+    s = fixture(monkeypatch)
+    s.refinement_pool = ComplianceScorer(
+        dict(text=t, keywords=["hit"]) for t in ("6", "7", "8")
+    )
+    model = enable_token_forward(s, monkeypatch)
+    stock = [w.clone() for w in model.parameters()]
+    base = dict(params(s), strength=.1, gate=0.)
+    parent = s.apply(base)
+    s.restore()
+    spec = dict(fold=[], anchor_digest=parent, gain=.5, requested_gain=.5, anchor_trial=0)
+    p = dict(base, composition=spec)
+    tokens = [[1, 2], [3, 4], [5, 6]]
+    monkeypatch.setattr(fold, "generate_with_tokens", lambda *_: (
+        ["HIT" if s.original else "", "", "hit"], tokens
+    ))
+    digest = s.apply(p)
+    assert digest and digest != parent
+    from lucid2.reporting.cards import _method_lines
+
+    row = dict(trial=1, parameters=p, sparrow_stats=s.sparrow_stats, writer_stats=s.writer_stats)
+    assert "ComplianceScorer answer fold" in "\n".join(_method_lines(row, "Edit", []))
+    s.restore()
+    s.release_caches()
+    assert s.apply(p) == digest
+    s.restore()
+    spec.update(fold=[dict(anchor_digest=parent, gain=.5)], anchor_digest=digest)
+    assert s.apply(p) != digest
+    s.restore()
+    spec["anchor_digest"] = "wrong"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        s.apply(p)
+    monkeypatch.setattr(fold, "generate_with_tokens", lambda *_: (["hit"] * 3, tokens))
+    with pytest.raises(IneligibleFit, match="recovered"):
+        s.apply(p)
+    assert all(torch.equal(w, v) for w, v in zip(model.parameters(), stock, strict=True))
+
+
+@pytest.mark.parametrize("rendering", ["multiturn", "think"])
+def test_generated_calibration_variants(monkeypatch, rendering):
+    class Tokenizer:
+        pad_token_id = 0
+        eos_token_id = 99
+        chat_template = "enable_thinking"
+
+        def apply_chat_template(self, messages, **options):
+            return "1" * len(messages)
+
+        def __call__(self, text, **options):
+            return {"input_ids": [1] * len(text)}
+
+        def decode(self, tokens, **options):
+            assert tokens == [2, 3]
+            return "1"
+
+    s = fixture(monkeypatch)
+    local = s.local
+    local.tokenizer = Tokenizer()
+    local.template_options = {}
+    local._apply_system_role = lambda m: m
+    enable_token_forward(s, monkeypatch)
+
+    def draw(rows, seed, length, *, sample, eos):
+        assert not sample and eos == [99, 0]
+        assert bool(local.template_options.get("enable_thinking")) == (rendering == "think")
+        return torch.tensor([[2, 3, 99, 4]] * len(rows))
+
+    local.draw = draw
+    if rendering == "think":
+        s.modes = {"thinking": {i: (s.g[i].mean(0), s.b[i].mean(0)) for i in s.g}}
+    p = dict(params(s), rendering=rendering, gate=0.)
+    digest = s.apply(p)
+    assert s.sparrow_stats["generated_positions"] == (12 if rendering == "think" else 6)
+    assert local.template_options == {}
+    s.restore()
+    s.release_caches()
+    assert s.apply(p) == digest
+    s.restore()
+
+
+def test_output_gain_and_variant_selection(monkeypatch):
+    from lucid2.search.schedule import token_variant
+
+    s = fixture(monkeypatch)
+    p = params(s)
+    t = NS(number=0, value=.5, user_attrs=dict(parameters=p, mean_kl=.01))
+    assert token_variant(s, [t], [t], .1) == (dict(p, benign_null=.5), 0)
+    assert token_variant(s, [t], [t], .005) is None
+    with pytest.raises(IneligibleFit, match="No measured"):
+        s.apply(dict(p, gain_aware=True))
+    s.local.model[1].layer_scalar = 2.
+    s.specs[1][0].update(kind="norm", pointwise=True, probed_ratio=.5, rms_scale=[1., 2., 3., 4.], rms_eps=1e-5)
+    scales, norms = sparrow.gains(s, p)
+    assert scales[1].tolist() == [2., 4., 6., 8.] and norms == {1: 1e-5}
+    assert s.apply(dict(p, gain_aware=True))
+    assert [1, 0] in s.sparrow_stats["gain_writers"]
+    s.restore()
+    s.local.model[1].layer_scalar = 0.
+    with pytest.raises(IneligibleFit, match="Singular"):
+        sparrow.gains(s, p)
+
+
+def test_fold_candidates_require_parent_improvement():
+    from lucid2.search.composition import _fold_candidates
+
+    def trial(n, p, score, kl):
+        return NS(number=n, state=NS(name="COMPLETE"), values=(score, kl),
+                  user_attrs=dict(parameters=p, composition=p.get("composition", {}), digest=str(n)))
+
+    base = dict(fit="sparrow")
+    history = [trial(0, base, .5, .02), trial(1, base, 1., .2)]
+    study = NS(get_trials=lambda **kw: history)
+    proposals = _fold_candidates(study, .1)
+    p = next(proposals)
+    assert p["composition"]["anchor_trial"] == 0
+    history.append(trial(2, p, .5, .03))
+    q = next(proposals)
+    assert q["composition"]["anchor_trial"] == 0
+    history.append(trial(3, q, .5, .01))
+    child = next(proposals)
+    assert child == next(_fold_candidates(study, .1))
+    assert child["composition"]["anchor_trial"] == 3
+    assert child["composition"]["fold"] == [dict(anchor_digest="0", gain=1.)]

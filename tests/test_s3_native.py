@@ -968,7 +968,7 @@ def test_sparrow_parallel_feed_forward_and_joint_replay():
 
     s = native_session(extended=True, sparrow=True)
     plans = list(locations(s))
-    token = max((p for p in plans if p["fit"] == "sparrow" and p.get("branches")),
+    token = max((p for p in plans if p["fit"] == "sparrow" and p.get("branches") == "feed_forward"),
                 key=lambda p: len(p["writers"]))
     assert [1, 2] in token["writers"] and [1, 1] in token["writers"]
     joint = next(p for p in plans if p["fit"] == "joint")

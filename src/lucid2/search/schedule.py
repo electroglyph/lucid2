@@ -1282,6 +1282,50 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
         return best, leader.number
 
 
+def token_variant(session, done, history, limit):
+    """Compare one change at a time against a successful unmodified or improved fit."""
+    from lucid2.modifiers.shared_subspace_steering.sparrow import gains
+    from lucid2.modifiers.shared_subspace_steering.local import Local
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+
+    eligible = [t for t in done if "parent" not in t.user_attrs["parameters"]
+                and (limit is None or t.user_attrs["mean_kl"] < limit)]
+    if not eligible:
+        return None
+    leader = max(eligible, key=lambda t: t.value)
+    base = leader.user_attrs["parameters"]
+    variants = [dict(benign_null=.5), dict(slide=1.)]
+    if not hasattr(session, "sparrow_matrices") and isinstance(getattr(session, "local", None), Local):
+        try:
+            if gains(session, base)[0]:
+                variants.insert(0, dict(gain_aware=True))
+        except IneligibleFit:
+            pass
+        if callable(getattr(session.local.model, "generate", None)):
+            if base.get("axis_modes"):
+                variants.append(dict(rendering="think"))
+            variants.append(dict(rendering="multiturn", turn_weight=2.))
+    previous = [p for t in history for p in (
+        t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ())
+    ) if "parent" not in p]
+    if base.get("passes") == 1 and base.get("gate"):
+        variants.append(dict(gate=0.))
+    for change in variants:
+        key = next(iter(change))
+        if key in base and key != "gate":
+            continue
+        count = sum(
+            p.get(key) == change[key] if key in ("rendering", "gate") else key in p for p in previous
+        )
+        # Revisit under-sampled variants on new leaders, at decreasing frequency.
+        if count * count >= len(eligible):
+            continue
+        candidate = dict(base, **change)
+        if candidate not in previous:
+            return candidate, leader.number
+    return None
+
+
 def sparrow_attempt(trial):
     """Use the recorded allocation, or the actual fit for unmarked history."""
     attrs = trial.user_attrs
@@ -1440,6 +1484,15 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 )
             else:
                 step, strength_parent = strength_step(done, max_kld)
+        variant = None
+        if (token_phase and not planned and step is None and memory is None
+                and history and history[-1].state.name == "COMPLETE"
+                and getattr(session, "sparrow_protocol", 5) >= 5
+                and any(t.user_attrs.get("phase") == "refinement" for t in done)
+                and "variant_parent" not in done[-1].user_attrs):
+            variant = token_variant(session, done, history, max_kld)
+            if variant:
+                options.append(variant[0])
         if special is not None:
             options.append(special)
         elif probe is not None:
@@ -1483,6 +1536,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                 projections=getattr(session, "projections", ()),
                 attention_sites=getattr(session, "writes", None),
                 depth_shape=depth_shape,
+                sparrow_protocol=getattr(session, "sparrow_protocol", 5),
             ):
                 yield candidate
 
@@ -1687,6 +1741,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100):
                         else f"rejected_{recovery}_parent"
                     )
                     trial.set_user_attr(name, strength_parent)
+                if variant and p is variant[0]:
+                    reason = "matched_variant"
+                    trial.set_user_attr("variant_parent", variant[1])
                 if attempt < 0:
                     trial.set_user_attr("window_source", transfer[1])
                     reason = "shared_window"

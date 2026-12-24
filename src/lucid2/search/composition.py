@@ -303,7 +303,54 @@ def _probe_pair(trials, anchor, spec, limit):
     return None
 
 
+def _fold_candidates(study, limit):
+    """Reconsider successful children using fresh journal evidence after each attempt."""
+    attempted = set()
+    while True:
+        trials = study.get_trials(deepcopy=False)
+        by_id = {t.number: t for t in trials if t.state.name == "COMPLETE"}
+        eligible = []
+        for t in by_id.values():
+            p = t.user_attrs["parameters"]
+            spec = p.get("composition")
+            if (p["fit"] != "sparrow" or not t.values[1] < limit or not t.user_attrs.get("digest")
+                    or (spec is not None and "fold" not in spec)):
+                continue
+            if spec:
+                parent = by_id[spec["anchor_trial"]]
+                if (t.values[0], -t.values[1]) <= (parent.values[0], -parent.values[1]):
+                    continue
+            eligible.append(t)
+        for t in trials:
+            spec = t.user_attrs.get("composition", {})
+            if "fold" in spec and t.state.name in ("COMPLETE", "PRUNED"):
+                attempted.add((spec["anchor_digest"], spec["requested_gain"]))
+                if (t.state.name == "PRUNED" and not t.user_attrs.get("composition_probes")
+                        and t.user_attrs.get("skip_reason") != "Unchanged or duplicate composition"):
+                    attempted.update((spec["anchor_digest"], g) for g in (.5, 1.))
+        candidates = (
+            (t, gain) for t in sorted(eligible, key=lambda t: (-t.values[0], t.values[1], t.number))
+            for gain in (.5, 1.) if (t.user_attrs["digest"], gain) not in attempted
+        )
+        choice = next(candidates, None)
+        if choice is None:
+            return
+        t, gain = choice
+        attempted.add((t.user_attrs["digest"], gain))
+        p = t.user_attrs["parameters"].copy()
+        previous = p.pop("composition", None)
+        lineage = [] if previous is None else [
+            *previous["fold"], {k: previous[k] for k in ("anchor_digest", "gain")}
+        ]
+        yield dict(p, composition=dict(
+            fold=lineage, anchor_trial=t.number, anchor_digest=t.user_attrs["digest"],
+            requested_gain=gain, gain=gain,
+        ))
+
+
 def _identity(spec):
+    if "fold" in spec:
+        return spec["anchor_digest"], "fold", spec["requested_gain"]
     if "transfers" in spec:
         return spec["anchor_digest"], tuple(
             sorted(tuple(m["move"]) for m in spec["transfers"])
@@ -318,8 +365,9 @@ def candidates(study, trials, session, scorer, seed, limit, config):
     ]
     active = pilot_pool(base, limit, max(1, config.count))
     results = [{"trial": t.number, "matches": t.user_attrs["matches"]} for t in active]
+    folding = getattr(session, "refinement_pool", None) is not None
     if not (
-        next(_crossovers(base, results, limit), None)
+        folding or next(_crossovers(base, results, limit), None)
         or next(pairs(base, results, limit), None)
         or next(_block_probes(session, trials, base, results, limit), None)
     ):
@@ -360,7 +408,24 @@ def candidates(study, trials, session, scorer, seed, limit, config):
         _crossovers(base, results, limit),
         _block_probes(session, trials, base, results, limit),
     )
-    streams = principal, _additive(base, results, limit)
+    streams = [principal, _additive(base, results, limit)]
+    if folding:
+        streams.insert(0, _fold_candidates(study, limit))
+        # Continue after the last issued family, even when a new fold has
+        # become eligible between two iterations or across journal resume.
+        for trial in reversed(study.get_trials(deepcopy=False)):
+            spec = trial.user_attrs.get("composition")
+            if spec and trial.state.name in ("COMPLETE", "PRUNED"):
+                offset = 1 if "fold" in spec else 2 if "transfers" in spec else 0
+                streams = streams[offset:] + streams[:offset]
+                break
+
+        def remaining(stream):
+            for proposal in stream:
+                if _identity(proposal["composition"]) not in seen:
+                    yield proposal
+
+        streams = [remaining(stream) for stream in streams]
     for group in zip_longest(*streams):
         for params in group:
             if params is None:

@@ -121,6 +121,14 @@ def window(sites, source, span):
     return [[i, 0] for i in reversed(sites) if source - span < i <= source]
 
 
+def _mixed_window(session, source, span):
+    attention = window(getattr(session, "sparrow_sites", ()), source, span)
+    ff = _ff_window(session, source, span)
+    if not attention or not ff:
+        return []
+    return sorted(attention + ff, key=lambda w: (-w[0], w[1]))
+
+
 def locations(session):
     valid, scores = residual_contrasts(session.g, session.b)
     targets = sorted(valid, key=scores.get, reverse=True)
@@ -141,9 +149,12 @@ def locations(session):
     for offset in range(len(spans)):
         for index, t in enumerate(order):
             span = spans[(offset + index) % len(spans)]
-            for writers in (
+            windows = [
                 window(getattr(session, "sparrow_sites", ()), t, span), _ff_window(session, t, span)
-            ):
+            ]
+            if getattr(session, "sparrow_protocol", 5) >= 5:
+                windows.append(_mixed_window(session, t, span))
+            for branch, writers in zip(("attention", "feed_forward", "mixed"), windows):
                 key = t, tuple(map(tuple, writers))
                 if not writers or key in seen:
                     continue
@@ -151,7 +162,7 @@ def locations(session):
                 feedback = len(writers) > 1 and not hasattr(session, "sparrow_matrices")
                 yield {
                     "fit": "sparrow",
-                    **({"branches": "feed_forward"} if writers[0][1] else {}),
+                    **({"branches": branch} if branch != "attention" else {}),
                     **({"clip_feedback": True} if feedback else {}),
                     **({"axis_modes": labels.copy()} if labels else {}),
                     **({"aligned_modes": True} if len(labels) > 1 else {}),
@@ -177,6 +188,8 @@ def _linear_attention(session, i):
 
 
 def _valid_window(session, p):
+    if p.get("branches") == "mixed":
+        return p["writers"] == _mixed_window(session, p["source"], p["span"])
     if "branches" in p:
         return p["branches"] == "feed_forward" and p["writers"] == _ff_window(
             session, p["source"], p["span"]
@@ -205,10 +218,11 @@ def validate(session, p):
         "passes",
     }
     allowed = required | {"location", "storage_policy", "axis_modes", "aligned_modes"}
+    allowed.update(("benign_null", "slide"))
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     else:
-        allowed.update(("branches", "clip_feedback"))
+        allowed.update(("branches", "clip_feedback", "gain_aware", "rendering", "turn_weight"))
         if "parent" in p and getattr(session, "memory", None):
             allowed.update(("parent", "read", "write", "balance", "protect_read"))
             if (
@@ -223,6 +237,11 @@ def validate(session, p):
                 raise ValueError("Invalid SPARROW memory gains")
     if (
         not required <= p.keys()
+        or not 0 <= p.get("benign_null", 0) < 1
+        or ("slide" in p and (not math.isfinite(p["slide"]) or not p["slide"]))
+        or ("gain_aware" in p and p["gain_aware"] is not True)
+        or ("rendering" in p and p["rendering"] not in ("think", "multiturn"))
+        or ("turn_weight" in p and (p.get("rendering") != "multiturn" or not 0 < p["turn_weight"] < math.inf))
         or type(p["source"]) is not int
         or p["source"] not in session.g
         or type(p["span"]) is not int
@@ -315,7 +334,7 @@ class _TrimmedCapture(Exception):
     """A decoder may apply its final-logit shortcut inside earlier blocks."""
 
 
-def _capture(session, plan, source, writers, axis=None):
+def _capture(session, plan, source, writers, axis=None, *, norms=None, states=False):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
     layers = local.get_layers()
@@ -361,7 +380,7 @@ def _capture(session, plan, source, writers, axis=None):
         flat = value.reshape(b * length, features)
         index = ends if key == "ends" else positions
         data = flat.index_select(0, index.to(flat.device)).float()
-        if key == "projection":
+        if key == "projection" and not states:
             data = data @ axis.flatten().to(data)
         current.add(key)
         if key not in saved:
@@ -375,7 +394,7 @@ def _capture(session, plan, source, writers, axis=None):
 
         def target(_, args, out):
             record(
-                "ends" if axis is None else "projection",
+                "ends" if axis is None and not states else "projection",
                 out[0] if isinstance(out, tuple) else out,
                 streams * width,
             )
@@ -388,6 +407,13 @@ def _capture(session, plan, source, writers, axis=None):
                 record(i, writer_input(args, kwargs), session.x[_site(i)].size(-1))
 
             stack.enter_context(writer.register_forward_pre_hook(capture_input, with_kwargs=True))
+            if norms and i in norms:
+                def rms(module, args, out, i=i):
+                    if not torch.is_tensor(out) or out.size(-1) != width:
+                        raise IneligibleFit("Unsupported normalization input")
+                    value = (out.float().square().mean(-1, keepdim=True) + norms[i]).rsqrt()
+                    record(("rms", i), value, 1)
+                stack.enter_context(writer.register_forward_hook(rms))
             if i in connections:
                 module, slot = connections[i]
 
@@ -402,7 +428,12 @@ def _capture(session, plan, source, writers, axis=None):
             current = set()
             ends = torch.arange(b) * length + last
             try:
-                if retry or not callable(full_forward):
+                if isinstance(batch, dict):
+                    from .targets import last_logit_options
+                    device = local.model.device
+                    local.model(**{k: v.to(device) for k, v in batch.items()},
+                                use_cache=False, **last_logit_options(local.model))
+                elif retry or not callable(full_forward):
                     local.get_logits(batch)
                 else:
                     full_forward(batch)
@@ -411,10 +442,14 @@ def _capture(session, plan, source, writers, axis=None):
                 # A second mismatch must fail the ordinary alignment checks.
                 retry = False
                 current.clear()
-                full_forward(batch)
-            if len(current) != 1 + len(writers) * (2 if connections else 1):
+                if isinstance(batch, dict):
+                    local.model(**{k: v.to(device) for k, v in batch.items()}, use_cache=False)
+                else:
+                    full_forward(batch)
+            expected = 1 + len(writers) * (2 if connections else 1)
+            if len(current) != expected + sum(i in (norms or {}) for i in writers):
                 raise IneligibleFit("Missing SPARROW capture")
-            start += b if axis is None else len(positions)
+            start += b if axis is None and not states else len(positions)
     return saved
 
 
@@ -428,10 +463,13 @@ def axis_and_target(good, bad):
     return axis.reshape(-1, axis.size(-1)), (g * axis).sum(), gap
 
 
-def request(projections, center, gap, gate):
+def request(projections, center, gap, gate, slide=None):
     shift = center - projections
-    if gate > 0:
-        shift = shift * (-shift / gap > gate)
+    active = -shift / gap > gate if gate > 0 else None
+    if slide is not None:
+        shift = torch.full_like(shift, -slide * gap)
+    if active is not None:
+        shift = shift * active
     if not torch.isfinite(shift).all():
         raise IneligibleFit("Nonfinite SPARROW projection")
     if not shift.any():
@@ -441,6 +479,29 @@ def request(projections, center, gap, gate):
 
 class InactiveWriter(IneligibleFit):
     """An exact zero contribution leaves the residual available to other writers."""
+
+
+def remove_reference(z, reference, share):
+    """Remove the smallest principal subspace covering the requested input energy."""
+    x = z[reference].double()
+    dual = x.size(0) < x.size(1)
+    try:
+        energy, vectors = torch.linalg.eigh(x @ x.T if dual else x.T @ x)
+    except torch.linalg.LinAlgError as exc:
+        raise IneligibleFit("SPARROW reference decomposition failed") from exc
+    energy = energy.flip(0).clamp_min(0)
+    total = energy.sum()
+    if not torch.isfinite(total) or total <= 0:
+        raise InactiveWriter("No reference energy")
+    rank = int(torch.searchsorted(energy.cumsum(0), share * total)) + 1
+    u = vectors[:, -rank:]
+    if dual:
+        u = (x.T @ u) / energy[:rank].flip(0).sqrt()
+    design = z.double()
+    result = torch.addmm(design, design @ u, u.T, alpha=-1)
+    if result.norm() <= design.norm() * 1e-10:
+        raise InactiveWriter("Reference protection removed all writer energy")
+    return result.to(z)
 
 
 def ridge(z, y, weights, penalty, factor=None):
@@ -480,10 +541,12 @@ def ridge(z, y, weights, penalty, factor=None):
     return result, factor
 
 
-def backfit(shift, reference, inputs, p, *, scale=None):
+def backfit(shift, reference, inputs, p, *, scale=None, turns=None):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
     weights[reference] = p["reference_weight"]
+    if turns is not None:
+        weights[turns & reference] *= p.get("turn_weight", 1.)
     factors = {}
     predictions = {}
     residual = None
@@ -506,6 +569,8 @@ def backfit(shift, reference, inputs, p, *, scale=None):
             y = (residual * a[:, :, None]).sum(1) / power[:, None]
             w = weights * raw.double().square().sum(1).clamp_min(1e-6)
             try:
+                if p.get("benign_null"):
+                    z = remove_reference(z, reference, p["benign_null"])
                 factor, chol = ridge(z, y, w, p["ridge"], systems.pop(i, None))
                 if step + 1 < p["passes"] and chol.nbytes <= remaining:
                     systems[i] = chol
@@ -559,16 +624,65 @@ def shared_axis(pairs, *, require_alignment=True):
     return axis, (centers.mean(0) * axis).sum(), gap
 
 
+def gains(session, p):
+    """First-order diagonal gain of a measured RMS consumer and scalar residual chain."""
+    if session.injection or hasattr(session, "sparrow_matrices"):
+        return {}, {}
+    layers = session.local.get_layers()
+    scales, norms = {}, {}
+    for i, j in p["writers"]:
+        key = writer_key(i, j)
+        spec = session.specs.get(i, {}).get(j, {})
+        if spec.get("kind") == "norm" and "rms_scale" not in spec:
+            continue
+        scale = torch.tensor(spec.get("rms_scale", 1.), dtype=torch.float32)
+        for layer in layers[i:p["source"] + 1]:
+            scalar = getattr(layer, "layer_scalar", None)
+            if scalar is not None:
+                if not isinstance(scalar, (int, float, torch.Tensor)) or torch.as_tensor(scalar).numel() != 1:
+                    raise IneligibleFit("Unsupported residual gain")
+                scale *= float(scalar)
+        if not scale.isfinite().all() or (scale.abs() < 1e-6).any():
+            raise IneligibleFit("Singular SPARROW output gain")
+        if "rms_scale" in spec:
+            norms[key] = spec["rms_eps"]
+        if key in norms or (scale != 1).any():
+            scales[key] = scale
+    return scales, norms
+
+
 def prepare(session, p, cache):
+    from .sparrow_inputs import calibration_plan, capture_group
+
     source = p["source"]
     plans, pairs = [], []
-    limit = MAX_ROWS // (1 + len(p.get("axis_modes", ())))
+    rendering = p.get("rendering")
+    labels = p.get("axis_modes", ())
+    if rendering == "think" and not labels:
+        raise IneligibleFit("No reasoning calibration mode")
+    if rendering and not callable(getattr(session.local, "draw", None)):
+        raise IneligibleFit("No generation backend for SPARROW calibration")
+    extra = len(labels) if rendering == "think" else int(bool(rendering))
+    limit = MAX_ROWS // (1 + len(labels) + extra)
     for label, context in modes(session, p):
         with context:
             plans.append(_plan(session, limit))
+    standard = len(plans)
+    if rendering:
+        # The session invalidates this cache on any decoder weight change.
+        # Strength retries can reuse stock draws with the same prompt layout.
+        prompt_key = tuple(part[2:] for part in plans)
+        if cache.get("generated_key") != prompt_key:
+            generated = []
+            for label, context in modes(session, p):
+                if (label == "primary") == (rendering == "multiturn"):
+                    with context:
+                        generated.append(calibration_plan(session, rendering, limit))
+            cache.update(generated_key=prompt_key, generated=generated)
+        plans.extend(cache["generated"])
     digest, layout = plans[0][2:]
     if len(plans) > 1:
-        digest = hashlib.sha256(repr((p["axis_modes"], [x[2] for x in plans])).encode()).hexdigest()
+        digest = hashlib.sha256(repr((labels, [x[2] for x in plans])).encode()).hexdigest()
         layout = tuple(x[3] for x in plans)
     feedback = p.get("clip_feedback", False)
     capture_key = digest, layout
@@ -578,7 +692,7 @@ def prepare(session, p, cache):
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
     reference = torch.cat([x[1] for x in plans])
-    for (label, context), (plan, *_) in zip(modes(session, p), plans, strict=True):
+    for (label, context), (plan, *_) in zip(modes(session, p), plans[:standard], strict=True):
         good, bad = session.g[source], session.b[source]
         if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
             with context:
@@ -590,11 +704,26 @@ def prepare(session, p, cache):
     # Historical recipes used only the pooled separation check.
     axis, center, gap = shared_axis(pairs, require_alignment=p.get("aligned_modes", False))
 
+    scales, norms = gains(session, p) if p.get("gain_aware") else ({}, {})
+    if p.get("gain_aware") and not scales:
+        raise IneligibleFit("No measured SPARROW output gain")
+    axes = {i: axis / scale for i, scale in scales.items()}
+    turns = None
+    if rendering == "multiturn":
+        turns = torch.zeros_like(reference)
+        turns[-len(plans[-1][1]):] = True
+
     def collect(group):
+        key = capture_key, source, norms
+        return capture_group(session, key, group, axis, lambda: capture(group))
+
+    def capture(group):
         parts = []
-        for (_, context), (plan, *_) in zip(modes(session, p), plans, strict=True):
+        contexts = [ctx for _, ctx in modes(session, p)] + [nullcontext() for _ in range(extra)]
+        for context, (plan, *_) in zip(contexts, plans, strict=True):
             with context:
-                parts.append(_capture(session, plan, source, group, axis))
+                options = {"norms": norms} if norms else {}
+                parts.append(_capture(session, plan, source, group, axis, **options))
         if len(parts) == 1:
             return parts[0]
         return {k: torch.cat([part[k] for part in parts]) for k in parts[0]}
@@ -613,7 +742,7 @@ def prepare(session, p, cache):
         data = collect(groups[0])
         if feedback and len(groups) == 1 and sum(v.nbytes for v in data.values()) <= CACHE_BYTES:
             cache["token_inputs"] = data
-    shift = request(data["projection"], center, gap, p["gate"])
+    shift = request(data["projection"], center, gap, p["gate"], p.get("slide"))
 
     def inputs(i):
         if i not in data:
@@ -622,7 +751,7 @@ def prepare(session, p, cache):
             data.update(collect(group))
             data.pop("projection")
         if not session.injection:
-            reach = torch.ones(len(reference), 1)
+            reach = data["rms", i] if i in norms else torch.ones(len(reference), 1)
             return data[i], reach, reach
         raw = data["reach", i]
         reach = raw
@@ -639,12 +768,12 @@ def prepare(session, p, cache):
         if key not in caps:
             weight = _writer(session, key).weight
             caps[key] = DEFAULT_UPDATE_LIMIT * weight.float().norm()
-        amount = _amount(axis, factor.T.float(), caps[key], p["strength"])
+        amount = _amount(axes.get(key, axis), factor.T.float(), caps[key], p["strength"])
         if amount < p["strength"]:
             clipped.add(key)
         return amount / p["strength"]
 
-    factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None)
+    factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None, turns=turns)
     # Avoid materializing the full token × stream × hidden residual.
     small = residual.flatten(0, 1)
     energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
@@ -654,6 +783,10 @@ def prepare(session, p, cache):
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
+    if scales:
+        stats["gain_writers"] = [list(_site(i)) for i in factors if i in scales]
+    if rendering:
+        stats["generated_positions"] = sum(len(part[1]) for part in plans[standard:])
     if feedback:
         stats["feedback_clipped"] = len(clipped)
         cache["fit_strength"] = p["strength"]
@@ -667,7 +800,8 @@ def prepare(session, p, cache):
         raise IneligibleFit("Nonfinite SPARROW residual")
     session.sparrow_stats = stats
     cache["sparrow_capture"] = digest, layout
-    cache["sparrow"] = axis, factors, stats
+    basis = {i: axes.get(i, axis) for i in factors} if axes else axis
+    cache["sparrow"] = basis, factors, stats
     return cache["sparrow"]
 
 
@@ -694,6 +828,8 @@ def projection(prepared, i, weight, strength):
     axis, factors, _ = prepared
     if i not in factors:
         raise InactiveWriter("No SPARROW contribution on final pass")
+    if isinstance(axis, dict):
+        axis = axis[i]
     coeff = factors[i].T.float()
     amount = _amount(axis, coeff, DEFAULT_UPDATE_LIMIT * weight.float().norm(), strength)
     return (

@@ -5,6 +5,8 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 
 [Export the selected trial](/getting-started#resume-export-and-replay) before choosing how to distribute it.
 
+For a study with [answer refinement](/search#compliancescorer-answer-refinement), repeat the original `--refinement-pool` on resume and export. The pool fingerprint participates in study identity. Replay rebuilds the fold lineage and checks each parent digest. Restored study archives include the labeled pool, so keep those archives private. Exported weights need no pool at inference.
+
 | Artifact | Purpose | Also needed |
 | --- | --- | --- |
 | Full export | Load the edited checkpoint | Compatible inference backend |

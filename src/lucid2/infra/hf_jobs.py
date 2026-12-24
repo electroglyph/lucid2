@@ -103,6 +103,7 @@ class HFJobSpec:
     min_improvement: Optional[float] = None
     early_stop_patience: Optional[int] = None
     holdout: Optional[str] = None
+    refinement_pool: Optional[str] = None
     archive: bool = True
     archive_repo: Optional[str] = None
     finalist_count: Optional[int] = None
@@ -221,7 +222,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
         args.extend(["--startup", str(spec.n_startup_trials)])
-    for name in ("archive_repo", "holdout", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
+    for name in ("archive_repo", "holdout", "refinement_pool", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
         value = getattr(spec, name)
         if value is not None:
             args.extend(["--" + name.replace("_", "-"), str(value)])
@@ -571,6 +572,7 @@ def run_hf_job(
     min_improvement: Optional[float] = None,
     early_stop_patience: Optional[int] = None,
     holdout: Optional[str] = None,
+    refinement_pool: Optional[str] = None,
     archive: bool = True,
     archive_repo: Optional[str] = None,
     finalist_count: Optional[int] = None,
@@ -630,6 +632,7 @@ def run_hf_job(
         min_improvement=min_improvement,
         early_stop_patience=early_stop_patience,
         holdout=holdout,
+        refinement_pool=refinement_pool,
         archive=archive,
         archive_repo=archive_repo,
         finalist_count=finalist_count,

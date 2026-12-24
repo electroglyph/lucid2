@@ -20,6 +20,8 @@ Add `--upload-diagnostics` to publish compact screening progress, the final audi
 
 ## SPARROW search
 
+Add `--refinement-pool ./pool.jsonl` with a positive refinement budget to enable [ComplianceScorer answer folding](/search#compliancescorer-answer-refinement). For a remote job supply a source accessible to that job.
+
 ```sh
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 50 --trials 0 --refinement-trials 0
 lucid2 hf-job run org/base org/steered --sparrow-trials 50 --trials 0 --refinement-trials 0 --dry-run
