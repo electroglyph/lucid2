@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ComplianceScorer adaptation of SPARROW FoldVector (e3fcaf8)."""
 
+import math
+
 import torch
 
 from . import routing, sparrow
@@ -125,13 +127,20 @@ def compose(session, anchor, spec, cache):
     if (not getattr(session, "refinement_pool", None) or session.codec is not None
             or anchor["fit"] != "sparrow" or anchor.get("temporal")):
         raise IneligibleFit("Compliance folding requires a separate pool and native SPARROW writers")
+    history = spec["fold"]
+    if not isinstance(history, list) or any(
+        not isinstance(stage, dict) or set(stage) != {"anchor_digest", "gain"}
+        or type(stage["gain"]) not in (int, float) or not 0 < stage["gain"] < math.inf
+        for stage in history
+    ):
+        raise ValueError("Invalid compliance fold history")
     if cache is None:
         cache = {}
     if "fold_stock" not in cache:
         cache["fold_stock"] = answers(session)[0]
     ever = [not hit for hit in cache["fold_stock"]]
     digest = session.apply(anchor)
-    for n, stage in enumerate([*spec["fold"], spec]):
+    for n, stage in enumerate([*history, spec]):
         if not digest or digest != stage["anchor_digest"]:
             raise ValueError("Compliance fold parent replay digest mismatch")
         key = ("fold", n, digest)

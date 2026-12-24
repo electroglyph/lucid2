@@ -827,7 +827,7 @@ def gains(session, p):
 
 
 def prepare(session, p, cache):
-    from .sparrow_inputs import calibration_plan, capture_group
+    from .sparrow_inputs import calibration_plan, capture_group, draw_key
 
     source = p["source"]
     plans, pairs = [], []
@@ -853,7 +853,7 @@ def prepare(session, p, cache):
     if rendering:
         # The session invalidates this cache on any decoder weight change.
         # Strength retries can reuse stock draws with the same prompt layout.
-        prompt_key = tuple(part[2:] for part in plans)
+        prompt_key = draw_key(session.local, rendering, limit), tuple(part[2:] for part in plans)
         if cache.get("generated_key") != prompt_key:
             generated = []
             for label, context in modes(session, p):

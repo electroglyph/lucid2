@@ -58,7 +58,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.axis_modes` | Additional modes used for a shared direction. Absent for primary-only fitting. |
 | `parameters.gate`, `slide`, `benign_null`, `gain_aware` | Gate threshold and optional constant shift, protected reference energy share and gain compensation. See [matched variants](/search#matched-sparrow-variants). |
 | `parameters.rendering`, `turn_weight` | Optional generated calibration and the reference multiplier for final turns. Replay regenerates calibration inputs from stock. |
-| `parameters.composition.fold` | Earlier fold stages, in replay order. An empty list marks the first fold. The current stage uses `anchor_digest` and `gain` in the composition. |
+| `parameters.composition.fold` | Earlier fold stages, in replay order. Each stage must contain its parent digest and a finite positive gain. An empty list marks the first fold. The current stage uses `anchor_digest` and `gain` in the composition. |
 | `fold_version` | Version 3 shares a correction per block and preserves requested router protection. Earlier fold studies cannot resume or replay on 0.15.17. |
 | `parameters.composition.disjoint` | The scheduler promoted this SPARROW pair because the deployed writer sets were disjoint. Replay uses the recorded final `gain`, which can be below the requested 1. |
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |

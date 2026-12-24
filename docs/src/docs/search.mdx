@@ -235,7 +235,7 @@ result = realign(
 
 ### How a fold earns another round
 
-1. Start with an eligible SPARROW edit. Generate stock and parent answers on the pool with the study seed and generation limit. Replay and verify each earlier parent in a multi-round fold.
+1. Start with an eligible SPARROW edit. Generate stock and parent answers on the pool with the study seed and generation limit. Check that every earlier gain is finite and positive before generating any answers. Replay and verify each earlier parent in a multi-round fold.
 2. Track each row’s match history. Compare currently matched rows that previously missed with current misses. A fold needs answer tokens in both groups. If the contrast is missing, Lucid2 skips that fit.
 3. Estimate the direction from current misses toward recovered matches using states that predict answer tokens. The first state is the final prompt position. Sampling retains up to 40,000 predictor positions. Rows that have ever missed receive the shift target. Consistently matched rows receive a zero target with weight 30.
 4. Fit active parent writers that still have their original factors. Skip writers whose factors were replaced by a memory update. Folds preserve requested router protection by projecting the correction away from the router’s row space at eligible attention writers. Writers in the same block share one residual and retain supported gain compensation. Lucid2 bounds the combined update relative to stock and rounds through the original storage path.

@@ -91,7 +91,7 @@ To reuse token captures on the same machine, set `LUCID2_SPARROW_CACHE` in the w
 LUCID2_SPARROW_CACHE=./private-cache lucid2 run ./model --work-dir cached-study --sparrow
 ```
 
-From 0.15.17, the capture key includes auxiliary decoder inputs such as position IDs. A change to these tensors requires a fresh capture even when token IDs and masks match.
+From 0.15.17, the capture key includes auxiliary decoder inputs such as position IDs. A change to these tensors requires a fresh capture even when token IDs and masks match. From 0.15.18, generated calibration also checks the stop tokens, generation limit, seed and template settings before reusing answers. Generated token captures distinguish batch size and padding ID even when the same answer tokens were sampled.
 
 Lucid2 discards captures with missing, malformed or mismatched checksums and recomputes them. Each namespace has a soft 8 GiB limit. Different package versions and study inputs can create separate namespaces. Once a namespace fills, additional captures run without being saved. Deleting the cache leaves the journal and exported weights intact.
 

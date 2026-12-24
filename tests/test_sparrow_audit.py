@@ -236,3 +236,70 @@ def test_reject_incompatible_fold_before_model_load(tmp_path, monkeypatch, progr
     recovery = dict(study="fixture", architecture={}) if progress else None
     with pytest.raises(ValueError, match="Incompatible SPARROW fold protocol"):
         runner.run_search(model, work_dir=tmp_path / "study", refinement_pool="fixture", recovery=recovery)
+
+
+@pytest.mark.parametrize("change", ["stop", "length"])
+def test_generated_cache_tracks_draw_settings(monkeypatch, tmp_path, change):
+    from dataclasses import replace
+
+    s = fixtures.fixture(monkeypatch)
+    local = s.local
+    fixtures.enable_token_forward(s, monkeypatch)
+    local.tokenizer.eos_token_id = 99
+    local.tokenizer.chat_template = "enable_thinking"
+    local.template_options = {}
+    local.model.generation_config = NS(eos_token_id=99)
+    s.modes = {"thinking": {i: (s.g[i].mean(0), s.b[i].mean(0)) for i in s.g}}
+    s.sparrow_cache = tmp_path
+    draws = []
+
+    def draw(rows, seed, length, *, sample, eos):
+        draws.append(length)
+        return torch.tensor([[2, 3, 99]] * len(rows))[:, :length]
+
+    local.draw = draw
+    p = dict(fixtures.params(s), rendering="think", gate=0.)
+    first = s.apply(p)
+    assert s.sparrow_stats["generated_positions"] == 12
+    s.restore()
+    assert s.apply(p) == first and len(draws) == 3
+    s.restore()
+    if change == "stop":
+        local.model.generation_config.eos_token_id = 3
+    else:
+        local.settings = replace(local.settings, max_tokens=1)
+    second = s.apply(p)
+    positions = s.sparrow_stats["generated_positions"]
+    s.restore()
+    s.release_caches()
+    s.sparrow_cache = None
+    assert s.apply(p) == second != first
+    assert s.sparrow_stats["generated_positions"] == positions == 6
+    s.restore()
+
+
+@pytest.mark.parametrize("gain", [0., -.5, float("nan"), float("inf")])
+def test_fold_rejects_invalid_ancestor_before_generation(monkeypatch, gain):
+    from lucid2.modifiers.shared_subspace_steering import fold
+
+    s = fixtures.fixture(monkeypatch)
+    s.refinement_pool = NS(prompts=["1", "2"])
+    monkeypatch.setattr(fold, "answers", lambda *_: pytest.fail("generated for invalid fold"))
+    spec = dict(fold=[dict(anchor_digest="parent", gain=gain)], anchor_digest="child", gain=.5)
+    with pytest.raises(ValueError, match="fold"):
+        s.apply(dict(fixtures.params(s), composition=spec))
+    assert not s.original
+
+
+def test_generated_capture_distinguishes_physical_padding(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.sparrow_inputs import calibration_plan
+
+    s = fixtures.fixture(monkeypatch)
+    s.local.tokenizer.eos_token_id = 99
+    s.local.draw = lambda rows, *a, **kw: torch.tensor([[2, 3]] * len(rows))
+    s.local.tokenizer.pad_token_id = 0
+    plan, _, logical, layout = calibration_plan(s, "think", 100)
+    s.local.tokenizer.pad_token_id = 8
+    other, _, same, changed = calibration_plan(s, "think", 100)
+    assert not torch.equal(plan[0][0]["input_ids"], other[0][0]["input_ids"])
+    assert logical == same and layout != changed

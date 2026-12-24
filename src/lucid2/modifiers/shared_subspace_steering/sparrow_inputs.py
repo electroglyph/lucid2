@@ -103,6 +103,17 @@ def generated_plan(local, prompts, answers, flags, *, turns=False, limit=None):
     return plan, torch.tensor(indices), digest.hexdigest()
 
 
+def draw_key(local, rendering, limit):
+    """Track generation inputs that can change without changing prompt tokens."""
+    return (
+        rendering, limit, local.batch_size, local.settings.seed, local.settings.max_tokens,
+        tuple(generation_stops(local)), local.tokenizer.pad_token_id,
+        repr(getattr(local.model, "generation_config", None)),
+        repr(getattr(local.tokenizer, "chat_template", None)),
+        repr(getattr(local, "template_options", None)),
+    )
+
+
 def calibration_plan(session, rendering, limit):
     from .engine import Prompt
 
@@ -123,7 +134,9 @@ def calibration_plan(session, rendering, limit):
     reference = torch.tensor(flags)[index]
     if not reference.any() or reference.all():
         raise IneligibleFit("Generated calibration needs both groups")
-    return plan, reference, digest, digest
+    # Logical IDs exclude padding. The physical batches are deterministic
+    # given the sequences, batch size and left-padding value.
+    return plan, reference, digest, (digest, local.batch_size, local.tokenizer.pad_token_id)
 
 
 def capture_group(session, key, writers, axis, collect):
