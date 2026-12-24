@@ -1,0 +1,89 @@
+# Lucid2 changelog
+
+This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
+
+## 0.15.19
+
+- Fixed SPARROW stream probes on native decoders by using native prefill.
+- On NemoChonk-Nano-95B-A7B-Preview, synthetic updates to all 40 block-scaled output matrices matched independent FP8 rounding. A five-matrix composition reproduced its digest on replay and preserved multi-token KL after export and reload. This check did not measure compliance.
+
+## 0.15.18
+
+- Fixed stale generated calibration after changes to generation settings and distinguished padded batches in the capture cache.
+- Added validation of earlier fold gains before replay.
+
+## 0.15.17
+
+- Answer folds now preserve requested router protection and skip writers whose factors were replaced by memory refinement.
+- Included auxiliary decoder inputs in capture keys and rejected nonfinite projections during slide fitting.
+- Use a fresh study directory when upgrading a study with a refinement pool. Fold protocol 3 cannot resume or replay earlier folds.
+
+## 0.15.16
+
+- Extended independent anchor and donor gains to supported encoded writers. CPU fixtures covered native block scales, shared packed experts, NVFP4, ModelOpt FP4, FP8, INT8, fractional Q4, rotated ternary and PTQ1_0.
+- Preserved hybrid writer dependencies when removing writers during SPARROW refinement.
+
+## 0.15.15
+
+- Added SPARROW memory gain refinement, writer removal, slide tuning and paired parent comparisons. Paired checks can increase generation time within the same attempt budget.
+
+## 0.15.14
+
+- Kept competitive lower-KL finalists within the paired compliance tolerance.
+
+## 0.15.13
+
+- Restored PyTorch storage alignment when loading disk captures to make cached and fresh solves reproducible. Start a fresh study if an earlier cached fit fails digest verification.
+
+## 0.15.12
+
+- Added checks that an attention write affects router logits and that shared expert gates align with the correct tokens.
+
+## 0.15.11
+
+- Added attention windows grouped by recurrent capability and router protection trials on eligible native models.
+- Added early full-gain composition trials for SPARROW edits with disjoint deployed writers.
+
+## 0.15.10
+
+- Added shared writers with a verified sigmoid gate and measured cross-stream transport for parallel residual models. A reduced Qwen4 MoE fixture covered combined fitting.
+
+## 0.15.9
+
+- Preserved competitive low-KL edits during finalist selection and added reporting for paired rounds.
+
+## 0.15.8
+
+- Added SPARROW fitting through verified causal depthwise filters and repeated visits to the same physical writer. Inkling-2-Mini checks covered filters, cache slots and sampled projections. Combined fitting and replay used synthetic looped blocks.
+
+## 0.15.7
+
+- Added `selection_max_kld` to rerun paired selection under a stricter KL cutoff on a completed journal.
+
+## 0.15.6
+
+- Added smaller row-batch retries for wide packed scale solves after hipBLAS allocation failures.
+
+## 0.15.5
+
+- Retired ridge redirection and the oblique depth basis from new searches. Joint and oblique fits now start with local directions.
+
+## 0.15.4
+
+- Included S³ journals in diagnostic uploads and added Hub recovery for interrupted refinement.
+
+## 0.15.3
+
+- Extended stock continuation protection to PTQ1_0 regression.
+
+## 0.15.2
+
+- Added stock continuation protection for eligible single-stream regression fits.
+
+## 0.15.1
+
+- Fixed native SPARROW capture and cache invalidation. Writers in the same block now share one fold target.
+
+## 0.15.0
+
+- Expanded SPARROW token fitting and added optional answer refinement using ComplianceScorer and a separate labeled pool.
