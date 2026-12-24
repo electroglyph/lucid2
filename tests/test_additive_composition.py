@@ -186,13 +186,14 @@ def _composition_run(tmp_path, monkeypatch, crossover=False, *, folding=False):
         t.set_user_attr("digest", session.apply(p))
         return p
 
-    def run(budget, extra, diagnostics=None, recovery=None):
+    def run(budget, extra, diagnostics=None, recovery=None, selection_max_kld=None):
         return study.run_study(
             tmp_path,
             identity={"fixture": 1},
             budget=budget,
             refinement_trials=extra,
             recovery=recovery,
+            selection_max_kld=selection_max_kld,
             diagnostics=diagnostics,
             seed=42,
             applied=True,
@@ -1769,3 +1770,24 @@ def test_progress_recovery(tmp_path, monkeypatch):
     assert run(2, 1, recovery=report).number == 2
     assert study.ranking(tmp_path)["attempts"] == 3
     assert run(2, 1).number == 2
+
+
+def test_stricter_selection_reuses_screening(tmp_path, monkeypatch):
+    from lucid2.search.study import ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    assert run(2, 1).number == 2
+    original = ranking(tmp_path)
+    with pytest.raises(ValueError, match="eligible"):
+        run(2, 1, selection_max_kld=.01)
+    assert ranking(tmp_path) == original
+    assert run(2, 1, selection_max_kld=.02).number == 0
+    report = ranking(tmp_path)
+    assert report["max_kld"] == .02 and report["screening_max_kld"] == .1
+    assert report["attempts"] == 3 and report["selection"]["winner"] == 0
+    assert not report["trials"][-1]["eligible"]
+    calls = session.calls
+    assert run(2, 1, selection_max_kld=.02).number == 0
+    assert session.calls == calls
+    with pytest.raises(ValueError, match="budget"):
+        run(2, 2, selection_max_kld=.02)

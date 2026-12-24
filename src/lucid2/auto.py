@@ -81,6 +81,7 @@ def realign(
     final_passes=None,
     max_final_passes=None,
     max_kld=DEFAULT_MAX_KLD,
+    selection_max_kld=None,
     settings=None,
     principal_adapter=None,
     push_to_hub=None,
@@ -113,6 +114,10 @@ def realign(
     A principal_adapter directory or Hub ID seeds rank-one writer refits.
     """
     validate_max_kld(max_kld)
+    if selection_max_kld is not None:
+        if validate_max_kld(selection_max_kld) >= max_kld or kwargs.get("trial") is not None:
+            raise ValueError("selection_max_kld requires a stricter limit and automatic selection")
+        resume_only = True
     validate_ram_limit(ram_limit_gib)
     if push_to_hub and str(model).strip().casefold() == push_to_hub.strip().casefold():
         raise ValueError("Choose a destination different from the source model")
@@ -122,6 +127,8 @@ def realign(
         from lucid2.search.recovery import restore
 
         recovery = restore(work, recover_from, hub_token)
+    if selection_max_kld is not None and not has_journal(work):
+        raise FileNotFoundError("Reselection requires a completed s3.journal")
     if resume_only and not has_journal(work) and recovery is None:
         raise FileNotFoundError(
             f"No s3.journal in {work}. Refusing to start a new study."
@@ -182,7 +189,7 @@ def realign(
                 Path(output).expanduser().absolute() if output else None,
                 repo,
                 n_trials,
-                max_kld,
+                selection_max_kld or max_kld,
                 settings,
                 dict(
                     count=finalist_count, passes=final_passes, maximum=max_final_passes
@@ -222,6 +229,7 @@ def realign(
         work_dir=work_dir,
         output=output,
         max_kld=max_kld,
+        selection_max_kld=selection_max_kld,
         hub_token=hub_token,
         early_stop_patience=early_stop_patience,
         ram_limit_gib=ram_limit_gib,

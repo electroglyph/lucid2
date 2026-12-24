@@ -503,6 +503,7 @@ def payload(report):
         trials=[{k: t[k] for k in fields if k in t} for t in report["trials"]],
     )
     for key in (
+        "screening_max_kld",
         "audit_runs",
         "composition_pilot",
         "audit_failures",

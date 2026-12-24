@@ -51,6 +51,8 @@ class Finalists:
 
 def decision_id(attrs, screened, count):
     """Keep the original journal keys and isolate each expanded shortlist."""
+    if (cutoff := attrs.get("selection_max_kld")) is not None:
+        return f"{screened}/{count}/kl-{cutoff}"
     original = attrs.get(f"selection_v1/{screened}")
     if (
         original

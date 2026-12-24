@@ -345,6 +345,7 @@ def run_study(
     metadata: dict | None = None,
     kl_prompts: tuple[str, ...] = (),
     max_kld: float = DEFAULT_MAX_KLD,
+    selection_max_kld=None,
     finalists: Finalists | None = None,
     held_out=None,
     early_stop_patience=None,
@@ -400,6 +401,8 @@ def run_study(
         return hashlib.sha256(payload.encode()).hexdigest()
 
     path = directory / "s3.journal"
+    if selection_max_kld is not None and not has_journal(directory):
+        raise FileNotFoundError("Reselection requires a completed journal")
     if budget is None and not path.is_file():
         raise FileNotFoundError(path)
     directory.mkdir(parents=True, exist_ok=True)
@@ -587,6 +590,20 @@ def run_study(
         if replay:
             return None
 
+        if selection_max_kld is not None:
+            if not finalists or limit is None or validate_max_kld(selection_max_kld) >= limit:
+                raise ValueError("Require paired selection with a stricter KLD cutoff")
+            history = study.get_trials(deepcopy=False)
+            refined = sum(t.user_attrs.get("phase") == "composition" for t in history)
+            if (budget != attrs.get("budget") or requested_refinements != attrs.get("refinement_trials")
+                    or len(history) - refined != budget or refined != refinement_trials
+                    or any(not t.state.is_finished() for t in history)):
+                raise ValueError("Reselection requires completed, unchanged screening and refinement budgets")
+            if not any(t.state == TrialState.COMPLETE and t.values[1] < selection_max_kld for t in history):
+                raise ValueError("No eligible completed trial below selection_max_kld")
+        elif attrs.get("selection_max_kld") is not None:
+            raise ValueError("Resume this selection with selection_max_kld or use the original study")
+
         # Validate the complete resume request before writing any attributes.
         if attrs.get("recovered_budget", budget) != budget:
             raise ValueError("Recovered progress cannot extend base screening")
@@ -606,6 +623,10 @@ def run_study(
         if not initialize:
             if attrs.get("protocol") != protocol:
                 raise ValueError("Incompatible S³ search protocol. Choose a fresh directory.")
+            # Older screening plans lack this optional regression coordinate.
+            # No proposals are issued during reselection.
+            if selection_max_kld is not None and "continuation_protection" not in attrs["projection_bindings"]:
+                bindings.pop("continuation_protection", None)
             if attrs.get("projection_bindings") != bindings:
                 raise ValueError("Incompatible measured projection bindings. Choose a fresh directory.")
         else:
@@ -616,6 +637,10 @@ def run_study(
                 study.set_user_attr("kl_policy", options)
                 study.set_user_attr("max_kld", limit)
             study.set_user_attr("identity", digest)
+        if selection_max_kld is not None:
+            study.set_user_attr("selection_max_kld", selection_max_kld)
+            attrs = study.user_attrs
+            limit = selection_max_kld
         if metadata is not None and "metadata" not in attrs:
             study.set_user_attr("metadata", metadata)
         if panel_id and "holdout_panel" not in attrs:
@@ -973,12 +998,12 @@ def run_study(
         return next(t for t in completed if t.number == leader.number)
 
 
-def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None):
+def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None):
     return _ranking(
         _open_study(Path(directory)),
         screened=screened,
         finalist_count=finalist_count,
-        refinement_snapshot=refinement_snapshot,
+        refinement_snapshot=refinement_snapshot, replay_max_kld=replay_max_kld,
     )
 
 
@@ -1009,7 +1034,7 @@ def _screening_boundary(attrs, decision, requested):
     return matches[0]
 
 
-def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None):
+def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None):
     trials = study.get_trials(deepcopy=False)
     completed = [t for t in trials if t.state.name == "COMPLETE"]
     if screened is not None:
@@ -1017,7 +1042,9 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
             raise ValueError("Invalid screened count in replay manifest")
         completed = completed[:screened]
     attrs = study.user_attrs
-    limit = attrs.get("max_kld")
+    if replay_max_kld is not None and screened is not None:
+        attrs["selection_max_kld"] = replay_max_kld if replay_max_kld != attrs.get("max_kld") else None
+    limit = attrs.get("selection_max_kld") or attrs.get("max_kld")
     if "identity" in attrs or trials:
         _check_objectives(study, limit is not None)
     if finalist_count is None:
@@ -1089,6 +1116,7 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         else None,
         "finalist_config": (selection or {}).get("config", attrs.get("paired_v1")),
         "max_kld": limit,
+        **({"screening_max_kld": attrs["max_kld"]} if attrs.get("selection_max_kld") else {}),
         "kl_noise": attrs.get("kl_noise"),
         "kl_policy": attrs.get("kl_policy"),
         "baseline": attrs.get("baseline"),

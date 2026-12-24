@@ -56,7 +56,8 @@ def replay_s3(
     count = config.get("count")
     boundary = snapshot(manifest) if selection is not None else None
     report = ranking(
-        work_dir, screened=screened, finalist_count=count, refinement_snapshot=boundary
+        work_dir, screened=screened, finalist_count=count, refinement_snapshot=boundary,
+        replay_max_kld=manifest.get("max_kld"),
     )
     recorded = next(
         (row for row in report["trials"] if row["trial"] == manifest["trial"]), None
@@ -80,6 +81,7 @@ def replay_s3(
         settings=Settings(**settings, custom_code=custom_code),
         trial=recorded["trial"],
         _replay_screened=screened,
+        _replay_max_kld=manifest.get("max_kld"),
         _replay_refinements=boundary,
         _replay_finalist_count=count,
         **kwargs,

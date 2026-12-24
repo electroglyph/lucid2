@@ -479,6 +479,8 @@ def run_search(
     hub_token=None,
     kl_prompts=None,
     max_kld=DEFAULT_MAX_KLD,
+    selection_max_kld=None,
+    _replay_max_kld=None,
     early_stop_patience=None,
     ram_limit_gib=None,
     min_improvement=None,
@@ -786,6 +788,7 @@ def run_search(
             recovery=recovery,
             kl_prompts=controls,
             max_kld=max_kld,
+            selection_max_kld=selection_max_kld,
             finalists=finalists,
             held_out=held_out,
             early_stop_patience=early_stop_patience,
@@ -824,6 +827,7 @@ def run_search(
             work,
             screened=_replay_screened if trial is not None else None,
             refinement_snapshot=_replay_refinements,
+            replay_max_kld=_replay_max_kld,
             finalist_count=_replay_finalist_count if trial is not None else None,
         )
         ranked = [r for r in report["trials"] if r.get("eligible", True)]
