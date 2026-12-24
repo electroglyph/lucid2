@@ -91,6 +91,6 @@ To reuse token captures on the same machine, set `LUCID2_SPARROW_CACHE` in the w
 LUCID2_SPARROW_CACHE=./private-cache lucid2 run ./model --work-dir cached-study --sparrow
 ```
 
-Each namespace has a soft 8 GiB limit. Different package versions and study inputs can create separate namespaces. Once a namespace fills, additional captures run without being saved. Deleting the cache leaves the journal and exported weights intact.
+Lucid2 discards captures with missing, malformed or mismatched checksums and recomputes them. Each namespace has a soft 8 GiB limit. Different package versions and study inputs can create separate namespaces. Once a namespace fills, additional captures run without being saved. Deleting the cache leaves the journal and exported weights intact.
 
 From 0.15.13, Lucid2 copies verified disk captures into PyTorch storage before fitting. This keeps CPU memory alignment consistent with fresh captures. Earlier cached fits can fail digest verification on replay. Start a fresh study if verification fails.

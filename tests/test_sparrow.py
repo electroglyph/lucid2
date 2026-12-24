@@ -1598,3 +1598,17 @@ def test_disk_capture_replays_same_backfit(tmp_path):
     cached, replay_error = run(lambda: pytest.fail("missed disk cache"))
     assert torch.equal(error, replay_error)
     assert all(torch.equal(cached[i], fresh[i]) for i in fresh)
+
+
+def test_capture_recovers_malformed_checksum(tmp_path):
+    from safetensors.torch import save_file
+    from lucid2.modifiers.shared_subspace_steering.sparrow_inputs import capture_group
+    from types import SimpleNamespace
+
+    session = SimpleNamespace(sparrow_cache=tmp_path)
+    args = (session, "key", (), torch.ones(1))
+    capture_group(*args, lambda: {0: torch.ones(1)})
+    path = next(tmp_path.glob("*.safetensors"))
+    save_file({"checksum": torch.zeros(2, 32, dtype=torch.uint8)}, path)
+    assert capture_group(*args, lambda: {0: torch.zeros(1)})[0].item() == 0
+    assert capture_group(*args, lambda: pytest.fail("cache miss"))[0].item() == 0

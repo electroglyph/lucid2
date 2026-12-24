@@ -149,13 +149,14 @@ def capture_group(session, key, writers, axis, collect):
         from safetensors import SafetensorError
         try:
             data = load_file(path)
-            stamp = bytes(data.pop("checksum").tolist())
-            if stamp == checksum(data).encode():
+            stamp = data.pop("checksum")
+            if (stamp.dtype == torch.uint8 and stamp.shape == (64,)
+                    and bytes(stamp.tolist()) == checksum(data).encode()):
                 import ast
                 # Mapped offsets can change CPU reduction order even with
                 # identical values. Match the allocator alignment of live captures.
                 return {ast.literal_eval(k): v.clone() for k, v in data.items()}
-        except (OSError, KeyError, ValueError, SyntaxError, SafetensorError):
+        except (OSError, KeyError, ValueError, TypeError, SyntaxError, SafetensorError):
             pass
         path.unlink(missing_ok=True)
     result = collect()
