@@ -515,3 +515,45 @@ def test_packed_cuda_cutoff_replays_without_global_determinism():
     assert (first * scales[..., None]).double().norm() <= limit
     for _ in range(5):
         assert torch.equal(_round(*args), first)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU batched solve")
+def test_wide_packed_scales_match_cpu_after_rounding():
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _fit
+
+    # Each group has exactly one active trit. Distinct rows and a partial
+    # final batch expose ordering or truncation errors in batched solves.
+    n, groups = 257, 136
+    codes = torch.zeros(n, groups, 128)
+    codes[:, :, 0] = 1.
+    x = torch.zeros(groups, groups, 128)
+    x[:, :, 0] = torch.eye(groups)
+    scales = torch.ones(n, groups)
+    goal = (torch.arange(n).float()[:, None] + torch.arange(groups)) / 4096
+
+    def fit(device):
+        q = codes.to(device)
+        return _fit(q, scales.to(device), q, None, x.flatten(1).to(device),
+                    goal.to(device), .1, torch.tensor(50., device=device), "scales").cpu()
+
+    assert torch.equal(fit("cuda"), fit("cpu"))
+
+
+def test_scale_solve_retries_only_hipblas_allocation_failure(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering.packed_projection import _solve_scales
+
+    gram = torch.eye(3).repeat(7, 1, 1)
+    rhs = torch.arange(21.).reshape(7, 3, 1)
+    solve = torch.linalg.solve
+    error = "HIPBLAS_STATUS_ALLOC_FAILED"
+
+    def limited(a, b):
+        if len(a) > 2:
+            raise RuntimeError(error)
+        return solve(a, b)
+
+    monkeypatch.setattr(torch.linalg, "solve", limited)
+    assert torch.equal(_solve_scales(gram, rhs), rhs.squeeze(-1))
+    error = "unrelated solver error"
+    with pytest.raises(RuntimeError, match=error):
+        _solve_scales(gram, rhs)

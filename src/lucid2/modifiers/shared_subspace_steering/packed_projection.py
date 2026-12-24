@@ -136,6 +136,21 @@ def _hybrid_scales(codes, scales, offset, change, limit):
     return scales.half()
 
 
+def _solve_scales(gram, rhs):
+    """Keep each output row independent and the displacement budget global."""
+    try:
+        return torch.linalg.solve(gram, rhs).squeeze(-1)
+    except RuntimeError as exc:
+        # Some hipBLAS versions fail on wide batched LU even with ample VRAM.
+        if len(gram) <= 1 or "HIPBLAS_STATUS_ALLOC_FAILED" not in str(exc):
+            raise
+    size = min(128, (len(gram) + 1) // 2)
+    return torch.cat([
+        _solve_scales(a, b)
+        for a, b in zip(gram.split(size), rhs.split(size), strict=True)
+    ])
+
+
 def _fit(
     codes,
     scales,
@@ -172,7 +187,7 @@ def _fit(
         )
         for value in candidates:
             diag.copy_(original + value * penalty)
-            change = torch.linalg.solve(gram, rhs).squeeze(-1).maximum(-scales)
+            change = _solve_scales(gram, rhs).maximum(-scales)
             updated = _hybrid_scales(codes, scales, offset, change, limit)
             if validation is None:
                 return updated
@@ -192,7 +207,7 @@ def _fit(
         diag.add_(ratio * codes.square().sum(-1))
         rhs.squeeze(-1).add_(ratio * (codes * delta).sum(-1))
         limit = torch.minimum(limit, delta.norm())
-    change = torch.linalg.solve(gram, rhs).squeeze(-1)
+    change = _solve_scales(gram, rhs)
     change = (scales + change).clamp_min(0) - scales
     if method == "bounded_scales":
         return bounded_fit(codes, scales, change, delta, limit)
