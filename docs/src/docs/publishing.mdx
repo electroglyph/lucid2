@@ -112,6 +112,8 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |
 | `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. A window may have trials both with and without feedback. |
 | `trials[].writer_stats` | A `skipped` reason marks an inactive projection. For packed projections keyed by tensor name, `site` gives the skipped layer and slot as a zero-based pair. |
+| `architecture.sparrow_schedule` | Schedule 6 includes temporal discovery. A proposed window can still fail its probes. |
+| `trials[].sparrow_stats.temporal_writers` | Fitted sites in a completed temporal fit. Each entry records `site` as [layer, slot], `taps` including the current token and `visits` per forward. Check writer statistics for actual changes. The compact report omits probe tensors and capture digests. |
 | `trials[].sparrow_stats.feedback_clipped` | Distinct writers capped on any fitting pass, including zero when none were capped. Omitted when feedback is inactive. Check `writer_stats` for the final deployment. |
 | `trials[].variant_parent` | Earlier SPARROW leader used for a matched variant comparison. Check `phase_reason` and compare the two recipes. |
 | `trials[].parameters.slide`, `benign_null`, `gain_aware` | Optional displacement in group gaps, protected input energy share and output gain compensation. See [variant definitions](/search#matched-sparrow-variants). |

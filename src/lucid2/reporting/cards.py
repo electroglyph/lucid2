@@ -324,7 +324,12 @@ def _sparrow_lines(params, capture):
         lines.append("- **Generated reasoning calibration** Enabled.")
     if params.get("rendering") == "multiturn":
         lines.append(f"- **Multi-turn calibration** Reference multiplier {params.get('turn_weight', 1):g}.")
-    if params.get("clip_feedback"):
+    if params.get("temporal"):
+        lines.append("- **Temporal fitting** Signed visit gains and feedback after weight rounding.")
+        for item in (capture or {}).get("temporal_writers", ()):
+            i, j = item["site"]
+            lines.append(f"  - Writer {i}.{j} · {item['visits']} visits · {item['taps']} taps")
+    elif params.get("clip_feedback"):
         lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
         if capture and "feedback_clipped" in capture:
             lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")

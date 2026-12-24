@@ -94,13 +94,21 @@ On recurrent models with eligible memory writers and a KL limit, the scheduler c
 
 When a two-pass window improves, the optimizer can compare gate zero at the same settings. When a leading fit actually clipped a writer, it can also compare fitting without clipping feedback. Deployment still applies the cap. Rejected probes leave the other comparisons available. Matched two-pass neighbors carry the leading clipping rule. The optimizer keeps the better fitting rule for that window and separates the two histories when tuning continuous parameters.
 
+### Temporal SPARROW
+
+New studies from 0.15.8 use schedule 6 when discovery finds supported post-writer filters or repeated projections. Earlier studies retain their original windows. The existing SPARROW switch enables discovery. This path requires independent native floating-point projections on a single residual stream. Packed weights, following normalization and answer folding are excluded from temporal fits.
+
+Lucid2 checks the complete causal depthwise filter against an impulse and a separate sequence, including any skip and scale. It compensates each channel using its immediate response and total tap energy. Four extra forwards per writer on one primary calibration batch estimate signed gains to the final target visit and check them with independent signs. Unstable visits, insufficient rank or a failed validation skip the fit.
+
+The solver gathers preceding tokens within each sequence, combines visits and fits one matrix per physical writer. Each pass subtracts the predicted effect after clipping and casting the weight to storage precision. The residual measures a local approximation. Screening still uses generated phrase matches and control KL.
+
 ### Which writers qualify
 
-Lucid2 measures each output projection’s effect on its block. A writer must have independently writable storage and a single invocation aligned with token positions. A window spans one to twelve blocks ending at the target. It may skip blocks without eligible writers, so span and writer count can differ. Windows with the same target and ordered writers appear once.
+Lucid2 measures each output projection’s effect on its block. A writer must have independently writable storage and stable invocations aligned with token positions. A window spans one to twelve blocks ending at the target. It may skip blocks without eligible writers, so span and writer count can differ. Windows with the same target and ordered writers appear once.
 
 Calibration and token capture accept output projections called with a positional tensor or the standard named `input` argument. Feed-forward windows can include dense, shared and routed output projections. Each output keeps its own token inputs and coefficients. Parallel streams require a feed-forward injection measurement. Lucid2 skips shared outputs with a separate expert gate whose token-dependent scaling is unavailable. It leaves individual expert banks unchanged.
 
-Full attention and linear attention output projections can share a window. The linear attention edit leaves recurrent state update parameters intact. Convolution branches and repeatedly invoked writers are excluded. The PTQ1_0 backend uses measured full-attention outputs. On single-stream decoders a following normalization must be verified as token-local with a finite probe. The standard fit estimates movement before normalization. The [gain-aware variant](#matched-sparrow-variants) can compensate for supported RMS normalization.
+Full attention and linear attention output projections can share a window. The linear attention edit leaves recurrent state update parameters intact. Standalone convolution branches remain excluded. The PTQ1_0 backend uses measured full-attention outputs. On single-stream decoders a following normalization must be verified as token-local with a finite probe. The standard fit estimates movement before normalization. The [gain-aware variant](#matched-sparrow-variants) can compensate for supported RMS normalization.
 
 ### How the fit works
 

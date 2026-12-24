@@ -1308,7 +1308,7 @@ def token_variant(session, done, history, limit):
     variants = [dict(benign_null=.5), dict(slide=1.)]
     if not hasattr(session, "sparrow_matrices") and isinstance(getattr(session, "local", None), Local):
         try:
-            if gains(session, base)[0]:
+            if not base.get("temporal") and gains(session, base)[0]:
                 variants.insert(0, dict(gain_aware=True))
         except IneligibleFit:
             pass
@@ -1831,6 +1831,14 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]
+        if getattr(session, "sparrow_protocol", 5) >= 6:
+            from lucid2.modifiers.shared_subspace_steering.temporal import visits
+            sites = sorted(session.sparrow_paths)
+            windows.append(dict(
+                order=[i for i, *_ in session.trace],
+                paths=[(i, j, visits(session, (i, j)), len(session.specs[i][j].get("taps", ())))
+                       for i, j in sites],
+            ))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})

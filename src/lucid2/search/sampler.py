@@ -458,7 +458,7 @@ TOKEN_OPTIONS = ("slide", "benign_null", "rendering", "turn_weight", "gain_aware
 
 
 def token_family(p):
-    return (p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
+    return (p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("gain_aware"),
             "slide" in p, "benign_null" in p)
 
 
@@ -521,7 +521,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
             opened = dict(p, gate=0.0)
             if proposal_key(opened) not in failed:
                 matched = opened
-        if (matched is None and p.get("clip_feedback")
+        if (matched is None and not p.get("temporal") and p.get("clip_feedback")
                 and leader.user_attrs.get("sparrow_stats", {}).get("feedback_clipped")
                 and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
             alternative = {k: v for k, v in p.items() if k != "clip_feedback"}

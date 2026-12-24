@@ -313,7 +313,7 @@ def _fold_candidates(study, limit):
         for t in by_id.values():
             p = t.user_attrs["parameters"]
             spec = p.get("composition")
-            if (p["fit"] != "sparrow" or not t.values[1] < limit or not t.user_attrs.get("digest")
+            if (p["fit"] != "sparrow" or p.get("temporal") or not t.values[1] < limit or not t.user_attrs.get("digest")
                     or (spec is not None and "fold" not in spec)):
                 continue
             if spec:

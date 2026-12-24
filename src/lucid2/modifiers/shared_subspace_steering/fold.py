@@ -121,7 +121,7 @@ def apply_updates(session, updates, gain):
 def compose(session, anchor, spec, cache):
     """Replay every measured parent. Only the final scale varies during KL backtracking."""
     if (not getattr(session, "refinement_pool", None) or session.codec is not None
-            or anchor["fit"] != "sparrow"):
+            or anchor["fit"] != "sparrow" or anchor.get("temporal")):
         raise IneligibleFit("Compliance folding requires a separate pool and native SPARROW writers")
     if cache is None:
         cache = {}

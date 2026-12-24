@@ -750,7 +750,14 @@ def run_search(
             import os
             from .holdout import fingerprint
 
-            session.sparrow_protocol = previous.get("projection_bindings", {}).get("sparrow_schedule", 5)
+            recorded = (recovery or {}).get("architecture", previous.get("projection_bindings", {}))
+            if (recovery or previous).get("study"):
+                session.sparrow_protocol = recorded.get("sparrow_schedule", 5)
+                if session.sparrow_protocol < 6 and getattr(session, "sparrow_paths", None):
+                    paths = session.sparrow_paths
+                    session.sparrow_sites = tuple(i for i in session.sparrow_sites if (i, 0) not in paths)
+                    session.sparrow_ff_sites = tuple(k for k in session.sparrow_ff_sites if k not in paths)
+                    session.sparrow_paths = {}
             if pool is not None:
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
                     raise ValueError("Compliance folding requires native independent linear weights")

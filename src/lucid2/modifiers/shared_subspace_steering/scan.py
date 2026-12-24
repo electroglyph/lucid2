@@ -254,9 +254,11 @@ def probe_norm_outputs(post: nn.Module, outputs: Tensor, direction: Tensor) -> f
 from .targets import render_prefill_texts
 
 
-def measure(raw, layers, writers, tok, good, system, planes, outputs):
+def measure(raw, layers, writers, tok, good, system, planes, outputs, consumers=None):
     texts = render_prefill_texts(tok, [p.user for p in good[:2]], system)
     specs, post_mods = scan_post_ops(raw, layers, writers, tok, texts, batch_size=1)
+    if consumers is not None:
+        consumers.update(post_mods)
     # Functional probe ONLY for pointer-verified consumers
     # (depthwise_conv/norm kinds). "suspect" entries have no attributed
     # post module, so probing them would measure an unrelated module.

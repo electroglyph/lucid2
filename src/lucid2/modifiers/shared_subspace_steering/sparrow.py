@@ -30,7 +30,11 @@ def _attention_branch(layer, writer):
 
 def _aligned(session, measured, i, j):
     site = i, j
-    if site not in measured or site not in session.x or site in session.visits:
+    if site not in measured or site not in session.x:
+        return False
+    if site in getattr(session, "sparrow_paths", {}):
+        return True
+    if site in session.visits:
         return False
     spec = session.specs.get(i, {}).get(j, {})
     if spec.get("kind") == "norm":
@@ -39,7 +43,7 @@ def _aligned(session, measured, i, j):
 
 
 def sites(session, measured=None):
-    """Only measured attention outputs with one aligned invocation."""
+    """Measured attention outputs with aligned token captures."""
     if not getattr(session.local.settings, "sparrow", False):
         return ()
     if not callable(getattr(session.local, "batch", None)):
@@ -129,6 +133,14 @@ def _mixed_window(session, source, span):
     return sorted(attention + ff, key=lambda w: (-w[0], w[1]))
 
 
+def _temporal(session, source, writers):
+    paths = getattr(session, "sparrow_paths", {})
+    return bool(paths) and (
+        any(tuple(site) in paths for site in writers)
+        or (source, 0) in session.visits
+    )
+
+
 def locations(session):
     valid, scores = residual_contrasts(session.g, session.b)
     targets = sorted(valid, key=scores.get, reverse=True)
@@ -159,9 +171,14 @@ def locations(session):
                 if not writers or key in seen:
                     continue
                 seen.add(key)
+                temporal = _temporal(session, t, writers)
+                if temporal and any(session.specs.get(i, {}).get(j, {}).get("kind") == "norm"
+                                    for i, j in writers):
+                    continue
                 feedback = len(writers) > 1 and not hasattr(session, "sparrow_matrices")
                 yield {
                     "fit": "sparrow",
+                    **({"temporal": 1} if temporal else {}),
                     **({"branches": branch} if branch != "attention" else {}),
                     **({"clip_feedback": True} if feedback else {}),
                     **({"axis_modes": labels.copy()} if labels else {}),
@@ -222,6 +239,7 @@ def validate(session, p):
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     else:
+        allowed.add("temporal")
         allowed.update(("branches", "clip_feedback", "gain_aware", "rendering", "turn_weight"))
         if "parent" in p and getattr(session, "memory", None):
             allowed.update(("parent", "read", "write", "balance", "protect_read"))
@@ -249,6 +267,8 @@ def validate(session, p):
         or not p["writers"]
         or ("clip_feedback" in p and (p["clip_feedback"] is not True or len(p["writers"]) < 2))
         or not _valid_window(session, p)
+        or p.get("temporal") != (1 if _temporal(session, p["source"], p["writers"]) else None)
+        or ("temporal" in p and (type(p["temporal"]) is not int or "gain_aware" in p))
         or type(p["passes"]) is not int
         or p["passes"] not in (1, 2)
         or any(
@@ -334,7 +354,7 @@ class _TrimmedCapture(Exception):
     """A decoder may apply its final-logit shortcut inside earlier blocks."""
 
 
-def _capture(session, plan, source, writers, axis=None, *, norms=None, states=False):
+def _capture(session, plan, source, writers, axis=None, *, norms=None, states=False, paths=None, final_visit=False):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
     layers = local.get_layers()
@@ -355,7 +375,13 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
     width = session.g[source].size(-1)
 
     full_forward = getattr(local, "forward_all_tokens", None)
-    retry = callable(full_forward)
+    final_visit = final_visit or paths is not None
+    retry = callable(full_forward) and not final_visit
+    order = [i for i, *_ in session.trace] if final_visit else []
+    target_count = 1
+    if final_visit:
+        from .temporal import history_indices, visits
+        target_count = order.count(source) if order else visits(session, (source, 0))
 
     def record(key, value, features):
         if (
@@ -367,7 +393,7 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
         ):
             raise _TrimmedCapture
         if (
-            key in current
+            (key in current and not (paths and key in paths))
             or value.shape
             not in (
                 (b * length, features),
@@ -378,6 +404,22 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
         ):
             raise IneligibleFit("Repeated or misaligned SPARROW token capture")
         flat = value.reshape(b * length, features)
+        if paths and key in paths:
+            _, h, gain = paths[key]
+            visit = counts.get(key, 0)
+            if visit >= len(gain):
+                raise IneligibleFit("Extra SPARROW writer visit")
+            index, valid = history_indices(positions, mask, len(h))
+            if key not in saved:
+                saved[key] = torch.zeros(count, len(h), features)
+            dest = saved[key][start:start + len(positions)]
+            for lag in range(len(h)):
+                rows = flat.index_select(0, index[:, lag].to(flat.device)).float().cpu()
+                rows[~valid[:, lag]] = 0
+                dest[:, lag].add_(rows, alpha=float(gain[visit]))
+            counts[key] = visit + 1
+            current.add(key)
+            return
         index = ends if key == "ends" else positions
         data = flat.index_select(0, index.to(flat.device)).float()
         if key == "projection" and not states:
@@ -392,7 +434,16 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
 
     with ExitStack() as stack:
 
+        for layer in sorted(set(order)):
+            stack.enter_context(layers[layer].register_forward_hook(
+                lambda _, args, out, i=layer: observed.append(i)
+            ))
+
         def target(_, args, out):
+            if final_visit:
+                counts["target"] = counts.get("target", 0) + 1
+                if counts["target"] != target_count:
+                    return
             record(
                 "ends" if axis is None and not states else "projection",
                 out[0] if isinstance(out, tuple) else out,
@@ -426,6 +477,13 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
 
         for batch, (b, length), positions, last in plan:
             current = set()
+            counts = {}
+            observed = []
+            if paths:
+                tokens = batch if isinstance(batch, dict) else local.batch(batch)
+                mask = tokens["attention_mask"].cpu()
+                if mask.shape != (b, length) or not mask.flatten()[positions].all():
+                    raise IneligibleFit("Changed SPARROW token layout")
             ends = torch.arange(b) * length + last
             try:
                 if isinstance(batch, dict):
@@ -451,6 +509,12 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
                     local.model(**inputs, use_cache=False)
                 else:
                     full_forward(batch)
+            if observed != order:
+                raise IneligibleFit("Changed SPARROW decoder visit order")
+            if final_visit and (counts.get("target") != target_count or any(
+                counts.get(key) != len(paths[key][2]) for key in writers
+            )):
+                raise IneligibleFit("Inconsistent SPARROW visit count")
             expected = 1 + len(writers) * (2 if connections else 1)
             if len(current) != expected + sum(i in (norms or {}) for i in writers):
                 raise IneligibleFit("Missing SPARROW capture")
@@ -668,7 +732,14 @@ def prepare(session, p, cache):
     if rendering and not callable(getattr(session.local, "draw", None)):
         raise IneligibleFit("No generation backend for SPARROW calibration")
     extra = len(labels) if rendering == "think" else int(bool(rendering))
-    limit = MAX_ROWS // (1 + len(labels) + extra)
+    temporal_fit = p.get("temporal")
+    limit = MAX_ROWS
+    if temporal_fit:
+        from . import temporal
+        limit = temporal.capacity(session, p, limit, CACHE_BYTES)
+    limit //= 1 + len(labels) + extra
+    if not limit:
+        raise IneligibleFit("SPARROW capture exceeds the memory budget")
     for label, context in modes(session, p):
         with context:
             plans.append(_plan(session, limit))
@@ -689,10 +760,11 @@ def prepare(session, p, cache):
     if len(plans) > 1:
         digest = hashlib.sha256(repr((labels, [x[2] for x in plans])).encode()).hexdigest()
         layout = tuple(x[3] for x in plans)
-    feedback = p.get("clip_feedback", False)
+    feedback = temporal_fit or p.get("clip_feedback", False)
     capture_key = digest, layout
     if cache.get("sparrow_capture") != capture_key:
         cache.pop("token_inputs", None)
+        cache.pop("temporal_paths", None)
     elif not feedback or cache.get("fit_strength") == p["strength"]:
         session.sparrow_stats = cache["sparrow"][2]
         return cache["sparrow"]
@@ -701,7 +773,7 @@ def prepare(session, p, cache):
         good, bad = session.g[source], session.b[source]
         if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
             with context:
-                ends = _capture(session, plan, source, [])["ends"].view(-1, *good.shape[1:])
+                ends = _capture(session, plan, source, [], final_visit=bool(temporal_fit))["ends"].view(-1, *good.shape[1:])
             good, bad = ends[: len(good)], ends[len(good) :]
         elif label != "primary":
             good, bad = (x.unsqueeze(0) for x in session.modes[label][source])
@@ -709,6 +781,12 @@ def prepare(session, p, cache):
     # Historical recipes used only the pooled separation check.
     axis, center, gap = shared_axis(pairs, require_alignment=p.get("aligned_modes", False))
 
+    paths = None
+    if temporal_fit:
+        if "temporal_paths" not in cache:
+            cache["temporal_paths"] = temporal.paths(session, p, plans[0][0], axis)
+        paths = cache["temporal_paths"]
+        digest = temporal.fingerprint(digest, paths)
     scales, norms = gains(session, p) if p.get("gain_aware") else ({}, {})
     if p.get("gain_aware") and not scales:
         raise IneligibleFit("No measured SPARROW output gain")
@@ -719,7 +797,7 @@ def prepare(session, p, cache):
         turns[-len(plans[-1][1]):] = True
 
     def collect(group):
-        key = capture_key, source, norms
+        key = (capture_key, source, norms, digest) if paths else (capture_key, source, norms)
         return capture_group(session, key, group, axis, lambda: capture(group))
 
     def capture(group):
@@ -728,6 +806,8 @@ def prepare(session, p, cache):
         for context, (plan, *_) in zip(contexts, plans, strict=True):
             with context:
                 options = {"norms": norms} if norms else {}
+                if paths:
+                    options["paths"] = paths
                 parts.append(_capture(session, plan, source, group, axis, **options))
         if len(parts) == 1:
             return parts[0]
@@ -737,6 +817,8 @@ def prepare(session, p, cache):
     for layer, slot in p["writers"]:
         i = writer_key(layer, slot)
         cost = 4 * len(reference) * session.x[_site(i)].size(-1)
+        if paths:
+            cost *= len(paths[i][1])
         if size and size + cost > CACHE_BYTES:
             groups.append([])
             size = 0
@@ -755,6 +837,8 @@ def prepare(session, p, cache):
             group = next(group for group in groups if i in group)
             data.update(collect(group))
             data.pop("projection")
+        if paths:
+            return data[i]
         if not session.injection:
             reach = data["rms", i] if i in norms else torch.ones(len(reference), 1)
             return data[i], reach, reach
@@ -778,16 +862,26 @@ def prepare(session, p, cache):
             clipped.add(key)
         return amount / p["strength"]
 
-    factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None, turns=turns)
-    # Avoid materializing the full token × stream × hidden residual.
-    small = residual.flatten(0, 1)
-    energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
+    if paths:
+        axes, factors, residual, clipped = temporal.backfit(
+            session, shift, reference, inputs, p, paths, axis, turns
+        )
+        energy = residual.double().square().sum()
+    else:
+        factors, residual = backfit(shift, reference, inputs, p, scale=scale if feedback else None, turns=turns)
+        small = residual.flatten(0, 1)
+        energy = ((small.T @ small) * (axis.double() @ axis.double().T)).sum()
     stats = {
         "positions": len(shift),
         "active": int(shift.count_nonzero()),
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
+    if paths:
+        stats["temporal_writers"] = [
+            dict(site=list(_site(key)), taps=len(h), visits=len(gain))
+            for key, (_, h, gain) in paths.items() if key in factors
+        ]
     if scales:
         stats["gain_writers"] = [list(_site(i)) for i in factors if i in scales]
     if rendering:
@@ -804,7 +898,7 @@ def prepare(session, p, cache):
     if not math.isfinite(stats["residual_ratio"]):
         raise IneligibleFit("Nonfinite SPARROW residual")
     session.sparrow_stats = stats
-    cache["sparrow_capture"] = digest, layout
+    cache["sparrow_capture"] = capture_key
     basis = {i: axes.get(i, axis) for i in factors} if axes else axis
     cache["sparrow"] = basis, factors, stats
     return cache["sparrow"]

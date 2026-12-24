@@ -527,6 +527,7 @@ def payload(report):
     bindings = report.get("projection_bindings", {})
     for key in (
         "sparrow_plan",
+        "sparrow_schedule",
         "local_first",
         "continuation_protection",
         "principal_plan",
@@ -544,7 +545,7 @@ def payload(report):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
                 if "feedback_clipped" in stats:
                     trial[key]["feedback_clipped"] = stats["feedback_clipped"]
-                for field in ("normalized_writers", "linear_attention_writers", "gain_writers", "generated_positions"):
+                for field in ("normalized_writers", "linear_attention_writers", "gain_writers", "generated_positions", "temporal_writers"):
                     if stats.get(field):
                         trial[key][field] = stats[field]
         if source.get("rejected"):

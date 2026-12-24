@@ -356,8 +356,7 @@ class Session:
             visits=self.visits,
             trace=self.trace
             if getattr(local.settings, "joint_writers", True)
-            or (getattr(local.settings, "sparrow", False)
-                and getattr(local.settings, "reasoning_calibration", True))
+            or getattr(local.settings, "sparrow", False)
             else None,
             trace_split=len(good),
         )
@@ -384,6 +383,7 @@ class Session:
             )
             return torch.cat([a[:1], a])
 
+        consumers = {}
         self.specs = {}
         if not self.injection:
             self.d = targets.refusal_direction(means(self.b), means(self.g))
@@ -396,6 +396,7 @@ class Session:
                 self.system,
                 self.d,
                 {k: t[:n] for k, t in y.items()},
+                consumers,
             )
         self.eligible = {
             (i, j)
@@ -413,9 +414,12 @@ class Session:
 
         calibrate(self, rows, capture)
         if getattr(local.settings, "sparrow", False):
-            from . import sparrow
+            from . import sparrow, temporal
 
             measured = sparrow.measured_sites(self, self.writers)
+            self.sparrow_paths = temporal.discover(self, measured, consumers)
+            if self.sparrow_paths:
+                self.sparrow_protocol = 6
             self.sparrow_sites = sparrow.sites(self, measured)
             self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
         self.principal_sites = sites(self)

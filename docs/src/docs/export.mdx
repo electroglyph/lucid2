@@ -27,6 +27,8 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
+For `parameters.temporal=1`, replay remeasures the filter and signed visit gains. The private capture digest includes both. Check `sparrow_stats.temporal_writers` for fitted sites and `writer_stats` for deployed changes. A repeated projection is saved once in its original storage precision. The filter stays frozen.
+
 For SPARROW studies started on 0.13.19 through 0.13.21, resume with the original KL settings (previous defaults `--kl-mode first --kl-tokens 32`). Use a fresh directory for studies from earlier versions. Use the original version to continue an older search. Model cards count distinct completed target and writer combinations separately from additive refinements.
 
 For a study created with a pool, repeat the same pool even if a different fit won. For example, replay a local export with its original work directory and inputs.
