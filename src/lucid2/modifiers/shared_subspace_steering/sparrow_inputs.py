@@ -152,7 +152,9 @@ def capture_group(session, key, writers, axis, collect):
             stamp = bytes(data.pop("checksum").tolist())
             if stamp == checksum(data).encode():
                 import ast
-                return {ast.literal_eval(k): v for k, v in data.items()}
+                # Mapped offsets can change CPU reduction order even with
+                # identical values. Match the allocator alignment of live captures.
+                return {ast.literal_eval(k): v.clone() for k, v in data.items()}
         except (OSError, KeyError, ValueError, SyntaxError, SafetensorError):
             pass
         path.unlink(missing_ok=True)

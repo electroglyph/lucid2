@@ -1566,3 +1566,27 @@ def test_generated_plan_strips_padding_and_rejects_invalid_masks(monkeypatch):
         mask[0] = torch.tensor(bad)
         with pytest.raises(IneligibleFit, match="mask"):
             generated_plan(*args)
+
+
+def test_disk_capture_replays_same_backfit(tmp_path):
+    pytest.importorskip("safetensors")
+    from lucid2.modifiers.shared_subspace_steering.sparrow_inputs import capture_group
+
+    gen = torch.Generator().manual_seed(2)
+    n, width = 257, 136
+    x = torch.randn(n, width, generator=gen)
+    shift = torch.randn(n, generator=gen)
+    reach = torch.ones(n, 1)
+    axis = torch.ones(1, 8)
+    session = NS(sparrow_cache=tmp_path)
+    params = dict(writers=[[0, 0], [1, 0]], passes=2, ridge=.01, reference_weight=10.)
+
+    def run(collect):
+        data = capture_group(session, "test", [0, 1], axis, collect)
+        return sparrow.backfit(shift, torch.arange(n) < 100,
+                               lambda i: (data[i], reach, reach), params)
+
+    fresh, error = run(lambda: {0: x, 1: x.flip(0), "projection": shift})
+    cached, replay_error = run(lambda: pytest.fail("missed disk cache"))
+    assert torch.equal(error, replay_error)
+    assert all(torch.equal(cached[i], fresh[i]) for i in fresh)
