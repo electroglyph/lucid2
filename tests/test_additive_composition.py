@@ -1700,7 +1700,7 @@ def test_token_pair_survives_joint_pilot_and_reaches_quarter_gain_early():
     assert all(4 not in (s["anchor_trial"], s["donor_trial"]) for s in specs)
 
 
-def test_probe_complementary_token_windows_before_repeating_gains():
+def test_probe_complementary_token_windows_around_early_full_gain():
     from lucid2.search.composition import _additive
 
     trials = [row(i, [[j, 0] for j in sites], score, kl)
@@ -1711,10 +1711,10 @@ def test_probe_complementary_token_windows_before_repeating_gains():
         t.user_attrs["parameters"]["fit"] = "sparrow"
     def first():
         return [(p["composition"]["donor_trial"], p["composition"]["gain"])
-                for p in _additive(trials, [dict(trial=0, matches=10)], .1)][:3]
-    assert first() == [(1, .25), (2, .25), (3, .25)]
+                for p in _additive(trials, [dict(trial=0, matches=10)], .1)][:4]
+    assert first() == [(1, .25), (1, 1.), (2, .25), (3, .25)]
     trials[3].values = (.94, .003)
-    assert first()[:2] == [(1, .25), (3, .25)]
+    assert first()[:3] == [(1, .25), (1, 1.), (3, .25)]
 
 
 def test_joint_memory_can_anchor_ordinary_pair_when_only_token_fit_reaches_pilot():
@@ -1791,3 +1791,75 @@ def test_stricter_selection_reuses_screening(tmp_path, monkeypatch):
     assert session.calls == calls
     with pytest.raises(ValueError, match="budget"):
         run(2, 2, selection_max_kld=.02)
+
+
+def test_disjoint_sparrow_pair_early_gain_selection_and_resume():
+    from lucid2.search.composition import candidates
+
+    # Two strong siblings share writers. The weaker later span is independent.
+    trials = [row(i, [[j, 0] for j in sites], hits / 16, kl)
+              for i, (sites, hits, kl) in enumerate([
+                  ([17, 18, 19, 20], 12, .008), ([19, 20, 21], 10, .003),
+                  ([21, 22, 23, 24, 25, 26, 27, 28], 6, .006),
+                  ([0, 1], 4, .002), ([29], 15, .1)])]
+    for t in trials:
+        t.user_attrs["parameters"]["fit"] = "sparrow"
+        t.user_attrs["matches"] = int(16 * t.values[0])
+    history = []
+    study = NS(get_trials=lambda **kwargs: history)
+
+    def proposals():
+        return [p["composition"] for p in candidates(
+            study, trials, NS(), None, 888, .1, Finalists(1, 1, 1)
+        )]
+
+    initial = proposals()
+    assert [(s["donor_trial"], s["gain"]) for s in initial[:2]] == [(1, .25), (2, 1.)]
+    assert initial[1]["disjoint"] and initial[1]["requested_gain"] == 1.
+    assert all(4 not in (s["anchor_trial"], s["donor_trial"]) for s in initial)
+    assert len(initial) == len({(s["anchor_trial"], s["donor_trial"], s["gain"]) for s in initial})
+    for spec in initial[:2]:
+        history.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": spec}))
+    assert proposals() == initial[2:]
+    history.clear()
+    trials[3].values = (7 / 16, .002)
+    assert proposals()[1]["donor_trial"] == 3
+    trials[3].user_attrs["writer_stats"] = {
+        "0.0": {"skipped": True}, "1.0": {"skipped": True}}
+    assert proposals()[1]["donor_trial"] == 2
+    trials[2].user_attrs["parameters"]["parent"] = 1
+    assert not any(s.get("disjoint") for s in proposals())
+    trials[2].user_attrs["parameters"].pop("parent")
+    trials[2].values = (0., .001)
+    assert not any(s.get("disjoint") for s in proposals())
+    trials[2].values = (.5, .005)
+    trials[2].user_attrs["digest"] = "0"
+    assert not any(s.get("disjoint") for s in proposals())
+
+
+def test_disjoint_sparrow_backtracking_uses_same_attempt_on_resume():
+    from lucid2.search.composition import candidates
+
+    trials = [row(i, [[i, 0]], 1 - i / 10, .02) for i in range(2)]
+    for t in trials:
+        t.user_attrs.update(matches=10 - t.number)
+        t.user_attrs["parameters"]["fit"] = "sparrow"
+    history = []
+    study = NS(get_trials=lambda **kwargs: history)
+
+    def choices():
+        return candidates(study, trials, NS(), None, 888, .1, Finalists(1, 1, 1))
+
+    active = choices()
+    quarter = next(active)["composition"]
+    history.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": quarter}))
+    early = next(active)["composition"]
+    assert early["disjoint"] and early["requested_gain"] == 1.
+    early["gain"] = .5
+    history.append(NS(state=NS(name="COMPLETE"), user_attrs={
+        "composition": early,
+        "composition_probes": [{"gain": g} for g in (1., .5)],
+    }))
+    remaining = list(active)
+    assert remaining == list(choices())
+    assert [s["gain"] for p in remaining if (s := p["composition"])["anchor_trial"] == 0] == [.125]

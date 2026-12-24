@@ -425,16 +425,17 @@ def test_sparrow_count_and_unavailable_plan(monkeypatch):
     assert scheduler(s, None, 1, sparrow_trials=7).sparrow_trials == 0
 
 
-def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path):
+@pytest.mark.parametrize("disjoint", [False, True])
+def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path, disjoint):
     from lucid2.search.composition import _additive, _identity
     from lucid2.search.replay import replay
 
     s = fixture(monkeypatch)
     stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
     trials = []
-    for i, span in enumerate((2, 1)):
-        p = next(q for q in locations(s) if q["fit"] == "sparrow"
-                 and q["source"] == 1 and q["span"] == span)
+    first = [[0, 0]] if disjoint else [[1, 0], [0, 0]]
+    for i, sites in enumerate((first, [[1, 0]])):
+        p = next(q for q in locations(s) if q["fit"] == "sparrow" and q["writers"] == sites)
         d = s.apply(p)
         trials.append(NS(number=i, values=(1 - i / 10, .01),
                          user_attrs=dict(parameters=p, digest=d, sparrow_stats=s.sparrow_stats)))
@@ -444,6 +445,11 @@ def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path):
     assert {(p["composition"]["anchor_trial"], p["composition"]["gain"]) for p in choices} >= {
         (i, gain) for i in (0, 1) for gain in (.125, .25, .5)
     }
+    if disjoint:
+        assert choices[1]["composition"]["disjoint"]
+        assert choices[1]["composition"]["gain"] == 1.
+    else:
+        assert all("disjoint" not in p["composition"] for p in choices)
     for p in choices:
         digest = s.apply(p)
         assert digest
@@ -454,13 +460,15 @@ def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="capture"):
         replay(s, {"parameters": choices[0], "donor_sparrow_stats": {"capture_digest": "changed"}})
     assert not s.original
-    s.apply(choices[0])
+    selected = choices[1 if disjoint else 0]
+    s.apply(selected)
     from lucid2.reporting.cards import _method_lines
     card = "\n".join(_method_lines(dict(
-        trial=2, parameters=choices[0], sparrow_stats=s.sparrow_stats,
+        trial=2, parameters=selected, sparrow_stats=s.sparrow_stats,
         donor_sparrow_stats=s.donor_sparrow_stats,
     ), "Export", []))
     assert "SPARROW donor" in card and card.count("Calibration positions") == 2
+    assert ("early SPARROW pairing on disjoint writers" in card) == disjoint
     saved = s.local.model.state_dict()
     s.save(tmp_path)
     clone = torch.nn.Sequential(Block(), Block())

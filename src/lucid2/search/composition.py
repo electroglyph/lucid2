@@ -442,20 +442,37 @@ def candidates(study, trials, session, scorer, seed, limit, config):
 
 
 def _complementary_donors(base, pool, anchor, results, limit):
-    """Keep donors undominated on screening balance and additional writer count."""
+    """Promote one independent sum, then compare coverage at matched gain."""
     scores = {t.number: t.value for t in observations(base)}
     sites = deployed_sites(anchor.user_attrs)
-    eligible = pairs(pool, [r for r in results if r["trial"] == anchor.number], limit)
+    evidence = [r for r in results if r["trial"] == anchor.number]
+    donors = [d for _, d in pairs(pool, evidence, limit)]
+    active = {d.number: deployed_sites(d.user_attrs) for d in donors}
 
     def coverage(donor):
-        return len(deployed_sites(donor.user_attrs) - sites)
+        return len(active[donor.number] - sites)
+
+    # On separate storage full gain preserves both deployed writer updates.
+    # Compare donors on the same screening draws, never pooled pilot counts.
+    if sites and evidence and evidence[0]["matches"] > 0:
+        independent = (
+            d for d in donors if d.values[0] > 0 and active[d.number]
+            and sites.isdisjoint(active[d.number])
+        )
+        preferred = max(
+            independent,
+            key=lambda d: (d.values[0], -d.values[1], coverage(d), -d.number),
+            default=None,
+        )
+        if preferred is not None:
+            yield preferred, 1.0
 
     best = 0
-    for donor in sorted((d for _, d in eligible), key=lambda d: (-scores[d.number], -coverage(d))):
+    for donor in sorted(donors, key=lambda d: (-scores[d.number], -coverage(d))):
         count = coverage(donor)
         if count > best:
             best = count
-            yield donor
+            yield donor, .25
 
 
 def _additive(base, results, limit):
@@ -508,6 +525,7 @@ def _additive(base, results, limit):
         anchors = group_anchors(pool)
         visited = set()
         probed = set()
+        promoted = None
         for a, d in pairs(pool, anchors, limit):
             anchor = a.user_attrs["parameters"]
             tokens = (anchor["fit"] == "sparrow") + (fits[d.number] == "sparrow")
@@ -519,13 +537,20 @@ def _additive(base, results, limit):
             visited.add(key)
             gains = (0.25, 0.5, 0.125, 1.0) if group == "sparrow" else (0.5, 0.125, 0.25, 1.0)
             for gain in gains:
+                if gain == 1.0 and key == promoted:
+                    continue
                 if gain != .25 or (a.number, d.number) not in probed:
                     yield proposal(a, d, gain, True)
                 if group == "sparrow" and not probed:
                     probed.add((a.number, d.number))
-                    for donor in _complementary_donors(base, pool, a, anchors, limit):
+                    for donor, start in _complementary_donors(base, pool, a, anchors, limit):
                         pair = a.number, donor.number
-                        if pair not in probed:
+                        if start == 1.0:
+                            promoted = frozenset((a.user_attrs["digest"], donor.user_attrs["digest"]))
+                            early = proposal(a, donor, start, True)
+                            early["composition"]["disjoint"] = True
+                            yield early
+                        elif pair not in probed:
                             probed.add(pair)
                             yield proposal(a, donor, .25, True)
                 if (gain != 1.0 and "parent" not in anchor

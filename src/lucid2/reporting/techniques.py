@@ -228,6 +228,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "additive composition"
         if "requested_gain" in p["composition"]:
             yield "Refinements", "SPARROW additive refinement"
+            if p["composition"].get("disjoint"):
+                yield "Refinements", "early SPARROW pairing on disjoint writers"
             if {p["fit"], p["composition"]["donor"]["fit"]} == {"sparrow", "joint"}:
                 yield "Refinements", "joint and SPARROW composition"
         yield from trial_techniques(_donor_row(trial))
