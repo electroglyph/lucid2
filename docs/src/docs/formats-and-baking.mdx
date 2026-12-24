@@ -11,7 +11,7 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | --- | --- | --- |
 | Dense attention and feed-forward networks | Fits attention output and MLP down projections. Regression remains available when no writer qualifies for ridge fitting. | MiniCPM5-2B |
 | Sliding-window and full attention | Discovers output projections per block while the model handles local windows, grouped key/value heads and full-context layers. | Inkling-2-Mini |
-| Hybrid convolution and attention | Measures each branch separately. Tests suppression, redirection and convolution-aware edits when depthwise filters reintroduce a direction. | LFM3-1.7B, Inkling-2-Mini |
+| Hybrid convolution and attention | Measures each branch separately. Tests eligible suppression and convolution edits when depthwise filters reintroduce a direction. Ridge redirection is [retired for new searches](/search#technique-allocation). | LFM3-1.7B, Inkling-2-Mini |
 | Looped decoders and shared layers | Captures repeated visits in execution order, fits across visits and edits each physical weight once. | Inkling-2-Mini |
 | Alternating full attention and state-space layers | Targets the appropriate output projection for each layer and supports incremental decoding in the PTQ1_0 backend. | Ternary-Bonsai-2.5-27B |
 | Recurrent linear attention | Recognizes separate value and gate projections, fused QKV with grouped gated delta updates, and native recurrent value writers. Eligible fits can refine memory readout or value projections. | Qwen4, NemoChonk |

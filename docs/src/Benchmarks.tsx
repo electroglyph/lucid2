@@ -693,17 +693,13 @@ export default function Benchmarks() {
           <div>
             <h2 className="text-[21px] font-semibold">Notes</h2>
             <p className="mt-3">
-              Chat-only tests hide how often reasoning models break once thinking
-              is turned on. Targeting chat and think modes together keeps the
-              model from looping inside reasoning blocks on prompts it used to
-              refuse.
+              Compare chat and thinking results separately. Check completion
+              counts before interpreting a rate for thinking mode.
             </p>
             <p className="mt-3">
-              Every model sits on a KL vs. refusal frontier: lower{" "}
-              <code>kl_budget</code> for minimal distribution shift, raise{" "}
-              <code>kl_budget</code> for near-zero refusals, or use{" "}
-              <code>--interactive</code> to pick a trial directly from the
-              Pareto front.
+              Current S³ studies score accepted phrases with ComplianceScorer.
+              Set <code>--max-kld</code> to control the strict KL ceiling for
+              eligible edits. See <Link to="/docs/search#how-lucid2-picks-the-winner">finalist selection</Link> for how Lucid2 compares them.
             </p>
           </div>
 

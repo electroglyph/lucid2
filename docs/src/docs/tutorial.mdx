@@ -16,7 +16,7 @@ result = realign(model, work_dir=work, n_trials=12)
 print(result.selected_trial, result.archive_path)
 ```
 
-The work directory holds the journal and, after a successful search, a study archive containing the inputs. This first call leaves the checkpoint on disk unchanged. If no edit meets the KL limit, the search reports an error. You can still inspect completed trials and extend the budget.
+The work directory holds the journal and, after a successful search, a study archive containing the inputs. This first call allows 12 base attempts and up to 20 additional refinements. It leaves the checkpoint on disk unchanged. If no edit meets the KL limit, the search reports an error. You can still inspect completed trials and extend the budget.
 
 ## Read the journal
 
@@ -29,7 +29,7 @@ for row in report["trials"]:
           row["mean_kl"], row["eligible"])
 ```
 
-The CLI equivalent is `lucid2 trials python-study`. The first row after selection is the winner. Trial numbers identify journal entries and can differ from row positions. Compare screening scores with the baseline. For paired finalists, inspect `row["final"]["score"]` separately. A sole leader skips those passes.
+The CLI equivalent is `lucid2 trials python-study`. The first row after selection is the winner. Trial numbers identify journal entries and can differ from row positions. Compare screening scores with the baseline. For paired finalists, inspect `row["final"]["score"]` separately. A single screening leader can still face a lower-KL challenger. When only one candidate qualifies, selection records `clear_v1` and the row has no `final` field.
 
 `hit_indices` lists zero-based matching evaluation rows. `hits_by_prompt` gives counts in order of first appearance. When available, `response_lengths` excludes stop tokens and padding. Review these diagnostics before [uploading a manifest](/publishing).
 

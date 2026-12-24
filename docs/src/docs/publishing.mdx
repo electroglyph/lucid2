@@ -22,7 +22,7 @@ print(result.selected_trial, result.output, result.pushed_repo_url)
 
 For a Hub source and named Hub inputs, repeat the same call in the same work directory. Lucid2 checks the journal for a completed finalist decision and looks for a matching, reload-verified export before downloading the model. The saved trial, including recorded packing choices, writer statistics, screening measurements, paired result and response digest, must match the journal. Failed and pruned attempts count toward the base budget and remain separate from completed trials. If they differ, Lucid2 resumes from the journal. It checks the recorded decoder against the export layout and verifies the staged weight format again before uploading. Each safetensors tensor must occupy exactly the bytes required by its [dtype](https://github.com/huggingface/safetensors/blob/main/safetensors/src/tensor.rs#L918-L939) and shape. The ranges must cover the payload without gaps or overlap. The weight index must assign each listed tensor to a shard containing that tensor. This reuses the original winner even if the source repository has since changed. Use a new work directory for a new study.
 
-Set `resume_only=True` to prevent a fresh search when the journal is missing or empty. An automatic upload retry requires a matching `publication_key`, which identifies the requested source, revision, settings and named inputs. Lucid2 also compares the resolved batch size, startup plan and generation settings with the journal. If the key is missing, the request changed or the inputs are local, Lucid2 takes the normal resume path and validates the study before exporting.
+Set `resume_only=True` to prevent a fresh search when the journal is missing or empty. An automatic upload retry requires a matching `publication_key`, which identifies the requested source, revision, settings and named inputs. Lucid2 also compares the resolved batch size, startup plan and generation settings with the journal. Lucid2 takes the normal resume path if the key is missing, the request changed or the inputs are local. A refinement pool, supplied principal adapter, archive destination, interactive selection or explicit trial also bypasses this shortcut. Use a fresh output directory when exporting again.
 
 ## Link the base model
 
@@ -75,9 +75,9 @@ To include a PEFT adapter in the same repository, use `--upload-lora` or `upload
 
 ## Diagnostic uploads
 
-With `--upload-diagnostics`, Lucid2 commits `diagnostics/progress.json` and `diagnostics/s3.journal` together every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. New holdout or validation results trigger another checkpoint, including any SPARROW reasoning checks. Lucid2 skips a repeat upload only when both files match the last successful upload in the run.
+During a run with `--push-to-hub` and `--upload-diagnostics`, Lucid2 commits `diagnostics/progress.json` and `diagnostics/s3.journal` together every 10 completed trials and at the end of screening and refinement. It sends remaining results before finalist selection, including pruned attempts. Once the decision is recorded, it updates the report even if a resumed run selected a winner without running another trial. New holdout or validation results trigger another checkpoint, including any SPARROW reasoning checks. Lucid2 skips a repeat upload only when both files match the last successful upload in the run.
 
-The journal contains per-row measurements, rejected proposals and replay metadata. Anyone with repository access can download it. Use a private destination for restricted studies.
+The journal contains per-row measurements, rejected proposals and replay metadata. Automatic publication includes it in the final model commit even with `--diagnostics-interval 0`. Standalone `lucid2 upload` only publishes available export diagnostics and does not retrieve the journal from the work directory. Anyone with repository access can download it. Use a private destination for restricted studies.
 
 To recover after losing notebook storage, repeat the original Python call with `recover_from="org/model", resume_only=True`. Use a trusted repository. A nonempty local journal takes priority. Otherwise Lucid2 downloads the journal from a single Hub revision and applies the normal resume checks.
 
@@ -103,6 +103,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 
 | Field | What it tells you |
 | --- | --- |
+| `max_kld`, `screening_max_kld` | The effective eligibility ceiling and, after stricter reselection, the original screening ceiling. Both are exclusive. |
 | `trials[].refinement_timing` | From 0.13.9, refinement attempts record `retries` and wall time in `deployment_seconds`, `kl_seconds` and `generation_seconds`. Older trials omit this field. |
 | `audit_failures[].sparrow_attempt` | When SPARROW is enabled, true identifies a SPARROW screening attempt and false identifies a base attempt. Additive attempts have their own phase. |
 | `trials[].window_source` | Trial number whose writer set suggested this window. Present for successful cross-method proposals with `phase_reason="shared_window"`. |
@@ -110,7 +111,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |
 | `architecture.local_first` | A value of 1 identifies the 0.15.5 [allocation policy](/search#technique-allocation). Plan counts describe available locations. Check `trials[].parameters.fit` and `basis` for completed edits and the winner’s manifest for the deployed recipe. |
 | `architecture.plan_counts.sparrow` | Planned SPARROW locations. `coverage.sparrow` summarizes completed trials by anchor fit, including compositions. Check the donor separately. |
-| `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps only with `parameters.clip_feedback`. A window may have trials both with and without feedback. |
+| `trials[].sparrow_stats` | `positions` counts retained tokens. `active` counts nonzero requests. `residual_ratio` divides the fitting residual norm by the requested norm before storage projection. It accounts for norm caps with `parameters.clip_feedback` and in every temporal fit. Temporal feedback also includes storage rounding. A window may have trials both with and without feedback. |
 | `trials[].writer_stats` | A `skipped` reason marks an inactive projection. For packed projections keyed by tensor name, `site` gives the skipped layer and slot as a zero-based pair. |
 | `architecture.sparrow_schedule` | Schedule 6 includes temporal discovery. Schedule 7 adds shared gates and stream probes. Schedule 8 adds attention subsets and router protection. Schedule 9 identifies stricter gate, router and temporal checks in affected new studies. A proposed window can still fail its probes. |
 | `trials[].parameters.attention_group` | Optional `recurrent` or `other` subset within the requested span. |
@@ -167,7 +168,7 @@ print(report.get("coverage", {}))
 print(report.get("techniques", {}))
 ```
 
-Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. Automatic publication also uploads the journal with the final model. Standalone export uploads only include files available in the export. Turning diagnostics off later leaves previously uploaded files and history intact.
+Set `diagnostics_interval=5` or `--diagnostics-interval 5` to change the cadence. Use `0` for final diagnostics only. Resumed searches count previously completed trials. Turning diagnostics off later leaves previously uploaded files and history intact.
 
 ## Retry a failed upload
 

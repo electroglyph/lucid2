@@ -5,7 +5,11 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 
 ## Select again with a stricter KL limit
 
-Repeat the original Python call on a copy of the completed journal with `selection_max_kld=0.01` and `finalist_tolerance=0.01`. Keep the original `max_kld`, budgets and generation settings. Use a separate export destination. Lucid2 requires mean KL strictly below the new limit, reuses paired passes and saves a separate decision without new search trials. Set `finalist_count` to the combined attempt budget to allow all qualifying edits. The manifest records the original `screening_max_kld`, effective `max_kld` and selection configuration. Replay uses the recorded decision.
+Repeat the original Python call on a copy of the completed journal with `selection_max_kld=0.01` and `finalist_tolerance=0.01`. Keep the original `max_kld`, budgets and generation settings. Use a separate export destination. Lucid2 requires mean KL strictly below the new limit, reuses paired passes and saves a separate decision without new search trials. To avoid truncating the [eligible shortlist](/search#how-lucid2-picks-the-winner), set `finalist_count` to the combined attempt budget. This still applies the screening match and KL rules. The manifest records the original `screening_max_kld`, effective `max_kld` and selection configuration. Replay uses the recorded decision.
+
+Reselection requires a complete `s3.journal`, finished attempts covering the original screening and refinement budgets, and at least one completed edit strictly below the new limit. A progress report alone is insufficient. Lucid2 records the cutoff in the working journal. Continue that copy with `selection_max_kld` or use the untouched original for ordinary resume.
+
+## Resume and replay compatibility
 
 From 0.15.5, compatible existing journals and recovered progress reports retain their recorded [technique allocation](/search#technique-allocation). Ridge redirection and oblique depth are retired for new studies. Older winners can still be replayed and exported with their original parameters and digest checks. Use a fresh directory to switch to the new schedule.
 
@@ -13,7 +17,7 @@ For [continuation protection](/search#stock-continuation-protection), replay use
 
 [Export the selected trial](/getting-started#resume-export-and-replay) before choosing how to distribute it.
 
-For a study with [answer refinement](/search#compliancescorer-answer-refinement), repeat the original `--refinement-pool` on resume and export. The pool fingerprint participates in study identity. Replay rebuilds the fold lineage and checks each parent digest. Native folds on block-scaled writers use the recorded scale layout. Replay uses the study’s original fold version. Restored study archives include the labeled pool, so keep those archives private. Exported weights need no pool at inference.
+For a study with [answer refinement](/search#compliancescorer-answer-refinement), repeat the original `--refinement-pool` on resume and export. The pool fingerprint participates in study identity. Replay rebuilds the fold lineage and checks each parent digest. Native folds on block-scaled writers use the recorded scale layout. The current runner requires fold protocol 3 for any study with a pool, even if another fit won. Use the original release for earlier protocols or start a fresh directory. Restored study archives include the labeled pool, so keep those archives private. Exported weights need no pool at inference.
 
 | Artifact | Purpose | Also needed |
 | --- | --- | --- |
@@ -51,7 +55,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `window_source` | Optional screening trial that suggested the writer window. Replay uses the saved recipe directly. |
 | `parameters.source`, `span`, `writers` | For SPARROW, the zero-based target block, requested block span and ordered writer pairs. The highest-numbered writer can precede the target. |
 | `parameters.branches` | For SPARROW, `mixed` fits attention and feed-forward outputs together. `feed_forward` selects feed-forward only. Absence selects attention only. |
-| `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. When absent, the cap applies only during deployment. |
+| `parameters.clip_feedback` | When true, replay recomputes each writer’s contribution at the recorded strength with the norm cap applied during fitting. Temporal fits always account for the cap and storage rounding during fitting. Other fits without this flag apply the cap at deployment. |
 | `parameters.subset` | For SPARROW, the original ordered writer list before pruning. Replay checks that `writers` is a proper ordered subset and refits only retained sites. |
 | `parameters.composition.anchor_gain` | SPARROW pairing scales the verified anchor delta toward stock before adding the donor. Policy 2 uses the backend projection for encoded weights. Both components retain their recorded packing choices. Replay uses the recorded gains and checks the combined digest. |
 | `parameters.parent` | A SPARROW memory refinement records its parent trial, read and write gains, balance and optional readout protection. Replay applies the correction after fitting the parent. |
@@ -59,12 +63,12 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.gate`, `slide`, `benign_null`, `gain_aware` | Gate threshold and optional constant shift, protected reference energy share and gain compensation. See [matched variants](/search#matched-sparrow-variants). |
 | `parameters.rendering`, `turn_weight` | Optional generated calibration and the reference multiplier for final turns. Replay regenerates calibration inputs from stock. |
 | `parameters.composition.fold` | Earlier fold stages, in replay order. Each stage must contain its parent digest and a finite positive gain. An empty list marks the first fold. The current stage uses `anchor_digest` and `gain` in the composition. |
-| `fold_version` | Version 3 shares a correction per block and preserves requested router protection. Earlier fold studies cannot resume or replay on 0.15.17. |
+| `fold_version` | Version 3 shares a correction per block and preserves requested router protection. Earlier fold protocols are incompatible with the current runner. |
 | `parameters.composition.disjoint` | The scheduler promoted this SPARROW pair because the deployed writer sets were disjoint. Replay uses the recorded final `gain`, which can be below the requested 1. |
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |
 | `sparrow_stats`, `donor_sparrow_stats` | Capture measurements for each SPARROW component. Check `writer_stats` for skipped writers when comparing the requested window with the deployed edit. |
 
-Replay checks recorded calibration position digests and deployed weights. Each digest includes the reference and target group boundary, ordered token IDs, row lengths and retained positions. Padding and batch layout affect cache reuse only. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
+Replay checks recorded calibration position digests and deployed weights. The logical capture digest includes the reference and target group boundary, ordered token IDs, row lengths and retained positions. The physical cache key also tracks padding, batch layout and auxiliary decoder inputs. Keep the original batch size for replay. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
 
 ## Packed projection comparisons
 
@@ -78,13 +82,13 @@ For joint and oblique fits, `residual_fit` records whether replay should fit the
 
 ## Compact edits
 
-For compatible safetensors and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. The archive must include every original weight shard, including unindexed safetensors files and any nested shards in the packing manifest. Reconstruction checks tensor names, dtypes and shapes against the source, then verifies the rebuilt file hashes. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. Reproducing the search requires the study archive.
+For compatible Safetensors, rotated `.st` archives and single GGUF exports, reconstruct the checkpoint with `lucid2 apply-edit ./stock ./export/lucid2-edit.zip --out ./rebuilt` or `lucid2.apply_compact_edit("./stock", "./export/lucid2-edit.zip", "./rebuilt")`. Use the same source format, shard names and files. The archive must include every original weight shard, including unindexed safetensors files and any nested shards in the packing manifest. Reconstruction checks tensor names, dtypes and shapes against the source, then verifies the rebuilt file hashes. If layout changes prevent encoding, the export logs the reason and retains the full model. The compact file and the study archive have different purposes. The compact file contains weight changes and hashes. To reproduce the study, keep the original journal and inputs or restore them from the study archive.
 
 ## Optional PEFT export
 
 Run `lucid2 run ./stock --work-dir ./adapter-study --out ./export --lora` or pass `S3Settings(lora=True)`. You can enable this on replay. Compatible edits write `adapter_config.json` and `adapter_model.safetensors` under `./export/lora`. Adapter upload is off by default. Add `--upload-lora` to `lucid2 run` with `--push-to-hub org/model` to enable both export and upload. The same option works in Hugging Face Jobs. In Python, pass `upload_lora=True` to `realign` or `push_model_to_hub`.
 
-To publish an existing export, run `lucid2 upload ./export org/model --upload-lora`. Lucid2 includes only `lora/adapter_config.json` and `lora/adapter_model.safetensors` alongside the merged checkpoint. Standalone uploads require both files. If the selected edit is incompatible, search or replay logs the reason and publishes only the merged model. Diagnostics are independent.
+To publish an existing export, run `lucid2 upload ./export org/model --upload-lora`. Lucid2 includes only `lora/adapter_config.json` and `lora/adapter_model.safetensors` alongside the merged checkpoint. Standalone uploads require both files. By default, if the selected edit is incompatible, search or replay logs the reason and publishes only the merged model. Use `require_lora=True` in `realign` to skip the model upload in that case. Diagnostics are independent.
 
 Load the adapter from the Hub with `PeftModel.from_pretrained(base_model, "org/model", subfolder="lora")`. Use the original base to avoid applying the edit twice. With PEFT installed, use the original loaded model as the base.
 
@@ -94,7 +98,7 @@ from peft import PeftModel
 adapted = PeftModel.from_pretrained(base_model, "./export/lora")
 ```
 
-Every changed weight must map to an independent floating-point linear module with verified factors. Frozen packed experts can remain in the base. Unsupported edits log the reason and retain the merged export. Floating-point rounding can change merged results. Use the compact archive when exact reconstruction matters.
+Each changed weight must map to an independent floating-point linear module. Standard adapters require verified low-rank factors for every changed weight. The [consolidated decoder](/publishing#including-a-lora) can also save whole projections in `modules_to_save` for block rounding or recurrent updates, provided at least one low-rank target remains. Frozen packed experts stay in the base. Unsupported edits log the reason and retain the merged export. Floating-point rounding can change merged results. Use the compact archive when exact reconstruction matters.
 
 Local synthetic-prompt checks on Inkling-2-Mini exercised 48 visits, repeated execution, late-window replay and adapter export. LFM2.5-350M exercised resume, export, reload and reconstruction. A small synthetic Llama model verified PEFT loading and merging. These checks do not measure answer quality.
 

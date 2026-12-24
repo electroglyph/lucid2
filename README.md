@@ -40,7 +40,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --refinement-trials 20
 ```
 
-This interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` for SPARROW alone or `--refinement-trials 0` to stop after screening.
+This interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` to skip base search. Add `--refinement-trials 0` to run SPARROW screening alone.
 
 For [answer refinement](https://electroglyph.github.io/lucid2/docs/search/#compliancescorer-answer-refinement) on supported native models, add `--refinement-pool ./pool.jsonl`. Use separate prompts with `text` and a list of accepted phrases in `keywords`. **The default study archive includes these rows.**
 
@@ -55,7 +55,7 @@ lucid2 run ./model --work-dir study --trials 24 --out best
 Lucid2 replays the winner, checks the weight digest and reloads the export to verify screening responses. Keep `study/s3.journal` and `best/s3.json` for [replay](https://electroglyph.github.io/lucid2/docs/export/#reproduce-a-study).
 
 - To [rerank a completed study](https://electroglyph.github.io/lucid2/docs/export/#select-again-with-a-stricter-kl-limit) under a tighter KL limit, use `selection_max_kld` in Python.
-- Opt-in diagnostic uploads include the journal and per-row measurements. To [recover from the Hub](https://electroglyph.github.io/lucid2/docs/publishing/#diagnostic-uploads), repeat the original Python call with `recover_from="org/model", resume_only=True`.
+- During a run, opt-in Hub diagnostics include the journal and per-row measurements. To [recover from the Hub](https://electroglyph.github.io/lucid2/docs/publishing/#diagnostic-uploads), repeat the original Python call with `recover_from="org/model", resume_only=True`.
 
 ## Documentation
 

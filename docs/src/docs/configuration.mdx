@@ -52,7 +52,7 @@ When moving from the pre-S³ pipeline, start a fresh study with the inputs and s
 
 ## Python and CLI settings
 
-Load the same file with `S3Settings.load`. Keep the base and additive budgets, refinement pool, KL ceiling and output directory outside the TOML block. The [SPARROW count](/search#sparrow-token-fitting) can go in TOML. An explicit `sparrow_trials` count overrides the boolean switch, even across sources. If TOML sets a positive count, pass `--sparrow-trials 0` to disable it. In Python, `realign(..., sparrow_trials=N)` overrides `settings.sparrow_trials`. Model code execution requires explicit opt-in with `--custom-code` or `custom_code=True` in Python.
+Load the same file with `S3Settings.load`. Keep the base and additive budgets, refinement pool, KL ceiling and output directory outside the TOML block. The [SPARROW count](/search#sparrow-token-fitting) can go in TOML. An explicit `sparrow_trials` count overrides the boolean switch, even across sources. If TOML sets a positive count, pass `--sparrow-trials 0` to disable it. In Python, `realign(..., sparrow_trials=N)` overrides `settings.sparrow_trials`. Model code execution requires explicit opt-in with `--custom-code` or `S3Settings(custom_code=True)` in Python. The TOML loader rejects `custom_code`.
 
 ```python
 from lucid2 import S3Settings, realign
@@ -72,10 +72,19 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | `--refinement-trials` | `refinement_trials` | 20 additional attempts, 0 disables additive refinement |
 | `--startup` | `n_startup_trials` or `settings.startup` | Adaptive |
 | `--max-kld` | `max_kld` | 0.1 nats, exclusive |
+| `--kl-mode`, `--kl-tokens` | `settings.kl_mode`, `settings.kl_tokens` | [Mean KL](/search#kld-measurement) over up to 16 positions per control |
+| `--drift-tokens` | `settings.drift_tokens` | 32 positions for post-selection diagnostics. Zero disables this check |
+| `--finalist-count`, `--finalist-tolerance` | `finalist_count`, `finalist_tolerance` | Up to 20 distinct edits and a 0.01 paired compliance tolerance for new studies |
+| `--final-passes`, `--max-final-passes` | `final_passes`, `max_final_passes` | 10 initial and 40 maximum cumulative [paired passes](/search#how-lucid2-picks-the-winner) |
+| `--joint-writers` | `settings.joint_writers` | On. `--no-joint-writers` disables joint and oblique fits |
+| `--compact-edit`, `--lora` | `settings.compact_edit`, `settings.lora` | Compact edit on for compatible exports, PEFT adapter off |
+| `--upload-diagnostics`, `--diagnostics-interval` | `upload_diagnostics`, `diagnostics_interval` | Off. When enabled with a Hub destination, checkpoint every 10 completed trials and at phase boundaries |
 | `--max-tokens` | `settings.max_tokens` | 250 generated tokens per response |
 | `--calibration` | `settings.calibration` | 64 prompts per group |
 | `--trial` | `trial` | Search or resume |
 | `--out` | `output` | No local model export unless requested or needed for upload |
+
+The Python API also supports [recovering a lost journal](/publishing#diagnostic-uploads) with `recover_from` and [rerunning selection](/export#select-again-with-a-stricter-kl-limit) with `selection_max_kld`. These are arguments to `realign`.
 
 In Python, `good`, `bad`, `evaluation` and `refinement_pool` accept ordered lists of sources. A source can be a path or a specification with `dataset`, `split`, `column`, `prefix` and an optional Hub `revision`. Plain files do not accept splits or revisions. Evaluation and refinement rows require a nonblank prompt and a nonempty list of nonblank strings in `keywords`. Calibration removes duplicate prompts and excludes evaluation prompts. For model testing, leave evaluation at the full default `electroglyph/rainbows`. Repeated evaluation rows remain separate draws.
 

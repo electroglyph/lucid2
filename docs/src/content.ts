@@ -7,13 +7,13 @@ export const INSTALL = 'pip install "lucid2-toolkit[torch,search,hf]"';
 export const examples = [
   {
     tab: "Local",
-    note: "Screen up to twelve edits and export the selected eligible trial.",
+    note: "Allow 12 base attempts and up to 20 refinements, then export the winner.",
     code: "lucid2 run ./model --trials 12 --out ./export",
   },
   {
     tab: "HF Jobs",
     note: "Preview a remote search before submitting it.",
-    code: "lucid2 hf-job org/base org/steered --dry-run",
+    code: "lucid2 hf-job run org/base org/steered --dry-run",
   },
   {
     tab: "Python",
@@ -27,11 +27,13 @@ result = lucid2.realign("org/base", push_to_hub="org/steered", hub_private=True)
 export const flags = [
   { flag: "--work-dir", what: "Choose the directory for the study journal." },
   { flag: "--trials", what: "Set the base search budget, including previous base attempts." },
-  { flag: "--refinement-trials", what: "Allow up to 100 additional composition attempts by default. Zero disables them." },
+  { flag: "--sparrow-trials", what: "Interleave this many SPARROW attempts with base search. Zero disables SPARROW." },
+  { flag: "--refinement-trials", what: "Allow up to 20 additional refinement attempts by default. Zero disables them." },
+  { flag: "--max-kld", what: "Require mean KL strictly below this limit for selection. The default is 0.1 nats." },
   { flag: "--trial", what: "Replay a completed trial by number." },
   { flag: "--out", what: "Export the selected model to a fresh directory." },
   { flag: "--push-to-hub", what: "Upload the selected model to a model repository." },
-  { flag: "--upload-diagnostics", what: "Publish progress and include the audit and replay manifest with the model." },
+  { flag: "--upload-diagnostics", what: "With --push-to-hub, upload progress and the resumable journal, then include the audit and replay manifest with the model." },
 ] as const;
 
 export const COLLECTION_URL =

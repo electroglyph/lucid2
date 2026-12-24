@@ -47,6 +47,8 @@ lucid2 reproduce best/s3.json --model ./model --work-dir study --out replay
 
 To export a different eligible trial, use its ID from `lucid2 trials study`. For example, if trial 3 is eligible, run `lucid2 run ./model --work-dir study --trial 3 --out trial-3`. This skips search.
 
+Before resuming a study created with a refinement pool, check [fold protocol compatibility](/export#resume-and-replay-compatibility). To change only the eligibility cutoff on a completed study, see [stricter KL selection](/export#select-again-with-a-stricter-kl-limit).
+
 For model-specific command examples, see [running different formats](/formats-and-baking#run-different-model-formats). To upload an export, see [publishing](/publishing).
 
 ## Reproduce a study

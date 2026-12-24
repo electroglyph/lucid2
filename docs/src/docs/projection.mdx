@@ -7,7 +7,7 @@ description: "Configure writer probes, execution windows and validation"
 
 The [OpenUncensored approach](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored#how-it-was-made) inspired a separate `joint` fit. Lucid2 measures the effect of suppressing each available output within its own block, then restores the clean block exit. It skips inactive paths. A routed output means the dense projection after the experts. Frozen expert tables remain untouched.
 
-Adaptive startup compares branch subsets on matched windows. Refinement uses observed scores and duplicate attempts to choose writer groups and windows. It can vary projection strength, rank, the source of the basis, weighting by measured effect and the share of reference variance to protect. A local basis uses each writer’s layer. A shared basis comes from one source layer. The protected rank follows the reference singular spectrum. Parallel streams retain their distinct contrasts. Additional reasoning settings contribute only when they produce distinct tokenized inputs. Screening keeps its original generation mode.
+New searches start joint and oblique fits with local directions. The depth basis remains available for joint fits and is [retired for new oblique fits](/search#technique-allocation). Adaptive startup compares branch subsets on matched windows. Refinement uses observed scores and duplicate attempts to choose writer groups and windows. It can vary projection strength, rank, the source of the basis, weighting by measured effect and the share of reference variance to protect. A local basis uses each writer’s layer. A shared basis comes from one source layer. The protected rank follows the reference singular spectrum. Parallel streams retain their distinct contrasts. Additional reasoning settings contribute only when they produce distinct tokenized inputs. Screening keeps its original generation mode.
 
 Use these defaults in a TOML file with `lucid2 run ./stock --config settings.toml --out ./export`. The same fields are available on `lucid2.S3Settings`.
 
@@ -27,7 +27,7 @@ compact_edit = true
 | `--temperature`, `--top-p`, `--top-k` | Sampling defaults are 0.7, 0.95 and 0 (disabled). |
 | `--no-joint-writers` | Skip joint and oblique fitting. SPARROW still probes eligible attention and feed-forward paths, including mixed windows, and calibrates available reasoning modes. |
 | `--no-reasoning-calibration` | Use the standard prompt mode for calibration. |
-| `--drift-tokens 0` | Disable continuation KLD. Positive lengths are capped by the generation budget and stop at EOS. |
+| `--drift-tokens 0` | Skip post-selection KL diagnostics. The default is 32 tokens, capped by the generation budget and stop tokens. Screening still uses [its own KL settings](/search#kld-measurement). |
 | `--no-compact-edit` | Skip the extra shard reads and compressed edit archive. |
 
 Use a fresh work directory when changing these settings. Inspect `ranking(work_dir)["convergence"]` for counts by fit and writer group. The journal records the requested settings and the deployed rank, protected dimensions and relative projection error per joint writer. Consolidated MXFP8 projections retain representable scales and expand overflowing blocks. A second rounding pass corrects columns only when the projected error decreases.

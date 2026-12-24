@@ -16,7 +16,7 @@ description: "Search, replay and inspect compliance trials"
 
 Run `lucid2 run --help` for all study options. The CLI, GUI, Python API and remote jobs use the same S³ search and journal.
 
-Add `--upload-diagnostics` to publish compact screening progress, the final audit and the replay manifest. See [publishing](/publishing) for the notebook API and diagnostic contents.
+With `--push-to-hub`, add `--upload-diagnostics` to upload progress and the resumable journal together, followed by the final audit and replay manifest. Use `--diagnostics-interval 0` for final uploads only. A standalone `lucid2 upload` does not retrieve the study journal. See [publishing](/publishing) for the notebook API and diagnostic contents.
 
 ## SPARROW search
 
@@ -57,6 +57,15 @@ Keep the pool unchanged on resume. The [study ZIP](/export#reproduce-a-study) in
 lucid2 hf-job run org/base org/steered --trials 12 --private --dry-run
 lucid2 hf-job flavors
 ```
+
+| Job option | Purpose |
+| --- | --- |
+| `--revision` | Pin the source model to a branch, tag or commit. Also available on local Hub runs. |
+| `--flavor`, `--timeout` | Choose the worker and time limit. Defaults are `a100-large` and `4h`. |
+| `--image`, `--namespace` | Override the worker image or billing namespace. |
+| `--dataset` | Sets the worker’s `--evaluation` source. Leave it unset for the full default evaluation. |
+| `--emit-script job.py` | Write a standalone script for `hf jobs uv run` without submitting the job. |
+| `--follow` | Stream logs after submission. |
 
 Use `--lucid2-source .` to run from a local checkout. Jobs and study archives bundle the working copies of tracked Python modules and the default KL controls. Stage new modules in Git to include them. Outside Git, Lucid2 includes Python files under `src/lucid2` and the controls. Source bundles omit symlinks and local owner metadata. Keep tokens in `HF_TOKEN`. Job commands and generated scripts can expose their arguments.
 
