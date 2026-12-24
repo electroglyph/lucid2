@@ -216,7 +216,7 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     )
     report = ranking(work)
     assert report["selection"]["winner"] == winner
-    assert report["selection"]["config"] == {"count": 20, "passes": 10, "maximum": 40}
+    assert report["selection"]["config"] == {"count": 20, "passes": 10, "maximum": 40, "tolerance": 0.01}
     assert [r["passes"] for r in report["selection"]["rounds"]] == [10, 20, 40]
     assert report["metadata"]["settings"]["batch_size"] == 8
     assert report["metadata"]["settings"]["startup"] == 3

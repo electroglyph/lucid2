@@ -23,7 +23,7 @@ By default, `mean_kl` averages drift over up to 16 stock continuation tokens per
 
 ## How Lucid2 picks the winner
 
-A sole eligible leader by match rate wins immediately. By default, up to 20 distinct tied leaders compete on fresh paired draws. The highest pooled rate in the last round wins, with lower screening KL breaking ties. [Finalist passes](/search#how-lucid2-picks-the-winner) cost extra generation time beyond the screening budget.
+By default, up to 20 eligible edits compete on [paired draws](/search#how-lucid2-picks-the-winner). These cost extra generation time beyond screening. New studies allow a one-percentage-point compliance tolerance when selecting a lower-KL edit.
 
 ## Set the trial budget
 

@@ -289,17 +289,24 @@ Resume with the same limit and ordered controls. Before adding trials, Lucid2 ch
 
 ## How Lucid2 picks the winner
 
-Only distinct edits tied for the highest screening phrase match rate below the KL ceiling advance. The default cap is 20. If three eligible edits score 8/8, only those three advance. When ties exceed the cap and at least two slots are available, up to half the slots are reserved for compositions and the rest for base edits. Spare slots transfer between groups. When the initial comparison is available, Lucid2 prioritizes repeatable base leaders and combinations supported by both families. Lower KL and earlier trial number break remaining ties. A sole leader wins immediately.
+New studies use `paired_v3`. The first round takes up to 20 distinct weight digests below the strict KL ceiling. Start with the highest screening match rate. If ties exceed the cap, base edits and compositions share slots using available pilot evidence. Spare slots transfer between groups. Lower KL and earlier trial number break remaining ties.
+
+When the cap is at least two, edits one screening match behind can compete if their KL is below the median of the distinct tied leaders. They fill spare slots in increasing KL order. If leaders fill the cap, one slot goes to the lowest-KL qualifying challenger. A single remaining candidate wins immediately.
 
 Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 
 By default, tied finalists start with ten paired passes. Every contender sees the same ordered evaluation rows and generation seeds. Repeated prompts remain separate draws. Final scores exclude screening draws. First-round paired draws used to choose donors are reused for the same edits. These passes cost additional generation time outside the search trial budget. They measure repeatability on the same prompts. See [held-out evaluation](#held-out-evaluation) for a separate check.
 
-If a challenger in the top quarter (at least two candidates considered) is within one hit or two paired standard errors of the leader, the leader and close challengers advance. Each promotion doubles the cumulative pass count up to the configured maximum. The default sequence is 10, 20 and 40 passes. The highest pooled phrase match rate in the last round wins, with lower screening KL breaking ties.
+Every challenger within one hit or two paired standard errors of the current leader advances. A challenger also advances if it improves KL over every edit ahead of it and its match deficit is within the tolerance plus two standard errors. There is no fixed promotion fraction. Cumulative passes double from 10 to 20 to 40 by default, stopping early if only the leader remains.
+
+For each comparison, subtract challenger matches from leader matches on each paired pass. The uncertainty estimate in total hits is twice the sample standard deviation of those differences times the square root of the pass count. At the last round, choose the lowest screening KL among the leader and challengers whose total deficit **plus** that uncertainty fits the tolerance times total draws. With one pass, use the highest match rate and break ties by KL. This is a selection heuristic on repeated draws, not a guarantee on unseen prompts.
+
+Legacy journals retain their original selection protocol on resume. Pass `finalist_tolerance=0.01` explicitly to upgrade selection while retaining the original decisions and compatible paired draws. A changed tolerance gets a separate decision. Zero requires no measured deficit or uncertainty for a challenger to displace the leader.
 
 | Python argument | CLI and HF Jobs | Default |
 | --- | --- | ---: |
 | `finalist_count` | `--finalist-count` | 20 |
+| `finalist_tolerance` | `--finalist-tolerance` | 0.01 on new studies |
 | `final_passes` | `--final-passes` | 10 |
 | `max_final_passes` | `--max-final-passes` | 40 |
 

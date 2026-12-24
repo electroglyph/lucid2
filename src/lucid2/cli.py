@@ -117,7 +117,7 @@ def _cmd_run(args):
         refinement_pool=args.refinement_pool,
         archive=args.archive,
         archive_repo=args.archive_repo,
-        finalist_count=args.finalist_count,
+        finalist_count=args.finalist_count, finalist_tolerance=args.finalist_tolerance,
         final_passes=args.final_passes,
         max_final_passes=args.max_final_passes,
         trial=args.trial,
@@ -193,7 +193,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         refinement_pool=args.refinement_pool,
         archive=args.archive,
         archive_repo=args.archive_repo,
-        finalist_count=args.finalist_count,
+        finalist_count=args.finalist_count, finalist_tolerance=args.finalist_tolerance,
         final_passes=args.final_passes,
         max_final_passes=args.max_final_passes,
         flavor=args.flavor,
@@ -589,7 +589,11 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--finalist-count",
             type=int,
-            help="Maximum distinct tied screening leaders (default 20, 0 skips paired passes)",
+            help="Maximum distinct paired candidates (default 20, 0 skips paired passes)",
+        )
+        command.add_argument(
+            "--finalist-tolerance", type=float,
+            help="Paired compliance loss allowed for lower KLD (new studies 0.01, explicit value upgrades legacy selection)",
         )
         command.add_argument(
             "--final-passes",

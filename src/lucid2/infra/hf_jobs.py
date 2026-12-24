@@ -107,6 +107,7 @@ class HFJobSpec:
     archive: bool = True
     archive_repo: Optional[str] = None
     finalist_count: Optional[int] = None
+    finalist_tolerance: Optional[float] = None
     final_passes: Optional[int] = None
     max_final_passes: Optional[int] = None
     diagnostics_interval: int = 10
@@ -157,7 +158,7 @@ class HFJobSpec:
             self.early_stop_patience, self.min_improvement, sparrow=settings.sparrow,
         )
         Finalists.resolve(
-            count=self.finalist_count, passes=self.final_passes, maximum=self.max_final_passes
+            count=self.finalist_count, tolerance=self.finalist_tolerance, passes=self.final_passes, maximum=self.max_final_passes
         )
         if self.upload_lora and self.lora is False:
             raise ValueError("--upload-lora conflicts with --no-lora")
@@ -222,7 +223,7 @@ def _lucid2_run_cli_args(spec: HFJobSpec, *, use_env=True) -> List[str]:
         args.extend(["--trials", str(spec.n_trials)])
     if spec.n_startup_trials is not None:
         args.extend(["--startup", str(spec.n_startup_trials)])
-    for name in ("archive_repo", "holdout", "refinement_pool", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "final_passes", "max_final_passes"):
+    for name in ("archive_repo", "holdout", "refinement_pool", "ram_limit_gib", "min_improvement", "early_stop_patience", "finalist_count", "finalist_tolerance", "final_passes", "max_final_passes"):
         value = getattr(spec, name)
         if value is not None:
             args.extend(["--" + name.replace("_", "-"), str(value)])
@@ -576,6 +577,7 @@ def run_hf_job(
     archive: bool = True,
     archive_repo: Optional[str] = None,
     finalist_count: Optional[int] = None,
+    finalist_tolerance: Optional[float] = None,
     final_passes: Optional[int] = None,
     max_final_passes: Optional[int] = None,
     batch_size: int = 0,
@@ -635,7 +637,7 @@ def run_hf_job(
         refinement_pool=refinement_pool,
         archive=archive,
         archive_repo=archive_repo,
-        finalist_count=finalist_count,
+        finalist_count=finalist_count, finalist_tolerance=finalist_tolerance,
         final_passes=final_passes,
         max_final_passes=max_final_passes,
         batch_size=batch_size,

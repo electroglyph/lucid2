@@ -645,8 +645,9 @@ def run_study(
             study.set_user_attr("metadata", metadata)
         if panel_id and "holdout_panel" not in attrs:
             study.set_user_attr("holdout_panel", panel_id)
-        if finalists is not None and attrs.get("paired_v1") != vars(finalists):
-            study.set_user_attr("paired_v1", vars(finalists))
+        if finalists is not None and attrs.get("paired_v1") != finalists.record():
+            study.set_user_attr("paired_v1", finalists.record())
+            attrs = study.user_attrs
         study.set_user_attr("refinement_trials", requested_refinements)
         if recovery is not None:
             from .recovery import salvage
@@ -998,12 +999,12 @@ def run_study(
         return next(t for t in completed if t.number == leader.number)
 
 
-def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None):
+def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None, replay_tolerance=None):
     return _ranking(
         _open_study(Path(directory)),
         screened=screened,
         finalist_count=finalist_count,
-        refinement_snapshot=refinement_snapshot, replay_max_kld=replay_max_kld,
+        refinement_snapshot=refinement_snapshot, replay_max_kld=replay_max_kld, replay_tolerance=replay_tolerance,
     )
 
 
@@ -1034,7 +1035,7 @@ def _screening_boundary(attrs, decision, requested):
     return matches[0]
 
 
-def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None):
+def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None, replay_tolerance=None):
     trials = study.get_trials(deepcopy=False)
     completed = [t for t in trials if t.state.name == "COMPLETE"]
     if screened is not None:
@@ -1042,7 +1043,8 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
             raise ValueError("Invalid screened count in replay manifest")
         completed = completed[:screened]
     attrs = study.user_attrs
-    if replay_max_kld is not None and screened is not None:
+    if screened is not None and replay_max_kld is not None:
+        attrs["paired_v1"] = {**attrs.get("paired_v1", {}), "tolerance": replay_tolerance}
         attrs["selection_max_kld"] = replay_max_kld if replay_max_kld != attrs.get("max_kld") else None
     limit = attrs.get("selection_max_kld") or attrs.get("max_kld")
     if "identity" in attrs or trials:

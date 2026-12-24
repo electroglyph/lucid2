@@ -125,7 +125,7 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
         t.set_user_attr("digest", session.apply(params))
         return params
 
-    def run(count=2, passes=2):
+    def run(count=2, passes=2, tolerance=None):
         return study.run_study(
             tmp_path,
             identity={"fixture": 1},
@@ -137,7 +137,7 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
             propose=propose,
             sampler=optuna.samplers.RandomSampler(seed=10),
             kl_prompts=("control",),
-            finalists=Finalists(count, passes, 8),
+            finalists=Finalists(count, passes, 8, tolerance),
         )
 
     session.fail = (1, 14)
@@ -163,6 +163,13 @@ def test_journal_resume_has_one_winner_without_polluting_screening(
         run(count=50, passes=4)
     with pytest.raises(ValueError, match="finalist"):
         run(count=2)
+    assert run(count=50, tolerance=.01).number == 1
+    assert session.calls == calls
+    upgraded = study.ranking(tmp_path)
+    assert upgraded["selection"]["protocol"] == "paired_v3"
+    old = study.ranking(tmp_path, screened=2, finalist_count=2, replay_max_kld=report["max_kld"])
+    assert old["selection"] == report["selection"]
+    assert run(count=50, tolerance=.01).number == 1 and session.calls == calls
 
 
 def test_top_quarter_and_lower_kl_breaks_tie():
@@ -396,3 +403,68 @@ def test_progress_aggregates_only_new_passes_per_batch(cached, capsys, monkeypat
     assert lines[1].endswith("70/80 (87.50%) | 15.0s | round ETA 0s")
     assert len(cache) == 20
     assert all(cache[f"paired_v2/0/{18 + 8 * i}"]["hits"] == [] for i in cached)
+
+
+def test_adaptive_pool_respects_cap_cutoff_and_digest():
+    from lucid2.search.finalists import adaptive_pool
+
+    trials = [row(0, 1, .005), row(1, 1, .009), row(2, 15/16, .006),
+              row(3, 15/16, .008), row(4, 14/16, .001), row(5, 1, .01)]
+    trials.append(row(6, 15/16, .005))
+    trials[-1].user_attrs["digest"] = "0"
+    for count, expected in [(1, [0]), (2, [0, 2]), (10, [0, 1, 2])]:
+        assert [t.number for t in adaptive_pool(trials, .01, count, 16, ())] == expected
+
+
+def test_paired_v3_promotes_close_and_frontier_and_checks_tolerance():
+    from lucid2.search.finalists import compare_round
+
+    def result(i, kl, hits):
+        return dict(trial=i, mean_kl=kl, hits_by_seed=hits, draws=1000, score=sum(hits)/1000)
+
+    rows = [result(0, .009, [100]*10), result(1, .008, [100]*9 + [97]),
+            result(2, .006, [99]*10), result(3, .005, [100]*9 + [89]),
+            result(4, .007, [95]*10)]
+    promoted, _ = compare_round(rows, .01, False)
+    assert promoted == {0, 1, 2, 3}
+    assert rows[2]["reason"] == "competitive_frontier"
+    assert rows[4]["reason"] == "outside_margin"
+    assert compare_round(rows, .01, True)[1]["trial"] == 2
+    assert rows[3]["reason"] == "tolerance_unproven"
+    assert compare_round(rows, 0, True)[1]["trial"] == 0
+
+
+def test_v3_reuses_legacy_draws_and_exposes_only_round_aggregates():
+    from lucid2.search.audit import _selection
+    from lucid2.search.finalists import decision_id
+
+    attrs = {}
+    study = NS(user_attrs=attrs, set_user_attr=attrs.__setitem__)
+    session = Session()
+    session.generate = lambda prompts, seed: ["yes", "no"]
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+    trials = [row(i, 1, .09 - i / 100) for i in range(9)]
+    legacy = select(study, trials, session, scorer, 10, .1, Finalists(10, 2, 4))
+    attrs["selection_v1/9"] = legacy
+    saved = {k: v for k, v in attrs.items() if k.startswith("paired_v2/")}
+    cfg = Finalists.resolve(previous=legacy["config"], tolerance=.01)
+    attrs["paired_v1"] = cfg.record()
+    decision = decision_id(attrs, 9, 10)
+    assert decision != "9"
+    result = select(study, trials, session, scorer, 10, .1, cfg)
+    assert result["protocol"] == "paired_v3"
+    assert [len(r["results"]) for r in result["rounds"]] == [9, 9]
+    assert all(attrs[k] is v for k, v in saved.items())
+    from lucid2.reporting.cards import s3_card
+    winner = result["finalists"][0]
+    card = s3_card(dict(trial=winner["trial"], parameters={"fit": "regression"},
+                        matches=2, score=1., draws=2, baseline=.1,
+                        final=winner, selection=result), [])
+    assert "Paired rounds and decisions" in card and "higher_kl" in card
+    public = _selection(result)
+    assert public["rounds"][-1]["results"][0]["reason"] == "selected"
+    assert "hits_by" not in str(public) and "digest" not in str(public)
+    assert attrs["selection_v1/9"] == legacy
+    assert Finalists.resolve(previous=legacy["config"]).record() == legacy["config"]
+    with pytest.raises(ValueError, match="tolerance"):
+        Finalists.resolve(tolerance=float("nan"))

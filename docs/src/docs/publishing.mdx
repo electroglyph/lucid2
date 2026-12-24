@@ -137,7 +137,7 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `techniques` | Counts of completed trials by technique, using the same names as the model card. A trial can use several techniques. Each choice counts once per trial, even across two windows. |
 | `architecture` | Recorded plan sizes, eligible projection sites, calibration modes and the ordered principal plan digest when available. Planned options may never reach screening. |
 | `trials[].rejected_by_fit` | Counts of rejected parameter proposals by fit. These differ from duplicate deployments and from completed trials. The journal retains the full rejected parameters. |
-| `selection` | Once available, the selection protocol, winner, round pass counts and aggregate finalist results. Screening progress can precede selection. Compare the winner with `export.trial` for manual exports. |
+| `selection` | Protocol, winner, pass counts and aggregate finalist results. In `paired_v3`, each `rounds[].results[]` entry includes trial, matches, draws, KL, leader trial, match deficit (`gap`), twice the paired standard error in hits (`two_se`), KL frontier status and decision reason. `leader`, `close` and `competitive_frontier` advance. `outside_margin` drops out. The last round identifies `selected`, `higher_kl` and `tolerance_unproven`. Per-pass and per-prompt hits stay out of progress JSON. |
 
 In `caches_before` and `caches_after`, `model._rotated_cache` reports the number of cached projections, decoded tiles and their byte counts when enabled. `_fit_cache` counts retained regression, joint or oblique fit tensors separately from the shared basis and calibration caches. Empty fit caches are omitted. Byte counts describe tensor sizes and can include shared storage.
 

@@ -4,7 +4,7 @@
 
 from dataclasses import asdict, dataclass
 from math import ceil, isfinite, sqrt
-from statistics import stdev
+from statistics import median, stdev
 from time import monotonic
 
 from lucid2.progress import duration
@@ -16,8 +16,13 @@ class Finalists:
     count: int = 20
     passes: int = 10
     maximum: int = 40
+    tolerance: float | None = None  # Absent in legacy decisions.
 
     def __post_init__(self):
+        if self.tolerance is not None and (
+            type(self.tolerance) not in (float, int) or not 0 <= self.tolerance <= 1
+        ):
+            raise ValueError("Require finalist_tolerance between 0 and 1")
         if (
             any(type(v) is not int for v in (self.count, self.passes, self.maximum))
             or self.count < 0
@@ -28,12 +33,15 @@ class Finalists:
             )
 
     @classmethod
-    def resolve(cls, *, count=None, passes=None, maximum=None, previous=None):
+    def resolve(cls, *, count=None, passes=None, maximum=None, tolerance=None, previous=None):
         """Apply explicit overrides to the journal configuration or defaults."""
-        options = dict(previous or {})
-        overrides = dict(count=count, passes=passes, maximum=maximum)
+        options = dict(previous) if previous is not None else {"tolerance": 0.01}
+        overrides = dict(count=count, passes=passes, maximum=maximum, tolerance=tolerance)
         options.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**options)
+
+    def record(self):
+        return {k: v for k, v in asdict(self).items() if v is not None}
 
     def check_resume(self, previous):
         if previous is None:
@@ -51,6 +59,10 @@ class Finalists:
 
 def decision_id(attrs, screened, count):
     """Keep the original journal keys and isolate each expanded shortlist."""
+    tolerance = attrs.get("paired_v1", {}).get("tolerance")
+    if tolerance is not None:
+        cutoff = attrs.get("selection_max_kld") or attrs.get("max_kld")
+        return f"{screened}/{count}/paired_v3/{float(tolerance)}/kl-{cutoff}"
     if (cutoff := attrs.get("selection_max_kld")) is not None:
         return f"{screened}/{count}/kl-{cutoff}"
     original = attrs.get(f"selection_v1/{screened}")
@@ -138,17 +150,86 @@ def close(leader, challenger):
     return len(gaps) < 2 or sum(gaps) <= max(1, 2 * stdev(gaps) * sqrt(len(gaps)))
 
 
+def adaptive_pool(trials, limit, count, draws, evidence):
+    """Spend up to the cap on saturated leaders and lower-KL challengers."""
+    leaders = shortlist(trials, limit, count, evidence=evidence)
+    if not leaders or count <= 1:
+        return leaders
+    tied = shortlist(trials, limit, len(trials))
+    best = tied[0].values[0]
+    benchmark = median(t.values[1] for t in tied)
+    seen = {t.user_attrs["digest"] for t in tied}
+    near = sorted(
+        (t for t in trials if all(map(isfinite, t.values)) and t.values[1] < benchmark
+         and 0 < (best - t.values[0]) * draws <= 1 + 1e-9),
+        key=lambda t: (t.values[1], t.number),
+    )
+    # Spare slots scale with screening saturation. Reserve one challenge when full.
+    challengers = []
+    for t in near:
+        digest = t.user_attrs["digest"]
+        if digest not in seen:
+            seen.add(digest)
+            challengers.append(t)
+            if len(challengers) >= max(1, count - len(leaders)):
+                break
+    return leaders[:count - len(challengers)] + challengers
+
+
+def compare_round(ranked, tolerance, last):
+    """Paired differences are measured in matches per full evaluation pass."""
+    leader = ranked[0]
+    promoted = set()
+    candidates = [leader]
+    best_kl = float("inf")
+    for row in ranked:
+        gaps = [a - b for a, b in zip(leader["hits_by_seed"], row["hits_by_seed"], strict=True)]
+        gap = sum(gaps)
+        margin = 2 * stdev(gaps) * sqrt(len(gaps)) if len(gaps) > 1 else None
+        allowance = tolerance * row["draws"]
+        frontier = row["mean_kl"] < best_kl
+        best_kl = min(best_kl, row["mean_kl"])
+        row.update(leader=leader["trial"], gap=gap, two_se=margin, frontier=frontier)
+        if row is leader:
+            reason = "leader"
+        elif margin is None or gap <= max(1, margin):
+            reason = "close"
+        elif frontier and gap <= allowance + margin:
+            reason = "competitive_frontier"
+        else:
+            row["reason"] = "outside_margin"
+            continue
+        promoted.add(row["trial"])
+        row["reason"] = reason
+        if row is not leader and margin is not None and gap + margin <= allowance:
+            candidates.append(row)
+    if last or len(promoted) == 1:
+        winner = min(candidates, key=lambda r: (r["mean_kl"], -r["score"], r["trial"]))
+        for row in ranked:
+            if row is winner:
+                row["reason"] = "selected"
+            elif row["trial"] in promoted:
+                row["reason"] = "higher_kl" if row in candidates else "tolerance_unproven"
+        return set(), winner
+    return promoted, leader
+
+
 def select(study, trials, session, scorer, seed, limit, config, *, pilot=False):
     """Journal each fresh pass separately from screening and resume by trial and seed."""
     cache = study.user_attrs
     base_count = sum(t.user_attrs.get("phase") != "composition" for t in trials)
     evidence = () if pilot else cache.get(f"composition_pilot/{base_count}/{config.count}", ())
-    active = shortlist(trials, limit, max(1, config.count), evidence=evidence)
+    modern = config.tolerance is not None and not pilot
+    count = max(1, config.count)
+    if modern:
+        active = adaptive_pool(trials, limit, count, len(scorer.prompts), evidence)
+    else:
+        active = shortlist(trials, limit, count, evidence=evidence)
     if not active:
         return None
-    decision = decision_id(cache, len(trials), config.count)
+    decision = decision_id({**cache, "paired_v1": config.record()}, len(trials), config.count)
     prior = cache.get(f"selection_v1/{decision}")
-    if not pilot and prior and prior["config"] == asdict(config):
+    if not pilot and prior and prior["config"] == config.record():
         return prior
     if len(active) == 1:
         winner = active[0].number
@@ -158,7 +239,7 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False):
         )
         return dict(
             protocol="clear_v1",
-            config=asdict(config),
+            config=config.record(),
             seeds=[],
             screened=len(trials),
             winner=winner,
@@ -273,24 +354,29 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False):
             f"[lucid2] Paired leader #{ranked[0]['trial']} | {ranked[0]['matches']}/{n * passes} | KL {ranked[0]['mean_kl']:.5f}",
             flush=True,
         )
-        if len(ranked) < 2 or passes >= config.maximum:
-            break
-        leader = ranked[0]
-        promoted = {leader["trial"]}
-        for r in ranked[1 : max(2, ceil(len(ranked) / 4))]:
-            if close(leader, r):
-                promoted.add(r["trial"])
-        if len(promoted) == 1:
-            break
+        winner = ranked[0]
+        if modern:
+            promoted, winner = compare_round(ranked, config.tolerance, passes >= config.maximum)
+            if not promoted:
+                break
+        else:
+            if len(ranked) < 2 or passes >= config.maximum:
+                break
+            promoted = {winner["trial"]}
+            for r in ranked[1 : max(2, ceil(len(ranked) / 4))]:
+                if close(winner, r):
+                    promoted.add(r["trial"])
+            if len(promoted) == 1:
+                break
         active = [t for t in active if t.number in promoted]
         passes = min(config.maximum, passes * 2)
     return dict(
-        protocol="paired_v2",
+        protocol="paired_v3" if modern else "paired_v2",
         batch_size=size,
-        config=asdict(config),
+        config=config.record(),
         seeds=seeds,
         screened=len(trials),
-        winner=ranked[0]["trial"],
-        finalists=ranked,
+        winner=winner["trial"],
+        finalists=[winner] + [r for r in ranked if r is not winner],
         rounds=rounds,
     )

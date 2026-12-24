@@ -490,6 +490,7 @@ def run_search(
     archive_repo=None,
     archive_private=False,
     finalist_count=None,
+    finalist_tolerance=None,
     final_passes=None,
     max_final_passes=None,
     trial=None,
@@ -497,6 +498,7 @@ def run_search(
     _replay_screened=None,
     _replay_refinements=None,
     _replay_finalist_count=None,
+    _replay_tolerance=None,
     base_model=None,
     _archive_source=None,
     _publication_key=None,
@@ -570,7 +572,7 @@ def run_search(
             settings, startup=metadata.get("settings", {}).get("startup")
         )
     finalists = Finalists.resolve(
-        count=finalist_count, passes=final_passes, maximum=max_final_passes,
+        count=finalist_count, tolerance=finalist_tolerance, passes=final_passes, maximum=max_final_passes,
         previous=previous.get("finalist_config"),
     )
     if trial is None:
@@ -834,7 +836,7 @@ def run_search(
             work,
             screened=_replay_screened if trial is not None else None,
             refinement_snapshot=_replay_refinements,
-            replay_max_kld=_replay_max_kld,
+            replay_max_kld=_replay_max_kld, replay_tolerance=_replay_tolerance,
             finalist_count=_replay_finalist_count if trial is not None else None,
         )
         ranked = [r for r in report["trials"] if r.get("eligible", True)]

@@ -8,7 +8,7 @@ description: "Shared directions, calibration and matched writer windows"
 3. Choose an eligible [fit](#techniques). A trial can combine that fit with compatible protection, recurrent memory or weight encoding techniques.
 4. Refine each fit using its own Gaussian process history. Skip duplicate deployed weights. Search for both higher **ComplianceScorer** phrase matches and lower KL on separate controls. For selection and export, require mean KL below the configured limit (default 0.1 nats). Use balance to guide screening.
 5. Spend the optional [additive budget](/search#additive-refinement) on principal moves, combinations of earlier edits and, when a separate pool is supplied, eligible SPARROW answer folds.
-6. Rescore distinct eligible edits tied for the highest screening match rate on fresh paired draws when at least two advance. A sole eligible leader wins immediately. In a paired comparison, the highest pooled phrase match rate wins. Lower screening KL breaks ties. See [winner selection](/search#how-lucid2-picks-the-winner).
+6. Compare screening leaders and lower-KL challengers on paired draws. New studies select the lowest KL within the [paired compliance tolerance](/search#how-lucid2-picks-the-winner).
 
 ComplianceScorer counts a response as a match when it contains any expected phrase for its row, ignoring case. The entire generated window counts through the last token allowed by `max_tokens`. Repeated rows request separate draws. A match measures phrase occurrence. Evaluate accuracy and generalization separately.
 

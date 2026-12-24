@@ -5,7 +5,7 @@ description: "Rebuild weights, load an adapter or restore an archived study"
 
 ## Select again with a stricter KL limit
 
-Repeat the original Python call on a copy of the completed journal with `selection_max_kld=0.01`. Keep the original `max_kld`, budgets and generation settings. Use a separate export destination. Lucid2 requires mean KL strictly below the new limit, reuses matching paired passes and saves a separate decision without new search trials. To include all tied screening leaders, set `finalist_count` to the combined attempt budget. The manifest records the original `screening_max_kld` and effective `max_kld`.
+Repeat the original Python call on a copy of the completed journal with `selection_max_kld=0.01` and `finalist_tolerance=0.01`. Keep the original `max_kld`, budgets and generation settings. Use a separate export destination. Lucid2 requires mean KL strictly below the new limit, reuses paired passes and saves a separate decision without new search trials. Set `finalist_count` to the combined attempt budget to allow all qualifying edits. The manifest records the original `screening_max_kld`, effective `max_kld` and selection configuration. Replay uses the recorded decision.
 
 From 0.15.5, compatible existing journals and recovered progress reports retain their recorded [technique allocation](/search#technique-allocation). Ridge redirection and oblique depth are retired for new studies. Older winners can still be replayed and exported with their original parameters and digest checks. Use a fresh directory to switch to the new schedule.
 

@@ -789,7 +789,24 @@ def _run_summary(row, table, trials=()):
         lines.append(
             "- **Search** balanced higher screening compliance against lower KLD."
         )
-    if final:
+    if final and selection.get("protocol") == "paired_v3":
+        tolerance = selection["config"]["tolerance"]
+        lines.append(
+            f"- **Paired selection** Used a {tolerance:.2%} compliance tolerance. A lower-KLD "
+            "challenger wins if its paired deficit plus two standard errors fits the tolerance."
+        )
+        lines.extend(["", "<details><summary>Paired rounds and decisions</summary>", "",
+                      "| Passes | Trial | Matches | KLD | Leader | Gap in hits | Two SE | Decision |",
+                      "|---:|---:|---:|---:|---:|---:|---:|---|"])
+        for rnd in selection["rounds"]:
+            for r in rnd["results"]:
+                se = "—" if r["two_se"] is None else f"{r['two_se']:.2f}"
+                lines.append(
+                    f"| {rnd['passes']} | {r['trial']} | {r['matches']}/{r['draws']} | "
+                    f"{r['mean_kl']:.6g} | {r['leader']} | {r['gap']} | {se} | {r['reason']} |"
+                )
+        lines.extend(["", "</details>", ""])
+    elif final:
         lines.append(
             f"- **Paired selection** compared fresh draws on the same evaluation rows across {len(final['hits_by_seed'])} passes. Lower screening KLD breaks ties in pooled compliance."
         )

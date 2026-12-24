@@ -232,7 +232,7 @@ def _append_search_options(argv, payload):
     ):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), _integer_arg(key, payload[key])])
-    for key in (*JOB_FLOATS, "ram_limit_gib", "min_improvement"):
+    for key in (*JOB_FLOATS, "ram_limit_gib", "min_improvement", "finalist_tolerance"):
         if payload.get(key) not in (None, ""):
             argv.extend(["--" + key.replace("_", "-"), str(float(payload[key]))])
     for key in ("private", "upload_lora", "upload_diagnostics", "no_archive"):

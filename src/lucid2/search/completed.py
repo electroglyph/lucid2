@@ -84,7 +84,7 @@ def completed_export(
         or report["max_kld"] != limit
         or metadata.get("base_model") != repo
         or not report["study"]
-        or asdict(Finalists.resolve(previous=decision.get("config"), **finalists))
+        or Finalists.resolve(previous=decision.get("config"), **finalists).record()
         != decision.get("config")
     ):
         return None

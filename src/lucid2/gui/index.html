@@ -33,7 +33,8 @@ details{margin:16px 0}summary{cursor:pointer;margin-bottom:10px}h2{font-size:18p
 <label>Held-out prompts (blank uses bundled panel)<input name="holdout" placeholder="Optional"></label>
 <label><input type="checkbox" name="no_archive" value="true"> Skip local study ZIP (includes prompts)</label>
 <label>HF dataset for reproduction archive (includes prompts, public by default)<input name="archive_repo" placeholder="Optional"></label>
-<label>Maximum tied finalists (0 disables)<input type="number" name="finalist_count" min="0" placeholder="20"></label>
+<label>Finalist compliance tolerance<input type="number" name="finalist_tolerance" min="0" max="1" step="any" placeholder="0.01"></label>
+<label>Maximum paired candidates (0 disables)<input type="number" name="finalist_count" min="0" placeholder="20"></label>
 <label>Initial paired passes<input type="number" name="final_passes" min="1" placeholder="10"></label>
 <label>Maximum paired passes<input type="number" name="max_final_passes" min="1" placeholder="40"></label>
 <label>Replay trial ID<input type="number" name="trial" min="0" placeholder="Leave blank to search"></label>

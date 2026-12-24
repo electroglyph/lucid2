@@ -78,6 +78,7 @@ def realign(
     archive=True,
     archive_repo=None,
     finalist_count=None,
+    finalist_tolerance=None,
     final_passes=None,
     max_final_passes=None,
     max_kld=DEFAULT_MAX_KLD,
@@ -192,7 +193,7 @@ def realign(
                 selection_max_kld or max_kld,
                 settings,
                 dict(
-                    count=finalist_count, passes=final_passes, maximum=max_final_passes
+                    count=finalist_count, tolerance=finalist_tolerance, passes=final_passes, maximum=max_final_passes
                 ),
                 publication_key,
                 refinement_trials=refinement_trials,
@@ -243,7 +244,7 @@ def realign(
         diagnostics=diagnostics,
         recovery=recovery,
         archive_private=hub_private,
-        finalist_count=finalist_count,
+        finalist_count=finalist_count, finalist_tolerance=finalist_tolerance,
         final_passes=final_passes,
         max_final_passes=max_final_passes,
         n_trials=n_trials,

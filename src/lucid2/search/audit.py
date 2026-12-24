@@ -447,6 +447,13 @@ def _selection(selection):
         for row in selection.get("finalists", ())
     ]
     result["passes"] = [r["passes"] for r in selection.get("rounds", ())]
+    if selection.get("protocol") == "paired_v3":
+        result["tolerance"] = selection["config"]["tolerance"]
+        fields = ("trial", "matches", "draws", "mean_kl", "leader", "gap", "two_se", "frontier", "reason")
+        result["rounds"] = [
+            dict(passes=r["passes"], results=[{k: row[k] for k in fields} for row in r["results"]])
+            for r in selection["rounds"]
+        ]
     return result
 
 
