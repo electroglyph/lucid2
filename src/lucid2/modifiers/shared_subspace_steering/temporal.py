@@ -46,24 +46,31 @@ def response(module):
     return h.cpu()
 
 
-def _native(writer):
+def _native(session, writer):
     from .properties import plain_linear
-    return (plain_linear(writer) and writer.weight.is_floating_point()
-            and not hasattr(writer, "s3_deploy") and not hasattr(writer, "s3_project")
-            and getattr(writer, "s3_grid", None) is None)
+    if (not plain_linear(writer) or not writer.weight.is_floating_point()
+            or hasattr(writer, "s3_deploy") or getattr(writer, "s3_grid", None) is not None):
+        return False
+    if session.codec is None:
+        return not hasattr(writer, "s3_project")
+    verify = getattr(session.codec, "temporal_writer", None)
+    return callable(verify) and verify(writer)
 
 
 def discover(session, measured, consumers):
     """Only independently editable native matrices with stable observed visits."""
     paths = {}
-    if session.injection or session.codec is not None:
+    # A temporal window may include ordinary writers as well as filtered ones.
+    session.temporal_sites = set()
+    if session.injection or not (session.visits or consumers):
         return paths
     for site in sorted(measured):
         i, j = site
         kind = session.specs.get(i, {}).get(j, {}).get("kind")
         writer = session.writers[i][j]
-        if site not in session.x or not _native(writer):
+        if site not in session.x or not _native(session, writer):
             continue
+        session.temporal_sites.add(site)
         if kind == "depthwise_conv" and site in consumers:
             try:
                 h = response(consumers[site])
@@ -217,7 +224,7 @@ def capacity(session, p, limit, budget):
     for i, j in p["writers"]:
         post = session.sparrow_paths.get((i, j))
         writer = session.writers[i][j]
-        if not _native(writer) or session.specs.get(i, {}).get(j, {}).get("kind") == "norm":
+        if not _native(session, writer) or session.specs.get(i, {}).get(j, {}).get("kind") == "norm":
             raise IneligibleFit("Temporal SPARROW requires native unnormalized writers")
         taps = 1
         if post is not None:

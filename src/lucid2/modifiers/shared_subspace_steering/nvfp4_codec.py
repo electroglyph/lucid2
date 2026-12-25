@@ -257,6 +257,19 @@ class Codec:
             and self.memory_writer(writer)
         )
 
+    def temporal_writer(self, writer):
+        """Temporal feedback must reproduce the exact storage cast without recording edits."""
+        project = getattr(writer, "s3_project", None)
+        if (getattr(project, "func", None) != self.project or len(project.args) != 1
+                or project.keywords or writer.weight.dtype != torch.bfloat16):
+            return False
+        (name,) = project.args
+        key = self.storage.get(name)
+        if self.formats.get(name) != "dense" or key not in self.index:
+            return False
+        source = self.get(key)
+        return source.dtype == writer.weight.dtype and torch.equal(source, writer.weight.detach().cpu())
+
     def memory_writer(self, writer):
         project = getattr(writer, "s3_project", None)
         if getattr(project, "func", None) != self.project or not hasattr(

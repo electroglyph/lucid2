@@ -454,6 +454,9 @@ class Session:
                 self.sparrow_protocol = 7
             self.sparrow_sites = sparrow.sites(self, measured)
             self.sparrow_ff_sites = sparrow.feed_forward_sites(self, measured)
+            if self.codec is not None and self.sparrow_paths:
+                self.sparrow_protocol = 10
+                self.sparrow_recurrent = set()
             if discover:
                 from .properties import recurrent_output
 

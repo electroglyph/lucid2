@@ -119,7 +119,9 @@ These checks use calibration inputs and leave the trial budget and scoring objec
 
 ### Temporal SPARROW
 
-Version 0.15.8 introduced schedule 6 when discovery finds supported post-writer filters or repeated projections. Earlier studies retain their original windows. The existing SPARROW switch enables discovery. This path requires independent native floating-point projections on a single residual stream. Packed weights, separately gated shared outputs, following normalization and answer folding are excluded from temporal fits. Replay enforces the same restrictions.
+Version 0.15.8 introduced schedule 6 when discovery finds supported post-writer filters or repeated projections. Earlier studies retain their original windows. The existing SPARROW switch enables discovery. Temporal fitting requires independent floating-point projections on a single residual stream. Schedule 10 also accepts dense BF16 writers in mixed checkpoints when the backend verifies that the original BF16 tensor matches the loaded weight and deployment uses the same cast as fitting. Frozen packed experts can remain in the model. Encoded or block-rounded writers, separately gated shared outputs, following normalization and answer folding remain excluded.
+
+If no eligible window survives, Lucid2 reports zero scheduled SPARROW attempts. Check `sparrow_trials` and `architecture.plan_counts.sparrow` in diagnostics. Start a fresh study to use newly eligible writers. Resuming an earlier zero-allocation journal does not add SPARROW attempts.
 
 Lucid2 checks the complete causal depthwise filter against an impulse and a separate sequence, including any skip and scale. It compensates each channel using its immediate response and total tap energy. Four extra forwards per writer on one primary calibration batch estimate signed gains to the final target visit and check them with independent signs. Unstable visits, insufficient rank or a failed validation skip the fit.
 

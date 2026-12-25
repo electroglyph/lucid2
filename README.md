@@ -38,7 +38,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 
 ### SPARROW token fitting
 
-[SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It uses individual calibration tokens to fit attention outputs, feed-forward outputs or both. It competes with the base search under the same scoring rules.
+[SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It uses individual calibration tokens to fit attention outputs, feed-forward outputs or both. It competes with the base search under the same scoring rules. [Temporal fitting](https://electroglyph.github.io/lucid2/docs/search/#temporal-sparrow) supports verified BF16 projections alongside frozen packed experts.
 
 ```sh
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --refinement-trials 20

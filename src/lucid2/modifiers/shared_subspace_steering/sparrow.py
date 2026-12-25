@@ -149,6 +149,10 @@ def _temporal(session, source, writers):
 
 def _temporal_supported(session, writers):
     gates = getattr(session, "sparrow_gates", {})
+    if getattr(session, "codec", None) is not None and not all(
+        (i, j) in session.temporal_sites for i, j in writers
+    ):
+        return False
     return all((i, j) not in gates and session.specs.get(i, {}).get(j, {}).get("kind") != "norm"
                for i, j in writers)
 

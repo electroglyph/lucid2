@@ -789,6 +789,12 @@ def run_search(
             legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
         )
+        if settings.sparrow and not getattr(propose, "sparrow_trials", 0):
+            print(
+                "[lucid2] SPARROW requested but no eligible windows in this study. "
+                "Scheduling 0 SPARROW attempts. Use a fresh work directory to pick up new bindings.",
+                flush=True,
+            )
         run_study(
             work,
             identity=identity,

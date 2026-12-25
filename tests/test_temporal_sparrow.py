@@ -184,3 +184,76 @@ def test_removing_last_temporal_path_switches_to_regular_fit(monkeypatch):
         s.release_caches()
         assert replay(s, row) == digest
         s.restore()
+
+
+def frozen_session(monkeypatch, root, *, encoded=False):
+    from functools import partial
+    from safetensors.torch import save_file
+    from lucid2.modifiers.shared_subspace_steering import engine
+    from lucid2.modifiers.shared_subspace_steering.nvfp4_codec import Codec
+
+    local = loop_session(monkeypatch).local
+    model = local.model.bfloat16()
+    forward = model.forward
+    model.forward = lambda x: forward(x.bfloat16())
+    weights = {f"source.{i}": block.self_attn.o_proj.weight.detach() for i, block in enumerate(model)}
+    if encoded:
+        weights["source.1"] = weights["source.1"].to(torch.float8_e4m3fn)
+        weights["1.self_attn.o_proj.weight_scale"] = torch.ones(4, 1)
+        model[1].self_attn.o_proj.weight.detach().copy_(weights["source.1"])
+    weights["experts"] = torch.arange(64, dtype=torch.uint8).reshape(2, 4, 8)
+    save_file(weights, root / "model.safetensors")
+    codec = model.s3_codec = Codec(root)
+    for i, block in enumerate(model):
+        name = f"{i}.self_attn.o_proj"
+        codec.storage[name] = f"source.{i}"
+        codec.formats[name] = "fp8" if encoded and i == 1 else "dense"
+        block.self_attn.o_proj.s3_project = partial(codec.project, name)
+    return engine.Session(local, ["3", "4", "4"], ["6", "7", "8"])
+
+
+def test_temporal_frozen_banks(monkeypatch, tmp_path):
+    from safetensors.torch import load_file
+    from lucid2.search.schedule import scheduler
+    from lucid2.search.replay import replay
+
+    s = frozen_session(monkeypatch, tmp_path)
+    assert (0, 0) in s.sparrow_paths
+    assert s.sparrow_protocol == 10
+    plan = scheduler(s, None, 888, sparrow_trials=300)
+    assert plan.sparrow_trials == 300 and plan.plan_counts["sparrow"] > 0
+    p = params(s)
+    assert p["temporal"] == 1
+    stock = load_file(tmp_path / "model.safetensors")
+    digest = s.apply(p)
+    assert digest and s.sparrow_stats["temporal_writers"]
+    stats = s.sparrow_stats
+    s.save(tmp_path / "export")
+    saved = load_file(tmp_path / "export/model.safetensors")
+    assert torch.equal(saved["experts"], stock["experts"])
+    assert not torch.equal(saved["source.0"], stock["source.0"])
+    for i in range(2):
+        assert torch.equal(saved[f"source.{i}"], s.writers[i][0].weight)
+    s.restore()
+    assert not s.codec.edited
+    assert all(torch.equal(stock[f"source.{i}"], s.writers[i][0].weight) for i in range(2))
+    assert replay(s, dict(parameters=p, sparrow_stats=stats)) == digest
+    s.restore()
+
+
+def test_temporal_codec_excludes_encoded_neighbor(monkeypatch, tmp_path):
+    s = frozen_session(monkeypatch, tmp_path, encoded=True)
+    assert (0, 0) in s.sparrow_paths
+    choices = list(sparrow.locations(s))
+    assert any(p.get("temporal") for p in choices)
+    assert not any(p.get("temporal") and [1, 0] in p["writers"] for p in choices)
+    assert any(p["writers"] == [[1, 0]] for p in choices)
+
+
+def test_temporal_codec_rechecks_binding_before_edit(monkeypatch, tmp_path):
+    s = frozen_session(monkeypatch, tmp_path)
+    p = params(s)
+    s.codec.storage["0.self_attn.o_proj"] = "source.1"
+    with pytest.raises(IneligibleFit, match="native"):
+        s.apply(p)
+    assert not s.original and not s.codec.edited

@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.15.22
+
+- Fixed temporal SPARROW discovery for independent BF16 projections stored alongside frozen packed experts. Lucid2 reports when a requested SPARROW allocation has no eligible windows. Start a fresh study to use the expanded plan.
+
 ## 0.15.19
 
 - Fixed SPARROW stream probes on native decoders by using native prefill.
