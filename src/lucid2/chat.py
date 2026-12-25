@@ -23,7 +23,10 @@ def _encode(local, messages, mode):
     elif mode in ("off", "on"):
         options["enable_thinking"] = mode == "on"
     elif mode != "auto":
-        options["reasoning_effort"] = mode
+        if "reasoning_strength" in (tok.chat_template or ""):
+            options["reasoning_strength"] = mode
+        else:
+            options["reasoning_effort"] = mode
     if hasattr(local, "chat_tokens"):
         if mode == "off":
             # Native tokenizers use a structured closed-thinking prefix.
@@ -54,7 +57,10 @@ def _modes(local):
         candidates.append("off")
     if "enable_thinking" in template:
         candidates.append("on")
-    if "reasoning_effort" in template or getattr(tok, "reasoning_effort", None):
+    if "reasoning_strength" in template:
+        # Strength templates may interpolate arbitrary strings without validating them.
+        candidates.extend(["low", "medium", "high", "xhigh"])
+    elif "reasoning_effort" in template or getattr(tok, "reasoning_effort", None):
         candidates.extend(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
     variants = {}
     for name in candidates:
@@ -106,6 +112,15 @@ def _reply(local, messages, mode):
     # Keep completed answers separate from reasoning in subsequent turns.
     raw = tok.decode(tokens, skip_special_tokens=False)
     prompt = tok.decode(ids, skip_special_tokens=False).rstrip()
+    if prompt.endswith("<|start|>assistant") and "to=self<|message|>" in (
+        tok.chat_template or ""
+    ):
+        # ATEM messages route private reasoning and tool calls to other recipients.
+        for message in raw.split("<|eom|><|start|>assistant"):
+            recipient, marker, content = message.partition("<|message|>")
+            if marker and recipient.strip() == "to=user":
+                return content.partition("<|eom|>")[0].strip()
+        return ""
     for start, close in BLOCKS:
         if prompt.endswith(start) or raw.lstrip().startswith(start):
             return raw.partition(close)[2].strip()

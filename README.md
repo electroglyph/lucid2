@@ -8,7 +8,7 @@ Lucid2 edits a language model’s weights using two groups of example prompts. *
 
 ## Chat with a local model
 
-Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length.
+Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. On templates with separate reasoning and user channels, chat keeps only the user-facing reply in history. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length.
 
 ## Run a study
 

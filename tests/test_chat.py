@@ -174,3 +174,39 @@ def test_effort_only_does_not_advertise_ignored_off():
     tok.apply_chat_template = effort
     modes = chat._modes(NS(tokenizer=tok))
     assert "low" in modes and "off" not in modes
+
+
+def test_strength_template_uses_native_keyword():
+    tok = Template()
+    tok.chat_template = "reasoning_strength"
+    tok.apply_chat_template = lambda *a, reasoning_strength="high", **kw: (
+        reasoning_strength
+    )
+    local = NS(tokenizer=tok)
+    assert chat._modes(local) == ["auto", "low", "medium", "high", "xhigh"]
+    assert bytes(chat._encode(local, [], "medium")) == b"medium"
+
+
+@pytest.mark.parametrize(
+    ("generated", "answer"),
+    [
+        (
+            " to=self<|message|>private<|eom|><|start|>assistant to=user<|message|>answer",
+            "answer",
+        ),
+        (" to=user<|message|>direct", "direct"),
+        (" to=self<|message|>unfinished", ""),
+        (" to=tool<|message|>request", ""),
+    ],
+)
+def test_chat_returns_only_user_channel(generated, answer):
+    tok = Template()
+    tok.chat_template = "<|start|>assistant to=self<|message|>"
+    tok.apply_chat_template = lambda *a, **kw: "<|start|>assistant"
+    local = NS(
+        tokenizer=tok,
+        settings=Settings(),
+        model=NS(device="cpu"),
+        draw=lambda *a, **kw: torch.tensor([list(generated.encode())]),
+    )
+    assert chat._reply(local, [], "auto") == answer
