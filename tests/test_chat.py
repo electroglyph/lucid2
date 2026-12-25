@@ -1,0 +1,176 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("transformers")
+
+from lucid2 import chat
+from lucid2.cli import main
+from lucid2.modifiers.shared_subspace_steering.local import Local
+from lucid2.search.runner import Settings
+
+
+class Template:
+    chat_template = "enable_thinking reasoning_effort"
+    eos_token_id, pad_token_id = 9, 0
+
+    def apply_chat_template(
+        self,
+        messages,
+        *,
+        tokenize,
+        add_generation_prompt,
+        enable_thinking=True,
+        reasoning_effort="high",
+    ):
+        assert not tokenize and add_generation_prompt
+        if reasoning_effort not in ("low", "high", "xhigh"):
+            raise ValueError("Unsupported level")
+        return (reasoning_effort if enable_thinking else "off") + str(len(messages))
+
+    def encode(self, text, **kwargs):
+        return list(text.encode())
+
+    def decode(self, tokens, **kwargs):
+        return bytes(tokens).decode()
+
+
+def test_cli_chat_keeps_history_and_clears(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config.json").write_text("{}")
+    seen = []
+
+    def generate(input_ids, attention_mask, max_new_tokens, **kw):
+        assert attention_mask.all() and max_new_tokens == 31
+        seen.append(bytes(input_ids[0].tolist()).decode())
+        return torch.cat([input_ids, torch.tensor([[65, 9, 66]])], dim=1)
+
+    def load(path, settings, stack, packed, native):
+        assert path == tmp_path and not packed and not native
+        local = Local.__new__(Local)
+        local.model = NS(device="cpu", generate=generate)
+        local.settings, local.tokenizer = settings, Template()
+        local.temperature, local.top_p = settings.temperature, settings.top_p
+        stack.callback(seen.append, "released")
+        return local
+
+    lines = iter(
+        [
+            "",
+            "a",
+            "/thinking low",
+            "b",
+            "/thinking invalid",
+            "/clear",
+            "c",
+            "/thinking",
+            "/exit",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    monkeypatch.setattr(chat, "_load", load)
+    assert (
+        main(["chat", str(tmp_path), "--thinking", "xhigh", "--max-tokens", "31"]) == 0
+    )
+    assert seen == ["xhigh1", "low3", "low1", "released"]
+    output = capsys.readouterr().out
+    assert output.count("Assistant> A\n") == 3
+    assert "Unsupported thinking mode" in output
+
+
+def test_template_capabilities():
+    tok = Template()
+    local = NS(tokenizer=tok)
+    assert chat._modes(local) == ["auto", "off", "low", "high", "xhigh"]
+    tok.chat_template = "enable_thinking"
+    assert chat._modes(local) == ["auto", "off", "on"]
+    tok.apply_chat_template = lambda *args, **kwargs: "same"
+    assert chat._modes(local) == ["auto"]
+    with pytest.raises(ValueError, match="Unsupported thinking mode"):
+        chat._loop(local, "low")
+
+
+def test_bonsai_chat_uses_encoded_history(monkeypatch):
+    import sys
+
+    from lucid2.modifiers.shared_subspace_steering.ptq import _Bonsai
+
+    class Decoder:
+        def __init__(self, model):
+            pass
+
+        def forward(self, rows):
+            assert bytes(rows[0].tolist()) == b"high3"
+            logits = torch.full((1, 128), -torch.inf)
+            logits[0, 65] = 0
+            return logits
+
+    monkeypatch.setitem(
+        sys.modules, _Bonsai.__module__ + "_decode", NS(Decoder=Decoder)
+    )
+    local = _Bonsai.__new__(_Bonsai)
+    local.model = NS(final_norm=torch.ones(1), spec=NS(context=10))
+    local.settings, local.tokenizer = Settings(max_tokens=1), Template()
+    assert chat._reply(local, [{}] * 3, "auto") == "A"
+    local.model.spec.context = 5
+    with pytest.raises(ValueError, match="context"):
+        chat._reply(local, [{}] * 3, "auto")
+
+
+def test_native_chat_uses_structured_prefix_and_restores_options():
+    pytest.importorskip("mistral_common")
+    from lucid2.modifiers.shared_subspace_steering.consolidated import NativeLocal
+
+    local = NativeLocal.__new__(NativeLocal)
+    tok = local.tokenizer = NS(
+        chat_template="tekken",
+        reasoning_effort="low",
+        prefill_closed_thinking=True,
+        eos_token_id=9,
+        pad_token_id=0,
+    )
+
+    def encode(messages, generation):
+        if tok.reasoning_effort not in (None, "low", "high", "max"):
+            raise ValueError
+        return torch.tensor(
+            [
+                1,
+                {None: 2, "low": 3, "high": 4, "max": 5}[tok.reasoning_effort],
+                int(tok.prefill_closed_thinking),
+            ]
+        )
+
+    local.chat_tokens = encode
+    assert chat._modes(local) == ["auto", "off", "low", "high", "max"]
+    assert chat._encode(local, [], "max") == [1, 5, 0]
+    assert chat._encode(local, [], "off") == [1, 3, 1]
+    assert tok.reasoning_effort == "low" and tok.prefill_closed_thinking
+
+    def forward(input_ids, **kwargs):
+        assert input_ids.tolist() == [[1, 4, 0]]
+        return torch.tensor([[-torch.inf, 0.0]])
+
+    local.model = forward
+    local.model.device = "cpu"
+    local.get_layers = list
+    local.settings = Settings(max_tokens=1)
+    local.temperature, local.top_p = 0.7, 1.0
+    tok.decode = lambda ids, **kw: (
+        "[THINK]" if len(ids) > 1 else "scratch[/THINK]answer"
+    )
+    assert chat._reply(local, [], "high") == "answer"
+    tok.decode = lambda ids, **kw: "[THINK]" if len(ids) > 1 else "unfinished"
+    assert chat._reply(local, [], "high") == ""
+
+
+def test_effort_only_does_not_advertise_ignored_off():
+    tok = Template()
+    tok.chat_template = "reasoning_effort"
+
+    def effort(messages, reasoning_effort="high", **kwargs):
+        return "fast" if reasoning_effort == "low" else "slow"
+
+    tok.apply_chat_template = effort
+    modes = chat._modes(NS(tokenizer=tok))
+    assert "low" in modes and "off" not in modes

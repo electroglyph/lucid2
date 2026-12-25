@@ -122,10 +122,10 @@ class NativeLocal(Local):
         top_k=0,
         eos=None,
     ):
-        inputs = self._inputs(prompts)
+        inputs = prompts if isinstance(prompts, BatchEncoding) else self._inputs(prompts)
         ids, mask = inputs.input_ids, inputs.attention_mask
         cache = [{} for _ in self.get_layers()]
-        finished = torch.zeros(len(prompts), dtype=torch.bool, device=ids.device)
+        finished = torch.zeros(ids.size(0), dtype=torch.bool, device=ids.device)
         stops = set(eos or ())
         stops.update((self.tokenizer.eos_token_id, self.tokenizer.pad_token_id))
         output = [ids]

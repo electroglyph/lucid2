@@ -133,6 +133,18 @@ def _cmd_run(args):
     return 0 if result.artifact else 1
 
 
+def _cmd_chat(args):
+    from lucid2.chat import chat
+
+    try:
+        chat(args.model, thinking=args.thinking, max_tokens=args.max_tokens)
+    except KeyboardInterrupt:
+        print()
+    except (ValueError, FileNotFoundError) as exc:
+        raise SystemExit(str(exc)) from exc
+    return 0
+
+
 def _cmd_apply_edit(args):
     from lucid2.infra.compact import apply_compact_edit
 
@@ -354,6 +366,12 @@ def build_parser() -> argparse.ArgumentParser:
         prog="lucid2", description="Shared Subspace Steering (S³) for language models"
     )
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    chat = sub.add_parser("chat", help="Chat with a local model in the terminal")
+    chat.add_argument("model", help="Local checkpoint directory or supported GGUF file")
+    chat.add_argument("--thinking", default="auto", help="Initial thinking mode (default auto). Use /thinking to list supported modes")
+    chat.add_argument("--max-tokens", type=int, default=1024, help="Maximum generated tokens per turn (default 1024)")
+    chat.set_defaults(func=_cmd_chat)
 
     restore_edit = sub.add_parser(
         "apply-edit", help="Rebuild weights from stock and a compact Lucid2 edit"

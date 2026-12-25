@@ -192,11 +192,12 @@ class _Bonsai:
     def generate(self, prompts, *, max_new_tokens, do_sample, temperature, top_p):
         import torch
         from torch.nn.utils.rnn import pad_sequence
-        from transformers import TopPLogitsWarper
+        from transformers import BatchEncoding, TopPLogitsWarper
 
         from .ptq_decode import Decoder
 
-        rows = self.sequences(prompts)
+        rows = (list(prompts.input_ids.unbind()) if isinstance(prompts, BatchEncoding)
+                else self.sequences(prompts))
         ids = pad_sequence(
             rows, batch_first=True, padding_value=self.tokenizer.pad_token_id
         )

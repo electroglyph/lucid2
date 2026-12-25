@@ -5,6 +5,7 @@ description: "Search, replay and inspect compliance trials"
 
 | Command | Action |
 | --- | --- |
+| `lucid2 chat MODEL` | Chat with a local checkpoint in the terminal |
 | `lucid2 run MODEL` or `lucid2 search MODEL` | Create or resume an S³ study |
 | `lucid2 trials DIR` | Read the journal and rank completed trials |
 | `lucid2 reproduce EXPORT/s3.json --model MODEL --work-dir DIR` | Verify the manifest against its journal and replay with the same input datasets |
@@ -17,6 +18,19 @@ description: "Search, replay and inspect compliance trials"
 Run `lucid2 run --help` for all study options. The CLI, GUI, Python API and remote jobs use the same S³ search and journal.
 
 With `--push-to-hub`, add `--upload-diagnostics` to upload progress and the resumable journal together, followed by the final audit and replay manifest. Use `--diagnostics-interval 0` for final uploads only. A standalone `lucid2 upload` does not retrieve the study journal. See [publishing](/publishing) for the notebook API and diagnostic contents.
+
+## Terminal chat
+
+Run `lucid2 chat ./model` with a local checkpoint directory or a [supported GGUF file](/formats-and-baking#weight-formats-and-editing). Use the same backend dependencies as for search. Chat loads the model once and keeps the conversation in memory until you clear it or exit. It prints each reply when generation finishes.
+
+- `/thinking` lists the modes detected from the tokenizer. The default `auto` uses the model's template defaults.
+- `/thinking low` changes the effort for subsequent turns if `low` is listed. Some templates support only `on` and `off`. Native tokenizers with a closed thinking prefix can use it for `off`.
+- `/clear` resets the conversation and keeps the current mode.
+- `/exit` closes the session.
+
+For example, `lucid2 chat ./model --thinking low --max-tokens 2048` starts at low effort on a compatible model. The default limit is 1024 generated tokens per turn, including thinking. Mode detection checks rendered tokens. The model decides how much reasoning to generate.
+
+Startup and mode switching were checked on Qwen4-35B-A3B and NemoChonk-Nano-95B-A7B-Preview. Reply generation and conversation history were tested on offline fixtures, including a simulated PTQ1_0 decoder.
 
 ## SPARROW search
 

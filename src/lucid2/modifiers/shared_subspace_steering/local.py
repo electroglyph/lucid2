@@ -262,8 +262,10 @@ class Local:
         return replies
 
     def draw(self, prompts, seed, length, *, eos=None, sample=True):
-        batch = self.batch(prompts)
+        from transformers import BatchEncoding
         from .fast_decode import accelerated
+
+        batch = prompts if isinstance(prompts, BatchEncoding) else self.batch(prompts)
 
         with accelerated(getattr(self, "decode_backends", ())), torch.random.fork_rng():
             torch.manual_seed(seed)
