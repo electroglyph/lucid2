@@ -20,7 +20,7 @@ For PyPI releases starting with 0.16.0, use `uv pip install --torch-backend=auto
 
 ## Chat with a local model
 
-Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. Use `/show-thinking` to toggle the model’s thinking text. Chat keeps only the answer in history and reports load time, token counts and generation speed. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length.
+Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. Use `/show-thinking` to toggle the model’s thinking text. Chat keeps only the answer in history and reports load time, token counts and generation speed. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length. Use `--raw-stderr` to see all native diagnostics.
 
 ## Run a study
 

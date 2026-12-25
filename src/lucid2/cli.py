@@ -134,6 +134,13 @@ def _cmd_run(args):
 
 
 def _cmd_chat(args):
+    from lucid2.chat_diagnostics import chat_diagnostics
+
+    with chat_diagnostics(args.raw_stderr):
+        return _run_chat(args)
+
+
+def _run_chat(args):
     print("[lucid2] Initializing chat", file=sys.stderr, flush=True)
     try:
         from lucid2.chat import chat
@@ -380,6 +387,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--thinking", default="auto", help="Initial thinking mode (default auto). Use /thinking to list supported modes")
     chat.add_argument("--max-tokens", type=int, default=1024, help="Maximum generated tokens per turn (default 1024)")
     chat.add_argument("--show-thinking", action="store_true", help="Display model thinking before replies (toggle with /show-thinking)")
+    chat.add_argument("--raw-stderr", action="store_true", help="Show all native diagnostics, including known ROCm startup noise")
     chat.set_defaults(func=_cmd_chat)
 
     restore_edit = sub.add_parser(
