@@ -612,7 +612,7 @@ def run_search(
         from importlib.util import find_spec
 
         if find_spec("bonsai_trainer") is None:
-            raise ImportError("PTQ1_0 requires the optional bonsai-ptq-trainer package")
+            raise ImportError("PTQ1_0 requires bonsai-ptq-trainer, included with Lucid2 0.16.1 and later")
     print("[lucid2] Checking checkpoint and loading study inputs", flush=True)
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))

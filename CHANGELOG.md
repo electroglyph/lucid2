@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.16.1
+
+- Included `bonsai-ptq-trainer>=0.6.0` in default installs and Hugging Face Jobs. The trainer uses the Triton build selected for PyTorch.
+- Aligned the native tokenizer requirements of bundled jobs with the Python package.
+
 ## 0.16.0
 
 - The standard installation includes PyTorch, Transformers, search and Hugging Face dependencies. Use `uv pip install --torch-backend=auto lucid2-toolkit` in a fresh environment. Existing extras remain compatible.

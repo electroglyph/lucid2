@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Optional Bonsai trainer adapter for frozen PTQ1_0 output projections."""
+"""Bonsai trainer adapter for frozen PTQ1_0 output projections."""
 
 import hashlib
 import shutil

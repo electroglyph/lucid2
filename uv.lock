@@ -224,6 +224,25 @@ wheels = [
 ]
 
 [[package]]
+name = "bonsai-ptq-trainer"
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "safetensors" },
+    { name = "tokenizers" },
+    { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "transformers", version = "5.20.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "transformers", version = "5.27.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f4/8c/d84fa0fc8f2759f31d5109a045fef51a47290493ea267e38eba35b895ae4/bonsai_ptq_trainer-0.6.0.tar.gz", hash = "sha256:16f4ffe58dcbc9d3ff337a80463fb73019b4946cb2642fe2897aa568b21c51ea", size = 41135, upload-time = "2026-12-16T11:06:21.271Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/06/0a3a553e25551e2136775cc0e5d28308062acc698a21f1345a71c98258d4/bonsai_ptq_trainer-0.6.0-py3-none-any.whl", hash = "sha256:2acdee3e1c38e37c2fe1fcfb7ab9794bbf01eee32de84729445c33206823ecde", size = 39047, upload-time = "2026-12-16T11:06:19.948Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
@@ -1091,11 +1110,12 @@ wheels = [
 
 [[package]]
 name = "lucid2-toolkit"
-version = "0.16.0"
+version = "0.16.1"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "accelerate", version = "1.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "bonsai-ptq-trainer" },
     { name = "datasets" },
     { name = "filelock", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "filelock", version = "4.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -1130,6 +1150,7 @@ gguf = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", specifier = ">=0.34" },
+    { name = "bonsai-ptq-trainer", specifier = ">=0.6.0" },
     { name = "datasets", specifier = ">=3" },
     { name = "filelock", specifier = ">=3.12" },
     { name = "gguf", marker = "extra == 'all'", specifier = ">=0.14" },

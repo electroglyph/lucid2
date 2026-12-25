@@ -11,7 +11,7 @@ source .venv/bin/activate
 uv pip install --torch-backend=auto lucid2-toolkit
 ```
 
-From a source checkout, replace the last line with `uv pip install --torch-backend=auto .`. Use `-e .` for an editable install. Starting with 0.16.0 the default installation includes PyTorch, Transformers, Accelerate, Safetensors, Datasets, search and Hugging Face support. The previous `torch`, `search` and `hf` extras still work. Specialized formats can require [additional packages](/formats-and-baking#optional-backends).
+From a source checkout, replace the last line with `uv pip install --torch-backend=auto .`. Use `-e .` for an editable install. Starting with 0.16.0 the default installation includes PyTorch, Transformers, Accelerate, Safetensors, Datasets, search and Hugging Face support. The previous `torch`, `search` and `hf` extras still work. Version 0.16.1 also includes `bonsai-ptq-trainer` for PTQ1_0 GGUF models. See [backend requirements](/formats-and-baking#optional-backends) for GPU and Triton support.
 
 Use `lucid2 chat ./model` to [chat locally](/cli#terminal-chat) or start a study.
 

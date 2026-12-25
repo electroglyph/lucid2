@@ -21,7 +21,7 @@ With `--push-to-hub`, add `--upload-diagnostics` to upload progress and the resu
 
 ## Terminal chat
 
-Run `lucid2 chat ./model` with a local checkpoint directory or a [supported GGUF file](/formats-and-baking#weight-formats-and-editing). Use the same backend dependencies as for search. Chat loads the model once and keeps the conversation in memory until you clear it or exit. It prints each reply when generation finishes.
+Run `lucid2 chat ./model` with a local checkpoint directory or a [supported GGUF file](/formats-and-baking#weight-formats-and-editing). The standard install includes the Bonsai trainer from 0.16.1. PTQ1_0 chat requires a CUDA or ROCm GPU and Triton. Chat loads the model once and keeps the conversation in memory until you clear it or exit. It prints each reply when generation finishes.
 
 - `/thinking` lists the modes detected from the tokenizer. The default `auto` uses the model's template defaults.
 - `/thinking low` changes the effort for subsequent turns if `low` is listed. Some templates support only `on` and `off`. Native tokenizers with a closed thinking prefix can use it for `off`.

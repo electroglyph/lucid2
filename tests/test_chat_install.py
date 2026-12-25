@@ -60,3 +60,27 @@ def test_chat_reports_broken_backend(monkeypatch, failure):
     assert str(failure) in str(error.value)
     assert sys.executable in str(error.value)
     assert "torch" in str(error.value)
+
+
+def test_bundled_job_requirements_match_standard_install():
+    if sys.version_info < (3, 11):
+        import tomli as tomllib
+    else:
+        import tomllib
+
+    from packaging.requirements import Requirement
+
+    from lucid2.infra.hf_jobs import HFJobSpec, _pip_install_packages
+
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())[
+        "project"
+    ]
+    jobs = _pip_install_packages(
+        HFJobSpec("org/source", "org/out"), include_lucid2=False
+    )
+    required = set(map(Requirement, project["dependencies"]))
+    assert required <= set(map(Requirement, jobs))
+    trainer = next(r for r in required if r.name == "bonsai-ptq-trainer")
+    assert not trainer.extras and trainer.marker is None
+    assert "0.6.0" in trainer.specifier
+    assert "0.1.0" not in trainer.specifier

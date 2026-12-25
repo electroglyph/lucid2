@@ -87,6 +87,7 @@ jobs:
           from importlib.resources import files
           import lucid2
           import lucid2.chat
+          import bonsai_trainer
           from transformers import AutoModelForCausalLM
           assert lucid2.__version__ == os.environ["EXPECTED_VERSION"]
           for asset in ("gui/index.html", "search/controls.txt"):
