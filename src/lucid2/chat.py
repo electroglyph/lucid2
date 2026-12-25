@@ -143,7 +143,7 @@ def _reply(local, messages, mode, *, show_thinking=True, max_tokens=None):
     if isinstance(context, int) and context > 0:
         remaining = context - len(ids)
         if remaining <= 0:
-            raise ValueError("No context left. Use /clear or shorten the prompt.")
+            raise ValueError("No context left. Use /new or shorten the prompt.")
         if remaining < limit:
             _status(f"{remaining:,} tokens left in context | limiting this turn")
             limit = remaining
@@ -183,7 +183,7 @@ def _reply(local, messages, mode, *, show_thinking=True, max_tokens=None):
         f"{end} output tokens | {elapsed:.2f}s | {end / max(elapsed, 1e-9):.1f} tokens/s"
     )
     if end == limit:
-        _status("Turn output limit reached | /max-tokens N changes the limit | /clear resets context")
+        _status("Turn output limit reached | /max-tokens N changes the limit | /new resets context")
     return answer
 
 
@@ -235,7 +235,7 @@ def _loop(local, thinking, show_thinking=True):
             return
         if not text:
             continue
-        if text in ("/new", "/clear"):
+        if text == "/new":
             history.clear()
             print("New conversation.")
             continue

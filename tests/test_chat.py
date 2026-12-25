@@ -61,7 +61,6 @@ def test_cli_chat_keeps_history_and_clears(monkeypatch, tmp_path, capsys):
             "/thinking low",
             "b",
             "/thinking invalid",
-            "/clear",
             "c",
             "/new",
             "d",
@@ -74,7 +73,7 @@ def test_cli_chat_keeps_history_and_clears(monkeypatch, tmp_path, capsys):
     assert (
         main(["chat", str(tmp_path), "--thinking", "xhigh", "--max-tokens", "31"]) == 0
     )
-    assert seen == ["xhigh1", "low3", "low1", "low1", "released"]
+    assert seen == ["xhigh1", "low3", "low5", "low1", "released"]
     output = capsys.readouterr().out
     assert output.count("Assistant> A\n") == 4
     assert "Unsupported thinking mode" in output
@@ -321,7 +320,7 @@ def test_live_output_limit(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(chat, "_load", load)
     lines = iter(["a", "/max-tokens 1", "/max-tokens 0", "/max-tokens nope",
-                  "/clear", "/max-tokens", "b", "/exit"])
+                  "/new", "/max-tokens", "b", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))
     main(["chat", str(tmp_path)])
     out, err = capsys.readouterr()
