@@ -19,10 +19,15 @@ def _mark(Indices, Words, N, Width, Length, Stride):
 
 
 def mask(config, topk_indices, query_states, kv_length):
-    ids = topk_indices
+    if getattr(config, "_attn_implementation", None) != "sdpa":
+        return None
+    result = selection_mask(topk_indices, kv_length)
+    return None if result is None else result[:, None]
+
+
+def selection_mask(ids, kv_length):
     if (
         torch.is_grad_enabled()
-        or getattr(config, "_attn_implementation", None) != "sdpa"
         or not isinstance(ids, torch.Tensor)
         or ids.ndim != 3
         or not ids.is_cuda
@@ -37,7 +42,7 @@ def mask(config, topk_indices, query_states, kv_length):
     if b * t * stride >= 2**31:
         return None
     with torch.cuda.device(ids.device):
-        words = ids.new_zeros((b, 1, t, stride), dtype=torch.int32)
+        words = ids.new_zeros((b, t, stride), dtype=torch.int32)
         _mark[(triton.cdiv(ids.numel(), 256),)](
             ids.contiguous(), words, ids.numel(), width, kv_length, stride
         )

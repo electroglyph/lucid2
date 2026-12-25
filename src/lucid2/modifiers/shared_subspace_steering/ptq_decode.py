@@ -3,11 +3,22 @@
 """Incremental PTQ1_0 generation with independent attention and recurrence caches."""
 
 import torch
-from bonsai_trainer.graph import rms, rope
+from bonsai_trainer.graph import rms as reference_rms, rope
 from bonsai_trainer.weights import fwht
 from torch.nn import functional as F
 
+from .conv_step import history_step
 from .ptq_kernels import TileCache, linear, rotate, scan
+
+
+def rms(x, weight, eps):
+    if x.is_cuda and x.dtype == weight.dtype == torch.float32:
+        from . import row_norm
+
+        result = row_norm.normalize(x, weight, eps)
+        if result is not None:
+            return result
+    return reference_rms(x, weight, eps)
 
 
 def append_kv(buffer, previous, token):
@@ -17,7 +28,7 @@ def append_kv(buffer, previous, token):
         b, h, n, d = previous.shape
         buffer = previous.new_empty((b, h, max(end, n + min(n, 128)), d))
         buffer[:, :, :n].copy_(previous)
-    buffer[:, :, previous.size(2):end].copy_(token)
+    buffer[:, :, previous.size(2) : end].copy_(token)
     return buffer
 
 
@@ -133,12 +144,15 @@ class Decoder:
             memory = h.new_zeros((b, s.value_heads, z.shape[-1], s.key_dim))
         else:
             history, memory = state
-        window = torch.cat((history, raw), 1)
-        conv = F.silu((window.unfold(1, s.conv, 1) * block.conv).sum(-1))
-        history = window[
-            torch.arange(b, device=h.device)[:, None],
-            lengths[:, None] + torch.arange(n, device=h.device),
-        ]
+        conv = None if prefill else history_step(raw, history, block.conv)
+        if conv is None:
+            window = torch.cat((history, raw), 1)
+            conv = (window.unfold(1, s.conv, 1) * block.conv).sum(-1)
+            history = window[
+                torch.arange(b, device=h.device)[:, None],
+                lengths[:, None] + torch.arange(n, device=h.device),
+            ]
+        conv = F.silu(conv)
         q, k, v = conv.split(
             (s.key_heads * s.key_dim, s.key_heads * s.key_dim, s.inner), -1
         )

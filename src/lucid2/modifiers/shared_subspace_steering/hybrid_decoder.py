@@ -38,7 +38,29 @@ def linear(weight, key):
 
 
 def norm(x, weight, eps):
+    if weight is None:
+        return F.rms_norm(x, (x.size(-1),), eps=eps)
     return F.rms_norm(x.float(), (x.size(-1),), weight.float(), eps).to(weight.dtype)
+
+
+def causal_conv1d_update(hidden_states, conv_state, weight, bias=None, activation=None):
+    # The first slot is discarded on every step, as in the HF cache.
+    window = torch.cat((conv_state[..., 1:], hidden_states), -1)
+    conv_state.copy_(window)
+    out = F.conv1d(window, weight[:, None], bias, groups=window.size(1))
+    return F.silu(out) if activation == "silu" else out
+
+
+def selection_mask(top, length):
+    return torch.zeros(
+        *top.shape[:2], length, device=top.device, dtype=torch.bool
+    ).scatter_(-1, top, True)
+
+
+def combine_routes(values, weights):
+    return (
+        (values.view(*weights.shape, -1).float() * weights[..., None]).sum(1).to(values)
+    )
 
 
 class Connection(nn.Module):
@@ -129,10 +151,17 @@ class Mixer(nn.Module):
         valid = mask[:, -length:]
         z = torch.cat(values, -1).transpose(1, 2) * valid[:, None]
         history = cache.get("conv")
-        z = F.pad(z, (width - 1, 0)) if history is None else torch.cat((history, z), 2)
-        cache["conv"] = z[:, :, 1 - width :].clone()
-        conv = F.conv1d(z, self.convolution[:, None], groups=z.size(1))
-        q, k, v = F.silu(conv).transpose(1, 2).split([a.size(-1) for a in values], -1)
+        if history is not None and length == 1 and not torch.is_grad_enabled():
+            conv = causal_conv1d_update(z, history, self.convolution, activation="silu")
+        else:
+            z = (
+                F.pad(z, (width - 1, 0))
+                if history is None
+                else torch.cat((history[..., 1:], z), 2)
+            )
+            cache["conv"] = z[..., -width:].clone(memory_format=torch.contiguous_format)
+            conv = F.silu(F.conv1d(z, self.convolution[:, None], groups=z.size(1)))
+        q, k, v = conv.transpose(1, 2).split([a.size(-1) for a in values], -1)
 
         def unit(t):
             return t * torch.rsqrt(t.square().sum(-1, keepdim=True) + 1e-6)
@@ -171,7 +200,7 @@ class Mixer(nn.Module):
         cache["state"] = state
         gate = F.silu(F.linear(x, self.gate).float()).view(batch, length, h, vdim)
         out = result * gate
-        out = F.rms_norm(out, (vdim,), eps=self.config["norm_eps"])
+        out = norm(out, None, self.config["norm_eps"])
         return (out.flatten(2) * self.output_norm.float()).to(x.dtype)
 
     def sparse(self, x, mask, cache):
@@ -221,7 +250,7 @@ class Mixer(nn.Module):
             top = scores.masked_fill(~allowed, -torch.inf).argsort(
                 dim=-1, descending=True, stable=True
             )[..., : cfg["topk"]]
-            allowed = allowed & torch.zeros_like(allowed).scatter_(-1, top, True)
+            allowed = allowed & selection_mask(top, length)
         out = F.scaled_dot_product_attention(
             q,
             k[:, None].expand(-1, q.size(1), -1, -1),
@@ -323,8 +352,7 @@ class FeedForward(nn.Module):
                 loc = (ids.flatten() == e).nonzero().flatten()
                 w1, w2 = [unpack(w[e], s[e], self.lut).to(z) for w, s in self.experts]
                 y[loc] = F.linear(self.activate(F.linear(z[loc // top], w1)), w2)
-        result = (y.view(*ids.shape, -1).float() * mix[..., None]).sum(1)
-        return norm(result.to(z), self.post_norm, self.eps)
+        return norm(combine_routes(y, mix), self.post_norm, self.eps)
 
 
 class Block(nn.Module):

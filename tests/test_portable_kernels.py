@@ -931,3 +931,183 @@ def test_prefill_probe_declines_position_sensitive_convolution():
 
     conv = torch.nn.Conv1d(32, 32, 4, groups=32, bias=False, device="cuda")
     assert not matches_prefill(segmented, conv)
+
+
+@torch.no_grad()
+def test_chat_rms_variants(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    class RoundFirst(torch.nn.Module):
+        variance_epsilon = 1e-5
+
+        def forward(self, hidden_states):
+            x = hidden_states.float()
+            y = x * torch.rsqrt(x.square().mean(-1, True) + self.variance_epsilon)
+            return self.weight * y.to(hidden_states)
+
+    class Centered(torch.nn.Module):
+        eps = 1e-6
+
+        def forward(self, x):
+            y = x.float()
+            y = y * torch.rsqrt(y.square().mean(-1, True) + self.eps)
+            return (y * (1 + self.weight.float())).to(x)
+
+    class Other(Centered):
+        def forward(self, x):
+            return x + self.weight
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    layers = torch.nn.ModuleList([RoundFirst(), Centered(), Other()]).eval()
+    x = torch.arange(3 * 2304, device="cuda").float().sin().view(1, 3, -1)
+    for layer in layers:
+        layer.weight = torch.nn.Parameter(x[0, 0].bfloat16())
+    targets = fast_decode.backends(layers)
+    assert [layer for (layer, _), _ in targets] == list(layers[:2])
+    for dtype in (torch.bfloat16, torch.float16, torch.float32):
+        inputs = x.to(dtype)
+        expected = [layer(inputs) for layer in layers]
+        with fast_decode.accelerated(targets):
+            for layer, ref in zip(layers, expected, strict=True):
+                torch.testing.assert_close(layer(inputs), ref)
+    assert all("forward" not in vars(layer) for layer in layers)
+
+
+@torch.no_grad()
+def test_standalone_depthwise_cache_dispatch(monkeypatch):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    mod = sys.modules[__name__]
+
+    def update(hidden_states, conv_state, weight, bias=None, activation=None):
+        window = torch.cat([conv_state, hidden_states], -1)
+        conv_state.copy_(window[..., 1:])
+        return torch.nn.functional.conv1d(window, weight[:, None], groups=len(weight))[
+            ..., -1:
+        ]
+
+    class Layer(torch.nn.Module):
+        def forward(self, x, cache):
+            return mod.causal_conv1d_update(x, cache, self.conv.weight[:, 0])
+
+    monkeypatch.setattr(mod, "causal_conv1d_update", update, raising=False)
+    layer = Layer().eval()
+    layer.conv = torch.nn.Conv1d(
+        2048, 2048, 7, groups=2048, bias=False, device="cuda", dtype=torch.bfloat16
+    )
+    targets = fast_decode.backends(layer)
+    assert len(targets) == 1
+    x = torch.randn(1, 2048, 1, device="cuda", dtype=torch.bfloat16)
+    cache = torch.randn_like(x.expand(-1, -1, 7)).contiguous()
+    ref = cache.clone()
+    with fast_decode.accelerated(targets):
+        for _ in range(3):
+            expected = update(x, ref, layer.conv.weight[:, 0])
+            assert torch.equal(layer(x, cache), expected)
+            assert torch.equal(cache, ref)
+    assert mod.causal_conv1d_update is update
+    assert targets[0][1]._convolution_checks
+
+
+@torch.no_grad()
+def test_consolidated_decode_operations(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import (
+        fast_decode,
+        hybrid_decoder as native,
+    )
+
+    model = native.Decoder.__new__(native.Decoder)
+    torch.nn.Module.__init__(model)
+    model.weight = torch.nn.Parameter(torch.ones(64, device="cuda"))
+    model.eval()
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
+    assert not fast_decode.backends(model)
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    targets = fast_decode.backends(model)
+    assert {"norm", "causal_conv1d_update", "selection_mask", "combine_routes"} <= {
+        name for (_, name), _ in targets
+    }
+    x = torch.randn(2, 3072, device="cuda", dtype=torch.bfloat16)
+    w = torch.randn_like(x[0])
+    cache = torch.randn(2, 3072, 4, device="cuda", dtype=x.dtype)
+    kernel = torch.randn_like(cache[0])
+    ref = cache.clone()
+    update = native.causal_conv1d_update
+    norm = native.norm
+    top = torch.tensor([[[1, 3, 5]], [[0, 2, 2]]], device="cuda")
+    weights = torch.randn(16, 10, device="cuda")
+    values = torch.randn(160, 768, device="cuda", dtype=x.dtype)
+    expected = native.combine_routes(values, weights)
+    with fast_decode.accelerated(targets):
+        assert native.norm is not norm
+        torch.testing.assert_close(native.norm(x, w, 1e-5), norm(x, w, 1e-5))
+        assert torch.equal(
+            native.selection_mask(top, 7),
+            torch.zeros(2, 1, 7, device="cuda", dtype=torch.bool).scatter_(
+                -1, top, True
+            ),
+        )
+        torch.testing.assert_close(native.combine_routes(values, weights), expected)
+        for _ in range(3):
+            result = native.causal_conv1d_update(
+                x[..., None], cache, kernel, None, "silu"
+            )
+            assert torch.equal(result, update(x[..., None], ref, kernel, None, "silu"))
+            assert torch.equal(cache, ref)
+    assert native.norm is norm and native.causal_conv1d_update is update
+
+
+@torch.no_grad()
+def test_ptq_functional_rms(monkeypatch):
+    pytest.importorskip("bonsai_trainer")
+    from lucid2.modifiers.shared_subspace_steering import ptq_decode, row_norm
+    from bonsai_trainer.graph import rms
+
+    x = torch.randn(2, 3, 128, device="cuda")
+    w = torch.randn_like(x[0, 0])
+    calls = []
+    original = row_norm.normalize
+
+    def track(*args):
+        result = original(*args)
+        calls.append(result is not None)
+        return result
+
+    monkeypatch.setattr(row_norm, "normalize", track)
+    torch.testing.assert_close(ptq_decode.rms(x, w, 1e-5), rms(x, w, 1e-5))
+    assert calls == [True]
+    assert torch.equal(
+        ptq_decode.rms(x.cpu(), w.cpu(), 1e-5), rms(x.cpu(), w.cpu(), 1e-5)
+    )
+
+
+@pytest.mark.parametrize("routes", [5, 8, 10, 16])
+@torch.no_grad()
+def test_route_order_matches_fp32_sum(routes):
+    from lucid2.modifiers.shared_subspace_steering import bank_kernel, hybrid_decoder
+
+    rng = torch.Generator("cuda").manual_seed(42)
+    x = torch.randn(128 * routes, 768, device="cuda", generator=rng).bfloat16()
+    w = torch.randn(128, routes, device="cuda", generator=rng)
+    assert torch.equal(bank_kernel.combine(x, w), hybrid_decoder.combine_routes(x, w))
+
+
+@torch.no_grad()
+def test_channel_last_short_history():
+    from lucid2.modifiers.shared_subspace_steering import conv_step
+
+    rng = torch.Generator("cuda").manual_seed(824)
+    for width in (2, 3, 4):
+        w = torch.randn(258, width, device="cuda", generator=rng)
+        history = torch.randn(3, width - 1, 258, device="cuda", generator=rng)
+        original = history.clone()
+        assert conv_step.history_step(history[:, :1], history, w[:, :1]) is None
+        assert torch.equal(original, history)
+        for _ in range(4):
+            x = torch.randn(3, 1, 258, device="cuda", generator=rng)
+            window = torch.cat((original, x), 1)
+            expected = (window.unfold(1, width, 1) * w).sum(-1)
+            original = window[:, 1:]
+            assert torch.equal(conv_step.history_step(x, history, w), expected)
+            assert torch.equal(original, history)

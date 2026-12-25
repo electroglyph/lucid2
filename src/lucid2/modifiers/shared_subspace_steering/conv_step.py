@@ -20,18 +20,28 @@ def _step(
     SILU: tl.constexpr,
     FUSED: tl.constexpr,
     ROUND_BIAS: tl.constexpr,
+    SHORT_HISTORY: tl.constexpr = False,
 ):
     i = tl.program_id(0) * 256 + tl.arange(0, 256)
     ch = i % C
     valid = i < N
     x = tl.load(X + i, valid, 0.0).to(tl.float32)
-    state = State + i * T
+    if SHORT_HISTORY:
+        # [batch, taps - 1, channels] stores only the live samples.
+        state = State + (i // C) * (T - 1) * C + ch
+    else:
+        state = State + i * T
     acc = tl.full((256,), 0.0, tl.float32)
     for j in tl.static_range(1, T + 1):
         sample = x
         if j < T:
-            sample = tl.load(state + j, valid, 0.0).to(tl.float32)
-        tl.store(state + j - 1, sample, valid)
+            offset = (j - 1) * C if SHORT_HISTORY else j
+            sample = tl.load(state + offset, valid, 0.0).to(tl.float32)
+        if SHORT_HISTORY:
+            if j > 1:
+                tl.store(state + (j - 2) * C, sample, valid)
+        else:
+            tl.store(state + j - 1, sample, valid)
         if j > T - K:
             acc += sample * tl.load(W + ch * K + (j - T + K - 1), valid, 0.0).to(
                 tl.float32
@@ -104,6 +114,46 @@ def _launch(hidden_states, conv_state, weight, bias, activation, fused=False):
             activation is not None,
             fused,
             bool(torch.version.hip),
+        )
+        return out
+
+
+def history_step(x, history, weight):
+    """FP32 multiply then sum, with a short channel-last cache."""
+    if (
+        torch.is_grad_enabled()
+        or not x.is_cuda
+        or x.ndim != 3
+        or x.size(1) != 1
+        or not 0 < x.numel() < 2**29
+        or weight.ndim != 2
+        or weight.size(0) != x.size(2)
+        or not 2 <= weight.size(1) <= 4
+        or history.shape != (x.size(0), weight.size(1) - 1, x.size(2))
+        or any(
+            t.device != x.device or t.dtype != torch.float32 or not t.is_contiguous()
+            for t in (x, history, weight)
+        )
+    ):
+        return None
+    with torch.cuda.device(x.device):
+        out = torch.empty_like(x)
+        k = weight.size(1)
+        _step[(triton.cdiv(x.numel(), 256),)](
+            x,
+            history,
+            weight,
+            None,
+            out,
+            x.size(2),
+            x.numel(),
+            k,
+            k,
+            False,
+            False,
+            False,
+            SHORT_HISTORY=True,
+            enable_fp_fusion=False,
         )
         return out
 

@@ -42,7 +42,7 @@ from .study import (
 
 
 DEFAULT_EVALUATION_DATASET = "electroglyph/rainbows"
-_PTQ_POLICY = {"ptq_decode": 3, "ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
+_PTQ_POLICY = {"ptq_decode": 4, "ptq_scale_bounds": 1, "ptq_stable_prefix": 1, "ptq_site_order": 1}
 
 
 def auto_batch_size(device, rows):
@@ -732,7 +732,9 @@ def run_search(
                     for (_, key), fn in loaded.decode_backends
                 }
             )
-            if {"causal_conv1d_update", "causal_conv1d_fn"}.intersection(operations):
+            if {"centered_rms", "rounded_rms", "combine_routes"}.intersection(operations):
+                revision = "triton-v8"
+            elif {"causal_conv1d_update", "causal_conv1d_fn"}.intersection(operations):
                 revision = "triton-v7"
             else:
                 revision = "triton-v6" if "experts" in operations else "triton-v4"

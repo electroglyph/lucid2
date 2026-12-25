@@ -335,3 +335,31 @@ def test_chat_respects_remaining_context(capsys):
                settings=Settings(max_tokens=32768), draw=draw)
     assert chat._reply(local, [{}], "auto") == "A"
     assert "2 tokens left in context" in capsys.readouterr().err
+
+
+@torch.no_grad()
+def test_chat_uses_registered_kernels_and_restores_on_error(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    calls = []
+    op = NS(run=lambda: "reference")
+
+    def generate(input_ids, **kwargs):
+        calls.append(op.run())
+        raise ValueError("stop generation")
+
+    model = NS(device="cpu", generate=generate)
+    monkeypatch.setattr(
+        fast_decode, "backends", lambda m: [((op, "run"), lambda: "kernel")]
+    )
+    local = Local(
+        Settings(),
+        model_path="fixture",
+        loader=lambda _: (model, Template()),
+        temperature=1.0,
+        top_p=1.0,
+    )
+    with pytest.raises(ValueError, match="stop generation"):
+        chat._reply(local, [{}], "auto")
+    assert calls == ["kernel"]
+    assert op.run() == "reference"

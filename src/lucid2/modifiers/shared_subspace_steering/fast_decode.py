@@ -39,7 +39,13 @@ def backends(model):
             row_norm,
             stream_mix,
         )
-        from .conv_step import float_prefill, float_step, matches_prefill, matches_update, step
+        from .conv_step import (
+            float_prefill,
+            float_step,
+            matches_prefill,
+            matches_update,
+            step,
+        )
         from .delta_kernel import decode
         from .gated_delta import decode as fused
         from .gated_delta import prefill
@@ -58,9 +64,25 @@ def backends(model):
         else None
     )
     targets = {}
+    from . import hybrid_decoder as native
+
+    if isinstance(model, native.Decoder) and not model.training and device is not None:
+        from .bank_kernel import combine
+        from .sparse_mask import selection_mask
+
+        targets[native, "norm"] = fallback(native.norm, row_norm.native_rms)
+        targets[native, "selection_mask"] = fallback(
+            native.selection_mask, selection_mask
+        )
+        targets[native, "combine_routes"] = fallback(native.combine_routes, combine)
+        targets[native, "causal_conv1d_update"] = checked_convolution(
+            native.causal_conv1d_update, step
+        )
     for layer in model.modules():
         if isinstance(layer, torch.nn.Module) and not layer.training:
             conv = getattr(layer, "conv1d", None)
+            if conv is None:
+                conv = getattr(layer, "conv", None)
             if isinstance(conv, torch.nn.Conv1d):
                 module = sys.modules.get(unwrap(layer.forward).__module__)
                 key = "causal_conv1d_update"
@@ -69,15 +91,25 @@ def backends(model):
                     callable(original)
                     and (module, key) not in targets
                     and compatible(getattr(original, "forward", original), float_step)
-                    and matches_update(original, conv)
                 ):
-                    targets[module, key] = fallback(original, float_step)
+                    if matches_update(original, conv):
+                        targets[module, key] = fallback(original, float_step)
+                    elif (
+                        conv.groups == conv.in_channels == conv.out_channels
+                        and conv.stride == conv.dilation == (1,)
+                        and 2 <= conv.kernel_size[0] <= 8
+                        and conv.weight.is_cuda
+                        and conv.weight.dtype in (torch.bfloat16, torch.float16)
+                    ):
+                        targets[module, key] = checked_convolution(original, step)
                 key = "causal_conv1d_fn"
                 original = getattr(module, key, None)
                 if (
                     callable(original)
                     and (module, key) not in targets
-                    and compatible(getattr(original, "forward", original), float_prefill)
+                    and compatible(
+                        getattr(original, "forward", original), float_prefill
+                    )
                     and matches_prefill(original, conv)
                 ):
                     targets[module, key] = fallback(original, float_prefill)
@@ -98,13 +130,33 @@ def backends(model):
                         head_clip.clip if len(args) == 1 else head_clip.scaled_clip,
                         matches_precision,
                     )
-                check_forward(
-                    targets,
-                    layer,
-                    row_norm.probe(layer, device),
-                    row_norm.rms,
-                    row_norm.matches_rounding,
-                )
+                args = row_norm.probe(layer, device)
+                if args is not None:
+                    weight = getattr(layer, "weight", None)
+                    if getattr(layer, "variance_epsilon", None) is not None:
+                        check_forward(
+                            targets,
+                            layer,
+                            args,
+                            row_norm.rms,
+                            row_norm.matches_rounding,
+                        )
+                        if weight is not None and (layer, "forward") not in targets:
+                            check_forward(
+                                targets,
+                                layer,
+                                args,
+                                row_norm.rounded_rms,
+                                partial(row_norm.matches_rounding, rounded=True),
+                            )
+                    elif weight is not None:
+                        check_forward(
+                            targets,
+                            layer,
+                            args,
+                            row_norm.centered_rms,
+                            partial(row_norm.matches_rounding, offset=True),
+                        )
                 check_forward(
                     targets, layer, group_norm.probe(layer), group_norm.group_rms
                 )
@@ -244,10 +296,13 @@ def checked_convolution(original, kernel):
         if key not in verified and state.is_contiguous():
             # A zero first token can hide reversed cache updates. Exercise the
             # active helper with a nonzero history independent of trial inputs.
-            probe = torch.arange(state.numel(), device=x.device).float().reshape_as(state)
+            probe = (
+                torch.arange(state.numel(), device=x.device).float().reshape_as(state)
+            )
             candidate = probe.sin().to(state)
             reference = candidate.clone()
             sample = probe[..., -1:].cos().to(x).contiguous()
+
             # Layers with the same layout share this choice. Zero or constant
             # checkpoint weights can hide rounding before the activation.
             def sample_like(t):

@@ -617,16 +617,34 @@ def test_removed_settings_do_not_silently_change_a_config(tmp_path):
 
 
 @pytest.mark.parametrize("trial", [None, 0])
-@pytest.mark.parametrize("missing", ["ptq_decode", "ptq_scale_bounds", "ptq_stable_prefix", "ptq_site_order"])
-def test_incompatible_packed_studies_stop_before_loading(tmp_path, monkeypatch, trial, missing):
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "ptq_decode",
+        "ptq_scale_bounds",
+        "ptq_stable_prefix",
+        "ptq_site_order",
+        "old_decoder",
+    ],
+)
+def test_incompatible_packed_studies_stop_before_loading(
+    tmp_path, monkeypatch, trial, missing
+):
     from lucid2.search import runner
 
     source = tmp_path / "weights.gguf"
     source.touch()
     (tmp_path / "s3.journal").write_text("record")
-    metadata = dict(ptq_decode=3, ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1)
-    del metadata[missing]
-    monkeypatch.setattr(runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata})
+    metadata = dict(
+        ptq_decode=4, ptq_scale_bounds=1, ptq_stable_prefix=1, ptq_site_order=1
+    )
+    if missing == "old_decoder":
+        metadata["ptq_decode"] = 3
+    else:
+        del metadata[missing]
+    monkeypatch.setattr(
+        runner, "ranking", lambda _: {"study": "fixture", "metadata": metadata}
+    )
     monkeypatch.setattr(runner, "rows", lambda *a, **kw: pytest.fail("loaded inputs"))
     with pytest.raises(ValueError, match="Incompatible PTQ1_0"):
         runner.run_search(source, work_dir=tmp_path, trial=trial)

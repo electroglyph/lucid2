@@ -130,36 +130,45 @@ def _combine(X, W, Order, Y, D, K: tl.constexpr):
     row = tl.program_id(0)
     col = tl.program_id(1) * 256 + tl.arange(0, 256)
     total = tl.full((256,), 0.0, tl.float32)
-    for j in tl.static_range(K):
-        i = row * K + tl.load(Order + row * K + j).to(tl.int32)
-        value = tl.load(X + i * D + col, col < D, 0.0).to(tl.float32)
-        total += value * tl.load(W + i)
+    # PyTorch sums contiguous [tokens, routes, width] over the middle
+    # axis with four independent accumulators. Sorted banks use one.
+    LANES: tl.constexpr = 4 if Order is None else 1
+    for lane in tl.static_range(LANES):
+        subtotal = tl.full((256,), 0.0, tl.float32)
+        for j in tl.static_range(lane, K, LANES):
+            if Order is None:
+                i = row * K + j
+            else:
+                i = row * K + tl.load(Order + row * K + j).to(tl.int32)
+            value = tl.load(X + i * D + col, col < D, 0.0).to(tl.float32)
+            subtotal += value * tl.load(W + i)
+        total += subtotal
     tl.store(Y + row * D + col, total, col < D)
 
 
-def combine(values, weights, ids):
-    """Accumulate in stable expert order with individually rounded products."""
+def combine(values, weights, ids=None):
+    """Use route order by default, or stable expert order when IDs are supplied."""
     if (
         torch.is_grad_enabled()
         or not values.is_cuda
         or values.ndim != 2
         or weights.ndim != 2
-        or weights.shape != ids.shape
+        or (ids is not None and weights.shape != ids.shape)
         or not 1 <= weights.size(1) <= 16
         or weights.numel() != len(values)
         or not 0 < values.numel() < 2**31
         or len(weights) >= 2**31
         or values.dtype != torch.bfloat16
         or weights.dtype != torch.float32
-        or ids.dtype not in (torch.int32, torch.int64)
-        or ids.device != values.device
+        or (ids is not None and ids.dtype not in (torch.int32, torch.int64))
+        or (ids is not None and ids.device != values.device)
         or weights.device != values.device
         or not values.is_contiguous()
         or not weights.is_contiguous()
     ):
         return None
     with torch.cuda.device(values.device):
-        order = ids.argsort(dim=1, stable=True).contiguous()
+        order = None if ids is None else ids.argsort(dim=1, stable=True).contiguous()
         out = values.new_empty((len(weights), values.size(1)))
         _combine[(len(weights), triton.cdiv(values.size(1), 256))](
             values,
