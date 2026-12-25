@@ -1,5 +1,6 @@
 """Live generation feedback without inspecting prompts or synchronizing the GPU."""
 
+import sys
 from pathlib import Path
 from time import monotonic
 
@@ -15,6 +16,10 @@ def duration(seconds):
     if minutes:
         return f"{minutes}m {seconds:02}s"
     return f"{seconds}s"
+
+
+def warn_option(message):
+    print(f"[lucid2] WARNING | {message}", file=sys.stderr, flush=True)
 
 
 def report(line):

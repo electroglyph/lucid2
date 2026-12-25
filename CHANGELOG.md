@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.15.23
+
+- Added visible warnings for disabled search options, unused refinement pools, exhausted refinement budgets and LoRA requests without an output directory. SPARROW-only searches now explain why no trials can run.
+
 ## 0.15.22
 
 - Fixed temporal SPARROW discovery for independent BF16 projections stored alongside frozen packed experts. Lucid2 reports when a requested SPARROW allocation has no eligible windows. Start a fresh study to use the expanded plan.

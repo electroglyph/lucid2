@@ -1980,3 +1980,26 @@ def test_block_scaled_anchor_preserves_unedited_fused_rows():
         update = _project(w, original, donor, .5, None, module, ())
         assert torch.equal(update[:-1], original[:-1])
         assert torch.all(update[-1] > w[-1])
+
+
+def test_disabled_refinement_reports_reason(tmp_path, monkeypatch, capsys):
+    session, run = _composition_run(tmp_path, monkeypatch)
+    session.supports_composition = False
+    run(2, 0)
+    assert "refinement_trials" not in capsys.readouterr().err
+    run(2, 3)
+    assert "refinement_trials=3 disabled" in capsys.readouterr().err
+
+
+def test_exhausted_refinement_reports_shortfall(tmp_path, monkeypatch, capsys):
+    _, run = _composition_run(tmp_path, monkeypatch)
+    monkeypatch.setattr("lucid2.search.composition.candidates", lambda *args: iter(()))
+    run(2, 3)
+    assert "0/3 refinement attempts" in capsys.readouterr().err
+
+
+def test_unused_fold_pool_reports_missing_anchor(tmp_path, monkeypatch, capsys):
+    session, run = _composition_run(tmp_path, monkeypatch)
+    session.refinement_pool = object()
+    run(2, 1)
+    assert "refinement_pool unused because no completed non-temporal SPARROW" in capsys.readouterr().err

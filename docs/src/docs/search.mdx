@@ -57,7 +57,9 @@ SPARROW is off by default. Enable it with `--sparrow`, `S3Settings(sparrow=True)
 | Skip base search | `--sparrow-trials 50 --trials 0` | 50 | 0 | 20 |
 | Only SPARROW | `--sparrow-trials 50 --trials 0 --refinement-trials 0` | 50 | 0 | 0 |
 
-These are **attempt limits**. Pruned trials consume attempts. A scheduled window can fail to yield a distinct edit. With no eligible SPARROW window, Lucid2 skips that allocation and runs the base search. A zero base budget then raises an error. Additive refinement can finish early when candidates run out.
+These are **attempt limits**. Pruned trials consume attempts. A scheduled window can fail to yield a distinct edit. If no SPARROW window qualifies, Lucid2 reports the reason and the scheduled count (for example, `0/300`) on standard error. It continues with the configured base budget or raises an error if that budget is zero. A separate warning identifies runs where SPARROW received attempts but none completed.
+
+Look for `[lucid2] WARNING` in the run log when joint windows or alternate calibration modes are unavailable. Lucid2 also reports unsupported additive refinement, how many attempts ran if candidates ran out, and why a requested answer refinement pool went unused.
 
 ```sh
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 500 --refinement-trials 100

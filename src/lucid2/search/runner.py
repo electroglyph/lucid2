@@ -20,7 +20,7 @@ from .manifest import SAMPLING, TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
 from . import audit, kld
 
-from lucid2.progress import report as report_progress
+from lucid2.progress import report as report_progress, warn_option
 from .composition import FOLD_VERSION
 from .finalists import Finalists
 from .holdout import panel
@@ -113,6 +113,9 @@ class Settings:
         if self.sparrow_trials is not None:
             if type(self.sparrow_trials) is not int or self.sparrow_trials < 0:
                 raise ValueError("sparrow_trials must be a nonnegative integer")
+            if self.sparrow and not self.sparrow_trials:
+                warn_option("SPARROW disabled because sparrow_trials=0 overrides sparrow=True. "
+                            "Set a positive count to enable it.")
             object.__setattr__(self, "sparrow", self.sparrow_trials > 0)
         if (
             not all(
@@ -464,6 +467,27 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
     print("[lucid2] Reload verified", flush=True)
 
 
+def _check_plan(settings, session, propose, base_trials, resumed):
+    if settings.sparrow and not getattr(propose, "sparrow_trials", 0):
+        requested = settings.sparrow_trials or 100
+        reason = "no eligible windows in the search plan"
+        if not (getattr(session, "sparrow_sites", ()) or getattr(session, "sparrow_ff_sites", ())):
+            reason = "no measured token-aligned attention or feed-forward writers"
+        message = f"SPARROW disabled. Scheduled 0/{requested} SPARROW attempts because there are {reason}."
+        if resumed:
+            message += " A fresh work directory allows new writer bindings."
+        if base_trials == 0:
+            raise ValueError(message + " No base trials requested. Set n_trials above zero to continue.")
+        warn_option(message + f" Continuing with a base budget of {base_trials}.")
+    counts = getattr(propose, "plan_counts", {})
+    if base_trials and settings.joint_writers and not (counts.get("joint") or counts.get("oblique")):
+        warn_option("joint_writers enabled but no joint or oblique windows qualify. "
+                    "Base search will use the other eligible fits.")
+    if settings.reasoning_calibration and not getattr(session, "modes", ()):
+        warn_option("reasoning_calibration enabled but no distinct alternate mode was calibrated. "
+                    "Using the default calibration mode only.")
+
+
 def run_search(
     model,
     *,
@@ -540,6 +564,8 @@ def run_search(
     settings = settings or Settings()
     if sparrow_trials is not None:
         settings = replace(settings, sparrow_trials=sparrow_trials)
+    if settings.lora and not output:
+        warn_option("LoRA export disabled because no output directory was supplied. Set output or --out.")
     previous = ranking(work) if has_journal(work) else {}
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")
@@ -681,8 +707,6 @@ def run_search(
         identity["settings"].pop("sparrow_trials")
         if not settings.sparrow:
             identity["settings"].pop("sparrow")
-        elif not (getattr(session, "sparrow_sites", ()) or getattr(session, "sparrow_ff_sites", ())):
-            print("[lucid2] SPARROW unavailable: no measured token-aligned attention or feed-forward writers")
         if settings.custom_code:
             identity["custom_loader"] = 2
         # Default special EOS/padding already disappeared during decoding.
@@ -789,12 +813,12 @@ def run_search(
             legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
         )
-        if settings.sparrow and not getattr(propose, "sparrow_trials", 0):
-            print(
-                "[lucid2] SPARROW requested but no eligible windows in this study. "
-                "Scheduling 0 SPARROW attempts. Use a fresh work directory to pick up new bindings.",
-                flush=True,
-            )
+        if trial is None:
+            _check_plan(settings, session, propose, n_trials, bool(saved.get("study")))
+            if pool is not None and not refinement_trials:
+                warn_option("refinement_pool unused because refinement_trials=0 disables answer folding.")
+            if not n_trials and early_stop_patience:
+                warn_option("early_stop_patience disabled because it applies only to base trials and n_trials=0.")
         run_study(
             work,
             identity=identity,

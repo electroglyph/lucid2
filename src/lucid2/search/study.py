@@ -15,7 +15,7 @@ from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Protocol
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
-from lucid2.progress import duration, memory, memory_text
+from lucid2.progress import duration, memory, memory_text, warn_option
 from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select
@@ -380,6 +380,12 @@ def run_study(
     )
     requested_refinements = refinement_trials
     if not composition_enabled:
+        if budget is not None and refinement_trials:
+            reason = ("the search does not apply edits" if not applied else
+                      "paired finalist selection is off" if finalists is None else
+                      "the model backend does not support edit composition")
+            warn_option(f"refinement_trials={refinement_trials} disabled because {reason}. "
+                        "Skipping additive refinement and answer folding.")
         refinement_trials = 0
     if budget is not None and finalists is not None and not kl_prompts:
         raise ValueError("Finalist selection requires KL measurements")
@@ -939,9 +945,25 @@ def run_study(
                 )
                 if diagnostics is not None and last.state == TrialState.COMPLETE:
                     diagnostics(study, len(completed))
+            if refined < refinement_trials:
+                warn_option(f"Stopped after {refined}/{refinement_trials} refinement attempts. "
+                            "No eligible refinement candidates remain.")
         screening_resources.close()
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
+
+        if token_budget and not any(sparrow_attempt(t) for t in completed):
+            warn_option(f"No SPARROW trial completed from {token_used}/{token_budget} attempts. "
+                        "Check the trial journal for skipped or failed fits.")
+        if refinement_trials and getattr(session, "refinement_pool", None) is not None:
+            from .composition import _fold_candidates
+
+            if not any("fold" in t.user_attrs.get("composition", {})
+                       for t in study.get_trials(deepcopy=False)):
+                reason = ("the refinement budget was used by other candidates"
+                          if next(_fold_candidates(study, limit), None) is not None else
+                          "no completed non-temporal SPARROW edit with a digest qualified under the KL limit")
+                warn_option(f"refinement_pool unused because {reason}.")
 
         # Flush before finalist evaluation, even when the last attempts were
         # pruned and the completed count stayed the same.
