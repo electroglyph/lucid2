@@ -20,7 +20,7 @@ For PyPI releases starting with 0.16.0, use `uv pip install --torch-backend=auto
 
 ## Chat with a local model
 
-Run `lucid2 chat ./model` to talk to a local checkpoint. Chat and study generation automatically use the same [eligible inference kernels](https://electroglyph.github.io/lucid2/docs/kernels/#generation-kernels). The default output limit is 32,768 tokens per turn including thinking. Set it at launch with `--max-tokens 8192` or during chat with `/max-tokens 8192`. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. Use `/show-thinking` to toggle the model’s thinking text. Chat keeps only the answer in history and reports load time, token counts and generation speed. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length. Use `--raw-stderr` to see all native diagnostics.
+Run `lucid2 chat ./model` to talk to a local checkpoint. Chat and study generation automatically use the same [eligible inference kernels](https://electroglyph.github.io/lucid2/docs/kernels/#generation-kernels). The default output limit is 32,768 tokens per turn including thinking. Set it at launch with `--max-tokens 8192` or during chat with `/max-tokens 8192`. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. Chat streams thinking and replies by default. Use `--no-show-thinking` at launch or `/show-thinking off` during chat to hide thinking. Chat keeps only the answer in history and reports load time, token counts and generation speed. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length. Use `--raw-stderr` to see all native diagnostics.
 
 ## Run a study
 

@@ -232,18 +232,20 @@ def test_display_toggle_does_not_change_effort_or_history(
     text = b"<think>work</think>answer"
 
     def draw(batch, seed, length, eos, progress):
-        scores = torch.zeros(1, 4)
-        assert progress(batch.input_ids, scores) is scores
+        progress.put(batch.input_ids)
         assert "processing prompt" in progress.details(3)
-        progress(torch.cat([batch.input_ids, torch.ones(1, 3)], dim=1), scores)
+        for token in text[:3]:
+            progress.put(torch.tensor([token]))
         assert "3 tokens | 1.0 tokens/s" in progress.details(3)
+        for token in text[3:]:
+            progress.put(torch.tensor([token]))
         return torch.tensor([list(text) + [9, 66]])
 
     local = NS(tokenizer=tok, model=NS(device="cpu"), settings=Settings(), draw=draw)
     monkeypatch.setattr(chat, "_load", lambda *args: local)
     lines = iter(["a", "/show-thinking", "b", "/show-thinking on", "c", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))
-    assert main(["chat", str(tmp_path), "--thinking", "low", "--show-thinking"]) == 0
+    assert main(["chat", str(tmp_path), "--thinking", "low"]) == 0
     out, err = capsys.readouterr()
     assert out.count("Thinking> work") == 2
     assert out.count("Assistant> answer") == 3
@@ -282,24 +284,26 @@ def test_thinking_boundaries(start, end):
 
 
 def test_progress_stops_after_error(monkeypatch):
+    import sys
     from threading import Event
 
     emitted = Event()
     messages = []
 
-    def report(line):
+    def write(line):
         messages.append(line)
         if "tokens" in line:
             emitted.set()
 
-    monkeypatch.setattr(chat, "_status", report)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "write", write)
     with pytest.raises(ValueError, match="failed"), chat._activity(
         "Generating", 0.01, lambda _: " | 3 tokens"
     ):
         assert emitted.wait(2)
         raise ValueError("failed")
-    assert messages[0] == "Generating"
-    assert "3 tokens" in messages[-1]
+    assert "\n" not in "".join(messages)
+    assert "".join(messages).endswith("\r")
 
 
 def test_live_output_limit(monkeypatch, tmp_path, capsys):
@@ -363,3 +367,58 @@ def test_chat_uses_registered_kernels_and_restores_on_error(monkeypatch):
         chat._reply(local, [{}], "auto")
     assert calls == ["kernel"]
     assert op.run() == "reference"
+
+
+@pytest.mark.parametrize("show", [False, True])
+@pytest.mark.parametrize("packed", [False, True])
+def test_live_reply_before_generation_returns(capsys, packed, show):
+    tok = Template()
+    text = "<think>private</think>café!"
+    ids = list(text.encode()) + [9]
+
+    def emit(progress):
+        for token in ids:
+            progress.put(torch.tensor([token]))
+        visible = capsys.readouterr().out
+        assert visible == ("Thinking> private\n" if show else "") + "Assistant> café!"
+
+    def generate(batch, **kwargs):
+        emit(kwargs["progress"])
+        return batch, torch.cat([batch.input_ids, torch.tensor([ids])], dim=1)
+
+    def draw(batch, *args, **kwargs):
+        emit(kwargs["progress"])
+        return torch.tensor([ids])
+
+    local = NS(
+        tokenizer=tok,
+        settings=Settings(),
+        model=NS(device="cpu", final_norm=torch.zeros(1), spec=NS(context=4096)),
+    )
+    if packed:
+        local.generate = generate
+    else:
+        local.draw = draw
+    assert chat._reply(local, [], "auto", show_thinking=show) == "café!"
+    assert capsys.readouterr().out == "\n"
+
+
+def test_redirected_progress_does_not_repeat(capsys):
+    import time
+
+    with chat._activity("Generating", 0.005):
+        time.sleep(0.04)
+    assert capsys.readouterr().err.count("Generating") == 1
+
+
+def test_stream_routes_atem_and_ignores_tool_messages(capsys):
+    tok = Template()
+    tok.chat_template = "to=self<|message|>"
+    stream = chat.ReplyStream(tok, b"<|start|>assistant", [], True, lambda: None)
+    text = (
+        " to=self<|message|>draft<|eom|><|start|>assistant to=tool<|message|>call"
+        "<|eom|><|start|>assistant to=user<|message|>answer<|eom|>"
+    )
+    for token in text.encode():
+        stream.put(torch.tensor([token]))
+    assert capsys.readouterr().out == "Thinking> draft\nAssistant> answer"

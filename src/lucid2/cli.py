@@ -394,7 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("model", help="Local checkpoint directory or supported GGUF file")
     chat.add_argument("--thinking", default="auto", help="Initial thinking mode (default auto). Use /thinking to list supported modes")
     chat.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help="Output tokens per turn including thinking (default %(default)s). Change with /max-tokens N")
-    chat.add_argument("--show-thinking", action="store_true", help="Display model thinking before replies (toggle with /show-thinking)")
+    chat.add_argument("--show-thinking", action=argparse.BooleanOptionalAction, default=True, help="Stream thinking before replies (default on, toggle with /show-thinking)")
     chat.add_argument("--raw-stderr", action="store_true", help="Show all native diagnostics, including known ROCm startup noise")
     chat.set_defaults(func=_cmd_chat)
 

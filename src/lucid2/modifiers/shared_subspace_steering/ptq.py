@@ -234,7 +234,7 @@ class _Bonsai:
             token = token.masked_fill(done, self.tokenizer.pad_token_id)
             generated.append(token)
             if progress is not None:
-                progress.update(len(generated))
+                progress.put(token)
             done |= (token == self.tokenizer.eos_token_id) | (
                 token == self.tokenizer.pad_token_id
             )

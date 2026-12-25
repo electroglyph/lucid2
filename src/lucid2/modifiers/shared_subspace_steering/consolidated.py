@@ -147,7 +147,7 @@ class NativeLocal(Local):
             ids[finished] = self.tokenizer.pad_token_id
             output.append(ids)
             if progress is not None:
-                progress.update(len(output) - 1)
+                progress.put(ids[:, 0])
             for stop in stops:
                 finished |= ids[:, 0] == stop
             if finished.all():

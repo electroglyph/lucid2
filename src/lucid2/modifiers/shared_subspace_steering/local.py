@@ -271,7 +271,7 @@ class Local:
             torch.manual_seed(seed)
             out = self.model.generate(
                 **batch,
-                **({"logits_processor": [progress]} if progress is not None else {}),
+                **({"streamer": progress} if progress is not None else {}),
                 max_new_tokens=length,
                 do_sample=sample,
                 **(
