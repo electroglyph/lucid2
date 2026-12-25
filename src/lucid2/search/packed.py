@@ -3,7 +3,7 @@
 
 from collections import Counter, defaultdict
 from itertools import combinations
-from math import exp, isclose, isfinite, sqrt
+from math import exp, isqrt, isclose, isfinite, sqrt
 from random import Random
 from statistics import median
 
@@ -114,7 +114,7 @@ def _extrapolate(family, leader, limit):
             yield joint
 
 
-def tune(done, limit):
+def tune(done, limit, *, coverage=True):
     families = defaultdict(list)
     for t in done:
         families[_family(_params(t))].append(t)
@@ -129,7 +129,15 @@ def tune(done, limit):
     def priority(family):
         scores = [_value(t, limit) for t in family]
         gain = scores[-1] - scores[0]
-        return (sum(scores) + gain) / len(scores) + uncertainty / sqrt(len(scores))
+        priority = (sum(scores) + gain) / len(scores) + uncertainty / sqrt(len(scores))
+        if coverage:
+            # A flat family can retain the highest mean indefinitely. Discount
+            # retries after its best result, including ties at identical KL.
+            best = max(range(len(scores)), key=lambda i: (scores[i], -_kl(family[i])))
+            stale = len(scores) - best - 1
+            if stale > isqrt(len(scores)):
+                priority /= sqrt(1 + stale - isqrt(len(scores)))
+        return priority
 
     for family in sorted(families.values(), key=priority, reverse=True):
         leader = max(family, key=lambda t: (t.score, -_kl(t)))
@@ -311,6 +319,45 @@ class Expansion:
                 location=self.locations[source, width],
             ), [t.number]
 
+    def shift(self, done, methods, limit, attention_sites):
+        """Compare a stalled leader across calibrated sources at matched width."""
+        leaders = [(i, t) for i, t in enumerate(done)
+                   if t.score and _kl(t) < limit and self.matches(_params(t))]
+        if not leaders or len(self.sites) < 2:
+            return
+        leaders.sort(key=lambda item: (-item[1].score, _kl(item[1])))
+        # Space out probes as evidence grows. A new best or a failed transfer
+        # gives the other actions another opportunity before probing again.
+        delay = 1 + isqrt(len(done) - 1)
+        if leaders[0][0] + delay >= len(done) or any(
+            "source" in (t.user_attrs.get("packed_action"), t.user_attrs.get("rejected_packed_action"))
+            for t in done[-delay:]
+        ):
+            return
+        measured = set()
+        for t in done:
+            for p in (_params(t), *t.user_attrs.get("rejected", ())):
+                if self.matches(p):
+                    measured.add((p["source"], len(p["writers"]), p.get("projection", "stochastic")))
+        checked = set()
+        for _, parent in leaders:
+            p = _params(parent)
+            width = len(p["writers"])
+            method = p.get("projection", "stochastic")
+            if (width, method) in checked:
+                continue
+            checked.add((width, method))
+            for source in sorted(self.sites, key=lambda s: (abs(s - p["source"]), s)):
+                location = self.locations.get((source, width))
+                if location is None or (source, width, method) in measured:
+                    continue
+                layers = self.sites[source][-width:]
+                center = min(layers, key=lambda i: abs(2 * i - layers[0] - layers[-1]))
+                shifted = dict(p, source=source, location=location, center=center,
+                               writers=[[i, 0] for i in layers])
+                if method in window_projections(methods, shifted, attention_sites):
+                    return shifted, [parent.number]
+
     def completed(self, done):
         """Make measured extensions available for ordinary optimizer revisits."""
         seen = set()
@@ -335,7 +382,7 @@ class Expansion:
                 }
 
 
-def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0):
+def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=True):
     """Compete with independent GP proposals using observed returns."""
     # Test whether a new leader transfers to a wider span before global
     # action history can bury it. Expansion itself cannot chain this bonus.
@@ -351,6 +398,11 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
             result = expansion.propose(done, limit)
             if result and result[1] == [latest.number]:
                 return result[0], dict(packed_action="expand", packed_parents=result[1])
+
+    if expansion and coverage:
+        shifted = expansion.shift(done, methods, limit, attention_sites)
+        if shifted:
+            return shifted[0], dict(packed_action="source", packed_parents=shifted[1])
 
     rewards = defaultdict(list)
     for t in done:
@@ -375,7 +427,7 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
         elif action == "combine":
             result = combine(done, limit)
         else:
-            result = tune(done, limit)
+            result = tune(done, limit, coverage=coverage)
         if result:
             p, parents = result
             return p, dict(packed_action=action, packed_parents=parents)

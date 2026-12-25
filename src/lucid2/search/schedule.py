@@ -1458,7 +1458,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             reason = startup_decision(done, remaining)
             continuing = reason == "refining"
             if (
-                (adaptive or token_phase)
+                (adaptive or token_phase or propose.packed_coverage)
                 and continuing
                 and remaining
                 and coverage_due(done, plan[cursor], max_kld)
@@ -1533,7 +1533,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
 
                 special, details = packed_candidate(
                     done, session.projections, max_kld, getattr(session, "writes", None), expansion,
-                    seed=seed,
+                    seed=seed, coverage=propose.packed_coverage,
                 )
             else:
                 step, strength_parent = strength_step(done, max_kld)
@@ -1844,6 +1844,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         trial.set_user_attr("skip_reason", reason)
         return None
 
+    propose.packed_coverage = packed and not legacy
     propose.local_first = not legacy
     propose.centered_regression = next(
         (p for p in plan if p.get("update_limit") == ROTATED_START_LIMIT),

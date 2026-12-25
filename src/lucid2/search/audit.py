@@ -540,6 +540,7 @@ def payload(report):
         "sparrow_schedule",
         "sparrow_refinement",
         "local_first",
+        "packed_coverage",
         "continuation_protection",
         "principal_plan",
         "principal",

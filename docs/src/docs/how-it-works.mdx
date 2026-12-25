@@ -102,6 +102,8 @@ The journal stores each gain pair, weight digest and measured KL in `readout_pro
 
 [Packed window expansion](/search#packed-window-expansion) tests earlier writers with the same regression source, rank, packing method and total requested strength. Lucid2 recenters the window and reallocates strength over the new writer set. The deployed weight changes and KL are measured anew.
 
+A packed source comparison moves a promising regression edit to a different calibrated source after progress stalls. Lucid2 shifts the writer window and preserves its width, projection and requested strength. The new edit receives its own compliance and KL measurements.
+
 A packed projection comparison keeps the same writers and fit settings while changing the packing method. As more methods are tried on a window, other promising windows get more opportunities.
 
 After startup, the PTQ1_0 scheduler can combine two disjoint regression windows when each matched evaluation rows the other missed. Lucid2 measures the combined edit directly. Each window retains its own source, strength and packing method. The journal records the second window in `parameters.companion` and the source trials in `packed_parents`. Paired scores stay out of the single-window optimizer.

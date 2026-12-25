@@ -820,6 +820,9 @@ def run_search(
             legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
         )
+        if saved.get("study") and getattr(propose, "packed_coverage", False):
+            bindings = saved.get("architecture" if recovery else "projection_bindings", {})
+            propose.packed_coverage = bool(bindings.get("packed_coverage"))
         if trial is None:
             _check_plan(settings, session, propose, n_trials, bool(saved.get("study")))
             if pool is not None and not refinement_trials:

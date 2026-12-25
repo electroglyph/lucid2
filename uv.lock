@@ -1110,7 +1110,7 @@ wheels = [
 
 [[package]]
 name = "lucid2-toolkit"
-version = "0.16.7"
+version = "0.16.8"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },

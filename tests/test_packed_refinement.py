@@ -528,6 +528,9 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
         ]
         == 1
     )
+    row.update(packed_action="source")
+    assert "Moved trial 0" in s3_card(row, [row])
+    assert payload(report)["techniques"]["Additional techniques"]["packed source comparison"] == 1
     row.update(packed_action="projection")
     assert "Changed the projection from trial 0" in s3_card(row, [row])
     assert (
@@ -537,6 +540,7 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
         == 1
     )
     row.update(packed_action="optimizer", rejected_packed_action="projection")
+    assert "packed source comparison" not in str(payload(report)["techniques"])
     assert "Changed the projection" not in s3_card(row, [row])
     assert "packed projection comparison" not in str(payload(report)["techniques"])
     row.update(rejected_packed_action="expand")
@@ -850,3 +854,84 @@ def test_new_packed_leader_gets_one_matched_extension(action):
     for other in (point(1, 0.4, "b", action), point(1, 0.8, "b", action, 0.1),
                   point(1, 0.8, "b", "expand")):
         assert propose(other) == (None, {})
+
+
+def test_stalled_packed_search_moves_source_without_changing_method():
+    from lucid2.search.packed import Expansion, candidate
+    from lucid2.search.schedule import regression_window
+
+    layers = [0, 2, 5, 7, 12]
+    session = NS(writers=dict.fromkeys(layers), x={(i, 0): True for i in layers})
+    plan = [dict(regression_window(s, [s]), location=i) for i, s in enumerate(layers)]
+    grid = Expansion(session, plan)
+
+    def point(n, score, method="a", kl=.01):
+        p = dict(regression_window(5, [2, 5]), location=grid.locations[5, 2],
+                 projection=method, strength=3.0 + n)
+        return Observation(n, dict(parameters=p, mean_kl=kl, packed_action="tune"), score, kl)
+
+    history = [point(0, .8)] + [point(i, .2, "b") for i in range(1, 9)]
+
+    def choose(rows):
+        return candidate(rows, ("a", "b"), .1, expansion=grid)
+
+    p, info = choose(history)
+    assert info == dict(packed_action="source", packed_parents=[0])
+    assert p == dict(regression_window(7, [5, 7]), location=grid.locations[7, 2],
+                     projection="a", strength=3.0)
+    assert choose(history)[0] == p
+    assert choose(history + [point(9, .9)])[1].get("packed_action") != "source"
+    history[-1].user_attrs["rejected"] = [p]
+    assert choose(history)[0]["source"] == 2
+    history[0] = point(0, .8, kl=.2)
+    assert choose(history)[0]["projection"] == "b"
+
+
+def test_repeated_flat_strength_probes_yield_to_another_projection():
+    history = [trial(i, .55, .01, method="a", strength=2 + i) for i in range(8)]
+    history.append(trial(8, .5, .01, method="b"))
+    assert tune(history, .1)[0]["projection"] == "b"
+    history.append(trial(9, .85, .01, method="a", strength=10))
+    assert tune(history, .1)[0]["projection"] == "a"
+
+
+def test_packed_coverage_escapes_plateau_at_equal_budget():
+    from lucid2.search.schedule import scheduler
+    from lucid2.search.study import _search_plan
+
+    layers = range(11)
+    session = NS(
+        windows=[(i, list(range(i - w + 1, i + 1)))
+                 for i in (7, 6, 8, 5, 9, 10) for w in (2, 3, 4)],
+        eligible=set(), writers=dict.fromkeys(layers), x={(i, 0): True for i in layers},
+        memory=None, projections=("stochastic", "nearest"), apply=repr, restore=lambda: None,
+    )
+
+    def run(coverage):
+        propose = scheduler(session, None, 7, max_kld=.1)
+        propose.packed_coverage = coverage
+        _, bindings = _search_plan(session, propose, kl=True, applied=True, composition=False, paired=True)
+        assert bool(bindings.get("packed_coverage")) == coverage
+        history = []
+        study = NS(get_trials=lambda **kw: history)
+        for n in range(40):
+            attrs = {}
+            t = NS(study=study, number=n, user_attrs=attrs, set_user_attr=attrs.__setitem__)
+            p = propose(t)
+            # The first source has a flat response. A neighbor improves only
+            # on wider windows, so a single narrow visit cannot identify it.
+            score = .5 if p["source"] == 7 else .25
+            if p["source"] == 8 and len(p["writers"]) >= 4:
+                score = .85
+            attrs.update(parameters=p, mean_kl=.01)
+            t.state = NS(name="COMPLETE")
+            t.values = (score, .01)
+            history.append(t)
+        assert len({t.user_attrs["digest"] for t in history}) == 40
+        return max(t.values[0] for t in history), sum(
+            t.user_attrs["parameters"]["source"] == 7 for t in history
+        )
+
+    old, old_visits = run(False)
+    new, new_visits = run(True)
+    assert new > old and new_visits < old_visits

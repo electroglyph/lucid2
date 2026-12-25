@@ -908,7 +908,7 @@ def test_packed_rounded_tune_retains_parent_for_protection(monkeypatch):
     monkeypatch.setattr(
         packed,
         "candidate",
-        lambda *_, seed: (weak, dict(packed_action="tune", packed_parents=[0])),
+        lambda *_, seed, coverage: (weak, dict(packed_action="tune", packed_parents=[0])),
     )
     fallback, attrs = ask(session, [parent])
     assert attrs["rejected_strength_parent"] == 0

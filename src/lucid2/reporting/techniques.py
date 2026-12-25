@@ -234,6 +234,8 @@ def trial_techniques(trial):
         yield "Refinements", "packed strength tuning"
     elif trial.get("packed_action") == "combine":
         yield "Refinements", "packed window combination"
+    elif trial.get("packed_action") == "source":
+        yield "Additional techniques", "packed source comparison"
     elif trial.get("packed_action") == "expand":
         yield "Additional techniques", "packed window expansion"
     elif trial.get("packed_action") == "projection":

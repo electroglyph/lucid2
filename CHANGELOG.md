@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.16.8
+
+- New packed searches resume planned coverage during automatic refinement, compare stalled regression edits across calibrated sources and reduce repeated strength tuning after a plateau. Existing journals retain their recorded schedule.
+
 ## 0.16.7
 
 - Release unused GPU cache before reloading a staged export so packed weight checks see available memory.
