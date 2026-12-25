@@ -223,7 +223,7 @@ def _loop(local, thinking, show_thinking=True):
     print(f"Output limit {max_tokens:,} tokens per turn (including thinking)   /max-tokens N")
     print(
         f"Thinking {thinking} ({choices})   /thinking MODE   "
-        f"/show-thinking [{'on' if show_thinking else 'off'}]   /clear   /exit"
+        f"/show-thinking [{'on' if show_thinking else 'off'}]   /new   /exit or Ctrl+C"
     )
     history = []
     while True:
@@ -235,8 +235,9 @@ def _loop(local, thinking, show_thinking=True):
             return
         if not text:
             continue
-        if text == "/clear":
+        if text in ("/new", "/clear"):
             history.clear()
+            print("New conversation.")
             continue
         if text.split()[0] == "/max-tokens":
             value = text.split(maxsplit=1)[1:]

@@ -134,10 +134,24 @@ def _cmd_run(args):
 
 
 def _cmd_chat(args):
+    import signal
+    from threading import current_thread, main_thread
+
     from lucid2.chat_terminal import chat_diagnostics
 
-    with chat_diagnostics(args.raw_stderr):
-        return _run_chat(args)
+    # A parent process can leave SIGINT ignored across exec.
+    handle_interrupt = current_thread() is main_thread()
+    if handle_interrupt:
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with chat_diagnostics(args.raw_stderr):
+            return _run_chat(args)
+    except KeyboardInterrupt:
+        print(flush=True)
+        return 130
+    finally:
+        if handle_interrupt:
+            signal.signal(signal.SIGINT, previous)
 
 
 def _run_chat(args):
@@ -159,8 +173,6 @@ def _run_chat(args):
 
     try:
         chat(args.model, thinking=args.thinking, max_tokens=args.max_tokens, show_thinking=args.show_thinking)
-    except KeyboardInterrupt:
-        print()
     except (ValueError, FileNotFoundError) as exc:
         raise SystemExit(str(exc)) from exc
     return 0
@@ -390,7 +402,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     from lucid2.chat_terminal import DEFAULT_MAX_TOKENS
 
-    chat = sub.add_parser("chat", help="Chat with a local model in the terminal")
+    chat = sub.add_parser(
+        "chat", help="Chat with a local model in the terminal",
+        epilog="Use /new to start a fresh conversation. Press Ctrl+C or type /exit to quit.",
+    )
     chat.add_argument("model", help="Local checkpoint directory or supported GGUF file")
     chat.add_argument("--thinking", default="auto", help="Initial thinking mode (default auto). Use /thinking to list supported modes")
     chat.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help="Output tokens per turn including thinking (default %(default)s). Change with /max-tokens N")

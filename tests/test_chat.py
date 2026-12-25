@@ -63,6 +63,8 @@ def test_cli_chat_keeps_history_and_clears(monkeypatch, tmp_path, capsys):
             "/thinking invalid",
             "/clear",
             "c",
+            "/new",
+            "d",
             "/thinking",
             "/exit",
         ]
@@ -72,9 +74,9 @@ def test_cli_chat_keeps_history_and_clears(monkeypatch, tmp_path, capsys):
     assert (
         main(["chat", str(tmp_path), "--thinking", "xhigh", "--max-tokens", "31"]) == 0
     )
-    assert seen == ["xhigh1", "low3", "low1", "released"]
+    assert seen == ["xhigh1", "low3", "low1", "low1", "released"]
     output = capsys.readouterr().out
-    assert output.count("Assistant> A\n") == 3
+    assert output.count("Assistant> A\n") == 4
     assert "Unsupported thinking mode" in output
 
 
@@ -422,3 +424,32 @@ def test_stream_routes_atem_and_ignores_tool_messages(capsys):
     for token in text.encode():
         stream.put(torch.tensor([token]))
     assert capsys.readouterr().out == "Thinking> draft\nAssistant> answer"
+
+
+@pytest.mark.parametrize("stage", ["load", "prompt", "generation"])
+def test_ctrl_c_exits_chat_and_releases_model(monkeypatch, tmp_path, stage):
+    import signal
+
+    (tmp_path / "config.json").write_text("{}")
+    released = []
+
+    def interrupt():
+        signal.raise_signal(signal.SIGINT)
+        pytest.fail("interrupt ignored")
+
+    def load(path, settings, stack, packed, native):
+        stack.callback(released.append, True)
+        if stage == "load":
+            interrupt()
+        return NS(settings=settings, tokenizer=Template())
+
+    monkeypatch.setattr(chat, "_load", load)
+    monkeypatch.setattr("builtins.input", lambda _: interrupt() if stage == "prompt" else "go")
+    monkeypatch.setattr(chat, "_reply", lambda *a, **kw: interrupt())
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        assert main(["chat", str(tmp_path)]) == 130
+        assert released == [True]
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, previous)
