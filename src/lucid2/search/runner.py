@@ -440,6 +440,11 @@ def stage_export(session, source, stage, row, checks=None):
 
 
 def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=None):
+    import torch
+
+    # Packed loaders check driver-visible free memory before allocating weights.
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     print(
         "[lucid2] Reloading staged export and checking screening generations",
         flush=True,
