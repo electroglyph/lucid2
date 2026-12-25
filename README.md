@@ -6,6 +6,18 @@ Lucid2 edits a language model’s weights using two groups of example prompts. *
 
 [Tensor formats and editing support](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#weight-formats-and-editing) covers INT4, INT8, MXFP4, NVFP4, FP8, MXFP8, ternary and GGUF layouts. It identifies which weights Lucid2 can edit, which stay frozen and which it can only verify.
 
+## Install
+
+Use a fresh virtual environment. From the repository root, run the following commands with uv.
+
+```sh
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install --torch-backend=auto .
+```
+
+For PyPI releases starting with 0.16.0, use `uv pip install --torch-backend=auto lucid2-toolkit`. PyTorch, Transformers, search and Hugging Face support install together. See [installation and GPU checks](https://electroglyph.github.io/lucid2/docs/getting-started/) for existing environments and optional backends.
+
 ## Chat with a local model
 
 Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to see the available modes, `/clear` to start over or `/exit` to quit. On templates with separate reasoning and user channels, chat keeps only the user-facing reply in history. The [CLI guide](https://electroglyph.github.io/lucid2/docs/cli/#terminal-chat) covers thinking effort and reply length.
@@ -15,7 +27,6 @@ Run `lucid2 chat ./model` to talk to a local checkpoint. Enter `/thinking` to se
 Use Python 3.10 or newer. Replace `./model` with a local chat model directory or a Hugging Face model ID. Lucid2 runs each study on one device. Check the [memory guide](https://electroglyph.github.io/lucid2/docs/multi-gpu-and-large-models/) and [optional backend requirements](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#optional-backends) before loading a packed model.
 
 ```sh
-python -m pip install 'lucid2-toolkit[torch,search,hf]'
 lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```

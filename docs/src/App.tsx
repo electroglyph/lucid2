@@ -4,7 +4,7 @@ import Benchmarks from "./Benchmarks.tsx";
 import How from "./How.tsx";
 import Models from "./Models.tsx";
 import Quickstart, { CodeBlock } from "./Quickstart.tsx";
-import { DISCORD_URL, HERETIC_URL, REPO_URL } from "./content.ts";
+import { DISCORD_URL, HERETIC_URL, INSTALL, REPO_URL } from "./content.ts";
 
 import Docs from "./Docs.tsx";
 
@@ -100,7 +100,7 @@ function Hero() {
           <div className="panel-heading">Run end-to-end</div>
           <div>
             <CodeBlock
-              code={`pip install "lucid2-toolkit[torch,search,hf]"
+              code={`${INSTALL}
 
 lucid2 run ./model --trials 12 --out ./export`}
             />

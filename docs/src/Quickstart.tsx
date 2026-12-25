@@ -68,7 +68,7 @@ export default function Quickstart() {
       <div className="mt-7 grid gap-x-12 gap-y-6 md:grid-cols-[4fr_7fr]">
         <div>
           <p>
-            Install Lucid2 with search, PyTorch and Hugging Face support.
+            In a fresh virtual environment, let uv select the PyTorch backend.
           </p>
           <div className="mt-4">
             <InstallLine />

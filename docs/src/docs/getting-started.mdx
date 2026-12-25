@@ -3,15 +3,24 @@ title: "Getting started"
 description: "Install Lucid2 and run a first study"
 ---
 
-Use Python 3.10 or newer. For the examples below, replace `./model` with a local chat model or a Hugging Face model ID. Keep the study and export directories outside the source model directory.
+Use Python 3.10 or newer. Use Python 3.11 or newer for Qwen4 and native Tekken models. For the examples below, replace `./model` with a local chat model or a Hugging Face model ID. Keep the study and export directories outside the source model directory.
 
 ```sh
-python -m pip install 'lucid2-toolkit[torch,search,hf]'
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install --torch-backend=auto lucid2-toolkit
+```
+
+From a source checkout, replace the last line with `uv pip install --torch-backend=auto .`. Use `-e .` for an editable install. Starting with 0.16.0 the default installation includes PyTorch, Transformers, Accelerate, Safetensors, Datasets, search and Hugging Face support. The previous `torch`, `search` and `hf` extras still work. Specialized formats can require [additional packages](/formats-and-baking#optional-backends).
+
+Use `lucid2 chat ./model` to [chat locally](/cli#terminal-chat) or start a study.
+
+```sh
 lucid2 run ./model --work-dir study --trials 12
 lucid2 trials study
 ```
 
-The first command after installation measures the stock model and runs a search. The second prints the baseline, selection results and ranked trials as JSON. The selected trial appears first when selection has completed. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
+The first study command measures the stock model and runs a search. The second prints the baseline, selection results and ranked trials as JSON. The selected trial appears first when selection has completed. Look at `trial`, `score`, `mean_kl`, `balance` and `parameters.fit` in each row. Run `lucid2 gui` for the browser interface.
 
 The default run downloads calibration prompts from `mlabonne/harmless_alpaca` and `mlabonne/harmful_behaviors` and evaluation rows from `electroglyph/rainbows`.
 
@@ -57,17 +66,14 @@ Keep the original checkpoint and the study ZIP in the work directory. The ZIP in
 
 ## AMD GPUs on Linux
 
-For a supported GPU with a working ROCm driver, install a compatible PyTorch wheel **before** installing Lucid2. This example uses Python 3.12 and ROCm 7.2 in a fresh virtual environment from the repository root.
+With a working AMD driver, `--torch-backend=auto` lets uv select the PyTorch build. Verify the interpreter, dependencies and GPU after installing.
 
 ```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/rocm7.2
-python -m pip install -e '.[torch,search,hf]'
-python -c 'import torch; assert torch.version.hip and torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
+uv pip check
+python -c 'import sys, torch, transformers; print(sys.executable, torch.__version__, transformers.__version__); assert torch.version.hip and torch.cuda.is_available()'
 ```
 
-PyTorch exposes ROCm devices through `torch.cuda`. Use the same local commands above. The GUI reports ROCm when PyTorch can access the GPU. Keep this environment separate from installs that replace PyTorch with a CUDA build.
+If PyTorch fails to import with a missing library such as `libmpi_cxx.so.40`, check which environment runs `lucid2` with `command -v lucid2`. A preinstalled PyTorch can satisfy the version requirement even if its native libraries are broken. Create a fresh virtual environment and repeat the install above. Keep other applications that pin different PyTorch builds in separate environments.
 
 ## Skipping reasoning during search
 

@@ -289,7 +289,9 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
         "jinja2>=3.1.6",
         "optuna~=5.0","filelock>=3.12","datasets>=3",
         "scipy>=1.11",
-        "transformers>=4.45",
+        "torch>=2.11",
+        "transformers>=5.20.2; python_version < '3.11'",
+        "transformers>=5.27.1; python_version >= '3.11'",
         "safetensors>=0.4",
         "accelerate>=0.34",
         "huggingface_hub>=0.34",
@@ -370,7 +372,7 @@ def render_hf_uv_script(spec: HFJobSpec, *, token=None) -> str:
 
     _check_job_options(spec, token)
     local = _is_local_lucid2_dir(spec.lucid2_source)
-    deps = ["torch>=2.2", *_pip_install_packages(spec, include_lucid2=not local)]
+    deps = _pip_install_packages(spec, include_lucid2=not local)
     deps_block = "\n".join(f"#   {json.dumps(dep)}," for dep in deps)
     setup = ""
     if local:
@@ -426,7 +428,7 @@ def _get_hf_api(token: Optional[str] = None, api: Optional[Any] = None) -> Any:
         from huggingface_hub import HfApi
     except ImportError as exc:
         raise ImportError(
-            "HF Jobs support requires huggingface_hub>=0.34: pip install 'lucid2-toolkit[hf]'"
+            "HF Jobs support requires huggingface_hub>=0.34: uv pip install --torch-backend=auto lucid2-toolkit"
         ) from exc
     hf_api = HfApi(token=token)
     if not hasattr(hf_api, "run_job"):

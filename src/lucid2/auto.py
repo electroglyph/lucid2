@@ -42,7 +42,7 @@ def resolve_hf_model_snapshot(
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise ImportError(
-            "Downloading Hugging Face repos requires huggingface_hub: pip install 'lucid2-toolkit[hf]'"
+            "Downloading Hugging Face repos requires huggingface_hub: uv pip install --torch-backend=auto lucid2-toolkit"
         ) from exc
     local_dir = snapshot_download(
         repo_id=repo_id,

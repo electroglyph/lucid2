@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.15.23"
+version = "0.16.0"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -16,6 +16,17 @@ authors = [
 keywords = ["llm", "alignment", "realignment", "abliteration", "mechanistic-interpretability", "gguf", "fp8", "nvfp4", "lora"]
 dependencies = [
     "numpy>=1.24",
+    "torch>=2.11",
+    "accelerate>=0.34",
+    "safetensors>=0.4",
+    "datasets>=3",
+    "huggingface-hub>=0.34",
+    "optuna~=5.0",
+    "filelock>=3.12",
+    "scipy>=1.11",
+    "mistral-common>=1.13.1; python_version >= '3.11' and python_version < '3.16'",
+    "transformers>=5.20.2; python_version < '3.11'",
+    "transformers>=5.27.1; python_version >= '3.11'",
     "tomli>=2; python_version < '3.11'",
     "jinja2>=3.1.6",
 ]
@@ -26,15 +37,12 @@ Repository = "https://github.com/electroglyph/lucid2"
 Issues = "https://github.com/electroglyph/lucid2/issues"
 
 [project.optional-dependencies]
-search = ["optuna~=5.0", "filelock>=3.12", "scipy>=1.11"]
+# Preserve existing installation commands. These dependencies are now standard.
+search = []
+hf = []
+torch = []
 gguf = ["gguf>=0.14"]
-hf = ["huggingface_hub>=0.34"]
-torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4", "accelerate>=0.34", "datasets>=3"]
-all = [
-    "optuna~=5.0", "filelock>=3.12", "scipy>=1.11",
-    "gguf>=0.14",
-    "huggingface_hub>=0.34",
-]
+all = ["gguf>=0.14"]
 dev = [
     "pytest>=8.0",
 ]

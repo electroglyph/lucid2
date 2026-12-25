@@ -154,7 +154,7 @@ def detect_environment() -> Dict[str, Any]:
 
     missing_install: Optional[str] = None
     if not (packages["torch"] and packages["optuna"]):
-        missing_install = 'pip install "lucid2-toolkit[search,torch]"'
+        missing_install = 'uv pip install --torch-backend=auto lucid2-toolkit'
 
     return {
         "platform": platform.system(),

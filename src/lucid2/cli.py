@@ -134,7 +134,14 @@ def _cmd_run(args):
 
 
 def _cmd_chat(args):
-    from lucid2.chat import chat
+    try:
+        from lucid2.chat import chat
+    except (ImportError, OSError) as exc:
+        raise SystemExit(
+            f"Cannot load chat dependencies with {sys.executable}: {exc}\n"
+            "In a clean environment run uv pip install --torch-backend=auto lucid2-toolkit. "
+            "See https://electroglyph.github.io/lucid2/docs/getting-started/"
+        ) from exc
 
     try:
         chat(args.model, thinking=args.thinking, max_tokens=args.max_tokens)

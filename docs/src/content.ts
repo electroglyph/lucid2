@@ -2,7 +2,7 @@ export const REPO_URL = "https://github.com/electroglyph/lucid2";
 export const DOCS_URL = "https://github.com/electroglyph/lucid2#readme";
 export const DISCORD_URL = "https://discord.gg/foss";
 export const HERETIC_URL = "https://github.com/p-e-w/heretic";
-export const INSTALL = 'pip install "lucid2-toolkit[torch,search,hf]"';
+export const INSTALL = 'uv pip install --torch-backend=auto lucid2-toolkit';
 
 export const examples = [
   {

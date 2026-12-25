@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.16.0
+
+- The standard installation includes PyTorch, Transformers, search and Hugging Face dependencies. Use `uv pip install --torch-backend=auto lucid2-toolkit` in a fresh environment. Existing extras remain compatible.
+- Chat reports the active Python interpreter and the underlying import error if a backend library fails to load.
+
 ## 0.15.23
 
 - Added visible warnings for disabled search options, unused refinement pools, exhausted refinement budgets and LoRA requests without an output directory. SPARROW-only searches now explain why no trials can run.
