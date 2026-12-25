@@ -134,6 +134,7 @@ def _cmd_run(args):
 
 
 def _cmd_chat(args):
+    print("[lucid2] Initializing chat", file=sys.stderr, flush=True)
     try:
         from lucid2.chat import chat
     except (ImportError, OSError) as exc:
@@ -144,7 +145,7 @@ def _cmd_chat(args):
         ) from exc
 
     try:
-        chat(args.model, thinking=args.thinking, max_tokens=args.max_tokens)
+        chat(args.model, thinking=args.thinking, max_tokens=args.max_tokens, show_thinking=args.show_thinking)
     except KeyboardInterrupt:
         print()
     except (ValueError, FileNotFoundError) as exc:
@@ -378,6 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("model", help="Local checkpoint directory or supported GGUF file")
     chat.add_argument("--thinking", default="auto", help="Initial thinking mode (default auto). Use /thinking to list supported modes")
     chat.add_argument("--max-tokens", type=int, default=1024, help="Maximum generated tokens per turn (default 1024)")
+    chat.add_argument("--show-thinking", action="store_true", help="Display model thinking before replies (toggle with /show-thinking)")
     chat.set_defaults(func=_cmd_chat)
 
     restore_edit = sub.add_parser(

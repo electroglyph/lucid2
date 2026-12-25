@@ -210,3 +210,90 @@ def test_chat_returns_only_user_channel(generated, answer):
         draw=lambda *a, **kw: torch.tensor([list(generated.encode())]),
     )
     assert chat._reply(local, [], "auto") == answer
+
+
+def test_display_toggle_does_not_change_effort_or_history(
+    monkeypatch, tmp_path, capsys
+):
+    (tmp_path / "config.json").write_text("{}")
+    tok = Template()
+    turns = []
+    render = tok.apply_chat_template
+
+    def template(messages, **kw):
+        if messages[0]["content"] != "Hi":
+            turns.append((kw.get("reasoning_effort"), [m["content"] for m in messages]))
+        return render(messages, **kw)
+
+    tok.apply_chat_template = template
+    text = b"<think>work</think>answer"
+
+    def draw(batch, seed, length, eos, progress):
+        scores = torch.zeros(1, 4)
+        assert progress(batch.input_ids, scores) is scores
+        assert "processing prompt" in progress.details(3)
+        progress(torch.cat([batch.input_ids, torch.ones(1, 3)], dim=1), scores)
+        assert "3 tokens | 1.0 tokens/s" in progress.details(3)
+        return torch.tensor([list(text) + [9, 66]])
+
+    local = NS(tokenizer=tok, model=NS(device="cpu"), settings=Settings(), draw=draw)
+    monkeypatch.setattr(chat, "_load", lambda *args: local)
+    lines = iter(["a", "/show-thinking", "b", "/show-thinking on", "c", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    assert main(["chat", str(tmp_path), "--thinking", "low", "--show-thinking"]) == 0
+    out, err = capsys.readouterr()
+    assert out.count("Thinking> work") == 2
+    assert out.count("Assistant> answer") == 3
+    assert turns == [
+        ("low", ["a"]),
+        ("low", ["a", "answer", "b"]),
+        ("low", ["a", "answer", "b", "answer", "c"]),
+    ]
+    assert "Loading " in err and "Loaded in " in err
+    assert err.count("4 input tokens") == 3
+    assert err.count(f"{len(text)} output tokens") == 3
+    assert err.count("tokens/s") == 3 and "work" not in err
+
+
+def test_atem_display_skips_tools_and_keeps_only_user_answer():
+    tok = Template()
+    tok.chat_template = "to=self<|message|>"
+    text = (
+        " to=self<|message|>draft<|eom|><|start|>assistant to=tool<|message|>call"
+        "<|eom|><|start|>assistant to=user<|message|>answer"
+    )
+    assert chat._split_reply(tok, b"<|start|>assistant", text.encode()) == (
+        "draft",
+        "answer",
+    )
+
+
+@pytest.mark.parametrize("start,end", chat.BLOCKS)
+def test_thinking_boundaries(start, end):
+    tok = Template()
+    assert chat._split_reply(tok, start.encode(), b"partial") == ("partial", "")
+    assert chat._split_reply(tok, b"", (start + "work" + end + "done").encode()) == (
+        "work",
+        "done",
+    )
+
+
+def test_progress_stops_after_error(monkeypatch):
+    from threading import Event
+
+    emitted = Event()
+    messages = []
+
+    def report(line):
+        messages.append(line)
+        if "tokens" in line:
+            emitted.set()
+
+    monkeypatch.setattr(chat, "_status", report)
+    with pytest.raises(ValueError, match="failed"), chat._activity(
+        "Generating", 0.01, lambda _: " | 3 tokens"
+    ):
+        assert emitted.wait(2)
+        raise ValueError("failed")
+    assert messages[0] == "Generating"
+    assert "3 tokens" in messages[-1]

@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.16.2
+
+- Chat reports loading and generation progress, token counts, elapsed time and tokens per second. Use `--show-thinking` or `/show-thinking` to display model thinking separately from answers.
+
 ## 0.16.1
 
 - Included `bonsai-ptq-trainer>=0.6.0` in default installs and Hugging Face Jobs. The trainer uses the Triton build selected for PyTorch.

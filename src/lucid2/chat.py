@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-session terminal chat using Lucid2's inference backends."""
 
-from contextlib import ExitStack
+import sys
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from threading import Event, Thread
+from time import monotonic
 
 import torch
 from jinja2 import TemplateError
@@ -83,8 +86,53 @@ def _modes(local):
     return sorted(modes, key=["auto", *candidates].index)
 
 
+def _status(text):
+    print(f"[lucid2] {text}", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def _activity(label, interval, details=lambda elapsed: ""):
+    """Keep slow loads and long prefills visible without polling the GPU."""
+    start = monotonic()
+    done = Event()
+
+    def report():
+        while not done.wait(interval):
+            elapsed = monotonic() - start
+            _status(f"{label} | {elapsed:.1f}s{details(elapsed)}")
+
+    _status(label)
+    thread = Thread(target=report, daemon=True)
+    thread.start()
+    try:
+        yield start
+    finally:
+        done.set()
+        thread.join()
+
+
+class _Progress:
+    def __init__(self, prompt_tokens):
+        self.prompt_tokens = prompt_tokens
+        self.generated = 0
+
+    def update(self, count):
+        self.generated = count
+
+    def __call__(self, input_ids, scores):
+        # Transformers calls logits processors just before sampling the next token.
+        self.update(input_ids.shape[-1] - self.prompt_tokens)
+        return scores
+
+    def details(self, elapsed):
+        n = self.generated
+        if not n:
+            return " | processing prompt"
+        return f" | {n} tokens | {n / elapsed:.1f} tokens/s"
+
+
 @torch.no_grad()
-def _reply(local, messages, mode):
+def _reply(local, messages, mode, *, show_thinking=False):
     ids = _encode(local, messages, mode)
     settings = local.settings
     packed = not hasattr(local, "draw")
@@ -94,47 +142,73 @@ def _reply(local, messages, mode):
     x = torch.tensor([ids], device=device)
     batch = BatchEncoding({"input_ids": x, "attention_mask": torch.ones_like(x)})
     stops = generation_stops(local)
-    if packed:
-        _, out = local.generate(
-            batch,
-            max_new_tokens=settings.max_tokens,
-            do_sample=True,
-            temperature=settings.temperature,
-            top_p=settings.top_p,
-        )
-        tokens = out[0, len(ids) :].tolist()
-    else:
-        seed = int(torch.randint(2**31, ()).item())
-        tokens = local.draw(batch, seed, settings.max_tokens, eos=stops)[0].tolist()
+    progress = _Progress(len(ids))
+    with _activity(
+        f"Generating | {len(ids)} input tokens", 3, progress.details
+    ) as start:
+        if packed:
+            _, out = local.generate(
+                batch,
+                max_new_tokens=settings.max_tokens,
+                do_sample=True,
+                temperature=settings.temperature,
+                top_p=settings.top_p,
+                progress=progress,
+            )
+            tokens = out[0, len(ids) :].tolist()
+        else:
+            seed = int(torch.randint(2**31, ()).item())
+            tokens = local.draw(
+                batch, seed, settings.max_tokens, eos=stops, progress=progress
+            )[0].tolist()
+        elapsed = monotonic() - start
     end = next((i for i, t in enumerate(tokens) if t in stops), len(tokens))
     tokens = tokens[:end]
-    tok = local.tokenizer
-    # Keep completed answers separate from reasoning in subsequent turns.
+    _status(
+        f"{end} output tokens | {elapsed:.2f}s | {end / max(elapsed, 1e-9):.1f} tokens/s"
+    )
+    thinking, answer = _split_reply(local.tokenizer, ids, tokens)
+    if show_thinking and thinking:
+        print(f"Thinking> {thinking}", flush=True)
+    return answer
+
+
+def _split_reply(tok, ids, tokens):
+    """Only the answer goes into subsequent prompts, regardless of display mode."""
     raw = tok.decode(tokens, skip_special_tokens=False)
     prompt = tok.decode(ids, skip_special_tokens=False).rstrip()
     if prompt.endswith("<|start|>assistant") and "to=self<|message|>" in (
         tok.chat_template or ""
     ):
-        # ATEM messages route private reasoning and tool calls to other recipients.
+        thoughts = []
         for message in raw.split("<|eom|><|start|>assistant"):
             recipient, marker, content = message.partition("<|message|>")
-            if marker and recipient.strip() == "to=user":
-                return content.partition("<|eom|>")[0].strip()
-        return ""
+            if not marker:
+                continue
+            content = content.partition("<|eom|>")[0].strip()
+            if recipient.strip() == "to=self":
+                thoughts.append(content)
+            elif recipient.strip() == "to=user":
+                return "\n".join(thoughts), content
+        return "\n".join(thoughts), ""
     for start, close in BLOCKS:
         if prompt.endswith(start) or raw.lstrip().startswith(start):
-            return raw.partition(close)[2].strip()
-    return tok.decode(tokens, skip_special_tokens=True).strip()
+            thought, _, answer = raw.lstrip().removeprefix(start).partition(close)
+            return thought.strip(), answer.strip()
+    return "", tok.decode(tokens, skip_special_tokens=True).strip()
 
 
-def _loop(local, thinking):
+def _loop(local, thinking, show_thinking=False):
     modes = _modes(local)
     choices = ", ".join(modes)
     if thinking not in modes:
         raise ValueError(
             f"Unsupported thinking mode '{thinking}'. Choose from {choices}."
         )
-    print(f"Thinking {thinking} ({choices})   /thinking MODE   /clear   /exit")
+    print(
+        f"Thinking {thinking} ({choices})   /thinking MODE   "
+        f"/show-thinking [{'on' if show_thinking else 'off'}]   /clear   /exit"
+    )
     history = []
     while True:
         try:
@@ -148,6 +222,17 @@ def _loop(local, thinking):
         if text == "/clear":
             history.clear()
             continue
+        if text.split()[0] == "/show-thinking":
+            value = text.split()[1:]
+            if not value:
+                show_thinking = not show_thinking
+            elif value in (["on"], ["off"]):
+                show_thinking = value == ["on"]
+            else:
+                print("Usage: /show-thinking [on|off]")
+                continue
+            print("Show thinking " + ("on" if show_thinking else "off"))
+            continue
         if text.split()[0] == "/thinking":
             value = text.split(maxsplit=1)[1:]
             if value and value[0] in modes:
@@ -157,20 +242,19 @@ def _loop(local, thinking):
             print(f"Thinking {thinking} ({choices})")
             continue
         messages = [*history, {"role": "user", "content": text}]
-        print("Assistant> ", end="", flush=True)
         try:
-            answer = _reply(local, messages, thinking)
+            answer = _reply(local, messages, thinking, show_thinking=show_thinking)
         except (ValueError, TemplateError) as exc:
             print(exc)
             continue
         if answer:
-            print(answer)
+            print(f"Assistant> {answer}", flush=True)
             history = [*messages, {"role": "assistant", "content": answer}]
         else:
             print("[No answer generated]")
 
 
-def chat(model, *, thinking="auto", max_tokens=1024):
+def chat(model, *, thinking="auto", max_tokens=1024, show_thinking=False):
     path = Path(model).expanduser().resolve()
     packed = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
@@ -180,5 +264,7 @@ def chat(model, *, thinking="auto", max_tokens=1024):
         )
     settings = Settings(batch_size=1, max_tokens=max_tokens)
     with ExitStack() as stack:
-        local = _load(path, settings, stack, packed, native)
-        _loop(local, thinking)
+        with _activity(f"Loading {path.name}", 10) as start:
+            local = _load(path, settings, stack, packed, native)
+        _status(f"Loaded in {monotonic() - start:.1f}s | {max_tokens} tokens per turn")
+        _loop(local, thinking, show_thinking)

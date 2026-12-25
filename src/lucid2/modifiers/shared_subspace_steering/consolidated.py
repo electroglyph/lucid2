@@ -121,6 +121,7 @@ class NativeLocal(Local):
         top_p=1.0,
         top_k=0,
         eos=None,
+        progress=None,
     ):
         inputs = prompts if isinstance(prompts, BatchEncoding) else self._inputs(prompts)
         ids, mask = inputs.input_ids, inputs.attention_mask
@@ -145,6 +146,8 @@ class NativeLocal(Local):
                 ids = logits.argmax(-1, keepdim=True)
             ids[finished] = self.tokenizer.pad_token_id
             output.append(ids)
+            if progress is not None:
+                progress.update(len(output) - 1)
             for stop in stops:
                 finished |= ids[:, 0] == stop
             if finished.all():
@@ -152,7 +155,7 @@ class NativeLocal(Local):
             mask = torch.nn.functional.pad(mask, (0, 1), value=True)
         return inputs, torch.cat(output, dim=1)
 
-    def draw(self, prompts, seed, length, *, eos=None, sample=True):
+    def draw(self, prompts, seed, length, *, eos=None, sample=True, progress=None):
         from .fast_decode import accelerated
 
         kernels = getattr(self, "decode_backends", ())
@@ -166,6 +169,7 @@ class NativeLocal(Local):
                 top_p=self.top_p if sample else 1.0,
                 top_k=getattr(self.settings, "top_k", 0) if sample else 0,
                 eos=eos,
+                progress=progress,
             )
         return tokens[:, batch.input_ids.shape[1] :]
 

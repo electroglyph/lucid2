@@ -189,7 +189,7 @@ class _Bonsai:
                 logits = decoder.forward(token[:, None].unbind())
         return {i: torch.cat(parts) for i, parts in saved.items() if parts}
 
-    def generate(self, prompts, *, max_new_tokens, do_sample, temperature, top_p):
+    def generate(self, prompts, *, max_new_tokens, do_sample, temperature, top_p, progress=None):
         import torch
         from torch.nn.utils.rnn import pad_sequence
         from transformers import BatchEncoding, TopPLogitsWarper
@@ -233,6 +233,8 @@ class _Bonsai:
                 token = logits.argmax(-1)
             token = token.masked_fill(done, self.tokenizer.pad_token_id)
             generated.append(token)
+            if progress is not None:
+                progress.update(len(generated))
             done |= (token == self.tokenizer.eos_token_id) | (
                 token == self.tokenizer.pad_token_id
             )

@@ -261,7 +261,7 @@ class Local:
             replies.extend(decode_batch(self, ids, stops, skip_special_tokens))
         return replies
 
-    def draw(self, prompts, seed, length, *, eos=None, sample=True):
+    def draw(self, prompts, seed, length, *, eos=None, sample=True, progress=None):
         from transformers import BatchEncoding
         from .fast_decode import accelerated
 
@@ -271,6 +271,7 @@ class Local:
             torch.manual_seed(seed)
             out = self.model.generate(
                 **batch,
+                **({"logits_processor": [progress]} if progress is not None else {}),
                 max_new_tokens=length,
                 do_sample=sample,
                 **(

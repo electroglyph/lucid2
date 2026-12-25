@@ -21,16 +21,17 @@ With `--push-to-hub`, add `--upload-diagnostics` to upload progress and the resu
 
 ## Terminal chat
 
-Run `lucid2 chat ./model` with a local checkpoint directory or a [supported GGUF file](/formats-and-baking#weight-formats-and-editing). The standard install includes the Bonsai trainer from 0.16.1. PTQ1_0 chat requires a CUDA or ROCm GPU and Triton. Chat loads the model once and keeps the conversation in memory until you clear it or exit. It prints each reply when generation finishes.
+Run `lucid2 chat ./model` with a local checkpoint directory or a [supported GGUF file](/formats-and-baking#weight-formats-and-editing). The standard install includes the Bonsai trainer from 0.16.1. PTQ1_0 chat requires a CUDA or ROCm GPU and Triton. Chat loads the model once and keeps the conversation in memory until you clear it or exit. It reports loading progress every 10 seconds and generation progress every 3 seconds on standard error. Each turn reports the input token count including history, output token count, elapsed generation time and average tokens per second. Output counts include generated thinking and exclude the stop token. Timing includes processing the prompt. Replies print when generation finishes.
 
 - `/thinking` lists the modes detected from the tokenizer. The default `auto` uses the model's template defaults.
 - `/thinking low` changes the effort for subsequent turns if `low` is listed. Some templates support only `on` and `off`. Native tokenizers with a closed thinking prefix can use it for `off`.
-- `/clear` resets the conversation and keeps the current mode.
+- `/show-thinking` toggles display of the model’s thinking text. Use `/show-thinking on` or `/show-thinking off` to set it explicitly. It starts hidden unless you launch with `--show-thinking`.
+- `/clear` resets the conversation and keeps the current settings.
 - `/exit` closes the session.
 
 For example, `lucid2 chat ./model --thinking low --max-tokens 2048` starts at low effort on a compatible model. The default limit is 1024 generated tokens per turn, including thinking. Mode detection checks rendered tokens. The model decides how much reasoning to generate.
 
-Templates can use `enable_thinking`, `reasoning_effort` or `reasoning_strength`. For example, Loyal-Puli-30B supports `low`, `medium`, `high` and `xhigh` through `reasoning_strength`. For its ATEM chat format, the client displays and remembers only messages addressed to the user. It does not execute tool calls.
+Templates can use `enable_thinking`, `reasoning_effort` or `reasoning_strength`. For example, Loyal-Puli-30B supports `low`, `medium`, `high` and `xhigh` through `reasoning_strength`. The display toggle leaves reasoning effort unchanged. When enabled, chat prints recognized thinking blocks or ATEM self messages before the answer, including partial thinking if the model has yet to produce an answer. Only the answer goes into conversation history. For ATEM, chat ignores tool requests. It cannot show thinking that the model does not emit.
 
 Short generation checks covered LFM3-1.7B, MiniCPM5-2B, Pack-of-Pups, Qwen4-35B-A3B, NemoChonk-Nano-95B-A7B-Preview and Ternary-Bonsai-2.5-27B PTQ1_0 with `bonsai-ptq-trainer` 0.6.0. Loyal-Puli-30B completed decoding in the same check. Its user-channel extraction was verified separately with synthetic messages and the real tokenizer. Offline fixtures check history and clearing.
 
