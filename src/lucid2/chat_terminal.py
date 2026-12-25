@@ -1,4 +1,4 @@
-"""Filter two native ROCm diagnostics for terminal chat."""
+"""Terminal chat defaults and native diagnostic filtering."""
 
 import os
 import re
@@ -6,6 +6,8 @@ import select
 import sys
 from contextlib import contextmanager
 from threading import Event, Thread
+
+DEFAULT_MAX_TOKENS = 32_768
 
 # Require the complete GCC warning, including both source snippets. A changed
 # diagnostic or an interrupted block must pass through intact.

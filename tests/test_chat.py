@@ -112,6 +112,9 @@ def test_bonsai_chat_uses_encoded_history(monkeypatch):
     local.model = NS(final_norm=torch.ones(1), spec=NS(context=10))
     local.settings, local.tokenizer = Settings(max_tokens=1), Template()
     assert chat._reply(local, [{}] * 3, "auto") == "A"
+    local.settings = Settings(max_tokens=32768)
+    local.model.spec.context = 6
+    assert chat._reply(local, [{}] * 3, "auto") == "A"
     local.model.spec.context = 5
     with pytest.raises(ValueError, match="context"):
         chat._reply(local, [{}] * 3, "auto")
@@ -297,3 +300,38 @@ def test_progress_stops_after_error(monkeypatch):
         raise ValueError("failed")
     assert messages[0] == "Generating"
     assert "3 tokens" in messages[-1]
+
+
+def test_live_output_limit(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config.json").write_text("{}")
+    limits = []
+
+    def draw(batch, seed, length, **kwargs):
+        limits.append(length)
+        return torch.tensor([[65, 9][:length]])
+
+    def load(path, settings, *args):
+        return NS(settings=settings, model=NS(device="cpu"), tokenizer=Template(), draw=draw)
+
+    monkeypatch.setattr(chat, "_load", load)
+    lines = iter(["a", "/max-tokens 1", "/max-tokens 0", "/max-tokens nope",
+                  "/clear", "/max-tokens", "b", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    main(["chat", str(tmp_path)])
+    out, err = capsys.readouterr()
+    assert limits == [32768, 1]
+    assert "32,768" in err.split("Loading")[0]
+    assert "/max-tokens" in out and out.count("Output limit 1 ") == 2
+    assert out.count("Usage: /max-tokens") == 2
+    assert err.count("output limit reached") == 1
+
+
+def test_chat_respects_remaining_context(capsys):
+    def draw(batch, seed, length, **kwargs):
+        assert length == 2
+        return torch.tensor([[65, 9]])
+
+    local = NS(tokenizer=Template(), model=NS(device="cpu", config=NS(max_position_embeddings=7)),
+               settings=Settings(max_tokens=32768), draw=draw)
+    assert chat._reply(local, [{}], "auto") == "A"
+    assert "2 tokens left in context" in capsys.readouterr().err

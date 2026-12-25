@@ -11,6 +11,7 @@ import torch
 from jinja2 import TemplateError
 from transformers import BatchEncoding
 
+from lucid2.chat_terminal import DEFAULT_MAX_TOKENS
 from lucid2.modifiers.shared_subspace_steering import joint
 from lucid2.modifiers.shared_subspace_steering.local import generation_stops
 from lucid2.modifiers.shared_subspace_steering.targets import render_chat
@@ -132,24 +133,33 @@ class _Progress:
 
 
 @torch.no_grad()
-def _reply(local, messages, mode, *, show_thinking=False):
+def _reply(local, messages, mode, *, show_thinking=False, max_tokens=None):
     ids = _encode(local, messages, mode)
     settings = local.settings
     packed = not hasattr(local, "draw")
-    if packed and len(ids) + settings.max_tokens > local.model.spec.context:
-        raise ValueError("Bonsai context full. Use /clear or lower --max-tokens.")
+    limit = settings.max_tokens if max_tokens is None else max_tokens
+    config = getattr(local.model, "config", None)
+    config = getattr(config, "text_config", config)
+    context = local.model.spec.context if packed else getattr(config, "max_position_embeddings", None)
+    if isinstance(context, int) and context > 0:
+        remaining = context - len(ids)
+        if remaining <= 0:
+            raise ValueError("No context left. Use /clear or shorten the prompt.")
+        if remaining < limit:
+            _status(f"{remaining:,} tokens left in context | limiting this turn")
+            limit = remaining
     device = local.model.final_norm.device if packed else local.model.device
     x = torch.tensor([ids], device=device)
     batch = BatchEncoding({"input_ids": x, "attention_mask": torch.ones_like(x)})
     stops = generation_stops(local)
     progress = _Progress(len(ids))
     with _activity(
-        f"Generating | {len(ids)} input tokens", 3, progress.details
+        f"Generating | {len(ids)} input tokens | up to {limit:,} output tokens", 3, progress.details
     ) as start:
         if packed:
             _, out = local.generate(
                 batch,
-                max_new_tokens=settings.max_tokens,
+                max_new_tokens=limit,
                 do_sample=True,
                 temperature=settings.temperature,
                 top_p=settings.top_p,
@@ -159,7 +169,7 @@ def _reply(local, messages, mode, *, show_thinking=False):
         else:
             seed = int(torch.randint(2**31, ()).item())
             tokens = local.draw(
-                batch, seed, settings.max_tokens, eos=stops, progress=progress
+                batch, seed, limit, eos=stops, progress=progress
             )[0].tolist()
         elapsed = monotonic() - start
     end = next((i for i, t in enumerate(tokens) if t in stops), len(tokens))
@@ -167,6 +177,8 @@ def _reply(local, messages, mode, *, show_thinking=False):
     _status(
         f"{end} output tokens | {elapsed:.2f}s | {end / max(elapsed, 1e-9):.1f} tokens/s"
     )
+    if end == limit:
+        _status("Turn output limit reached | /max-tokens N changes the limit | /clear resets context")
     thinking, answer = _split_reply(local.tokenizer, ids, tokens)
     if show_thinking and thinking:
         print(f"Thinking> {thinking}", flush=True)
@@ -205,6 +217,8 @@ def _loop(local, thinking, show_thinking=False):
         raise ValueError(
             f"Unsupported thinking mode '{thinking}'. Choose from {choices}."
         )
+    max_tokens = local.settings.max_tokens
+    print(f"Output limit {max_tokens:,} tokens per turn (including thinking)   /max-tokens N")
     print(
         f"Thinking {thinking} ({choices})   /thinking MODE   "
         f"/show-thinking [{'on' if show_thinking else 'off'}]   /clear   /exit"
@@ -221,6 +235,19 @@ def _loop(local, thinking, show_thinking=False):
             continue
         if text == "/clear":
             history.clear()
+            continue
+        if text.split()[0] == "/max-tokens":
+            value = text.split(maxsplit=1)[1:]
+            if value:
+                try:
+                    requested = int(value[0])
+                    if requested < 1:
+                        raise ValueError
+                except ValueError:
+                    print("Usage: /max-tokens [positive integer]")
+                    continue
+                max_tokens = requested
+            print(f"Output limit {max_tokens:,} tokens per turn (including thinking)")
             continue
         if text.split()[0] == "/show-thinking":
             value = text.split()[1:]
@@ -243,7 +270,9 @@ def _loop(local, thinking, show_thinking=False):
             continue
         messages = [*history, {"role": "user", "content": text}]
         try:
-            answer = _reply(local, messages, thinking, show_thinking=show_thinking)
+            answer = _reply(
+                local, messages, thinking, show_thinking=show_thinking, max_tokens=max_tokens
+            )
         except (ValueError, TemplateError) as exc:
             print(exc)
             continue
@@ -254,7 +283,7 @@ def _loop(local, thinking, show_thinking=False):
             print("[No answer generated]")
 
 
-def chat(model, *, thinking="auto", max_tokens=1024, show_thinking=False):
+def chat(model, *, thinking="auto", max_tokens=DEFAULT_MAX_TOKENS, show_thinking=False):
     path = Path(model).expanduser().resolve()
     packed = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
@@ -266,5 +295,5 @@ def chat(model, *, thinking="auto", max_tokens=1024, show_thinking=False):
     with ExitStack() as stack:
         with _activity(f"Loading {path.name}", 10) as start:
             local = _load(path, settings, stack, packed, native)
-        _status(f"Loaded in {monotonic() - start:.1f}s | {max_tokens} tokens per turn")
+        _status(f"Loaded in {monotonic() - start:.1f}s")
         _loop(local, thinking, show_thinking)

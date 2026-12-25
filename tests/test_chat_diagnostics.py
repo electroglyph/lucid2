@@ -38,7 +38,9 @@ def test_chat_native_diagnostics(monkeypatch, capfd, raw):
         main(["chat", "model"] + (["--raw-stderr"] if raw else []))
     os.write(2, b"\n(null): Success\n")
     expected = (noise if raw else b"") + keep + b"\n(null): Success\n"
-    assert capfd.readouterr().err == "[lucid2] Initializing chat\n" + expected.decode()
+    header, rest = capfd.readouterr().err.split("\n", 1)
+    assert header.startswith("[lucid2] Initializing chat")
+    assert rest == expected.decode()
 
 
 def test_chat_forwards_progress_before_exit(monkeypatch, capfd):
