@@ -1382,7 +1382,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     plan = list(locations(session, legacy=legacy))
     packed = bool(getattr(session, "projections", ())) and max_kld is not None
     if packed:
-        from .packed import Expansion
+        from .packed import Expansion, source_leader
 
         expansion = Expansion(session, plan)
     else:
@@ -1462,6 +1462,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 and continuing
                 and remaining
                 and coverage_due(done, plan[cursor], max_kld)
+                and not (packed and propose.packed_coverage >= 2 and source_leader(done, max_kld))
             ):
                 reason = "coverage"
             planned = reason == "coverage"
@@ -1844,7 +1845,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         trial.set_user_attr("skip_reason", reason)
         return None
 
-    propose.packed_coverage = packed and not legacy
+    propose.packed_coverage = 2 if packed and not legacy else 0
     propose.local_first = not legacy
     propose.centered_regression = next(
         (p for p in plan if p.get("update_limit") == ROTATED_START_LIMIT),

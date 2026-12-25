@@ -319,8 +319,8 @@ class Expansion:
                 location=self.locations[source, width],
             ), [t.number]
 
-    def shift(self, done, methods, limit, attention_sites):
-        """Compare a stalled leader across calibrated sources at matched width."""
+    def shift(self, done, methods, limit, attention_sites, *, coverage=2):
+        """Compare a stalled leader across nearby calibrated sources."""
         leaders = [(i, t) for i, t in enumerate(done)
                    if t.score and _kl(t) < limit and self.matches(_params(t))]
         if not leaders or len(self.sites) < 2:
@@ -347,11 +347,19 @@ class Expansion:
             if (width, method) in checked:
                 continue
             checked.add((width, method))
-            for source in sorted(self.sites, key=lambda s: (abs(s - p["source"]), s)):
-                location = self.locations.get((source, width))
-                if location is None or (source, width, method) in measured:
+            # An endpoint that already spans the whole prefix can never
+            # move earlier at fixed width. Prefer an exact match at equal
+            # distance, then use the largest available calibrated suffix.
+            def distance(s):
+                return abs(s - p["source"]), len(self.sites[s]) < width, s
+
+            for source in sorted(self.sites, key=distance):
+                sites = self.sites[source]
+                size = min(width, len(sites)) if coverage >= 2 else width
+                location = self.locations.get((source, size))
+                if location is None or (source, size, method) in measured:
                     continue
-                layers = self.sites[source][-width:]
+                layers = sites[-size:]
                 center = min(layers, key=lambda i: abs(2 * i - layers[0] - layers[-1]))
                 shifted = dict(p, source=source, location=location, center=center,
                                writers=[[i, 0] for i in layers])
@@ -382,12 +390,25 @@ class Expansion:
                 }
 
 
-def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=True):
+def source_leader(done, limit):
+    """Give a new compliance high under the KL ceiling one matched local test."""
+    return bool(done and done[-1].user_attrs.get("packed_action") == "source"
+                and _kl(done[-1]) < limit and done[-1].score > 0
+                and all(t.score < done[-1].score for t in done[:-1] if _kl(t) < limit))
+
+
+def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=2):
     """Compete with independent GP proposals using observed returns."""
     # Test whether a new leader transfers to a wider span before global
     # action history can bury it. Expansion itself cannot chain this bonus.
     if expansion and len(done) > 1:
         latest = done[-1]
+        if coverage >= 2 and source_leader(done, limit) and expansion.matches(_params(latest)):
+            # Median-normalized KL can bury a new compliance high even
+            # when it is far below the limit. Keep final ranking unchanged.
+            result = tune([latest], limit)
+            if result and proposal_key(result[0]) not in _seen(done):
+                return result[0], dict(packed_action="tune", packed_parents=result[1])
         if (
             latest.user_attrs.get("packed_action") in ("projection", "tune")
             and latest.score > 0
@@ -400,7 +421,7 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
                 return result[0], dict(packed_action="expand", packed_parents=result[1])
 
     if expansion and coverage:
-        shifted = expansion.shift(done, methods, limit, attention_sites)
+        shifted = expansion.shift(done, methods, limit, attention_sites, coverage=coverage)
         if shifted:
             return shifted[0], dict(packed_action="source", packed_parents=shifted[1])
 

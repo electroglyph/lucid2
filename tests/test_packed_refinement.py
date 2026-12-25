@@ -909,9 +909,10 @@ def test_packed_coverage_escapes_plateau_at_equal_budget():
 
     def run(coverage):
         propose = scheduler(session, None, 7, max_kld=.1)
-        propose.packed_coverage = coverage
+        if not coverage:
+            propose.packed_coverage = 0
         _, bindings = _search_plan(session, propose, kl=True, applied=True, composition=False, paired=True)
-        assert bool(bindings.get("packed_coverage")) == coverage
+        assert bindings.get("packed_coverage", 0) == (2 if coverage else 0)
         history = []
         study = NS(get_trials=lambda **kw: history)
         for n in range(40):
@@ -935,3 +936,86 @@ def test_packed_coverage_escapes_plateau_at_equal_budget():
     old, old_visits = run(False)
     new, new_visits = run(True)
     assert new > old and new_visits < old_visits
+
+
+def test_full_width_leader_can_move_earlier_and_respects_rejections():
+    from lucid2.search.packed import Expansion
+    from lucid2.search.schedule import regression_window
+
+    layers = [1, 4, 7, 8, 11]
+    session = NS(writers=dict.fromkeys(layers), x={(i, 0): True for i in layers})
+    plan = [dict(regression_window(s, [s]), location=i) for i, s in enumerate(layers)]
+    grid = Expansion(session, plan)
+    p = dict(regression_window(8, layers[:4]), location=grid.locations[8, 4],
+             projection="nearest")
+    done = [Observation(i, dict(parameters=dict(p, strength=4 + i), mean_kl=.01),
+                        .9 if not i else .3, .1) for i in range(7)]
+    assert grid.shift(done, ("nearest",), .1, None, coverage=1)[0]["source"] == 11
+    earlier, ids = grid.shift(done, ("nearest",), .1, None)
+    assert ids == [0]
+    assert earlier == dict(regression_window(7, layers[:3]), location=grid.locations[7, 3],
+                           projection="nearest")
+    done[-1].user_attrs["rejected"] = [earlier]
+    assert grid.shift(done, ("nearest",), .1, None)[0]["source"] == 11
+
+
+def test_new_source_winner_earns_one_local_strength_probe():
+    from lucid2.search.packed import Expansion, candidate
+    from lucid2.search.schedule import regression_window
+
+    session = NS(writers=dict.fromkeys(range(4)), x={(i, 0): True for i in range(4)})
+    plan = [dict(regression_window(i, [i]), location=i) for i in range(4)]
+    grid = Expansion(session, plan)
+
+    def point(i, score, kl=.01):
+        p = dict(regression_window(i, list(range(i + 1))), location=grid.locations[i, i + 1],
+                 projection="nearest")
+        return Observation(i, dict(parameters=p, mean_kl=kl, packed_action="source"), score, kl)
+
+    def ask(latest):
+        return candidate([point(1, .6), latest], ("nearest",), .1, expansion=grid)
+
+    winner = point(2, .8)
+    # A high-scoring edit can be comfortably under the KL ceiling yet
+    # lose the balance comparison when the journal median KL is tiny.
+    winner = Observation(2, winner.user_attrs, winner.score, .85)
+    p, attrs = ask(winner)
+    assert attrs == dict(packed_action="tune", packed_parents=[2])
+    assert p["strength"] != 4 and dict(p, strength=4.) == winner.user_attrs["parameters"]
+    for missed in (point(2, .6), point(2, .8, .1), point(2, .5)):
+        assert ask(missed) == (None, {})
+
+
+def test_source_followup_precedes_recurring_coverage_and_survives_resume():
+    from lucid2.search.schedule import locations, scheduler
+
+    session = NS(
+        windows=[(i, [i - 1, i]) for i in range(1, 6)],
+        writers=dict.fromkeys(range(6)), x={(i, 0): True for i in range(6)},
+        projections=("stochastic", "nearest"), eligible=set(), memory=None,
+        apply=repr, restore=lambda: None,
+    )
+    plan = list(locations(session))
+    history = []
+    for i in range(5):
+        last = i == 4
+        p = dict(plan[int(last)], strength=2 + i, projection="nearest")
+        kl = .007 if last else .0001
+        attrs = dict(parameters=p, phase="refinement", packed_action="source" if last else "tune",
+                     mean_kl=kl, cursor=2, digest=repr(p))
+        history.append(NS(number=i, user_attrs=attrs, state=NS(name="COMPLETE"),
+                          values=(.8 if last else .5, kl)))
+
+    def ask(revision):
+        propose = scheduler(session, None, 7, max_kld=.1)
+        propose.packed_coverage = revision
+        attrs = {}
+        t = NS(number=len(history), study=NS(get_trials=lambda **kw: history),
+               user_attrs=attrs, set_user_attr=attrs.__setitem__)
+        return propose(t), attrs
+
+    assert ask(1)[1]["phase_reason"] == "coverage"
+    p, attrs = ask(2)
+    assert (p, attrs) == ask(2)
+    assert attrs["packed_action"] == "tune" and attrs["packed_parents"] == [4]
+    assert attrs["cursor"] == 2

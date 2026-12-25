@@ -328,7 +328,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         bindings["principal_plan"] = propose.principal_plan
     if packed:
         if getattr(propose, "packed_coverage", False):
-            bindings["packed_coverage"] = 1
+            bindings["packed_coverage"] = int(propose.packed_coverage)
         bindings["projections"] = list(session.projections)
         bindings["expansion_sites"] = getattr(propose, "expansion_sites", [])
         bindings["attention_sites"] = sorted(getattr(session, "writes", {}))

@@ -473,6 +473,13 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
 
 
 def _check_plan(settings, session, propose, base_trials, resumed):
+    if base_trials and getattr(session, "projections", ()):
+        revision = getattr(propose, "packed_coverage", 0)
+        if revision == 2:
+            print("[lucid2] Packed source comparisons | schedule 2 | bidirectional coverage", flush=True)
+        elif resumed:
+            warn_option(f"Resuming packed schedule {revision}. This study keeps its original search policy. "
+                        "Use a fresh work directory for schedule 2 and bidirectional source comparisons.")
     if settings.sparrow and not getattr(propose, "sparrow_trials", 0):
         requested = settings.sparrow_trials or 100
         reason = "no eligible windows in the search plan"
@@ -822,7 +829,9 @@ def run_search(
         )
         if saved.get("study") and getattr(propose, "packed_coverage", False):
             bindings = saved.get("architecture" if recovery else "projection_bindings", {})
-            propose.packed_coverage = bool(bindings.get("packed_coverage"))
+            propose.packed_coverage = bindings.get("packed_coverage", 0)
+            if propose.packed_coverage not in (0, 1, 2):
+                raise ValueError("Unsupported packed search schedule in the saved study")
         if trial is None:
             _check_plan(settings, session, propose, n_trials, bool(saved.get("study")))
             if pool is not None and not refinement_trials:

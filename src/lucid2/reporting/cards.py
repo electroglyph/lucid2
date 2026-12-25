@@ -389,7 +389,7 @@ def _method_lines(row, title, modes):
     if refinements:
         lines.append("- **Refinements** " + ", ".join(refinements) + ".")
     if row.get("packed_action") == "source" and row.get("packed_parents"):
-        lines.append(f"- **Packed source comparison** Moved trial {row['packed_parents'][0]} to another source at the same width, strength and projection.")
+        lines.append(f"- **Packed source comparison** Moved trial {row['packed_parents'][0]} to another source with the same requested strength and projection.")
     if row.get("packed_action") == "expand" and row.get("packed_parents"):
         lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
     if row.get("packed_action") == "projection" and row.get("packed_parents"):

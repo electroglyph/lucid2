@@ -40,3 +40,18 @@ def test_joint_and_reasoning_messages_follow_measured_plan(capsys):
     session.modes["alternate"] = {}
     runner._check_plan(settings, session, plan, 10, False)
     assert not capsys.readouterr().err
+
+
+def test_packed_coverage_reports_active_and_preserved_schedules(capsys):
+    settings = runner.Settings(joint_writers=False, reasoning_calibration=False)
+    session = SimpleNamespace(projections=("nearest", "stochastic"))
+    plan = SimpleNamespace(packed_coverage=2)
+    runner._check_plan(settings, session, plan, 400, False)
+    assert "Packed source comparisons | schedule 2" in capsys.readouterr().out
+    for revision in (0, 1):
+        plan.packed_coverage = revision
+        runner._check_plan(settings, session, plan, 400, True)
+        message = capsys.readouterr().err
+        assert f"schedule {revision}" in message and "fresh work directory" in message
+    runner._check_plan(settings, SimpleNamespace(), plan, 400, True)
+    assert not capsys.readouterr().err

@@ -11,7 +11,7 @@ Reselection requires a complete `s3.journal`, finished attempts covering the ori
 
 ## Resume and replay compatibility
 
-Packed studies created from 0.16.8 record the source comparison schedule in `packed_coverage` in the journal bindings and diagnostic architecture. Older studies keep their original proposal schedule on resume. Start a fresh work directory for the new schedule. A deployed source comparison records the actual source and writers in the selected parameters.
+Packed studies created from 0.16.8 record the source comparison schedule in `packed_coverage` in the journal bindings and diagnostic architecture. Schedule 1 requires an exact width match. Schedule 2, introduced in 0.16.9, also tests earlier sources with fewer available writers and can refine a new leader’s strength. Older studies keep their original proposal schedule on resume. Start a fresh work directory for the new schedule. A deployed source comparison records the actual source and writers in the selected parameters.
 
 If reload verification fails after selection, keep the work directory and replay the selected trial with the original inputs and a new output path. Lucid2 releases unused GPU cache before reloading the staged checkpoint. Verification still requires enough free memory for the deployed model and generation.
 

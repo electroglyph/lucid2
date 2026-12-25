@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.16.9
+
+- Packed source comparisons now reach earlier sources even when the winning window spans every calibrated writer up to its endpoint. A new leading source can earn a local strength probe.
+
 ## 0.16.8
 
 - New packed searches resume planned coverage during automatic refinement, compare stalled regression edits across calibrated sources and reduce repeated strength tuning after a plateau. Existing journals retain their recorded schedule.
