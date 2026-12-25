@@ -290,6 +290,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid2: bool = True) -> Li
         "optuna~=5.0","filelock>=3.12","datasets>=3",
         "scipy>=1.11",
         "torch>=2.11",
+        "torchvision>=0.26",
         "bonsai-ptq-trainer>=0.6.0",
         "transformers>=5.20.2; python_version < '3.11'",
         "transformers>=5.27.1; python_version >= '3.11'",

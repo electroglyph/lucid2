@@ -29,6 +29,10 @@ def test_standard_install_requires_transformers():
         "filelock",
         "huggingface-hub",
     } <= requirements.keys()
+    vision = requirements["torchvision"].specifier
+    assert "0.24.1+d801a34" not in vision
+    assert "0.26.0+cpu" in vision
+    assert "0.29.1+rocm7.2" in vision
     assert "2.10.0+git8514f05" not in requirements["torch"].specifier
     assert "2.11.0+rocm7.2" in requirements["torch"].specifier
     assert "2.11.0+cpu" in requirements["torch"].specifier

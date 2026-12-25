@@ -58,7 +58,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/publish-tests"
           source "$RUNNER_TEMP/publish-tests/bin/activate"
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e ".[all,torch,dev]" mistral-common
           python - <<'PY'
           import importlib.util
@@ -78,7 +78,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
           source "$RUNNER_TEMP/smoke/bin/activate"
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install dist/lucid2_toolkit-*.whl
           python -m pip check
           cd "$RUNNER_TEMP"
@@ -88,7 +88,7 @@ jobs:
           import lucid2
           import lucid2.chat
           import bonsai_trainer
-          from transformers import AutoModelForCausalLM
+          from transformers import AutoModelForCausalLM, PreTrainedModel
           assert lucid2.__version__ == os.environ["EXPECTED_VERSION"]
           for asset in ("gui/index.html", "search/controls.txt"):
               assert files("lucid2").joinpath(asset).is_file(), asset

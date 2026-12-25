@@ -66,11 +66,11 @@ Keep the original checkpoint and the study ZIP in the work directory. The ZIP in
 
 ## AMD GPUs on Linux
 
-With a working AMD driver, `--torch-backend=auto` lets uv select the PyTorch build. Verify the interpreter, dependencies and GPU after installing.
+From 0.16.5, Lucid2 requires TorchVision 0.26 or newer. Transformers can import it even for text models. An older or incompatible build can cause `operator torchvision::nms does not exist` when importing `PreTrainedModel`. From a checkout, use `uv pip install -U --torch-backend=auto .` to upgrade PyTorch and TorchVision together. With a working AMD driver, `--torch-backend=auto` lets uv select the ROCm builds. Verify the interpreter, dependencies and GPU after installing.
 
 ```sh
 uv pip check
-python -c 'import sys, torch, transformers; print(sys.executable, torch.__version__, transformers.__version__); assert torch.version.hip and torch.cuda.is_available()'
+python -c 'import sys, torch, torchvision, transformers; from transformers import PreTrainedModel; print(sys.executable, torch.__version__, torchvision.__version__, transformers.__version__); assert torch.version.hip and torch.cuda.is_available()'
 ```
 
 If PyTorch fails to import with a missing library such as `libmpi_cxx.so.40`, check which environment runs `lucid2` with `command -v lucid2`. A preinstalled PyTorch can satisfy the version requirement even if its native libraries are broken. Create a fresh virtual environment and repeat the install above. Keep other applications that pin different PyTorch builds in separate environments.

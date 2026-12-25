@@ -16,7 +16,7 @@ source .venv/bin/activate
 uv pip install --torch-backend=auto .
 ```
 
-For PyPI releases starting with 0.16.0, use `uv pip install --torch-backend=auto lucid2-toolkit`. PyTorch, Transformers, search and Hugging Face support install together. Version 0.16.1 also includes the Bonsai trainer. Running PTQ1_0 GGUF models requires a CUDA or ROCm GPU and Triton. See [installation and GPU checks](https://electroglyph.github.io/lucid2/docs/getting-started/) for existing environments and optional backends.
+For PyPI releases starting with 0.16.0, use `uv pip install --torch-backend=auto lucid2-toolkit`. PyTorch, Transformers, search and Hugging Face support install together. Version 0.16.1 added the Bonsai trainer. From 0.16.5, the install also includes TorchVision. Use `uv pip install -U --torch-backend=auto .` to upgrade an existing checkout and its dependencies. Running PTQ1_0 GGUF models requires a CUDA or ROCm GPU and Triton. See [installation and GPU checks](https://electroglyph.github.io/lucid2/docs/getting-started/) for existing environments and optional backends.
 
 ## Chat with a local model
 

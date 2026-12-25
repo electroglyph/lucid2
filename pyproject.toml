@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.16.4"
+version = "0.16.5"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ keywords = ["llm", "alignment", "realignment", "abliteration", "mechanistic-inte
 dependencies = [
     "numpy>=1.24",
     "torch>=2.11",
+    "torchvision>=0.26",
     "bonsai-ptq-trainer>=0.6.0",
     "accelerate>=0.34",
     "safetensors>=0.4",
