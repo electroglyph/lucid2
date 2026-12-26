@@ -128,3 +128,47 @@ def test_runtime_follows_recipe_across_renames_and_alternate_layout():
     assert torch.equal(y, x)
     assert torch.equal(y, layer.k_norm(x))
     assert not model.decoder[0].self_attn.v_proj._forward_hooks
+
+
+@pytest.mark.parametrize(
+    "fault", ["shared_norm", "shared_value", "misplaced", "incomplete", "bad_heads"]
+)
+def test_runtime_rejects_ambiguous_quantization_sites(fault):
+    from lucid2.modifiers.shared_subspace_steering.q4_runtime import install
+
+    model, spec = fixture()
+    local, full = (block.self_attn for block in model.renamed)
+    if fault == "shared_norm":
+        local.qk_norm = full.qk_norm
+    elif fault == "shared_value":
+        local.v_proj = full.v_proj
+    elif fault == "misplaced":
+        spec["activations"]["quantized_modules"][-1] = "lm_head output"
+    elif fault == "incomplete":
+        local.k_proj = torch.nn.Linear(256, 64)
+    else:
+        full.q_proj = linear(96)
+    with pytest.raises(ValueError):
+        install(model, spec)
+    assert not any(m._forward_pre_hooks or m._forward_hooks for m in model.modules())
+
+
+def test_quantized_input_keyword_and_linear_gradient():
+    from lucid2.modifiers.shared_subspace_steering.q4_runtime import install
+
+    model, spec = fixture()
+    install(model, spec)
+    x = torch.randn(2, 256, dtype=torch.bfloat16, requires_grad=True)
+    assert torch.equal(model.lm_head(input=x), model.lm_head(x))
+    model.lm_head(input=x).sum().backward()
+    assert torch.equal(x.grad, torch.ones(2, 8, dtype=x.dtype) @ model.lm_head.weight)
+
+
+@pytest.mark.parametrize("value", [None, [], "lm_head inputs"])
+def test_invalid_activation_recipe_fails_cleanly(value):
+    from lucid2.modifiers.shared_subspace_steering.q4_runtime import install
+
+    model, spec = fixture()
+    spec["activations"]["quantized_modules"] = value
+    with pytest.raises(ValueError, match="activation"):
+        install(model, spec)

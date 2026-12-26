@@ -363,3 +363,38 @@ def test_text_only_fractional_loader_and_replay(tmp_path, monkeypatch):
         assert torch.equal(local.model(x).logits, reloaded.model(x).logits)
         writer.s3_storage.copy_(stock)
         assert torch.equal(dense(x).logits, local.model(x).logits)
+
+
+@pytest.mark.parametrize("fault", ["order", "recipe"])
+def test_declared_layout_checked_before_loading_shards(tmp_path, fault):
+    from contextlib import ExitStack
+
+    pytest.importorskip("accelerate")
+    pytest.importorskip("transformers")
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import load_fractional
+
+    packing = {"language_model": {"packing_order": "low_nibble_even_col"}}
+    if fault == "order":
+        packing["language_model"]["packing_order"] = "high_nibble_even_col"
+    else:
+        packing["scheme_spec"] = "qat_quantization_spec.json (activations and KV cache)"
+    (tmp_path / "packed_quant_config.json").write_text(json.dumps(packing))
+    with ExitStack() as stack, pytest.raises(ValueError, match="packing_order|qat_quantization_spec"):
+        load_fractional(tmp_path, stack)
+
+
+@pytest.mark.parametrize("invalid", [0.0, -1.0, torch.inf, torch.nan])
+def test_unsafe_fractional_grid_rejected(invalid):
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import FractionalLinear
+
+    base = torch.nn.Linear(256, 2, bias=False)
+    codes = torch.ones(2, 128, dtype=torch.uint8)
+    scale = torch.ones(2, 1, dtype=torch.float16)
+    offset = torch.full_like(scale, -7.5)
+    scale[0, 0] = invalid
+    with pytest.raises(ValueError, match="scale"):
+        FractionalLinear(base, (codes, scale, offset), "cpu")
+    if not torch.isfinite(torch.tensor(invalid)):
+        offset[0, 0] = invalid
+        with pytest.raises(ValueError, match="offset"):
+            FractionalLinear(base, (codes, torch.ones_like(scale), offset), "cpu")

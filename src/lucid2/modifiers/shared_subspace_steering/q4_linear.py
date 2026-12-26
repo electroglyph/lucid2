@@ -24,6 +24,13 @@ def decode(codes, scale, offset):
     )
 
 
+def validate_grid(scale, offset):
+    if not torch.isfinite(scale).all() or (scale <= 0).any():
+        raise ValueError("Expected finite, positive fractional Q4 scales")
+    if not torch.isfinite(offset).all():
+        raise ValueError("Expected finite fractional Q4 offsets")
+
+
 class FractionalLinear(nn.Linear):
     def __init__(self, original, parts, device):
         nn.Module.__init__(self)
@@ -42,6 +49,7 @@ class FractionalLinear(nn.Linear):
             or offset.dtype != torch.float16
         ):
             raise ValueError("Unsupported fractional Q4 linear layout")
+        validate_grid(scale, offset)
         self.sizes = tuple(t.nbytes for t in parts)
         self.register_buffer("s3_storage", self.pack(parts, device))
 
@@ -89,10 +97,10 @@ class FractionalLinear(nn.Linear):
             return result
         return chunks[0] if len(chunks) == 1 else torch.cat(chunks, -1)
 
-    def forward(self, x):
-        if torch.is_grad_enabled() and x.requires_grad:
-            return FrozenLinearFunction.apply(x, self)
-        return self.multiply(x)
+    def forward(self, input):
+        if torch.is_grad_enabled() and input.requires_grad:
+            return FrozenLinearFunction.apply(input, self)
+        return self.multiply(input)
 
 
 class FrozenGroupLinear(nn.Linear):

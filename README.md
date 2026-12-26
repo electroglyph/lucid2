@@ -47,7 +47,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 
 [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close.
 
-Fractional INT4 studies started with 0.16.15 use direction-aware rounding and apply supported activation and KV quantization declared by the checkpoint. Start a fresh study for this storage protocol. CPU checks covered real packed weights and synthetic edits. The [format guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#fractional-int4) describes the runtime and validation limits.
+Lucid2 0.16.16 uses fractional INT4 storage protocol 3. Start a fresh study for the revised rounding and norm checks. The loader applies supported activation and KV quantization declared by the checkpoint. CPU checks covered real packed weights and synthetic edits. The [format guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#fractional-int4) describes the runtime and validation limits.
 
 ### SPARROW token fitting
 

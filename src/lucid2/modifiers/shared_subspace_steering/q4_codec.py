@@ -11,7 +11,29 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from .q4_linear import FractionalLinear, FrozenGroupLinear
+from .q4_linear import FractionalLinear, FrozenGroupLinear, validate_grid
+
+
+def _check_packing(path):
+    """Reject conflicting declarations before interpreting any nibbles."""
+    metadata = path / "packed_quant_config.json"
+    if not metadata.is_file():
+        return
+    packing = json.loads(metadata.read_text())
+    layout = packing.get("language_model", {})
+    expected = {
+        "packing_order": "low_nibble_even_col",
+        "group_size": 256,
+        "code_dtype": "uint4",
+        "code_range": [0, 15],
+        "quant_axis": -1,
+    }
+    for key, required in expected.items():
+        if key in layout and layout[key] != required:
+            raise ValueError(f"Unsupported fractional Q4 {key}")
+    recipe = "qat_quantization_spec.json"
+    if recipe in packing.get("scheme_spec", "") and not (path / recipe).is_file():
+        raise ValueError(f"Missing declared quantization recipe {recipe}")
 
 
 def _expand(name, get, keys):
@@ -35,6 +57,10 @@ def _expand(name, get, keys):
             raise ValueError(f"Invalid offset shape for {name}")
     elif language:
         raise ValueError(f"Missing fractional Q4 codes for {name}")
+    if language:
+        if scale.dtype != torch.float16 or offset.dtype != torch.float16:
+            raise ValueError(f"Expected FP16 fractional Q4 grid for {name}")
+        validate_grid(scale, offset)
 
     # In particular, avoid a vocabulary-sized FP32 embedding or head.
     result = torch.empty((rows, width), dtype=torch.bfloat16)
@@ -55,6 +81,7 @@ def _expand(name, get, keys):
 
 def expand_checkpoint(source: Path, output: Path):
     """Write a standard multimodal BF16 model in a fresh directory."""
+    _check_packing(source)
     config = json.loads((source / "config.json").read_text())
     quant = config.pop("quantization_config", {})
     if quant.get("quant_method") != "fractional_q4":
@@ -193,6 +220,14 @@ def _fit_groups(target, packed, scale, offset, *, anchor=None):
     consider(q, s, o)
     refit(q, s)
 
+    # Continuous least squares cannot see BF16 rounding boundaries. Check
+    # one representable FP16 step on either side of the winning grid.
+    _, q, s, o = best
+    for direction in (-torch.inf, torch.inf):
+        end = torch.full_like(s, direction, dtype=torch.float16)
+        consider(q, torch.nextafter(s.half(), end).float(), o)
+        consider(q, s, torch.nextafter(o.half(), end).float())
+
     if anchor is not None:
         # Re-encoding a BF16 reconstruction from the stock grid is lossy.
         # Keep the deployed group unless a new encoding strictly improves it.
@@ -214,19 +249,42 @@ def _fit_groups(target, packed, scale, offset, *, anchor=None):
     )
 
 
+def _within_budget(cost, benefit, budget):
+    """Take affordable improvements in stable benefit-per-cost order."""
+    cost = cost.flatten().double()
+    gain = benefit.flatten().double()
+    keep = (cost <= 0) & (gain > 0)
+    remaining = budget.double() - cost[keep].sum()
+    order = (gain / cost.clamp_min(1e-30)).argsort(descending=True, stable=True)
+    order = order[(gain[order] > 0) & (cost[order] > 0)]
+    # A group that does not fit must not consume budget. After each prefix,
+    # skip everything larger than the remainder and try the cheaper groups.
+    while order.numel():
+        order = order[cost[order] <= remaining]
+        prefix = cost[order].cumsum(0) <= remaining
+        chosen = order[prefix]
+        keep[chosen] = True
+        remaining -= cost[chosen].sum()
+        order = order[~prefix]
+    return keep.view_as(benefit)
+
+
 def _correct(stock, target, basis, fitted, packed, scale, offset):
     """Select codes column by column on the fitted fractional grid."""
     initial = target - fitted.float()
     projected = basis.T @ initial
     best_axis = projected.square().sum(0)
     best_total = initial.square().sum(0)
+    original_axis, original_total = best_axis, best_total
+    original = fitted
     # No extra reconstruction error beyond the cost of leaving stock alone.
     budget = (target - stock.float()).square().sum(0)
     correction = basis @ projected
     codes = torch.stack((packed & 15, packed >> 4), -1).flatten(1)
     s, o = scale.float().unsqueeze(-1), offset.float().unsqueeze(-1)
+    original_codes = codes
     changed = torch.zeros_like(best_axis, dtype=torch.bool)
-    for step in (0.25, 0.5):
+    for step in (0.125, 0.25, 0.5, 1.0):
         x = (target + step * correction).view(*scale.shape, 256)
         q = (x / s - o).round().clamp_(0, 15)
         candidate = ((q + o) * s).flatten(1).bfloat16()
@@ -239,6 +297,16 @@ def _correct(stock, target, basis, fitted, packed, scale, offset):
         best_total = torch.where(use, total, best_total)
         codes = torch.where(use, q.flatten(1).byte(), codes)
         fitted = torch.where(use, candidate, fitted)
+    # Changing a group grid can worsen some columns before correction.
+    # Enforce the stock bound across the whole tile as well as per change.
+    allowance = budget.double().sum()
+    if best_total.double().sum() > allowance:
+        changed &= _within_budget(
+            best_total - original_total, original_axis - best_axis,
+            allowance - original_total.double().sum(),
+        )
+        codes = torch.where(changed, codes, original_codes)
+        fitted = torch.where(changed, fitted, original)
     return fitted, codes[:, ::2] | (codes[:, 1::2] << 4), changed
 
 
@@ -289,9 +357,7 @@ def _fit_direction(stock, target, basis, parts, limit):
     if bound is not None and total > bound:
         # Rounding is discontinuous. Retain whole groups in descending order
         # of reconstruction improvement per unit of squared change.
-        order = (benefit / energy.clamp_min(1e-30)).flatten().argsort(descending=True, stable=True)
-        keep = energy.flatten()[order].cumsum(0) <= bound
-        keep = torch.zeros_like(keep).scatter_(0, order, keep).view_as(energy)
+        keep = _within_budget(energy, benefit, bound)
         for dest, original in zip(encoded, parts, strict=True):
             view = dest.view(*energy.shape, -1)
             view.copy_(torch.where(keep[..., None], view, original.view_as(view)))
@@ -330,7 +396,7 @@ class PackedQ4:
             ):
                 module.s3_project = partial(self.project, name)
 
-    storage_version = "fractional-q4-v2"
+    storage_version = "fractional-q4-v3"
 
     @staticmethod
     def composition_keys(name):
@@ -531,6 +597,7 @@ def load_fractional(path, stack):
 
     from .local import _adapt_hybrid_cache
 
+    _check_packing(path)
     size = packed_size(path)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda" and torch.cuda.mem_get_info()[0] < size:

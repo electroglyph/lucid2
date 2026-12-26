@@ -2,6 +2,7 @@
 """Emulate declared activation and KV grids using floating-point compute."""
 
 import re
+from collections import Counter
 from functools import partial
 
 import torch
@@ -17,7 +18,7 @@ def _rounded(x, values):
 
 def _activation(module, args, kwargs):
     # Register before calibration hooks so they see the inputs used by matmul.
-    x = args[0] if args else kwargs["x"]
+    x = args[0] if args else kwargs["input"]
     # Large prefill batches can have very wide FFN activations.
     tokens = x.detach().reshape(-1, x.size(-1))
     output = torch.empty_like(tokens)
@@ -28,7 +29,7 @@ def _activation(module, args, kwargs):
         values = (data / scale).round_().clamp_(-127, 127).mul_(scale)
         output[start : start + step].copy_(values)
     y = _rounded(x, output.view_as(x))
-    return ((y,), kwargs) if args else (args, dict(kwargs, x=y))
+    return ((y,), kwargs) if args else (args, dict(kwargs, input=y))
 
 
 def _kv(x, group):
@@ -63,24 +64,31 @@ def _inputs(model, spec):
     }
     if any(spec.get(k) != v for k, v in required.items()):
         raise ValueError("Unsupported dynamic activation quantization")
+    entries = spec.get("quantized_modules")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Invalid activation module list")
     names = set()
-    for entry in spec.get("quantized_modules", ()):
-        if not isinstance(entry, str) or not entry.strip():
+    for entry in entries:
+        # The recipe can append placement notes after the input selector.
+        match = re.fullmatch(
+            r"([\w.]+)(?:\{([\w, ]+)\})?(?:\s+inputs?(?:\s+\(.*\))?)?",
+            entry.strip() if isinstance(entry, str) else "",
+        )
+        if not match:
             raise ValueError("Invalid activation module list")
-        prefix, brace, suffix = entry.split()[0].partition("{")
-        if brace:
-            if not suffix.endswith("}"):
-                raise ValueError("Invalid activation module list")
-            names.update(prefix + child for child in suffix[:-1].split(","))
+        prefix, children = match.groups()
+        if children:
+            names.update(prefix + child.strip() for child in children.split(","))
         else:
             names.add(prefix)
     targets, found = [], set()
-    for name, module in model.named_modules():
-        if isinstance(module, FractionalLinear):
-            matches = {n for n in names if name == n or name.endswith("." + n)}
-            if matches:
-                targets.append(module)
-                found.update(matches)
+    for name, module in model.named_modules(remove_duplicate=False):
+        matches = {n for n in names if name == n or name.endswith("." + n)}
+        if matches:
+            if not isinstance(module, FractionalLinear):
+                raise ValueError(f"Unsupported quantized activation module {name}")
+            targets.append(module)
+            found.update(matches)
     if not names or names != found:
         raise ValueError("Unresolved quantized activation modules")
     return targets
@@ -89,11 +97,11 @@ def _inputs(model, spec):
 def _cache(model, spec):
     group = spec.get("group_size")
     indices = spec.get("layer_indices")
-    placement = re.fullmatch(r"post (\w+) for K;\s*post (\w+) for V", spec.get("placement", ""))
+    placement = re.fullmatch(r"post (\w+) for K;\s*post (\w+) for V", str(spec.get("placement")))
     if (
         spec.get("format") != "fractional_q4"
         or spec.get("bits") != 4
-        or not spec.get("axis", "").startswith("head_dim")
+        or not re.fullmatch(r"head_dim(?: \(per token, per KV head\))?", str(spec.get("axis")))
         or not placement
         or type(group) is not int
         or group <= 0
@@ -117,12 +125,15 @@ def _cache(model, spec):
             i in sites
             or getattr(attn, "is_local_attention", False)
             or not isinstance(norm, torch.nn.Module)
-            or not dim
+            or type(dim) is not int
+            or dim <= 0
             or dim % group
             or not isinstance(q, FractionalLinear)
             or not isinstance(k, FractionalLinear)
             or q.out_features % dim
             or k.out_features % dim
+            or not k.out_features
+            or q.out_features % k.out_features
             or k.out_features != value.out_features
             or value is not getattr(attn, "v_proj", None)
             or key_site not in ("k_norm", "qk_norm", "k_proj")
@@ -140,15 +151,22 @@ def _cache(model, spec):
     if set(sites) != set(indices):
         raise ValueError("Missing fractional KV attention layers")
     hooks = [site for pair in sites.values() for site in pair]
-    if len({m for m, _ in hooks}) != len(hooks):
-        raise ValueError("Ambiguous shared KV quantization sites")
     return hooks
 
 
 def install(model, spec):
     """Validate the entire recipe before changing any forward behavior."""
+    if not isinstance(spec, dict) or any(
+        key in spec and not isinstance(spec[key], dict) for key in ("activations", "kv_cache")
+    ):
+        raise ValueError("Invalid activation or KV quantization specification")
     targets = _inputs(model, spec["activations"]) if "activations" in spec else []
     sites = _cache(model, spec["kv_cache"]) if "kv_cache" in spec else []
+    # A hook on an aliased submodule would also round calls in unselected
+    # layers. Include aliases outside the declared layer set in this check.
+    uses = Counter(m for _, m in model.named_modules(remove_duplicate=False))
+    if any(uses[m] != 1 for m in targets) or any(uses[m] != 1 for m, _ in sites):
+        raise ValueError("Ambiguous shared activation or KV quantization site")
     for module in targets:
         module.register_forward_pre_hook(_activation, with_kwargs=True)
     for module, hook in sites:

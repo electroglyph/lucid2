@@ -5,9 +5,9 @@ description: "Configure writer probes, execution windows and validation"
 
 ## Fractional INT4 rounding
 
-For direct regression, joint, oblique, principal and SPARROW edits, Lucid2 first fits each group of 256 weights to minimize BF16 reconstruction error. It then projects the remaining error onto the fitted output directions. On the same grid it tries rounding with a quarter and half of that projected residual added back to the target. A column changes only if this reduces both the projected squared error and the sum of projected and total squared error. Its total squared error must also stay within the error of leaving the column at stock.
+For direct regression, joint, oblique, principal and SPARROW edits, Lucid2 first fits each group of 256 weights to minimize BF16 reconstruction error. It checks the neighboring FP16 values of the selected scale and offset against the actual BF16 result. It then projects the remaining error onto the fitted output directions and tries adding 12.5%, 25%, 50% and 100% of that residual back to the target before rounding. A column changes only if this reduces both the projected squared error and the sum of projected and total squared error. A correction must also stay within the error of leaving the column at stock. The codec checks this limit again across each set of 256 columns because a shared grid can redistribute error between them. If needed, it prioritizes the most projected error removed per unit of added reconstruction error.
 
-If the decoded change exceeds the fit's norm limit, the codec rescales the request by the measured overshoot and refits. When rounding still exceeds the limit, it keeps complete groups in order of reconstruction benefit per unit of squared change until the budget is exhausted. Very small updates can still round away. See [search](/search#how-the-fit-works) for the effect on later writers.
+If the decoded change exceeds the fit's norm limit, the codec rescales the request by the measured overshoot and refits. When rounding still exceeds the limit, it keeps complete groups in order of reconstruction benefit per unit of squared change and skips groups too large for the remaining budget. Smaller groups can still fit. Very small updates can still round away. See [search](/search#how-the-fit-works) for the effect on later writers.
 
 ## Joint projection and diagnostics
 

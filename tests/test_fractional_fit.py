@@ -194,3 +194,76 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
         session.apply(p)
     assert not codec.edited
     assert all(torch.equal(value, stock[k]) for k, value in model.state_dict().items())
+
+
+def test_corrections_cannot_spend_other_columns_reconstruction_budget():
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _fit_direction
+
+    gen = torch.Generator().manual_seed(34)
+    codes = torch.randint(256, (512, 128), dtype=torch.uint8, generator=gen)
+    scale = torch.rand(512, 1, generator=gen).add(0.3).half()
+    offset = (torch.randn(512, 1, generator=gen) - 7).half()
+    parts = codes, scale, offset
+    w = decode(*parts)
+    a = torch.nn.functional.normalize(torch.randn(1, 512, generator=gen)).T
+    b = torch.nn.functional.normalize(torch.randn(1, 256, generator=gen))
+    target = w.float() + a @ (b * w.float().norm() * 0.01)
+    actual, encoded, _ = _fit_direction(w, target, a, parts, None)
+    assert torch.equal(actual, decode(*encoded))
+    assert (target.double() - actual).norm() <= (target.double() - w).norm()
+    assert not torch.equal(actual, w)
+
+
+def test_cap_skips_unaffordable_group_and_keeps_smaller_improvement():
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _fit_direction
+
+    codes = torch.full((2, 128), 0x11, dtype=torch.uint8)
+    scale = torch.ones(2, 1, dtype=torch.half)
+    parts = codes, scale, torch.zeros_like(scale)
+    w = decode(*parts)
+    target = w.float() + torch.tensor([[0.561], [0.038]])
+    limit = float((target - w).norm() / w.float().norm())
+    actual, encoded, stats = _fit_direction(w, target, torch.eye(2), parts, limit)
+    assert stats["cap_adjusted"]
+    assert 0 < stats["deployed_update_ratio"] <= limit
+    assert torch.equal(actual, decode(*encoded))
+    assert (target[1] - actual[1]).norm() < (target[1] - w[1]).norm()
+
+
+def test_fit_checks_bf16_error_on_neighboring_fp16_grids():
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _fit_groups
+
+    gen = torch.Generator().manual_seed(142)
+    codes = torch.randint(256, (64, 128), dtype=torch.uint8, generator=gen)
+    scale = torch.full((64, 1), 0.07, dtype=torch.half)
+    offset = torch.full_like(scale, -7.7)
+    stock = decode(codes, scale, offset)
+    target = stock.float() + 0.003 * torch.randn(stock.shape, generator=gen)
+    fitted = _fit_groups(target, codes, scale, offset)[0]
+    baseline = (target - stock).square().sum(1)
+    for step in (-torch.inf, torch.inf):
+        for i in (0, 1):
+            grid = [scale, offset]
+            grid[i] = torch.nextafter(grid[i], torch.full_like(grid[i], step))
+            alternative = decode(codes, *grid)
+            baseline = torch.minimum(baseline, (target - alternative).square().sum(1))
+    assert ((target - fitted).square().sum(1) <= baseline).all()
+
+
+def test_budget_selection_matches_independent_greedy_reference():
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _within_budget
+
+    # The first column creates room, the next is too expensive. Later ties
+    # must resolve in input order, including after skipping a group.
+    costs = [-2, 16, 4, 3, 3, 2, 0, 1]
+    gains = [1, 64, 12, 6, 6, 3, 1, -1]
+    for budget in range(25):
+        expected = [gain > 0 and cost <= 0 for cost, gain in zip(costs, gains, strict=True)]
+        remaining = budget - sum(c for c, keep in zip(costs, expected, strict=True) if keep)
+        order = [i for i, c in enumerate(costs) if c > 0 and gains[i] > 0]
+        for i in sorted(order, key=lambda i: -gains[i] / costs[i]):
+            if costs[i] <= remaining:
+                expected[i] = True
+                remaining -= costs[i]
+        result = _within_budget(torch.tensor(costs), torch.tensor(gains), torch.tensor(budget))
+        assert result.tolist() == expected
