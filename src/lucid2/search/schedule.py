@@ -738,7 +738,7 @@ def update_limit_probe(done, history, max_kld):
 def saturated_fit(p, completed):
     """A strength change is redundant only if every writer stays capped."""
     # With feedback, a different strength changes every subsequent ridge target.
-    if "parent" in p or not p["writers"] or p.get("clip_feedback"):
+    if "parent" in p or not p["writers"] or p.get("clip_feedback") or "window_limit" in p:
         return False
     if p["fit"] != "sparrow" and not (p["fit"] == "regression" and len(p["writers"]) == 1):
         return False
@@ -1335,11 +1335,11 @@ def token_variant(session, done, history, limit):
     variants = [dict(benign_null=.5), dict(slide=1.)]
     if not hasattr(session, "sparrow_matrices") and isinstance(getattr(session, "local", None), Local):
         try:
-            if not base.get("temporal") and not base.get("protect_router") and gains(session, base)[0]:
+            if "window_limit" not in base and not base.get("temporal") and not base.get("protect_router") and gains(session, base)[0]:
                 variants.insert(0, dict(gain_aware=True))
         except IneligibleFit:
             pass
-        if (callable(getattr(session.local.model, "generate", None))
+        if not base.get("answer_boundary") and (callable(getattr(session.local.model, "generate", None))
                 or type(session.local).draw is not Local.draw):
             if base.get("axis_modes"):
                 variants.append(dict(rendering="think"))
@@ -1347,8 +1347,10 @@ def token_variant(session, done, history, limit):
     from lucid2.modifiers.shared_subspace_steering import routing
     if can_replay_norm(session, base):
         variants.insert(0, dict(post_norm=True))
-    if routing.eligible(session, base):
+    if "window_limit" not in base and routing.eligible(session, base):
         variants.insert(0, dict(protect_router=True))
+    if "window_limit" in base:
+        variants.insert(0, dict(layer_axes=True))
     previous = [p for t in history for p in (
         t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ())
     ) if "parent" not in p]

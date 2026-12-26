@@ -1743,3 +1743,153 @@ def test_normalized_feedback_requires_a_measured_site_and_preserves_direct_fit(m
     sparrow.subset_options(session, child)
     assert "post_norm" not in child
     sparrow.validate(session, child)
+
+
+@pytest.mark.parametrize("padding", ["left", "right"])
+def test_answer_boundary_uses_each_last_valid_token_and_separates_cache(monkeypatch, padding):
+    s = fixture(monkeypatch, padding=padding)
+    _, _, ordinary, _ = sparrow._plan(s)
+    batches, reference, digest, _ = sparrow._plan(s, answer_boundary=True)
+    assert digest != ordinary
+    assert reference.tolist() == [True] * 3 + [False] * 3
+    for rows, (size, width), positions, _ in batches:
+        mask = s.local.batch(rows)["attention_mask"]
+        assert positions.tolist() == [
+            i * width + int(mask[i].nonzero()[-1, 0]) for i in range(size)
+        ]
+    with pytest.raises(IneligibleFit, match="budget"):
+        sparrow._plan(s, 5, answer_boundary=True)
+
+
+def test_boundary_proposal_requires_answer_prefix_and_replays(monkeypatch):
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.search.replay import replay
+    from lucid2.search.sampler import token_family
+
+    s = fixture(monkeypatch)
+    original = list(sparrow.locations(s))
+    assert not any(p.get("answer_boundary") for p in original)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    planned = list(sparrow.locations(s))
+    assert [p for p in planned if not p.get("answer_boundary")] == original
+    p = next(p for p in planned if p.get("answer_boundary"))
+    assert token_family(p) != token_family(dict(p, answer_boundary=None))
+    stock = [m.weight.clone() for layer in s.writers.values() for m in layer]
+    digest = s.apply(p)
+    stats = dict(s.sparrow_stats)
+    assert stats["positions"] == 6
+    assert "answer boundary" in " ".join(_sparrow_lines(p, stats)).lower()
+    assert "answer boundary" not in " ".join(_sparrow_lines(original[0], {})).lower()
+    s.restore()
+    assert replay(s, dict(parameters=p, sparrow_stats=stats)) == digest
+    s.restore()
+    assert all(torch.equal(w, m.weight) for w, m in zip(stock, [m for layer in s.writers.values() for m in layer]))
+    del s.local.tokenizer._lucid2_answer_prefix
+    with pytest.raises(ValueError, match="SPARROW"):
+        s.apply(p)
+
+
+@pytest.mark.parametrize("change", ["layout", "weight"])
+def test_boundary_reuses_only_matching_calibration(monkeypatch, change):
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    s = engine.Session(s.local, s.good, s.bad)
+    p = next(p for p in sparrow.locations(s) if p.get("answer_boundary"))
+    calls = len(s.local.calls)
+    digest = s.apply(p)
+    assert len(s.local.calls) == calls
+    s.restore()
+    assert s.apply(p) == digest
+    s.restore()
+    assert len(s.local.calls) == calls
+    if change == "layout":
+        s.local.batch_size = 1
+    else:
+        with torch.no_grad():
+            s.writers[0][0].weight.add_(.01)
+    s.apply(p)
+    assert len(s.local.calls) > calls
+    s.restore()
+
+
+def test_boundary_window_shares_the_limit_before_subtracting(monkeypatch):
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    p = dict(params(s), answer_boundary=True, passes=1, column_fraction=.5, window_limit=.02)
+    p.pop("clip_feedback", None)
+    sparrow.validate(s, p)
+    axes, factors, stats = sparrow.prepare(s, p, {})
+    assert len(factors) == 2
+    assert stats["feedback_clipped"] == 2
+    for key, factor in factors.items():
+        norm = s.writers[key][0].weight.norm()
+        assert factor.count_nonzero() <= 2
+        assert float(p["strength"] * factor.norm() / norm) == pytest.approx(.01)
+    with pytest.raises(ValueError, match="SPARROW"):
+        sparrow.validate(s, dict(p, window_limit=-1.))
+
+
+def test_sparse_boundary_directions_ignore_right_padding(monkeypatch):
+    def fit(padding):
+        s = fixture(monkeypatch, padding=padding)
+        s.local.tokenizer._lucid2_answer_prefix = "fixture"
+        p = next(p for p in sparrow.locations(s) if "window_limit" in p)
+        return sparrow.prepare(s, p, {})[:2]
+
+    left, right = fit("left"), fit("right")
+    for expected, actual in zip(left, right):
+        torch.testing.assert_close(actual, expected)
+
+
+def test_boundary_keeps_reasoning_modes_on_ordinary_windows(monkeypatch):
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    s.modes = {"low": {}, "high": {}}
+    plans = list(sparrow.locations(s))
+    boundary = next(p for p in plans if p.get("answer_boundary") and len(p["writers"]) > 1)
+    assert "axis_modes" not in boundary and "aligned_modes" not in boundary
+    assert "window_limit" in boundary
+    ordinary = next(p for p in plans if not p.get("answer_boundary"))
+    assert ordinary["axis_modes"] == ["low", "high"] and ordinary["aligned_modes"]
+    sparrow.validate(s, boundary)
+    with pytest.raises(ValueError, match="SPARROW"):
+        sparrow.validate(s, dict(boundary, axis_modes=ordinary["axis_modes"]))
+
+
+def test_boundary_parameters_are_tuned_and_replayable(monkeypatch):
+    from lucid2.search.sampler import proposals
+    from lucid2.reporting.cards import _sparrow_lines
+
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    p = next(p for p in locations(s) if "window_limit" in p)
+    p["location"] = 0
+    assert "Shared residual direction" in " ".join(_sparrow_lines(p, {}))
+    assert "Layer residual directions" in " ".join(_sparrow_lines(dict(p, layer_axes=True), {}))
+    q = next(proposals([p], [], 221))
+    assert q["window_limit"] != p["window_limit"]
+    assert q["column_fraction"] != p["column_fraction"]
+    digest = s.apply(q)
+    s.restore()
+    assert digest and s.apply(q) == digest
+    s.restore()
+
+
+def test_shared_and_layer_boundary_projections_are_compared(monkeypatch):
+    from lucid2.search.schedule import token_variant
+    from lucid2.search.balance import Observation
+    from lucid2.search.sampler import token_family
+
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    p = next(p for p in locations(s) if "window_limit" in p)
+    assert not p.get("layer_axes")
+    row = Observation(0, dict(parameters=p, mean_kl=.02), .7, .2)
+    q, _ = token_variant(s, [row], [row], .05)
+    assert q == dict(p, layer_axes=True)
+    assert token_family(q) != token_family(p)
+    shared = s.apply(p)
+    s.restore()
+    separate = s.apply(q)
+    s.restore()
+    assert shared and separate and shared != separate

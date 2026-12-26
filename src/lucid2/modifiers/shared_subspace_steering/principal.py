@@ -186,6 +186,15 @@ def sparse_stock(session, i, j, params):
     return fit_stock(w, rows, session.g[i], session.b[i], guards, params)
 
 
+def contrast_columns(w, targets, direction, fraction):
+    """Rank columns by residual alignment and target activation."""
+    scores = (direction @ w).abs() * targets.square().mean(0).sqrt()
+    if not scores.isfinite().all() or scores.max() <= 0:
+        raise IneligibleFit("No active contrast columns")
+    count = max(1, round(fraction * targets.size(1)))
+    return scores.argsort(descending=True, stable=True)[:count]
+
+
 def fit_stock(w, rows, g, b, guards, params):
     """Use the same gate solver for training folds and the deployed fit."""
     if len(rows) != len(g) + len(b) or not len(g) or not len(b) or g.shape[-1] != w.size(0):
@@ -194,11 +203,7 @@ def fit_stock(w, rows, g, b, guards, params):
     n = len(g) * (rows.size(1) if rows.ndim == 3 else 1)
     contrast = g.mean(0) - b.mean(0)
     direction = contrast.reshape(-1, w.size(0)).mean(0).to(w)
-    scores = (direction @ w).abs() * x[n:].square().mean(0).sqrt()
-    if not scores.isfinite().all() or scores.max() <= 0:
-        raise IneligibleFit("No active contrast columns")
-    count = max(1, round(params["column_fraction"] * x.size(1)))
-    cols = scores.argsort(descending=True, stable=True)[:count]
+    cols = contrast_columns(w, x[n:], direction, params["column_fraction"])
     active = x[:, cols]
     if guards is not None and len(guards):
         extra = guards.to(x)[:, cols] * math.sqrt(0.4 * n / len(guards))

@@ -488,6 +488,8 @@ class Session:
         self.stock_sites = stock_sites(self)
         self.principal_factors = {}
         self.discover()
+        if getattr(local.settings, "sparrow", False):
+            sparrow.bind_boundary(self)
 
     def discover(self):
         contrasts, scores = residual_contrasts(self.g, self.b)
@@ -721,7 +723,7 @@ class Session:
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
         model = getattr(getattr(self, "local", None), "model", None)
-        if getattr(self, "sparrow_cache", None) is not None or (
+        if getattr(self, "_boundary_key", None) or getattr(self, "sparrow_cache", None) is not None or (
             p.get("continuation_protection") and isinstance(model, torch.nn.Module)
         ):
             # A persistent checkpoint key cannot detect an in-process mutation.
@@ -731,6 +733,7 @@ class Session:
                 for t in chain(model.parameters(), model.buffers())
             }
             if None in current.values() or current != getattr(self, "_capture_stock", current):
+                self._boundary_key = None
                 self.sparrow_cache = None
                 self._continuations = None
                 self._fit_cache = {}

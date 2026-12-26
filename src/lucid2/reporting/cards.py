@@ -319,6 +319,13 @@ def _sparrow_lines(params, capture):
     if params.get("subset"):
         lines.append(f"- **Writer omission** Retained {len(params['writers'])} of "
                      f"{len(params['subset'])} proposed sites before fitting.")
+    if params.get("answer_boundary"):
+        lines.append("- **Answer boundary** Fitted the last valid token of each calibration prompt.")
+    if "window_limit" in params:
+        label = "Layer residual directions" if params.get("layer_axes") else "Shared residual direction"
+        lines.append(f"- **{label}** Requested {params['column_fraction']:.2%} "
+                     f"of input columns and shared a relative norm budget of {params['window_limit']:.6g} "
+                     "across the window before rounding.")
     if params.get("attention_group"):
         kind = "Recurrent" if params["attention_group"] == "recurrent" else "Remaining"
         lines.append(f"- **Attention subset** {kind} attention outputs.")

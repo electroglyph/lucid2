@@ -390,7 +390,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     report = _diagnostic_fixture()
     row = report["trials"][0]
     assert "sparrow_stats" not in audit.payload(report)["trials"][0]
-    row["parameters"] = dict(fit="sparrow", gate=0.3, writers=[[1, 0]])
+    row["parameters"] = dict(fit="sparrow", gate=0.3, writers=[[1, 0]], answer_boundary=True,
+                             window_limit=.3, column_fraction=.1)
     row["parameters"]["composition"] = dict(
         donor=dict(fit="sparrow", gate=.3, writers=[[2, 0]]),
         requested_gain=1., gain=.5, disjoint=True,
@@ -415,6 +416,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert b"private" not in raw
     data = audit.expand(json.loads(raw))
     assert data["architecture"]["sparrow_plan"] == "windows"
+    assert data["trials"][0]["parameters"] == row["parameters"]
     assert data["trials"][0]["parameters"]["composition"] == row["parameters"]["composition"]
     assert data["trials"][0]["window_source"] == 0
     assert data["trials"][0]["writer_stats"] == row["writer_stats"]

@@ -8,7 +8,7 @@ from itertools import zip_longest
 
 import torch
 
-from . import DEFAULT_UPDATE_LIMIT
+from . import DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT
 from .geometry import residual_contrasts
 from .layout import WRITER_PATHS
 from .projection import IneligibleFit
@@ -171,7 +171,48 @@ def _subset(session, source, span, group):
             if (i in recurrent) == (group == "recurrent")]
 
 
+def _answer_prefix(session):
+    tokenizer = getattr(getattr(session, "local", None), "tokenizer", None)
+    return bool(getattr(tokenizer, "_lucid2_answer_prefix", "")) and not hasattr(session, "sparrow_matrices")
+
+
+def bind_boundary(session):
+    """Bind the existing final-position captures to their stock decoder and layout."""
+    if (not _answer_prefix(session) or session.injection or session.visits
+            or not callable(getattr(session.local, "batch", None))):
+        return
+    from .projection import tensor_stamp
+
+    try:
+        plan, _, digest, layout = _plan(session, answer_boundary=True)
+    except IneligibleFit:
+        return
+    if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
+        return
+    model = session.local.model
+    stamps = {id(t): tensor_stamp(t) for t in (*model.parameters(), *model.buffers())}
+    session._capture_stock = stamps
+    session._boundary_key = digest, layout
+
+
 def locations(session):
+    """Offer a one-pass answer-position solve alongside ordinary token fitting."""
+    boundary_enabled = _answer_prefix(session)
+    for proposal in _windows(session):
+        if boundary_enabled and not proposal.get("temporal"):
+            boundary = dict(proposal, answer_boundary=True, passes=1)
+            boundary.pop("clip_feedback", None)
+            # Alternate reasoning templates clear the configured answer prefix.
+            boundary.pop("axis_modes", None)
+            boundary.pop("aligned_modes", None)
+            if not session.injection and len(proposal["writers"]) > 1:
+                boundary.update(window_limit=MAX_UPDATE_LIMIT, column_fraction=.075,
+                                reference_weight=64., slide=1., ridge=1.)
+            yield boundary
+        yield proposal
+
+
+def _windows(session):
     """Interleave homogeneous subsets with the existing windows at the same budget."""
     recurrent = getattr(session, "sparrow_recurrent", set())
     if (getattr(session, "sparrow_protocol", 5) < 8
@@ -329,6 +370,7 @@ def validate(session, p):
     if hasattr(session, "sparrow_matrices"):
         allowed.update(("projection", "_encoded_projections"))
     else:
+        allowed.update(("answer_boundary", "window_limit", "column_fraction", "layer_axes"))
         allowed.update(("temporal", "stream_probe", "attention_group", "protect_router"))
         allowed.update(("branches", "clip_feedback", "post_norm", "gain_aware", "rendering", "turn_weight"))
         if "parent" in p and getattr(session, "memory", None):
@@ -345,6 +387,17 @@ def validate(session, p):
                 raise ValueError("Invalid SPARROW memory gains")
     if (
         not required <= p.keys()
+        or ("layer_axes" in p and (p["layer_axes"] is not True or "window_limit" not in p))
+        or (("window_limit" in p or "column_fraction" in p) and (
+            not p.get("answer_boundary") or session.injection
+            or p.get("clip_feedback") or p.get("gain_aware") or p.get("protect_router")
+            or p["passes"] != 1 or not 0 < p.get("window_limit", 0) <= MAX_UPDATE_LIMIT
+            or not 0 < p.get("column_fraction", 0) <= 1
+        ))
+        or ("answer_boundary" in p and (
+            p["answer_boundary"] is not True or not _answer_prefix(session)
+            or p.get("temporal") or p.get("rendering") or p.get("axis_modes")
+        ))
         or not 0 <= p.get("benign_null", 0) < 1
         or ("slide" in p and (not math.isfinite(p["slide"]) or not p["slide"]))
         or ("gain_aware" in p and p["gain_aware"] is not True)
@@ -380,7 +433,7 @@ def validate(session, p):
         raise ValueError("Invalid SPARROW parameters")
 
 
-def _plan(session, limit=None):
+def _plan(session, limit=None, *, answer_boundary=False):
     limit = MAX_ROWS if limit is None else limit
     from .engine import Prompt
 
@@ -431,7 +484,15 @@ def _plan(session, limit=None):
 
     total = sum(lengths)
     keep = torch.ones(total, dtype=torch.bool)
-    if total > limit:
+    if answer_boundary:
+        if len(lengths) > limit:
+            raise IneligibleFit("SPARROW answer positions exceed the capture budget")
+        # Logical positions exclude padding. Convert back to physical indices
+        # through the same mask as ordinary token capture below.
+        keep.zero_()
+        keep[torch.tensor(lengths).cumsum(0) - 1] = True
+        digest.update(b"answer_boundary")
+    elif total > limit:
         rng = torch.Generator().manual_seed(session.local.settings.seed)
         keep[torch.randperm(total, generator=rng)[limit:]] = False
     digest.update(torch.tensor(lengths).numpy().tobytes())
@@ -454,7 +515,7 @@ class _TrimmedCapture(Exception):
     """A decoder may apply its final-logit shortcut inside earlier blocks."""
 
 
-def _capture(session, plan, source, writers, axis=None, *, norms=None, states=False, paths=None, final_visit=False):
+def _capture(session, plan, source, writers, axis=None, *, norms=None, states=False, paths=None, final_visit=False, boundary_layers=()):
     """Gather only selected positions. Hooks never retain full model outputs."""
     local = session.local
     layers = local.get_layers()
@@ -555,6 +616,11 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
             )
 
         stack.enter_context(layers[source].register_forward_hook(target))
+        for layer in boundary_layers:
+            def boundary_output(_, args, out, layer=layer):
+                record(("residual", layer), out[0] if isinstance(out, tuple) else out, width)
+
+            stack.enter_context(layers[layer].register_forward_hook(boundary_output))
         for i in writers:
             writer = _writer(session, i)
 
@@ -625,7 +691,7 @@ def _capture(session, plan, source, writers, axis=None, *, norms=None, states=Fa
                 counts.get(key) != len(paths[key][2]) for key in writers
             )):
                 raise IneligibleFit("Inconsistent SPARROW visit count")
-            expected = 1 + len(gates) + len(writers) * (2 if connections else 1)
+            expected = 1 + len(boundary_layers) + len(gates) + len(writers) * (2 if connections else 1)
             if len(current) != expected + sum(i in (norms or {}) for i in writers):
                 raise IneligibleFit("Missing SPARROW capture")
             start += b if axis is None and not states else len(positions)
@@ -904,7 +970,7 @@ def prepare(session, p, cache):
         raise IneligibleFit("SPARROW capture exceeds the memory budget")
     for label, context in modes(session, p):
         with context:
-            plans.append(_plan(session, limit))
+            plans.append(_plan(session, limit, answer_boundary=p.get("answer_boundary", False)))
     standard = len(plans)
     if rendering:
         # The session invalidates this cache on any decoder weight change.
@@ -922,7 +988,8 @@ def prepare(session, p, cache):
     if len(plans) > 1:
         digest = hashlib.sha256(repr((labels, [x[2] for x in plans])).encode()).hexdigest()
         layout = tuple(x[3] for x in plans)
-    feedback = temporal_fit or p.get("clip_feedback", False)
+    limited = "window_limit" in p
+    feedback = temporal_fit or p.get("clip_feedback", False) or limited
     capture_key = digest, layout
     if cache.get("sparrow_capture") != capture_key:
         cache.pop("token_inputs", None)
@@ -971,9 +1038,22 @@ def prepare(session, p, cache):
         turns = torch.zeros_like(reference)
         turns[-len(plans[-1][1]):] = True
 
+    # The calibration inventory stores the physical last column. When it
+    # contains padding, gather all local directions in the same live pass.
+    padded = limited and any((last != shape[1] - 1).any() for _, shape, _, last in plans[0][0])
+
     def collect(group):
         key = (capture_key, source, norms, digest) if paths else (capture_key, source, norms)
         gated = tuple(i for i in group if _site(i) in getattr(session, "sparrow_gates", {}))
+        if (p.get("answer_boundary") and not gated and not norms and len(plans) == 1
+                and capture_key == getattr(session, "_boundary_key", None)):
+            states = torch.cat((session.g[source], session.b[source]))
+            return {
+                "projection": states @ axis.flatten(),
+                **{i: session.x[_site(i)].float() for i in group},
+            }
+        if padded:
+            key = key, "boundary_layers"
         if gated:
             key = key, "sigmoid", gated
         return capture_group(session, key, group, axis, lambda: capture(group))
@@ -986,7 +1066,15 @@ def prepare(session, p, cache):
                 options = {"norms": norms} if norms else {}
                 if paths:
                     options["paths"] = paths
-                parts.append(_capture(session, plan, source, group, axis, **options))
+                if padded:
+                    options["boundary_layers"] = sorted({_site(k)[0] for k in group})
+                if p.get("answer_boundary"):
+                    # Use the same reduction as the calibrated-state fast path.
+                    values = _capture(session, plan, source, group, axis, states=True, **options)
+                    values["projection"] = values["projection"] @ axis.flatten()
+                    parts.append(values)
+                else:
+                    parts.append(_capture(session, plan, source, group, axis, **options))
         if len(parts) == 1:
             return parts[0]
         return {k: torch.cat([part[k] for part in parts]) for k in parts[0]}
@@ -1010,7 +1098,7 @@ def prepare(session, p, cache):
     shift = request(data["projection"], center, gap, p["gate"], p.get("slide"))
 
     project_fit = getattr(getattr(session, "codec", None), "project_fit", None)
-    encoded_feedback = feedback and callable(project_fit) and not paths
+    encoded_feedback = feedback and not limited and callable(project_fit) and not paths
     posts = {}
     if p.get("post_norm") and encoded_feedback and not session.injection:
         for i, j in p["writers"]:
@@ -1026,6 +1114,25 @@ def prepare(session, p, cache):
             group = next(group for group in groups if i in group)
             data.update(collect(group))
             data.pop("projection")
+        if limited:
+            from .principal import contrast_columns
+
+            layer, _ = _site(i)
+            good, bad = session.g[layer], session.b[layer]
+            if padded:
+                good, bad = data["residual", layer].split((len(good), len(bad)))
+            if p.get("layer_axes"):
+                axes[i] = axis_and_target(good, bad)[0]
+            weight = _writer(session, i).weight.float()
+            x = data[i]
+            direction = (good.mean(0) - bad.mean(0)).to(weight)
+            cols = contrast_columns(weight, x[~reference].to(weight), direction, p["column_fraction"]).cpu()
+            # Keep the original width for the trace-scaled ridge penalty.
+            active = torch.zeros_like(x)
+            active[:, cols] = x[:, cols]
+            caps[i] = min(DEFAULT_UPDATE_LIMIT, p["window_limit"] / len(p["writers"])) * weight.norm()
+            reach = torch.ones(len(reference), 1)
+            return active, reach, reach
         if paths:
             return data[i]
         if i in posts:
@@ -1058,6 +1165,11 @@ def prepare(session, p, cache):
     def scale(key, factor):
         # The solve is in unit-strength coordinates. Subtract only the
         # fraction of this prediction that the writer can actually carry.
+        if limited:
+            fraction = min(1., float(caps[key] / factor.norm()) / p["strength"])
+            if fraction < 1.:
+                clipped.add(key)
+            return fraction
         if key not in caps:
             weight = _writer(session, key).weight
             caps[key] = DEFAULT_UPDATE_LIMIT * weight.float().norm()
@@ -1109,6 +1221,10 @@ def prepare(session, p, cache):
             deployed=deployed if encoded_feedback else None,
             turns=turns, contributions=contributions,
         )
+        if limited:
+            # Deploy exactly the scaled factors
+            # subtracted from the remaining request during this pass.
+            factors = {k: v * scale(k, v) for k, v in factors.items()}
         if contributions is not None:
             energy = routing.residual_energy(residual, axis, axes, contributions)
         else:

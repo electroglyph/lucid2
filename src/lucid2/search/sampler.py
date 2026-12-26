@@ -454,13 +454,13 @@ def _sparrow_direction(leader, rows, limit):
     return None
 
 
-TOKEN_OPTIONS = ("protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware", "post_norm")
+TOKEN_OPTIONS = ("layer_axes", "protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware", "post_norm")
 
 
 def token_family(p):
     return (
-        p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
-        p.get("temporal"), p.get("clip_feedback"), p.get("rendering"),
+        p.get("layer_axes"), p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
+        p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("answer_boundary"), "window_limit" in p,
         p.get("gain_aware"), p.get("post_norm"), "slide" in p, "benign_null" in p,
         tuple(map(tuple, p["writers"])) if p.get("subset") else None,
     )
@@ -730,6 +730,9 @@ def proposals(
                     if (p := t.user_attrs["parameters"])["location"] == base["location"]
                     and token_family(p) == token_family(base)
                 ]
+                if "window_limit" in base:
+                    active["window_limit"] = FloatDistribution(.01, MAX_UPDATE_LIMIT, log=True)
+                    active["column_fraction"] = FloatDistribution(.01, 1., log=True)
                 if "benign_null" in base:
                     active["benign_null"] = FloatDistribution(.01, .95)
                 if "slide" in base:

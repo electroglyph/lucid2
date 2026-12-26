@@ -136,6 +136,12 @@ def _tested_features(p):
         yield from _stock_features(_stock_settings(p))
     if fit == "sparrow":
         yield "token-level backfitting"
+        if p.get("answer_boundary"):
+            yield "SPARROW answer boundary"
+        if "window_limit" in p:
+            yield "SPARROW shared norm budget"
+            if p.get("layer_axes"):
+                yield "SPARROW layer residual directions"
         if p.get("subset"):
             yield "SPARROW writer omission"
         if p.get("attention_group"):

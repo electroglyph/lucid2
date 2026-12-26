@@ -125,7 +125,7 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
         g={1: axis * 0},
         b={1: axis},
     )
-    monkeypatch.setattr(sparrow, "_plan", lambda *a: ([], ref, "digest", ()))
+    monkeypatch.setattr(sparrow, "_plan", lambda *a, answer_boundary=False: ([], ref, "digest", ()))
     monkeypatch.setattr(
         sparrow,
         "_capture",
