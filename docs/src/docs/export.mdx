@@ -125,7 +125,7 @@ record = json.loads(Path("best/s3.json").read_text(encoding="utf-8"))
 result = replay_s3(record, model="./model", work_dir="study", output="rebuilt")
 ```
 
-Every successful search or resume saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying a trial leaves the archive unchanged. Use `--no-archive` or `realign(..., archive=False)` to skip it.
+By default, every successful search or resume, including interactive selection, saves a checksummed `study-DIGEST.zip` in the work directory. Python returns its path as `result.archive_path`. Replaying an explicit trial leaves the archive unchanged. If the journal ends in a partial record or its KL measurements disagree with the trial objectives, restore an intact copy before resuming or replaying. Use `--no-archive` or `realign(..., archive=False)` to skip it.
 
 The ZIP contains the system prompt, input rows (including `refinement_pool.jsonl` when supplied), journal, selected edit and digest, settings, results, package versions and Lucid2 sources. Keep the original model weights separately. For Hub models, Lucid2 records the source repository and resolved revision when available.
 

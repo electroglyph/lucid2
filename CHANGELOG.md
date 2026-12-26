@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.13
+
+- Corrected GPU kernel results for tensors with lazy negation, including FLA and portable gated delta kernels.
+- Reject damaged journal tails and inconsistent KL objectives before ranking, resuming or replaying trials. Interactive selection now saves the study archive by default.
+- Verify packed weights and lookup tables against staged checksums before upload. Packed exports and compact rebuilds exclude the replaceable model card from their checksums.
+
 ## 0.17.12
 
 - Enabled optional Flash Linear Attention for grouped gated delta prefill and cached decoding on ROCm. Added the `fla` extra and a fallback for Triton kernel compilation and resource errors.

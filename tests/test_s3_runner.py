@@ -153,6 +153,13 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert first.artifact["calibration_modes"] == ["thinking"]
     assert first.archive_url is None
     assert first.archive_path.is_file() and first.archive_path.parent == work
+    with monkeypatch.context() as patch_input:
+        patch_input.setattr("builtins.input", lambda _: "0")
+        selected = realign(
+            path, n_trials=1, interactive=True, **dict(kwargs, work_dir=tmp_path / "choice")
+        )
+        assert selected.selected_trial == 0
+        assert selected.archive_path.is_file()
     local = tmp_path / "local-restore"
     assert main(["restore-study", str(first.archive_path), "--work-dir", str(local)]) == 0
     assert ranking(local) == ranking(work)

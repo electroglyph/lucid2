@@ -15,6 +15,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.infra import ternary
+from lucid2.infra.weight_format import packed_identity
 from lucid2.infra.model_code import checkpoint_sources
 from .manifest import SAMPLING, TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
@@ -930,6 +931,8 @@ def run_search(
             raise RuntimeError(
                 "Missing finalist decision. Resume before automatic export."
             )
+        # An interactive choice still has all study inputs available.
+        build_archive = archive and trial is None
         if interactive and ranked:
             for r in ranked:
                 print(
@@ -1017,7 +1020,7 @@ def run_search(
                 session.restore()
         archive_url = None
         bundle = None
-        if archive and trial is None:
+        if build_archive:
             from lucid2.infra.reproduction import build, publish
 
             def labeled(panel):
@@ -1072,27 +1075,3 @@ def run_search(
             archive_path=bundle,
             backend="ptq1_0" if ptq else "consolidated" if native else "hf_torch",
         )
-
-
-def packed_identity(path):
-    if ternary.supports(path):
-        return ternary.verify(path)
-    from lucid2.modifiers.shared_subspace_steering.packed_moe import file_digest
-
-    checks = (path / "SHA256SUMS").read_bytes()
-    names = set()
-    for entry in checks.decode().splitlines():
-        expected, name = entry.split("  ", 1)
-        if Path(name).is_absolute() or ".." in Path(name).parts:
-            raise ValueError("Invalid archive path")
-        if name in names:
-            raise ValueError(f"Duplicate packed checksum for {name}")
-        names.add(name)
-        with (path / name).open("rb") as stream:
-            if file_digest(stream) != expected:
-                raise ValueError(f"Invalid packed checksum for {name}")
-    meta = json.loads((path / "pack.json").read_bytes())
-    required = {"pack.json", *ternary.packed_files(meta), *meta.get("lookup", {}).values()}
-    if missing := required - names:
-        raise ValueError(f"Missing packed checksums for {sorted(missing)}")
-    return hashlib.sha256(checks).hexdigest()
