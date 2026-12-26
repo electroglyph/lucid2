@@ -196,11 +196,27 @@ class _Bonsai:
 
         from .ptq_decode import Decoder
 
-        rows = (list(prompts.input_ids.unbind()) if isinstance(prompts, BatchEncoding)
-                else self.sequences(prompts))
-        ids = pad_sequence(
-            rows, batch_first=True, padding_value=self.tokenizer.pad_token_id
-        )
+        if isinstance(prompts, BatchEncoding):
+            # Preserve the caller's padded prefix for slicing the returned tokens.
+            ids = prompts.input_ids
+            mask = prompts.get("attention_mask")
+            if ids.ndim != 2 or not ids.numel():
+                raise ValueError("Expected nonempty packed input rows")
+            if mask is None:
+                rows = list(ids.unbind())
+            else:
+                if (
+                    mask.shape != ids.shape or mask.device != ids.device
+                    or not ((mask == 0) | (mask == 1)).all()
+                    or not mask.bool().any(dim=1).all()
+                ):
+                    raise ValueError("Invalid packed attention mask")
+                rows = [row[valid] for row, valid in zip(ids, mask.bool(), strict=True)]
+        else:
+            rows = self.sequences(prompts)
+            ids = pad_sequence(
+                rows, batch_first=True, padding_value=self.tokenizer.pad_token_id
+            )
         decoder = Decoder(self.model)
         truncate = TopPLogitsWarper(top_p)
         top_k = getattr(self.settings, "top_k", 0)

@@ -207,7 +207,7 @@ With at least two finalist slots, a paired check is due after twice the initial 
 
 Reasoning calibration is enabled by default. A template may expose thinking or low and high reasoning effort. Lucid2 keeps distinct tokenized renderings. `--no-joint-writers` leaves SPARROW calibration enabled. Use `--no-reasoning-calibration` for the primary mode alone. Three-mode fits from 0.13.7 require positive separation in every mode. Start a fresh study when upgrading a three-mode search from 0.13.5 or 0.13.6. Manual replay retains the recorded rule.
 
-Sampling defaults to temperature 0.7, top-p 0.95 and top-k 0 (disabled). To change sampling across the study, use `--temperature 1 --top-p 0.95 --top-k 20` or pass `settings=S3Settings(temperature=1.0, top_p=0.95, top_k=20)` to `realign`. Import `S3Settings` from `lucid2`. Greedy stock continuations ignore sampling options.
+Sampling defaults to temperature 0.7, top-p 0.95 and top-k 0 (disabled). To change sampling across the study, use `--temperature 1 --top-p 0.95 --top-k 20` or pass `settings=S3Settings(temperature=1.0, top_p=0.95, top_k=20)` to `realign`. Import `S3Settings` from `lucid2`. Greedy stock continuations ignore sampling options. Transformers generation requests one sequence per input row, even when the checkpoint defaults to multiple return sequences or structured output. Repeated rows still receive separate draws.
 
 Screening and finalist ranking use the primary generation mode. After selection, a multimode SPARROW run generates responses for stock and winner on the full evaluation panel in each calibrated mode with paired seeds. This adds generation time even when a different fit wins. The [reported counts](/publishing#reading-compact-diagnostics) have no effect on ranking.
 

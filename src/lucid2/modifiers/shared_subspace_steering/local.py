@@ -274,6 +274,8 @@ class Local:
                 **({"streamer": progress} if progress is not None else {}),
                 max_new_tokens=length,
                 do_sample=sample,
+                num_return_sequences=1,
+                return_dict_in_generate=False,
                 **(
                     dict(temperature=self.temperature, top_p=self.top_p, top_k=getattr(self.settings, "top_k", 0))
                     if sample
