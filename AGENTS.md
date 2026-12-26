@@ -8,7 +8,9 @@ Keep updates and final answers brief. Report only findings, changes and limitati
 
 ## Support architecture features
 
-Discover capabilities from the loaded modules, tensor shapes, storage and measured forward behavior. Keep model names in examples and test cases. Avoid branching on a repository ID or maintaining a recipe per checkpoint.
+Always implement model support with generic code. Discover capabilities from loaded modules, tensor shapes, storage and measured forward behavior. Apply the same rules to loading, calibration, search, editing, inference and export. Never select behavior by model name, repository ID, checkpoint path or a combination of dimensions used as a model fingerprint. Keep named models in examples and tests. Never maintain per-checkpoint recipes.
+
+Always implement generic kernels and dispatch. Specialize only for operation requirements and measured capabilities such as dtype, packing, shape, strides, alignment and device features. Keep kernels reusable across every model satisfying those requirements. Support ROCm and CUDA through capability checks. Provide a correct fallback for unsupported fast paths. Test dispatch with renamed fixtures, verify numerical agreement with a reference across supported layouts and exercise fallback on unsupported inputs.
 
 - **Dense and hybrid decoders.** Inspect each block independently. MiniCPM5-2B can use regression when no writer qualifies for ridge fitting. LFM3-1.7B mixes convolution and attention, so measure the effect of each write before enabling suppression or redirection.
 - **Parallel residual streams and shared experts.** Measure how a write reaches each stream. Pack-of-Pups has four streams and packed ternary experts. Verify that edits to shared weights leave frozen expert files byte-identical.
