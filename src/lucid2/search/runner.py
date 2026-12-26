@@ -743,12 +743,15 @@ def run_search(
         if getattr(loaded, "decode_backends", ()):
             operations = sorted(
                 {
-                    fn.__name__ if key == "forward" else key
-                    for (_, key), fn in loaded.decode_backends
+                    f"kv_append_{target.__name__}" if hasattr(fn, "new_generation")
+                    else fn.__name__ if key == "forward" else key
+                    for (target, key), fn in loaded.decode_backends
                 }
             )
             fusions = ("swiglu", "sigmoid_gate", "residual_rms", "qk_rope", "logit_softcap")
-            if any(op.startswith(fusions) for op in operations):
+            if any(op.startswith("kv_append_") for op in operations):
+                revision = "triton-v10"
+            elif any(op.startswith(fusions) for op in operations):
                 revision = "triton-v9"
             elif {"centered_rms", "rounded_rms", "combine_routes"}.intersection(operations):
                 revision = "triton-v8"

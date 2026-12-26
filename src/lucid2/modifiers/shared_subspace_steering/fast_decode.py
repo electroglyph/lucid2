@@ -211,6 +211,9 @@ def backends(model):
     from .decoder_fusion import install
 
     install(model, targets, device)
+    from .kv_cache import install as install_cache
+
+    install_cache(model, targets, device)
     return tuple(targets.items())
 
 
@@ -404,5 +407,7 @@ def accelerated(backends):
         return
     with _lock, ExitStack() as stack:
         for (target, key), replacement in backends:
+            if hasattr(replacement, "new_generation"):
+                replacement = replacement.new_generation()
             stack.enter_context(override(target, key, replacement))
         yield

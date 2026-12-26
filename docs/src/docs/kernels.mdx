@@ -32,6 +32,24 @@ These Triton kernels target compatible CUDA and ROCm installations. Unsupported 
 | [Sparse mask construction](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/sparse_mask.py) | Builds boolean SDPA masks from top-k indices while retaining the configured attention backend. |
 | [Grouped BF16 experts](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/grouped_experts.py) | Runs bias-free stacked gate/up and down projections with up to 16 routes per token. Hidden and intermediate widths must be divisible by 256 and 64 respectively. |
 
+### Dynamic KV cache
+
+From 0.16.21, the CUDA generation dispatcher checks the installed Transformers
+dynamic and sliding-window cache layers with synthetic updates. For matching
+layers, one Triton launch appends both keys and values during single-token
+decoding. Inputs must be contiguous FP16 or BF16 tensors of equal shape
+with 64, 128 or 256 features per head. The cache reserves up to 128 additional
+positions and at most 8 MiB of spare capacity per layer. When the buffer fills,
+Lucid2 copies the retained history into a new buffer. Sliding windows keep
+chronological order and expose the full attention window before trimming.
+
+Prefill, past-state recording, unsupported layouts and failed buffer allocations
+use the standard update. Cache reorder or crop invalidates the saved position
+when it replaces the layer views. Overrides and buffer tracking are scoped to
+one generation. Set `LUCID2_TRITON_DECODE=0` before loading to disable the
+generation dispatcher. Registration changes study identity to `triton-v10`
+and records the selected cache classes. Use the same backend for replay.
+
 ### Decoder fusions
 
 Version 0.16.20 recognizes compatible operations inside Python decoder forwards.
