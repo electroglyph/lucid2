@@ -633,7 +633,10 @@ def test_flash_delta_cache():
     if not kernels:
         pytest.skip("requires compatible CUDA and FLA")
     _, chunk, step = kernels
-    prefill = fast.flash_prefill(chunk, lambda *a, **kw: pytest.fail("fallback"))
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected fallback")
+
+    prefill = fast.dispatch_prefill(unexpected, unexpected, chunk)
     decode = fast.dispatch(
         lambda *a, **kw: pytest.fail("fallback"),
         lambda *args: fast.flash_step(step, *args),
@@ -653,6 +656,22 @@ def test_flash_delta_cache():
             assert torch.equal(state, old)
         assert new.shape == (2, 4, 64, 128) and new.dtype == torch.float32
         assert torch.equal(new, cache) and torch.equal(out, expected)
+
+        # Independent FP32 recurrence checks grouped heads and cache orientation.
+        ref = torch.zeros_like(new) if old is None else old
+        outputs = []
+        q, k = [
+            (x / (x.square().sum(-1, keepdim=True) + 1e-6).sqrt()).repeat_interleave(2, 2)
+            for x in (q.float(), k.float())
+        ]
+        for i in range(n):
+            ref = ref * g[:, i, :, None, None].exp()
+            key = k[:, i, :, :, None]
+            error = v[:, i].float() - (ref * key).sum(-2)
+            ref = ref + key * (error * beta[:, i, :, None]).unsqueeze(-2)
+            outputs.append((ref * q[:, i, :, :, None]).sum(-2) / 8)
+        for actual, target in ((new, ref), (out.float(), torch.stack(outputs, 1))):
+            assert (actual - target).norm() < 0.01 * target.norm()
         state = new
 
 

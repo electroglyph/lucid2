@@ -217,9 +217,9 @@ def backends(model):
                 if key == "causal_conv1d_update":
                     targets[module, key] = checked_convolution(original, kernel)
                 else:
-                    if flash:
-                        kernel = flash_prefill(flash[1], kernel)
-                    replacement = fallback(original, kernel)
+                    replacement = dispatch_prefill(
+                        original, kernel, flash[1] if flash else None
+                    )
                     if flash:
                         replacement.fla_version = flash[0]
                     targets[module, key] = replacement
@@ -275,13 +275,15 @@ def flash_step(fn, q, k, v, g, beta, state):
     return flash_delta(fn, q, k, v, g, beta, state, True)
 
 
-def flash_prefill(fn, kernel):
+def dispatch_prefill(original, kernel, fn=None):
     def run(
         query, key, value, g, beta, chunk_size=64, initial_state=None,
         output_final_state=False, use_qk_l2norm_in_kernel=False, **kwargs,
     ):
         if (
-            use_qk_l2norm_in_kernel and chunk_size == 64
+            fn is not None
+            and use_qk_l2norm_in_kernel
+            and chunk_size == 64
             and all(v is None or k == "output_router_logits" for k, v in kwargs.items())
         ):
             result = flash_delta(
@@ -289,9 +291,17 @@ def flash_prefill(fn, kernel):
             )
             if result is not None:
                 return result
-        return kernel(
+        result = kernel(
             query, key, value, g, beta, chunk_size, initial_state,
             output_final_state, use_qk_l2norm_in_kernel, **kwargs,
+        )
+        if result is not None:
+            return result
+        # Transformers may delegate to FLA, whose sixth argument is scale.
+        return original(
+            query, key, value, g=g, beta=beta, chunk_size=chunk_size,
+            initial_state=initial_state, output_final_state=output_final_state,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel, **kwargs,
         )
 
     return run

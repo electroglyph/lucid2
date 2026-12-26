@@ -348,6 +348,14 @@ def test_hybrid_generation_dispatch(monkeypatch, use_flash):
         f.__name__ for _, f in ops
     }
     with fast_decode.accelerated(ops):
+        # Without normalization this falls through to Transformers, which may
+        # forward the sixth positional argument to FLA as the attention scale.
+        q = torch.randn(2, 4, 2, 64, device="cuda", dtype=torch.bfloat16) * 0.1
+        v = torch.randn(2, 4, 4, 64, device="cuda", dtype=q.dtype)
+        g = -torch.rand(2, 4, 4, device="cuda")
+        args = q, q, v, g, g.sigmoid().to(q)
+        chunk = hf.torch_chunk_gated_delta_rule
+        assert torch.equal(chunk(*args, 64)[0], chunk(*args, chunk_size=64)[0])
         first = run()
         assert calls == ["prefill", "decode", "decode"]
         assert torch.equal(run(), first)
