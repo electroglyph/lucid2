@@ -24,7 +24,7 @@ from lucid2.progress import report as report_progress, warn_option
 from .composition import FOLD_VERSION
 from .finalists import Finalists
 from .holdout import panel
-from .schedule import scheduler
+from .schedule import SPARROW_REFINEMENT, scheduler, validate_sparrow_refinement
 from .study import (
     DEFAULT_MAX_KLD,
     LOCAL_FIRST_BIT,
@@ -579,6 +579,10 @@ def run_search(
     if settings.lora and not output:
         warn_option("LoRA export disabled because no output directory was supplied. Set output or --out.")
     previous = ranking(work) if has_journal(work) else {}
+    saved = recovery or previous
+    bindings = saved.get("architecture" if recovery else "projection_bindings", {})
+    policy = bindings.get("sparrow_refinement", 0) if saved.get("study") else SPARROW_REFINEMENT
+    validate_sparrow_refinement(policy)
     if trial is not None and not previous.get("study"):
         raise ValueError("Missing trial journal")
     metadata = previous.get("metadata", {})
@@ -695,8 +699,7 @@ def run_search(
         else:
             from lucid2.modifiers import MODIFIERS
 
-            if settings.sparrow and (recovery or previous).get("study"):
-                bindings = (recovery or {}).get("architecture", previous.get("projection_bindings", {}))
+            if settings.sparrow and saved.get("study"):
                 loaded.sparrow_protocol = bindings.get("sparrow_schedule", 5)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
@@ -798,17 +801,14 @@ def run_search(
             import os
             from .holdout import fingerprint
 
-            recorded = (recovery or {}).get("architecture", previous.get("projection_bindings", {}))
-            if (recovery or previous).get("study"):
-                session.sparrow_protocol = recorded.get("sparrow_schedule", 5)
+            if saved.get("study"):
+                session.sparrow_protocol = bindings.get("sparrow_schedule", 5)
                 if session.sparrow_protocol < 6 and getattr(session, "sparrow_paths", None):
                     paths = session.sparrow_paths
                     session.sparrow_sites = tuple(i for i in session.sparrow_sites if (i, 0) not in paths)
                     session.sparrow_ff_sites = tuple(k for k in session.sparrow_ff_sites if k not in paths)
                     session.sparrow_paths = {}
-            session.sparrow_refinement = (
-                recorded.get("sparrow_refinement", 0) if (recovery or previous).get("study") else 3
-            )
+            session.sparrow_refinement = policy
             if pool is not None:
                 if getattr(session, "codec", None) is not None or not session.supports_composition:
                     raise ValueError("Compliance folding requires native independent linear weights")
@@ -821,14 +821,12 @@ def run_search(
                 key = json.dumps([__version__, identity], sort_keys=True).encode()
                 session.sparrow_cache = Path(root).expanduser() / hashlib.sha256(key).hexdigest()
         # Continue old journals and pre-journal diagnostics under their original policy.
-        saved = recovery or previous
         propose = scheduler(
             session, settings.startup, settings.seed, max_kld=max_kld,
             legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
             sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
         )
         if saved.get("study") and getattr(propose, "packed_coverage", False):
-            bindings = saved.get("architecture" if recovery else "projection_bindings", {})
             propose.packed_coverage = bindings.get("packed_coverage", 0)
             if propose.packed_coverage not in (0, 1, 2):
                 raise ValueError("Unsupported packed search schedule in the saved study")

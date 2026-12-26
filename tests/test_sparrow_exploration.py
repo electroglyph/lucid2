@@ -24,7 +24,7 @@ def history(rows, phase="startup"):
     return study
 
 
-def next_edit(monkeypatch, study, plan, policy=3, apply=str, **kw):
+def next_edit(monkeypatch, study, plan, policy=4, apply=str, **kw):
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
     session = NS(sparrow_refinement=policy, apply=apply, restore=lambda: None, sparrow_stats={})
     propose = schedule.scheduler(session, None, 888, max_kld=.1)
@@ -75,7 +75,7 @@ def test_recovery_and_expiry_restore_plan_order():
     options = plan[4:]
 
     def order(rows):
-        return coverage_order(options, observations(history(rows).trials), .1)
+        return coverage_order(options, observations(history(rows).trials), .1)[0]
 
     assert order(misses) == options[::-1]
     assert order(misses + [(dict(plan[1], gate=0.), .2, .01)]) == options
@@ -119,3 +119,98 @@ def test_duplicate_gate_falls_through_without_spending_another_attempt(monkeypat
     assert attrs["duplicates"] == 1 and attrs["rejected"] == [dict(plan[0], gate=0.)]
     assert attrs["phase_reason"] != "gate_pair" and "sparrow_parent" not in attrs
     assert attrs["strength_parent"] == 0 and p["strength"] > plan[0]["strength"]
+
+
+def test_coverage_keeps_delayed_sources_behind_viable_fallbacks(monkeypatch):
+    plan = [window(i, source) for i, source in enumerate([15, 15, 24, 15, 35])]
+    rows = [(p, 0., .001) for p in plan[:2]]
+    p, attrs = next_edit(monkeypatch, history(rows, "refinement"), plan,
+                         apply=lambda p: None if p == plan[2] else str(p))
+    assert p == plan[4]
+    assert attrs["rejected"] == [plan[2]]
+    assert attrs["cursor"] <= 3
+
+
+def test_shared_probe_cannot_jump_a_source_delay(monkeypatch):
+    plan = [window(i, source) for i, source in enumerate([15, 15, 15, 24])]
+    base = dict(plan[2], fit="regression")
+    rows = [(p, 0., .001) for p in plan[:2]] + [(base, .7, .01)]
+    p, attrs = next_edit(monkeypatch, history(rows, "refinement"), plan)
+    assert p == plan[3] and "window_source" not in attrs
+
+
+def test_unmatched_ungated_edit_does_not_spend_a_comparison(monkeypatch):
+    plan = [window(i, i + 10) for i in range(4)]
+    rows = [(plan[0], .45, .001), (dict(plan[1], gate=0.), .1, .02)]
+    p, attrs = next_edit(monkeypatch, history(rows), plan)
+    assert p == dict(plan[0], gate=0.) and attrs["sparrow_parent"] == 0
+
+
+def test_strength_respects_previous_measured_upper_bound(monkeypatch):
+    plan = [dict(window(i, i + 10), gate=0.) for i in range(4)]
+    study = history([(plan[0], .375, .002), (plan[1], 0., .05)])
+    measures = iter([.12, .04])
+    trial = study.ask()
+    session = NS(sparrow_refinement=4, apply=str, restore=lambda: None, sparrow_stats={})
+    monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
+    propose = schedule.scheduler(session, None, 888, max_kld=.1)
+    p = propose(trial, probe_kl=lambda _: next(measures))
+    trial.set_user_attr("parameters", p)
+    trial.set_user_attr("mean_kl", .04)
+    study.tell(trial, [.65, .04])
+    upper = trial.user_attrs["strength_probes"][0]["strength"]
+    step, parent = schedule.strength_step(observations(study.trials), .1, sparrow=True)
+    assert parent == trial.number
+    assert p["strength"] < step["strength"] < upper
+
+
+def test_sampler_does_not_reopen_matched_strength_plateau(monkeypatch):
+    base = dict(window(0, 10), gate=0.)
+    leader = dict(base, strength=2.25)
+    rows = [(base, .5, .03), (leader, .5, .01)]
+    candidate, _ = next_edit(monkeypatch, history(rows), [base])
+    assert dict(candidate, strength=leader["strength"]) != leader or candidate["strength"] <= leader["strength"]
+
+
+@pytest.mark.parametrize("policy", [3, 999])
+def test_unknown_policy_cannot_silently_resume(monkeypatch, policy):
+    with pytest.raises(ValueError, match="SPARROW"):
+        next_edit(monkeypatch, history([]), [window(0, 10)], policy=policy)
+
+
+def test_strength_probe_belongs_to_rejected_parent_not_fallback():
+    from lucid2.search.sparrow_refine import stronger
+
+    base = window(0, 15)
+    other = window(1, 24)
+    done = observations(history([
+        (base, .2, .001), (other, .1, .002), (dict(base, strength=2.), .4, .003)
+    ]).trials)
+    done[1].user_attrs.update(rejected_strength_parent=0, strength_probes=[
+        dict(strength=2.5, mean_kl=.15, digest="miss")
+    ])
+    assert 2. < stronger(done[2], done, .1) < 2.5
+    assert stronger(done[1], done, .1) > 2.5
+
+
+def test_gate_history_requires_identical_non_gate_settings(monkeypatch):
+    plan = [window(i, i + 10) for i in range(4)]
+    rows = [(plan[0], .45, .001), (plan[1], .1, .02)]
+    for strength, compared in [(1.5, False), (1.6, True)]:
+        opened = dict(plan[0], strength=strength, gate=0., projection="stochastic")
+        _, attrs = next_edit(monkeypatch, history([*rows, (opened, .3, .002)]), plan)
+        assert (attrs["phase_reason"] == "gate_pair") is compared
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_unsupported_policy_fails_before_checkpoint_loading(tmp_path, monkeypatch, remote):
+    from lucid2.search import runner
+
+    (tmp_path / "config.json").write_text("{}")
+    data = {"study": "test", "architecture" if remote else "projection_bindings": {"sparrow_refinement": 3}}
+    monkeypatch.setattr(runner, "has_journal", lambda _: not remote)
+    monkeypatch.setattr(runner, "ranking", lambda _: data)
+    monkeypatch.setattr(runner, "checkpoint_id", lambda _: pytest.fail("already reading weights"))
+    with pytest.raises(ValueError, match="SPARROW"):
+        runner.run_search(tmp_path, work_dir=tmp_path.parent / "study", sparrow_trials=10,
+                          recovery=data if remote else None)

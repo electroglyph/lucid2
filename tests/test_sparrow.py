@@ -1620,7 +1620,7 @@ def test_capture_recovers_malformed_checksum(tmp_path):
     assert capture_group(*args, lambda: pytest.fail("cache miss"))[0].item() == 0
 
 
-@pytest.mark.parametrize("policy", [1, 2, 3])
+@pytest.mark.parametrize("policy", [1, 2, 4])
 def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, policy):
     pytest.importorskip("optuna")
     from lucid2.search import study, audit
@@ -1658,7 +1658,7 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, pol
     assert [t["trial"] for t in sorted(pilots, key=lambda t: t["trial"])] == [4, 8]
     checkpoint = audit.payload(report)
     assert checkpoint["architecture"]["sparrow_refinement"] == policy
-    if policy == 3:
+    if policy == 4:
         pair = next(t for t in checkpoint["trials"] if t["phase_reason"] == "gate_pair")
         parent = next(t for t in report["trials"] if t["trial"] == pair["sparrow_parent"])
         assert pair["parameters"] == dict(parent["parameters"], gate=0.)

@@ -15,6 +15,7 @@ from .balance import Observation, observations, confidence, deployed_sites, unce
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
+SPARROW_REFINEMENT = 4
 BASE_EXHAUSTED = "No distinct base edit available"
 
 
@@ -1383,6 +1384,11 @@ def suppression_last(indexed, count):
         yield count, candidate
 
 
+def validate_sparrow_refinement(policy):
+    if type(policy) is not int or policy not in (0, 1, 2, SPARROW_REFINEMENT):
+        raise ValueError("Unsupported SPARROW refinement policy. Choose a fresh study directory.")
+
+
 def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legacy=False):
     from .sampler import proposal_key as signature
 
@@ -1488,14 +1494,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 reason = "coverage"
             planned = reason in ("coverage", "improving")
         options = plan[cursor:] if planned else []
-        explore = token_phase and propose.sparrow_refinement >= 3
-        reordered = False
+        explore = token_phase and propose.sparrow_refinement == SPARROW_REFINEMENT
+        preferred_count = len(options)
         if explore and options:
             from .sparrow_refine import coverage_order
 
-            ordered = coverage_order(options, done, max_kld)
-            reordered = ordered is not options
-            options = ordered
+            options, preferred_count = coverage_order(options, done, max_kld)
         count = len(options)
         refits = [] if token_phase else list(principal_trials(
             session, done, propose.plan_counts.get("principal", 0),
@@ -1606,6 +1610,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 attention_sites=getattr(session, "writes", None),
                 depth_shape=depth_shape,
                 sparrow_protocol=getattr(session, "sparrow_protocol", 5),
+                managed_strength=explore,
                 legacy=legacy,
             ):
                 yield candidate
@@ -1660,8 +1665,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 t for t in screening if t.state.name == "COMPLETE"
                 and sparrow_attempt(t) != token_phase
             ])
+            targets = options if count else plan
+            if preferred_count < count:
+                targets = options[:preferred_count]
             transfer = shared_window(
-                options if count else plan, done, other, max_kld, coverage=bool(count), tried=tried,
+                targets, done, other, max_kld, coverage=bool(count), tried=tried,
             )
         ahead = gate or transfer
         candidates = chain(
@@ -1852,7 +1860,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 if direction_probe:
                     trial.set_user_attr("direction_probe", True)
                 # Out-of-order coverage is tracked by location on the next turn.
-                trial.set_user_attr("cursor", cursor if reordered else cursor + min(count, attempt + 1))
+                advance = 0 if preferred_count < count else min(count, attempt + 1)
+                trial.set_user_attr("cursor", cursor + advance)
                 trial.set_user_attr("digest", digest)
                 record_attempts(rejected[:-1])
                 if p["fit"] == "sparrow":
@@ -1881,6 +1890,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     propose.update_limit = any("update_limit" in p for p in plan)
     propose.sparrow_trials = token_budget
     propose.sparrow_refinement = getattr(session, "sparrow_refinement", 0) if token_budget and max_kld else 0
+    validate_sparrow_refinement(propose.sparrow_refinement)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
     if "sparrow" in propose.plan_counts:
         windows = [p for p in plan if p["fit"] == "sparrow"]

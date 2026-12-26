@@ -466,7 +466,7 @@ def token_family(p):
     )
 
 
-def sparrow_choices(choices, history, limit, *, attempts=None):
+def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=False):
     """Compare neighboring writer sets at matched settings, then tune locally."""
 
     best = {}
@@ -533,7 +533,10 @@ def sparrow_choices(choices, history, limit, *, attempts=None):
                 matched = alternative
         if matched is None:
             step = _sparrow_direction(leader, rows, limit)
-            if step is not None and proposal_key(step) not in failed:
+            # Policy 4 routes matched increases through strength_step, where
+            # plateaus, KL brackets and deployment retries are checked together.
+            if (step is not None and proposal_key(step) not in failed
+                    and not (managed_strength and step["strength"] > p["strength"])):
                 matched = step
         # Let regular coverage explore new depths. Probe a neighbor when
         # the leader stalls, or when too few distinct windows have evidence.
@@ -600,6 +603,7 @@ def proposals(
     depth_shape=None,
     attempts=None,
     sparrow_protocol=5,
+    managed_strength=False,
     legacy=False,
 ):
     """Rebuild the sampler's in-memory observations from one fit in the journal."""
@@ -648,7 +652,9 @@ def proposals(
         # Keep dense locations in the GP so it can learn interactions.
         windows = None
         if fit == "sparrow":
-            matched, windows = sparrow_choices(choices, history[fit], max_kld, attempts=attempts)
+            matched, windows = sparrow_choices(
+                choices, history[fit], max_kld, attempts=attempts, managed_strength=managed_strength
+            )
             if matched is not None:
                 yield matched
         elif (

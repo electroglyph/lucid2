@@ -15,14 +15,26 @@ def stronger(leader, done, limit):
     if leader.score <= 0:
         return None
     p = leader.user_attrs["parameters"]
+    low = p["strength"]
+    key = proposal_key(p)
+    matched = set()
+    upper = float("inf")
     for t in done:
-        q = t.user_attrs["parameters"]
-        if t is leader or dict(q, strength=p["strength"]) != p:
-            continue
-        if q["strength"] >= p["strength"] or (
-            t.user_attrs["mean_kl"] < limit and t.score >= leader.score
-        ):
-            return None
+        attrs = t.user_attrs
+        q = attrs["parameters"]
+        if proposal_key(dict(q, strength=low)) == key:
+            matched.add(t.number)
+            if t.number != leader.number and (
+                q["strength"] >= low or attrs["mean_kl"] < limit and t.score >= leader.score
+            ):
+                return None
+        # A rejected step can yield a completely different fallback edit.
+        # Attribute its KL probes to the original parent in journal order.
+        parent = attrs.get("strength_parent", attrs.get("rejected_strength_parent"))
+        if parent in matched:
+            for probe in attrs.get("strength_probes", ()):
+                if probe["mean_kl"] >= limit and probe["strength"] > low:
+                    upper = min(upper, probe["strength"])
     # With quadratic KL, the fourth root targets the geometric midpoint
     # between observed KL and the ceiling. The ordinary KL probe still checks
     # the deployment and backtracks on overshoot.
@@ -30,11 +42,12 @@ def stronger(leader, done, limit):
     factor = exp(1 - leader.score)
     if kl > 0:
         factor = min(factor, sqrt(sqrt(limit / kl)))
-    return p["strength"] * factor
+    step = min(low * factor, low + (upper - low) / 2)
+    return step if low < step < upper else None
 
 
 def coverage_order(options, done, limit):
-    """Delay a stalled source for one new window elsewhere per distinct miss."""
+    """Return the stable coverage order and size of its non-deferred prefix."""
     best, misses, last = {}, {}, {}
     visited = set()
     for t in done:
@@ -54,11 +67,13 @@ def coverage_order(options, done, limit):
             last[source] = len(visited)
     delayed = {source for source, count in misses.items()
                if count > 1 and len(visited) - last[source] < count}
-    if not options or options[0]["source"] not in delayed:
-        return options
-    # Stable partition retains the original location IDs and leaves every
-    # deferred window available as a fallback if the alternatives fail.
-    return sorted(options, key=lambda p: p["source"] in delayed)
+    if not delayed:
+        return options, len(options)
+    # A failed deployment can expose any later window. Apply the delay to
+    # the entire fallback order and to cross-method coverage probes.
+    preferred = [p for p in options if p["source"] not in delayed]
+    ordered = preferred + [p for p in options if p["source"] in delayed]
+    return ordered, len(preferred)
 
 
 def gate_pair(done, history, limit, tried):
@@ -66,6 +81,7 @@ def gate_pair(done, history, limit, tried):
     if not done or history[-1].user_attrs.get("phase_reason") == "gate_pair":
         return None
     tested = set()
+    opened = set()
     windows = set()
     candidates = []
     for t in done:
@@ -73,11 +89,17 @@ def gate_pair(done, history, limit, tried):
         if "parent" in p:
             continue
         windows.add(p["location"])
-        family = p["source"], p.get("branches")
         if not p["gate"]:
-            tested.add(family)
+            opened.add(proposal_key(p))
         elif t.user_attrs["mean_kl"] < limit:
             candidates.append(t)
+    # Ungated optimizer samples only count if the corresponding gated
+    # recipe also completed, with every other effective setting unchanged.
+    if opened:
+        for t in candidates:
+            p = t.user_attrs["parameters"]
+            if proposal_key(dict(p, gate=0.)) in opened:
+                tested.add((p["source"], p.get("branches")))
     # Reserve ordinary turns for coverage, other variants and local tuning.
     if len(windows) < 2 or len(tested) >= isqrt(len(windows)):
         return None
@@ -85,9 +107,9 @@ def gate_pair(done, history, limit, tried):
         p = t.user_attrs["parameters"]
         if (p["source"], p.get("branches")) in tested:
             continue
-        opened = dict(p, gate=0.)
-        if proposal_key(opened) not in tried:
-            return opened, t.number
+        candidate = dict(p, gate=0.)
+        if proposal_key(candidate) not in tried:
+            return candidate, t.number
     return None
 
 
