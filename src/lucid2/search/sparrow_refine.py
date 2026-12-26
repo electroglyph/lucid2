@@ -219,7 +219,55 @@ def _slide(t, rows, limit):
                 yield dict(p, slide=value)
 
 
-def refine(done, history, limit, *, session=None):
+def _boundary_moves(parent, plan):
+    """Change one coordinate while keeping the deployed writer subset fixed."""
+    from ..modifiers.shared_subspace_steering import DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT
+
+    p = parent.user_attrs["parameters"]
+    newest = max(i for i, _ in p["writers"])
+    if newest != p["source"]:
+        # Omitting a writer can leave the contrast measured downstream.
+        # Only re-anchor to a window independently discovered for these sites.
+        for window in plan:
+            if (window.get("source") == newest and window.get("writers") == p["writers"]
+                    and "window_limit" in window and window.get("answer_boundary")
+                    and window.get("attention_group") == p.get("attention_group")
+                    and window.get("branches") == p.get("branches")):
+                q = dict(p, source=newest, span=window["span"], location=window["location"])
+                q.pop("subset", None)
+                yield "boundary_source", q
+                break
+
+    # In a capped solve, strength can leave the first deployed update
+    # unchanged. Probe the cap itself and the active columns independently.
+    cap = min(MAX_UPDATE_LIMIT, len(p["writers"]) * DEFAULT_UPDATE_LIMIT)
+    budget = min(p["window_limit"], cap)
+    for field, base, maximum, ratios in (
+        ("window_limit", budget, cap, (1 / sqrt(2), sqrt(2))),
+        ("column_fraction", p["column_fraction"], 1., (sqrt(2), 1 / sqrt(2))),
+    ):
+        for ratio in ratios:
+            value = min(maximum, max(.01, base * ratio))
+            if value != base:
+                yield field, dict(p, **{field: value})
+
+
+def _boundary_parent(rows, measured, limit):
+    eligible = [t for t in rows if t.score > 0 and t.user_attrs["mean_kl"] < limit
+                and "parent" not in t.user_attrs["parameters"]]
+    paired = [t for t in eligible if t.number in measured]
+    if not eligible:
+        return None
+    # Give the strongest repeatable edit a matched comparison, independently
+    # of the balance ranking used for ordinary optimizer turns.
+    best = min(paired or eligible, key=lambda t: (-t.score, t.user_attrs["mean_kl"], t.number))
+    if ("window_limit" in best.user_attrs["parameters"]
+            and (best.user_attrs.get("sparrow_stats") or {}).get("feedback_clipped")):
+        return best
+    return None
+
+
+def refine(done, history, limit, *, session=None, plan=()):
     """Alternate matched moves with ordinary sampling, skipping attempted recipes."""
     if not done or limit is None:
         return None
@@ -231,7 +279,14 @@ def refine(done, history, limit, *, session=None):
         t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ())) if p}
     visits = Counter(t.user_attrs.get("sparrow_parent") for t in history)
     counts = Counter(t.user_attrs.get("phase_reason") for t in history)
-    groups = {"memory_gain": [], "slide_step": [], "writer_prune": []}
+    # On equal counts, try the matched boundary probes first. Each
+    # successful comparison then leaves room for other move types.
+    groups = {}
+    if plan and (parent := _boundary_parent(rows, measured, limit)):
+        for kind, candidate in _boundary_moves(parent, plan):
+            groups.setdefault(kind, []).append((parent, (candidate,)))
+
+    groups.update(memory_gain=[], slide_step=[], writer_prune=[])
 
     def priority(t):
         # Discount repeatedly visited parents without forcing a sweep of weak fits.

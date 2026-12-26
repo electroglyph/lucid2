@@ -24,7 +24,7 @@ def history(rows, phase="startup"):
     return study
 
 
-def next_edit(monkeypatch, study, plan, policy=4, apply=str, **kw):
+def next_edit(monkeypatch, study, plan, policy=5, apply=str, **kw):
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
     session = NS(sparrow_refinement=policy, apply=apply, restore=lambda: None, sparrow_stats={})
     propose = schedule.scheduler(session, None, 888, max_kld=.1)
@@ -151,7 +151,7 @@ def test_strength_respects_previous_measured_upper_bound(monkeypatch):
     study = history([(plan[0], .375, .002), (plan[1], 0., .05)])
     measures = iter([.12, .04])
     trial = study.ask()
-    session = NS(sparrow_refinement=4, apply=str, restore=lambda: None, sparrow_stats={})
+    session = NS(sparrow_refinement=5, apply=str, restore=lambda: None, sparrow_stats={})
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
     propose = schedule.scheduler(session, None, 888, max_kld=.1)
     p = propose(trial, probe_kl=lambda _: next(measures))
@@ -172,7 +172,7 @@ def test_sampler_does_not_reopen_matched_strength_plateau(monkeypatch):
     assert dict(candidate, strength=leader["strength"]) != leader or candidate["strength"] <= leader["strength"]
 
 
-@pytest.mark.parametrize("policy", [3, 999])
+@pytest.mark.parametrize("policy", [3, 4, 999])
 def test_unknown_policy_cannot_silently_resume(monkeypatch, policy):
     with pytest.raises(ValueError, match="SPARROW"):
         next_edit(monkeypatch, history([]), [window(0, 10)], policy=policy)
@@ -214,3 +214,40 @@ def test_unsupported_policy_fails_before_checkpoint_loading(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="SPARROW"):
         runner.run_search(tmp_path, work_dir=tmp_path.parent / "study", sparrow_trials=10,
                           recovery=data if remote else None)
+
+
+def test_paired_boundary_move_keeps_budget_and_resumes(monkeypatch):
+    plan = [dict(window(i, i + 10), gate=0., passes=1, answer_boundary=True,
+                 window_limit=.6, column_fraction=.075) for i in range(2)]
+    rows = [(plan[0], .91, .091), (plan[1], .81, .021)]
+
+    def run(score, resume=False):
+        study = optuna.create_study(directions=["maximize", "minimize"])
+        for params, rate, kl in rows:
+            t = study.ask()
+            t.set_user_attr("phase", "refinement")
+            t.set_user_attr("parameters", params)
+            t.set_user_attr("digest", str(params))
+            t.set_user_attr("mean_kl", kl)
+            t.set_user_attr("sparrow_stats", dict(feedback_clipped=2))
+            study.tell(t, [rate, kl])
+        if resume:
+            study = optuna.load_study(study_name=study.study_name, storage=study._storage)
+        monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
+        session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, apply=str,
+                     restore=lambda: None, sparrow_stats={})
+        propose = schedule.scheduler(session, None, 888, max_kld=.1)
+        trial = study.ask()
+        trial.set_user_attr("sparrow_pilot", [
+            dict(trial=0, matches=score, draws=320), dict(trial=1, matches=224, draws=320)])
+        p = propose(trial)
+        assert len(study.trials) == 3
+        assert trial.user_attrs["phase_reason"] == "window_limit"
+        parent = trial.user_attrs["sparrow_parent"]
+        assert p == dict(plan[parent], window_limit=p["window_limit"])
+        assert p["window_limit"] < .6
+        return parent, p
+
+    assert run(292) == run(292, resume=True)
+    assert run(292)[0] == 0
+    assert run(190)[0] == 1

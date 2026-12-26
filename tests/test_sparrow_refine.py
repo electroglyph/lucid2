@@ -62,3 +62,49 @@ def test_failed_slide_shrinks_at_strict_limit_preserving_rendering():
     q, n, kind = refine(rows, rows, .01)
     assert kind == "slide_step" and n == 0
     assert q == dict(rows[0].user_attrs["parameters"], slide=.5)
+
+
+def capped(number, score, loss, source=4, **options):
+    row = obs(number, score, loss, source=source, location=number, span=2,
+              writers=[[source, 0], [source - 1, 0]], answer_boundary=True,
+              window_limit=.6, column_fraction=.075, **options)
+    row.user_attrs["sparrow_stats"] = {"feedback_clipped": 2}
+    return row
+
+
+def test_capped_boundary_follows_paired_winner_and_rejections():
+    from lucid2.search.sparrow_refine import refine
+
+    a, b = capped(0, .91, .91), capped(1, .81, .21, source=7)
+    rows = [a, b]
+    pilot = [dict(trial=0, matches=292, draws=320), dict(trial=1, matches=224, draws=320)]
+    b.user_attrs["sparrow_pilot"] = pilot
+    plan = [t.user_attrs["parameters"] for t in rows]
+    move = lambda: refine(rows, rows, .01, plan=plan)
+    q, parent, kind = move()
+    assert parent == 0 and kind == "window_limit"
+    assert q == dict(plan[0], window_limit=q["window_limit"]) and 0 < q["window_limit"] < .6
+    b.user_attrs["rejected"] = [q]
+    q, parent, kind = move()
+    assert parent == 0 and kind == "column_fraction"
+    assert q == dict(plan[0], column_fraction=q["column_fraction"]) and q["column_fraction"] > .075
+    pilot[0]["matches"] = 224
+    assert move()[1] == 1
+    b.user_attrs["mean_kl"] = .01
+    assert move()[1] == 0
+    a.user_attrs["sparrow_stats"]["feedback_clipped"] = 0
+    assert move()[2] == "writer_prune"
+
+
+def test_capped_subset_moves_source_only_to_matching_window():
+    from lucid2.search.sparrow_refine import refine
+
+    row = capped(0, .9, .5)
+    p = row.user_attrs["parameters"]
+    p.update(source=5, span=3, subset=[[5, 0], *p["writers"]], strength=2.5)
+    other = capped(1, .5, .1).user_attrs["parameters"]
+    q, parent, kind = refine([row], [row], .01, plan=[other])
+    assert (parent, kind) == (0, "boundary_source")
+    assert q == dict(other, strength=2.5)
+    for wrong in (dict(other, writers=[[4, 1]]), dict(other, answer_boundary=False)):
+        assert refine([row], [row], .01, plan=[wrong])[2] == "window_limit"

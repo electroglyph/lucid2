@@ -15,7 +15,7 @@ from .balance import Observation, observations, confidence, deployed_sites, unce
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
-SPARROW_REFINEMENT = 4
+SPARROW_REFINEMENT = 5
 BASE_EXHAUSTED = "No distinct base edit available"
 
 
@@ -1545,7 +1545,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 and any(t.user_attrs.get("phase") == "refinement" for t in done)):
             from .sparrow_refine import refine
 
-            local_move = refine(done, [*history, trial], max_kld, session=session)
+            local_move = refine(
+                done, [*history, trial], max_kld, session=session,
+                plan=token_plan if explore else (),
+            )
             if local_move:
                 probe = local_move[0]
         if not planned and adaptive and probe is None and propose.update_limit:
