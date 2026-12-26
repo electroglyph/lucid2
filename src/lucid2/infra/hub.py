@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from . import ternary
 from .credentials import check_credentials
 from .model_code import checkpoint_sources
-from .weight_format import INDEXES, PACKING, WEIGHTS, verify_staged
+from .weight_format import INDEXES, PACKING, WEIGHTS, packed_identity, verify_staged
 
 _INFERENCE_FILES = {
     "generation_config.json",
@@ -223,8 +223,12 @@ def push_model_to_hub(
             journal.parent.mkdir(exist_ok=True)
             shutil.copyfile(journal_path, journal)
         verify_staged(source, Path(tmp), source_model)
-        if ternary.supports(Path(tmp)):
-            ternary.verify(Path(tmp))
+        pack = Path(tmp) / "pack.json"
+        if pack.is_file() and (
+            (Path(tmp) / "SHA256SUMS").is_file()
+            or json.loads(pack.read_bytes()).get("format") in (ternary.FORMAT, "pack-of-pups")
+        ):
+            packed_identity(Path(tmp))
         if upload_lora:
             adapter = source / "lora"
             if adapter.is_symlink() or not adapter.is_dir():

@@ -439,3 +439,40 @@ def test_index_covers_each_tensor_in_referenced_shards_once(tmp_path, damage):
     with pytest.raises(ValueError, match="index"):
         push_model_to_hub(tmp_path, "org/repo", source_model=tmp_path, api=api)
     api.create_repo.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["lookup", "weights", "missing", None])
+def test_packed_publication_verifies_payload_before_contacting_hub(tmp_path, damage):
+    import hashlib
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    shard = "shared.safetensors"
+    table = "lookup/table.dat"
+    (tmp_path / "lookup").mkdir()
+    (tmp_path / table).write_bytes(b"12345678")
+    write_safetensors_file(tmp_path / shard, {"w": ("U8", [1], b"x")})
+    (tmp_path / "pack.json").write_text(json.dumps(dict(
+        format="pack-of-pups", version=2, files=[shard],
+        lookup={"k": table}, lookup_shape=[2, 10],
+    )))
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(
+        f"{hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()}  {name}\n"
+        for name in (shard, table, "pack.json")
+    ))
+    (tmp_path / "s3.json").write_text(json.dumps({"source_weight_format": fingerprint(tmp_path)}))
+    if damage == "lookup":
+        (tmp_path / table).write_bytes(b"87654321")
+    elif damage == "weights":
+        write_safetensors_file(tmp_path / shard, {"w": ("U8", [1], b"y")})
+    elif damage == "missing":
+        sums.unlink()
+    api = Mock()
+    api.list_repo_files.return_value = []
+    if damage:
+        with pytest.raises((ValueError, FileNotFoundError), match="checksum|SHA256SUMS"):
+            push_model_to_hub(tmp_path, "org/model", api=api)
+        api.create_repo.assert_not_called()
+    else:
+        push_model_to_hub(tmp_path, "org/model", api=api)
+        api.upload_folder.assert_called_once()

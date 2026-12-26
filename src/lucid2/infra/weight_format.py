@@ -178,3 +178,26 @@ def verify_staged(source, stage, original):
         raise ValueError(
             "Staged weight format differs from the original checkpoint. Upload cancelled."
         )
+
+
+def packed_identity(path):
+    """Verify all checksummed files before loading or publishing a packed archive."""
+    if ternary.supports(path):
+        return ternary.verify(path)
+
+    checks = (path / "SHA256SUMS").read_bytes()
+    names = set()
+    for entry in checks.decode().splitlines():
+        expected, name = entry.split("  ", 1)
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError("Invalid archive path")
+        if name in names:
+            raise ValueError(f"Duplicate packed checksum for {name}")
+        names.add(name)
+        if ternary.checksum(path / name) != expected:
+            raise ValueError(f"Invalid packed checksum for {name}")
+    meta = json.loads((path / "pack.json").read_bytes())
+    required = {"pack.json", *ternary.packed_files(meta), *meta.get("lookup", {}).values()}
+    if missing := required - names:
+        raise ValueError(f"Missing packed checksums for {sorted(missing)}")
+    return hashlib.sha256(checks).hexdigest()

@@ -91,12 +91,14 @@ def test_packed_archive_rebuilds_checksums_and_lookup(tmp_path):
     )
     for folder, v in ((src, 0), (stage, 1)):
         save_file({"x": torch.tensor([v])}, folder / "shared.safetensors")
-    names = ["pack.json", "shared.safetensors", "lookup/table.dat"]
+    (src / "README.md").write_text("old model card")
+    names = ["pack.json", "shared.safetensors", "lookup/table.dat", "README.md"]
     (src / "SHA256SUMS").write_text(
         "".join(f"{digest(src / name)}  {name}\n" for name in names)
     )
     build(src, stage, {"checkpoint": checkpoint_id(src)}, NS())
     assert main(["apply-edit", str(src), str(stage / NAME), "--out", str(dest)]) == 0
+    (dest / "README.md").write_text("new model card")
     assert checkpoint_id(dest) != checkpoint_id(src)
     assert (dest / "lookup/table.dat").read_bytes() == b"frozen"
     with pytest.raises(FileExistsError):

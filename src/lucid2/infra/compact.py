@@ -286,7 +286,10 @@ def apply_compact_edit(source, artifact, output):
             ternary.write_checksums(stage)
         elif (stage / "pack.json").is_file():
             sums = stage / "SHA256SUMS"
-            names = [line.split("  ", 1)[1] for line in sums.read_text().splitlines()]
+            names = [
+                name for line in sums.read_text().splitlines()
+                if (name := line.split("  ", 1)[1]) != "README.md"
+            ]
             sums.write_text(
                 "".join(f"{digest(stage / name)}  {name}\n" for name in names)
             )

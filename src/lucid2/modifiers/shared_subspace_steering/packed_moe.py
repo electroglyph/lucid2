@@ -305,8 +305,9 @@ class PackedMoE:
             if not torch.equal(value, self.shared(key)):
                 changes[q], changes[s] = self.export_groups(key, value.detach().cpu())
         names = [
-            line.split("  ", 1)[1]
+            name
             for line in (self.folder / "SHA256SUMS").read_text().splitlines()
+            if (name := line.split("  ", 1)[1]) != "README.md"
         ]
         target.mkdir(parents=True, exist_ok=True)
         if any(

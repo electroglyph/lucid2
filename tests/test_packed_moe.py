@@ -271,8 +271,9 @@ def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
         tmp_path / files[0],
     )
     save_file({"bank": torch.arange(128, dtype=torch.uint8)}, tmp_path / files[1])
+    (tmp_path / "README.md").write_text("original")
     (tmp_path / "SHA256SUMS").write_text(
-        "".join(f"unused  {n}\n" for n in [*files, "pack.json"])
+        "".join(f"unused  {n}\n" for n in [*files, "pack.json", "README.md"])
     )
     pack = PackedMoE(tmp_path, "cpu")
     model = torch.nn.Linear(128, 2, bias=False, dtype=torch.bfloat16)
@@ -327,5 +328,9 @@ def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
             model.weight.copy_(scored)
     out = tmp_path / "out"
     pack.save(model, out)
+    from lucid2.search.runner import packed_identity
+
+    (out / "README.md").write_text("new model card")
+    assert packed_identity(out)
     assert (out / files[1]).read_bytes() == (tmp_path / files[1]).read_bytes()
     assert torch.equal(PackedMoE(out, "cpu").shared("weight"), scored)
