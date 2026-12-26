@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid2-toolkit"
-version = "0.17.11"
+version = "0.17.12"
 description = "Shared Subspace Steering for language models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -44,6 +44,7 @@ search = []
 hf = []
 torch = []
 gguf = ["gguf>=0.14"]
+fla = ["fla-core>=0.6.2"]
 all = ["gguf>=0.14"]
 dev = [
     "pytest>=8.0",

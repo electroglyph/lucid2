@@ -235,9 +235,18 @@ def backends(model):
 def flash_kernels(device):
     import torch
 
-    if device is None or torch.version.hip or torch.cuda.get_device_capability(device)[0] < 8:
+    if device is None or device.type != "cuda":
+        return ()
+    if not torch.version.hip and torch.cuda.get_device_capability(device)[0] < 8:
         return ()
     try:
+        if torch.version.hip:
+            # FLA checks the active Triton target. HIP capability numbers
+            # cannot be compared to CUDA compute capability.
+            from fla.utils import IS_AMD
+
+            if not IS_AMD:
+                return ()
         from fla import __version__
         from fla.ops.gated_delta_rule import (
             chunk_gated_delta_rule as chunk,
@@ -260,13 +269,22 @@ def flash_delta(fn, q, k, v, g, beta, state, final):
 
     from .gated_delta import supported
 
-    if not supported(q, k, v, g, beta, state) or torch.cuda.get_device_capability(q.device)[0] < 8:
+    if not supported(q, k, v, g, beta, state):
         return None
+    if not torch.version.hip and torch.cuda.get_device_capability(q.device)[0] < 8:
+        return None
+    from triton.errors import TritonError
+
     with torch.cuda.device(q.device):
-        return fn(
-            q, k, v, g=g, beta=beta, initial_state=state,
-            output_final_state=final, use_qk_l2norm_in_kernel=True, state_v_first=False,
-        )
+        try:
+            return fn(
+                q, k, v, g=g, beta=beta, initial_state=state,
+                output_final_state=final, use_qk_l2norm_in_kernel=True, state_v_first=False,
+            )
+        except TritonError:
+            # A valid layout can still exceed a target's kernel resources.
+            # Leave device faults and PyTorch allocation errors visible.
+            return None
 
 
 def flash_step(fn, q, k, v, g, beta, state):

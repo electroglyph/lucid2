@@ -625,13 +625,16 @@ def test_recurrent_fallback_preserves_beta_keyword(options):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
 @torch.no_grad()
-def test_flash_delta_cache():
+@pytest.mark.parametrize("dtype,width,values", [
+    ("bfloat16", 64, 128), ("float16", 32, 48), ("bfloat16", 128, 64)
+])
+def test_flash_delta_cache(dtype, width, values):
     pytest.importorskip("fla.ops.gated_delta_rule")
     from lucid2.modifiers.shared_subspace_steering import fast_decode as fast
 
     kernels = fast.flash_kernels(torch.device("cuda"))
     if not kernels:
-        pytest.skip("requires compatible CUDA and FLA")
+        pytest.skip("requires compatible CUDA or ROCm with FLA")
     _, chunk, step = kernels
     def unexpected(*args, **kwargs):
         pytest.fail("unexpected fallback")
@@ -644,8 +647,8 @@ def test_flash_delta_cache():
     torch.manual_seed(41)
     state = None
     for n, run, fn in [(65, prefill, chunk), (1, decode, step)]:
-        q, k = torch.randn(2, 2, n, 2, 64, device="cuda", dtype=torch.bfloat16)
-        v = torch.randn(2, n, 4, 128, device="cuda", dtype=q.dtype)
+        q, k = torch.randn(2, 2, n, 2, width, device="cuda", dtype=getattr(torch, dtype))
+        v = torch.randn(2, n, 4, values, device="cuda", dtype=q.dtype)
         g = -torch.rand(2, n, 4, device="cuda")
         beta = torch.rand_like(g).to(q)
         opts = dict(initial_state=state, output_final_state=True, use_qk_l2norm_in_kernel=True)
@@ -654,7 +657,7 @@ def test_flash_delta_cache():
         out, new = run(q, k, v, g, beta, **opts)
         if old is not None:
             assert torch.equal(state, old)
-        assert new.shape == (2, 4, 64, 128) and new.dtype == torch.float32
+        assert new.shape == (2, 4, width, values) and new.dtype == torch.float32
         assert torch.equal(new, cache) and torch.equal(out, expected)
 
         # Independent FP32 recurrence checks grouped heads and cache orientation.
@@ -669,7 +672,7 @@ def test_flash_delta_cache():
             key = k[:, i, :, :, None]
             error = v[:, i].float() - (ref * key).sum(-2)
             ref = ref + key * (error * beta[:, i, :, None]).unsqueeze(-2)
-            outputs.append((ref * q[:, i, :, :, None]).sum(-2) / 8)
+            outputs.append((ref * q[:, i, :, :, None]).sum(-2) / width**0.5)
         for actual, target in ((new, ref), (out.float(), torch.stack(outputs, 1))):
             assert (actual - target).norm() < 0.01 * target.norm()
         state = new
@@ -697,3 +700,15 @@ def test_optional_flash_import(monkeypatch):
     assert not flash_kernels(device)
     ops.fused_recurrent_gated_delta_rule = kernel
     assert flash_kernels(device) == ("test", kernel, kernel)
+
+    # HIP exposes CUDA-style device APIs, but CUDA architecture numbers
+    # do not describe its kernel support.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 0))
+    assert not flash_kernels(device)
+    monkeypatch.setattr(torch.version, "hip", "test")
+    backend = SimpleNamespace(IS_AMD=False)
+    monkeypatch.setitem(sys.modules, "fla.utils", backend)
+    assert not flash_kernels(device)
+    backend.IS_AMD = True
+    assert flash_kernels(device) == ("test", kernel, kernel)
+    assert not flash_kernels(torch.device("cpu"))

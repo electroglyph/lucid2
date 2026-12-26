@@ -38,6 +38,7 @@ def dependencies():
         "safetensors",
         "accelerate",
         "triton",
+        "fla-core",
         "mistral-common",
         "tokenizers",
         "gguf",

@@ -333,7 +333,7 @@ def test_hybrid_generation_dispatch(monkeypatch, use_flash):
     if use_flash:
         kernels = fast_decode.flash_kernels(model.device)
         if not kernels:
-            pytest.skip("requires compatible CUDA and FLA")
+            pytest.skip("requires compatible CUDA or ROCm with FLA")
         version, chunk, step = kernels
         flash = version, record(chunk, "prefill"), record(step, "decode")
     else:
@@ -1129,3 +1129,29 @@ def test_channel_last_short_history():
             original = window[:, 1:]
             assert torch.equal(conv_step.history_step(x, history, w), expected)
             assert torch.equal(original, history)
+
+
+@torch.no_grad()
+def test_flash_resource_limit_uses_native_delta():
+    from triton.runtime.errors import OutOfResources
+    from lucid2.modifiers.shared_subspace_steering import fast_decode, gated_delta
+
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(True)
+        raise OutOfResources(2, 1, "shared memory")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected reference fallback")
+
+    q, k, v = torch.randn(3, 1, 8, 2, 64, device="cuda", dtype=torch.float16)
+    g = -torch.rand(1, 8, 2, device=q.device)
+    args = q, k, v, g, g.sigmoid()
+    opts = dict(use_qk_l2norm_in_kernel=True, output_final_state=True)
+    run = fast_decode.dispatch_prefill(unexpected, gated_delta.prefill, unavailable)
+    expected = gated_delta.prefill(*args, **opts)
+    actual = run(*args, **opts)
+    assert calls == [True]
+    for a, b in zip(actual, expected, strict=True):
+        assert torch.equal(a, b)

@@ -2,6 +2,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.12
+
+- Enabled optional Flash Linear Attention for grouped gated delta prefill and cached decoding on ROCm. Added the `fla` extra and a fallback for Triton kernel compilation and resource errors.
+
 ## 0.17.11
 
 - Fixed compact edit reconstruction with low-precision factors and first-token KL on backends that expose only specialized logits.
