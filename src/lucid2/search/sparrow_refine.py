@@ -220,10 +220,33 @@ def _slide(t, rows, limit):
 
 
 def _boundary_moves(parent, plan):
-    """Change one coordinate while keeping the deployed writer subset fixed."""
+    """Compare discovered branches and individual controls on the retained layers."""
     from ..modifiers.shared_subspace_steering import DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT
 
     p = parent.user_attrs["parameters"]
+    # A pruned window can have a downstream source. Keep that contrast
+    # and the same layer omissions when adding the complementary branch.
+    if p.get("branches") != "mixed" and "attention_group" not in p:
+        layers = {i for i, _ in p["writers"]}
+        for window in plan:
+            if (window.get("branches") != "mixed" or "window_limit" not in window
+                    or not window.get("answer_boundary")
+                    or any(window.get(k) != p.get(k) for k in ("source", "span", "storage_policy"))):
+                continue
+            # Slot zero is attention. Keep omitted feed-forward sites out
+            # even if another output on their layer survived pruning.
+            add_attention = p.get("branches") == "feed_forward"
+            writers = [w for w in window["writers"] if w[0] in layers
+                       and (w in p["writers"] or (w[1] == 0) == add_attention)]
+            if len(writers) <= len(p["writers"]) or [w for w in writers if w in p["writers"]] != p["writers"]:
+                continue
+            q = dict(p, branches="mixed", writers=writers, location=window["location"])
+            q.pop("subset", None)
+            if writers != window["writers"]:
+                q["subset"] = window["writers"]
+            yield "boundary_mixed", q
+            break
+
     newest = max(i for i, _ in p["writers"])
     if newest != p["source"]:
         # Omitting a writer can leave the contrast measured downstream.

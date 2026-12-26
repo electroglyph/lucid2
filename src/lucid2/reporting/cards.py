@@ -795,7 +795,8 @@ def _run_summary(row, table, trials=()):
             if pairs:
                 lines.append(f"- **Completed SPARROW gate comparisons** {pairs}")
             comparisons = Counter(t.get("phase_reason") for t in trials)
-            for reason, label in (("boundary_source", "source"), ("window_limit", "norm budget"),
+            for reason, label in (("boundary_mixed", "mixed branch"), ("boundary_source", "source"),
+                                  ("window_limit", "norm budget"),
                                   ("column_fraction", "column fraction")):
                 if comparisons[reason]:
                     lines.append(f"- **Completed SPARROW {label} comparisons** {comparisons[reason]}")

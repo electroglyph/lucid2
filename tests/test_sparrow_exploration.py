@@ -24,7 +24,7 @@ def history(rows, phase="startup"):
     return study
 
 
-def next_edit(monkeypatch, study, plan, policy=5, apply=str, **kw):
+def next_edit(monkeypatch, study, plan, policy=schedule.SPARROW_REFINEMENT, apply=str, **kw):
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
     session = NS(sparrow_refinement=policy, apply=apply, restore=lambda: None, sparrow_stats={})
     propose = schedule.scheduler(session, None, 888, max_kld=.1)
@@ -151,7 +151,7 @@ def test_strength_respects_previous_measured_upper_bound(monkeypatch):
     study = history([(plan[0], .375, .002), (plan[1], 0., .05)])
     measures = iter([.12, .04])
     trial = study.ask()
-    session = NS(sparrow_refinement=5, apply=str, restore=lambda: None, sparrow_stats={})
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, apply=str, restore=lambda: None, sparrow_stats={})
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
     propose = schedule.scheduler(session, None, 888, max_kld=.1)
     p = propose(trial, probe_kl=lambda _: next(measures))
@@ -203,11 +203,12 @@ def test_gate_history_requires_identical_non_gate_settings(monkeypatch):
 
 
 @pytest.mark.parametrize("remote", [False, True])
-def test_unsupported_policy_fails_before_checkpoint_loading(tmp_path, monkeypatch, remote):
+@pytest.mark.parametrize("policy", [3, 4, 5])
+def test_unsupported_policy_fails_before_checkpoint_loading(tmp_path, monkeypatch, remote, policy):
     from lucid2.search import runner
 
     (tmp_path / "config.json").write_text("{}")
-    data = {"study": "test", "architecture" if remote else "projection_bindings": {"sparrow_refinement": 3}}
+    data = {"study": "test", "architecture" if remote else "projection_bindings": {"sparrow_refinement": policy}}
     monkeypatch.setattr(runner, "has_journal", lambda _: not remote)
     monkeypatch.setattr(runner, "ranking", lambda _: data)
     monkeypatch.setattr(runner, "checkpoint_id", lambda _: pytest.fail("already reading weights"))
@@ -216,10 +217,16 @@ def test_unsupported_policy_fails_before_checkpoint_loading(tmp_path, monkeypatc
                           recovery=data if remote else None)
 
 
-def test_paired_boundary_move_keeps_budget_and_resumes(monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_paired_boundary_move_keeps_budget_and_resumes(monkeypatch, mixed):
     plan = [dict(window(i, i + 10), gate=0., passes=1, answer_boundary=True,
                  window_limit=.6, column_fraction=.075) for i in range(2)]
     rows = [(plan[0], .91, .091), (plan[1], .81, .021)]
+    if mixed:
+        for p in plan[:2]:
+            writers = [[i, j] for i, _ in p["writers"] for j in (0, 1)]
+            plan.append(dict(p, branches="mixed", writers=writers, location=p["location"] + 2))
+            rows.append((dict(plan[-1], strength=2.), .2, .03))
 
     def run(score, resume=False):
         study = optuna.create_study(directions=["maximize", "minimize"])
@@ -241,11 +248,15 @@ def test_paired_boundary_move_keeps_budget_and_resumes(monkeypatch):
         trial.set_user_attr("sparrow_pilot", [
             dict(trial=0, matches=score, draws=320), dict(trial=1, matches=224, draws=320)])
         p = propose(trial)
-        assert len(study.trials) == 3
-        assert trial.user_attrs["phase_reason"] == "window_limit"
+        assert len(study.trials) == len(rows) + 1
         parent = trial.user_attrs["sparrow_parent"]
-        assert p == dict(plan[parent], window_limit=p["window_limit"])
-        assert p["window_limit"] < .6
+        if mixed:
+            assert trial.user_attrs["phase_reason"] == "boundary_mixed"
+            assert p == plan[parent + 2]
+        else:
+            assert trial.user_attrs["phase_reason"] == "window_limit"
+            assert p == dict(plan[parent], window_limit=p["window_limit"])
+            assert p["window_limit"] < .6
         return parent, p
 
     assert run(292) == run(292, resume=True)

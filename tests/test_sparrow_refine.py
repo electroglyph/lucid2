@@ -108,3 +108,48 @@ def test_capped_subset_moves_source_only_to_matching_window():
     assert q == dict(other, strength=2.5)
     for wrong in (dict(other, writers=[[4, 1]]), dict(other, answer_boundary=False)):
         assert refine([row], [row], .01, plan=[wrong])[2] == "window_limit"
+
+
+def test_boundary_mixed_moves_follow_paired_parent_and_preserve_omissions():
+    from lucid2.search.sparrow_refine import refine
+
+    a, b = capped(0, .9, .5), capped(1, .7, .2, source=9)
+    p = a.user_attrs["parameters"]
+    p.update(source=5, span=3, subset=[[5, 0], *p["writers"]], gate=.2, strength=1.7)
+    mixed = dict(p, location=13, branches="mixed", strength=1., gate=.3,
+                 writers=[[i, j] for i in (5, 4, 3) for j in (0, 1)])
+    mixed.pop("subset")
+    evidence = [dict(trial=0, matches=92, draws=100), dict(trial=1, matches=83, draws=100)]
+    b.user_attrs["sparrow_pilot"] = evidence
+    rows = [a, b]
+
+    def move(window):
+        return refine(rows, rows, .01, plan=[window])
+
+    q, n, kind = move(mixed)
+    assert (n, kind) == (0, "boundary_mixed")
+    assert q == dict(mixed, writers=mixed["writers"][2:], subset=mixed["writers"], gate=.2, strength=1.7)
+    for wrong in (dict(mixed, source=6), dict(mixed, writers=mixed["writers"][:-2]),
+                  dict(mixed, answer_boundary=False), dict(mixed, storage_policy="exact")):
+        assert move(wrong)[2] == "window_limit"
+    evidence[0]["matches"] = 80
+    assert move(mixed)[1:] == (1, "window_limit")
+    evidence[0]["matches"] = 92
+    b.user_attrs["rejected"] = [q]
+    assert move(mixed)[2] == "window_limit"
+
+
+def test_boundary_mixed_move_from_feed_forward_keeps_discovered_order():
+    from lucid2.search.sparrow_refine import refine
+
+    row = capped(0, .9, .5, branches="feed_forward", storage_policy="exact")
+    p = row.user_attrs["parameters"]
+    p["writers"] = [[4, 1], [3, 1]]
+    mixed = dict(p, branches="mixed", writers=[[4, 0], [4, 1], [3, 0], [3, 1]], location=4)
+    assert refine([row], [row], .01, plan=[mixed]) == (mixed, 0, "boundary_mixed")
+    full = [[4, 0], [4, 1], [4, 2], [3, 0], [3, 1]]
+    p["subset"] = [[4, 1], [4, 2], [3, 1]]
+    q, _, kind = refine([row], [row], .01, plan=[dict(mixed, writers=full)])
+    assert kind == "boundary_mixed" and q == dict(mixed, subset=full)
+    row.user_attrs["parameters"] = mixed
+    assert refine([row], [row], .01, plan=[mixed])[2] == "window_limit"

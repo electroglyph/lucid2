@@ -15,7 +15,7 @@ from .balance import Observation, observations, confidence, deployed_sites, unce
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
-SPARROW_REFINEMENT = 5
+SPARROW_REFINEMENT = 6
 BASE_EXHAUSTED = "No distinct base edit available"
 
 

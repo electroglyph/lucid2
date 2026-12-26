@@ -232,6 +232,10 @@ def test_search_and_reporting(monkeypatch):
     assert "3 attempts allocated for screening, 1 completed" in card
     assert "Distinct SPARROW windows screened** 1" in card
     assert "**Gate** disabled" in card
+    assert "Completed SPARROW mixed branch comparisons" not in card
+    assert "Completed SPARROW mixed branch comparisons** 1" in s3_card(
+        row, [dict(row, phase_reason="boundary_mixed", sparrow_parent=0)]
+    )
     assert "Completed SPARROW norm budget comparisons" not in card
     assert "Completed SPARROW norm budget comparisons** 1" in s3_card(
         row, [dict(row, phase_reason="window_limit", sparrow_parent=0)]
@@ -1630,7 +1634,7 @@ def test_capture_recovers_malformed_checksum(tmp_path):
     assert capture_group(*args, lambda: pytest.fail("cache miss"))[0].item() == 0
 
 
-@pytest.mark.parametrize("policy", [1, 2, 5])
+@pytest.mark.parametrize("policy", [1, 2, 6])
 def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, policy):
     pytest.importorskip("optuna")
     from lucid2.search import study, audit
@@ -1668,7 +1672,7 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, pol
     assert [t["trial"] for t in sorted(pilots, key=lambda t: t["trial"])] == [4, 8]
     checkpoint = audit.payload(report)
     assert checkpoint["architecture"]["sparrow_refinement"] == policy
-    if policy == 5:
+    if policy == 6:
         pair = next(t for t in checkpoint["trials"] if t["phase_reason"] == "gate_pair")
         parent = next(t for t in report["trials"] if t["trial"] == pair["sparrow_parent"])
         assert pair["parameters"] == dict(parent["parameters"], gate=0.)
