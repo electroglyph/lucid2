@@ -214,6 +214,98 @@ def _fit_groups(target, packed, scale, offset, *, anchor=None):
     )
 
 
+def _correct(stock, target, basis, fitted, packed, scale, offset):
+    """Select codes column by column on the fitted fractional grid."""
+    initial = target - fitted.float()
+    projected = basis.T @ initial
+    best_axis = projected.square().sum(0)
+    best_total = initial.square().sum(0)
+    # No extra reconstruction error beyond the cost of leaving stock alone.
+    budget = (target - stock.float()).square().sum(0)
+    correction = basis @ projected
+    codes = torch.stack((packed & 15, packed >> 4), -1).flatten(1)
+    s, o = scale.float().unsqueeze(-1), offset.float().unsqueeze(-1)
+    changed = torch.zeros_like(best_axis, dtype=torch.bool)
+    for step in (0.25, 0.5):
+        x = (target + step * correction).view(*scale.shape, 256)
+        q = (x / s - o).round().clamp_(0, 15)
+        candidate = ((q + o) * s).flatten(1).bfloat16()
+        error = target - candidate.float()
+        axis = (basis.T @ error).square().sum(0)
+        total = error.square().sum(0)
+        use = (axis < best_axis) & (total <= budget) & (total + axis < best_total + best_axis)
+        changed |= use
+        best_axis = torch.where(use, axis, best_axis)
+        best_total = torch.where(use, total, best_total)
+        codes = torch.where(use, q.flatten(1).byte(), codes)
+        fitted = torch.where(use, candidate, fitted)
+    return fitted, codes[:, ::2] | (codes[:, 1::2] << 4), changed
+
+
+def _fit_direction(stock, target, basis, parts, limit):
+    """Fit whole output directions in bounded, group-aligned column tiles."""
+    if not torch.isfinite(target).all() or not torch.isfinite(basis).all():
+        raise ValueError("Nonfinite fractional Q4 target or basis")
+    # A thin SVD drops dependent directions without inventing extra axes.
+    u, singular, _ = torch.linalg.svd(basis.float(), full_matrices=False)
+    q = u[:, singular > singular.max() * max(basis.shape) * torch.finfo(u.dtype).eps]
+    q = q.contiguous()
+    result = torch.empty_like(stock)
+    encoded = tuple(torch.empty_like(t) for t in parts)
+    energy = torch.empty_like(parts[1], dtype=torch.float64)
+    benefit = torch.empty_like(energy)
+    corrected = torch.zeros(stock.size(1), device=stock.device, dtype=torch.bool)
+    base = torch.linalg.vector_norm(stock, dtype=torch.float64).square()
+    bound = None if limit is None else limit ** 2 * base
+    # One retry with the measured overshoot as a scale estimate. Keep the
+    # original stock as the reference for both fitting and the final bound.
+    gain = 1.0
+    for attempt in range(2):
+        for j in range(energy.size(1)):
+            cols = slice(256 * j, 256 * (j + 1))
+            packed = slice(128 * j, 128 * (j + 1))
+            group = slice(j, j + 1)
+            w = stock[:, cols]
+            x = target[:, cols]
+            if attempt:
+                x = torch.lerp(w.float(), x, gain)
+            fitted, codes, s, o = _fit_groups(
+                x, parts[0][:, packed], parts[1][:, group], parts[2][:, group]
+            )
+            fitted, codes, corrected[cols] = _correct(w, x, q, fitted, codes, s, o)
+            result[:, cols] = fitted
+            encoded[0][:, packed] = codes
+            encoded[1][:, group] = s
+            encoded[2][:, group] = o
+            delta = fitted.float() - w.float()
+            energy[:, j] = delta.square().sum(1, dtype=torch.float64)
+            if attempt:
+                benefit[:, j] = (delta * (2 * (target[:, cols] - w.float()) - delta)).sum(1)
+        total = energy.sum()
+        if bound is None or total <= bound:
+            break
+        gain = (bound / total).sqrt().float()
+
+    if bound is not None and total > bound:
+        # Rounding is discontinuous. Retain whole groups in descending order
+        # of reconstruction improvement per unit of squared change.
+        order = (benefit / energy.clamp_min(1e-30)).flatten().argsort(descending=True, stable=True)
+        keep = energy.flatten()[order].cumsum(0) <= bound
+        keep = torch.zeros_like(keep).scatter_(0, order, keep).view_as(energy)
+        for dest, original in zip(encoded, parts, strict=True):
+            view = dest.view(*energy.shape, -1)
+            view.copy_(torch.where(keep[..., None], view, original.view_as(view)))
+        for j, block in enumerate(result.split(256, dim=1)):
+            original = stock[:, 256 * j:256 * (j + 1)]
+            block.copy_(torch.where(keep[:, j:j + 1], block, original))
+        total = energy.masked_fill(~keep, 0).sum()
+    return result, encoded, {
+        "q4_corrected_columns": int(corrected.sum()),
+        "cap_adjusted": bool(attempt),
+        "deployed_update_ratio": float((total / base.clamp_min(1e-30)).sqrt()),
+    }
+
+
 class PackedQ4:
     """Project every S³ write onto the source grid format before scoring."""
 
@@ -238,7 +330,7 @@ class PackedQ4:
             ):
                 module.s3_project = partial(self.project, name)
 
-    storage_version = "fractional-q4-v1"
+    storage_version = "fractional-q4-v2"
 
     @staticmethod
     def composition_keys(name):
@@ -273,6 +365,20 @@ class PackedQ4:
             torch.equal(v.cpu(), self.files[self.index[k]].get_tensor(k))
             for k, v in zip(keys, writer.parts(), strict=True)
         )
+
+    def project_fit(self, module, stock, target, basis, limit, *, preview=False):
+        """A preview for backfitting must never become part of an export."""
+        (name,) = module.s3_project.args
+        keys = self.composition_keys(name)
+        parts = module.parts()
+        result, encoded, details = _fit_direction(stock, target, basis, parts, limit)
+        if self.record and not preview:
+            if torch.equal(result, stock):
+                for key in keys:
+                    self.edited.pop(key, None)
+            else:
+                self.edited.update({k: v.cpu() for k, v in zip(keys, encoded, strict=True)})
+        return result, details
 
     def project_refinement(self, module, target, *, rows=None):
         (name,) = module.s3_project.args
@@ -505,6 +611,18 @@ def load_fractional(path, stack):
         model.generation_config = GenerationConfig.from_pretrained(
             path, local_files_only=True
         )
+    recipe = path / "qat_quantization_spec.json"
+    if recipe.is_file():
+        from hashlib import sha256
+
+        from .q4_runtime import install
+
+        spec = json.loads(recipe.read_text())
+        install(model, spec)
+        runtime = {k: spec[k] for k in ("activations", "kv_cache") if k in spec}
+        if runtime:
+            digest = sha256(json.dumps(runtime, sort_keys=True).encode()).hexdigest()
+            codec.storage_version += "-qat-" + digest
     model.s3_codec = codec
     _adapt_hybrid_cache(model)
     return model.to(device).eval(), AutoTokenizer.from_pretrained(

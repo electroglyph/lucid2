@@ -1395,6 +1395,16 @@ class Session:
 
                 updated, stats = deploy(w, target, *grid, basis)
                 self.writer_stats[f"{i}.{j}"].update(stats)
+            elif basis is not None and hasattr(self.codec, "project_fit"):
+                limit = None
+                if p["fit"] == "sparrow" or p.get("residual_fit"):
+                    limit = DEFAULT_UPDATE_LIMIT
+                elif p["fit"] == "regression" and "center" in p:
+                    limit = p.get("update_limit", DEFAULT_UPDATE_LIMIT)
+                updated, details = self.codec.project_fit(
+                    self.writers[i][j], w, target, basis, limit
+                )
+                self.writer_stats[f"{i}.{j}"].update(details)
             elif self.codec is not None:
                 updated = self.codec.project_refinement(self.writers[i][j], target)
             else:

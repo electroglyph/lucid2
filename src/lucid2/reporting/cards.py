@@ -339,7 +339,10 @@ def _sparrow_lines(params, capture):
             i, j = item["site"]
             lines.append(f"  - Writer {i}.{j} · {item['visits']} visits · {item['taps']} taps")
     elif params.get("clip_feedback"):
-        lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
+        if capture and capture.get("encoded_feedback"):
+            lines.append("- **Encoding feedback** Each pass uses the decoded writer change after applying the norm limit.")
+        else:
+            lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
         if capture and "feedback_clipped" in capture:
             lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")
     if params.get("axis_modes"):
@@ -496,6 +499,16 @@ def _method_lines(row, title, modes):
                 gains = sorted({active[k]["applied"] for k in sites if "applied" in active[k]})
                 if gains:
                     lines.append("- **Applied strengths** " + ", ".join(f"{v:.6g}" for v in gains))
+        fitted = [v for v in active.values() if "q4_corrected_columns" in v]
+        if fitted and not spec:
+            corrected = sum(v["q4_corrected_columns"] for v in fitted)
+            adjusted = sum(v["cap_adjusted"] for v in fitted)
+            peak = max(v["deployed_update_ratio"] for v in fitted)
+            lines.append(
+                f"- **Fractional Q4** Selected direction-aware rounding for {corrected} columns. "
+                f"Reapplied the norm limit on {adjusted} writers. "
+                f"The largest decoded update was {peak:.2%} of its stock weight norm."
+            )
         clipped = sum(bool(stat.get("clipped")) for stat in active.values())
         if clipped:
             lines.append(f"- **Writer limits** Strength was clipped on {clipped} of {len(active)} active projections.")

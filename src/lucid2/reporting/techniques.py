@@ -213,6 +213,10 @@ def trial_techniques(trial):
     if trial.get("composition_probes"):
         yield "Refinements", "composition gain screening"
     stats = trial.get("sparrow_stats", {})
+    if stats.get("encoded_feedback"):
+        yield "Additional techniques", "decoded writer feedback"
+    if any(_changed(v) and v.get("q4_corrected_columns") for v in trial.get("writer_stats", {}).values()):
+        yield "Additional techniques", "direction-aware fractional Q4 rounding"
     if stats.get("router_layers"):
         yield "Additional techniques", "router-protected attention"
     if stats.get("gated_writers"):

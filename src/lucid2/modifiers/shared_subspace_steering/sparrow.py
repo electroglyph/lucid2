@@ -718,7 +718,7 @@ def ridge(z, y, weights, penalty, factor=None):
     return result, factor
 
 
-def backfit(shift, reference, inputs, p, *, scale=None, turns=None, contributions=None):
+def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=None, contributions=None):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
     weights[reference] = p["reference_weight"]
@@ -745,6 +745,7 @@ def backfit(shift, reference, inputs, p, *, scale=None, turns=None, contribution
             power = a.square().sum(1).clamp_min(1e-6)
             y = (residual * a[:, :, None]).sum(1) / power[:, None]
             w = weights * raw.double().square().sum(1).clamp_min(1e-6)
+            original = z if deployed is not None else None
             try:
                 if p.get("benign_null"):
                     z = remove_reference(z, reference, p["benign_null"])
@@ -753,20 +754,28 @@ def backfit(shift, reference, inputs, p, *, scale=None, turns=None, contribution
                     systems[i] = chol
                     remaining -= chol.nbytes
                 del chol
-                fraction = scale(i, factor) if scale is not None else 1.0
+                if deployed is not None:
+                    effective = deployed(i, factor)
+                else:
+                    fraction = scale(i, factor) if scale is not None else 1.0
             except InactiveWriter:
                 # This pass contributes nothing. Another writer can change
                 # the residual enough for this site to help on the next pass.
                 factors.pop(i, None)
                 continue
             factors[i] = factor
-            predictions[i] = z @ factor.to(z)
-            if scale is not None:
-                predictions[i] *= fraction
+            if deployed is not None:
+                # Even if the solve removed a reference span, rounding can
+                # reintroduce a component along the original inputs.
+                predictions[i] = original @ effective.to(original)
+            else:
+                predictions[i] = z @ factor.to(z)
+                if scale is not None:
+                    predictions[i] *= fraction
             if contributions is not None and step + 1 == p["passes"]:
                 contributions[i] = a, predictions[i]
             residual -= a[:, :, None] * predictions[i][:, None, :]
-            del z
+            del z, original
     if not factors:
         raise IneligibleFit("No active SPARROW writer")
     return factors, residual
@@ -993,6 +1002,29 @@ def prepare(session, p, cache):
             clipped.add(key)
         return amount / p["strength"]
 
+    project_fit = getattr(getattr(session, "codec", None), "project_fit", None)
+    encoded_feedback = feedback and callable(project_fit) and not paths
+    if encoded_feedback:
+        inverse = torch.linalg.pinv(axis.double().T).float()
+
+    def deployed(key, factor):
+        # Reproduce the final projection without writing to the export buffers.
+        writer = _writer(session, key)
+        weight = writer.weight
+        prepared = axes.get(key, axis), {key: factor}, {}
+        left, right, info = projection(prepared, key, weight, p["strength"])
+        target = torch.addmm(weight.float(), left, right)
+        actual, details = project_fit(
+            writer, weight, target, left, DEFAULT_UPDATE_LIMIT, preview=True
+        )
+        if info["clipped"] or details["cap_adjusted"]:
+            clipped.add(key)
+        # Map the decoded change back to the original stream coordinates.
+        # A scalar or per-output gain is applied after the writer.
+        readout = inverse * scales.get(key, 1.)
+        coeff = readout.to(weight.device) @ (actual.float() - weight.float())
+        return coeff.T.cpu() / p["strength"]
+
     if paths:
         axes, factors, residual, clipped = temporal.backfit(
             session, shift, reference, inputs, p, paths, axis, turns
@@ -1001,7 +1033,9 @@ def prepare(session, p, cache):
     else:
         contributions = {} if p.get("protect_router") else None
         factors, residual = backfit(
-            shift, reference, inputs, p, scale=scale if feedback else None,
+            shift, reference, inputs, p,
+            scale=scale if feedback and not encoded_feedback else None,
+            deployed=deployed if encoded_feedback else None,
             turns=turns, contributions=contributions,
         )
         if contributions is not None:
@@ -1033,6 +1067,8 @@ def prepare(session, p, cache):
         stats["gain_writers"] = [list(_site(i)) for i in factors if i in scales]
     if rendering:
         stats["generated_positions"] = sum(len(part[1]) for part in plans[standard:])
+    if encoded_feedback:
+        stats["encoded_feedback"] = True
     if feedback:
         stats["feedback_clipped"] = len(clipped)
         cache["fit_strength"] = p["strength"]
