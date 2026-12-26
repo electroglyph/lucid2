@@ -48,7 +48,10 @@ def _linear(X, Q, S, O, Y, rows, K: tl.constexpr, N: tl.constexpr):
         lo = ((q & 15).to(tl.float32) + offset[:, None]) * scale[:, None]
         hi = ((q >> 4).to(tl.float32) + offset[:, None]) * scale[:, None]
         w = tl.reshape(tl.join(lo.to(tl.bfloat16), hi.to(tl.bfloat16)), (64, 128))
-        acc = tl.dot(x, tl.trans(w), acc)
+        # Keep the running sum out of the matrix instruction. Triton can
+        # fold a plain add back into dot and lose small contributions.
+        partial = tl.dot(x, tl.trans(w))
+        acc = tl.fma(partial, tl.full((32, 64), 1., tl.float32), acc)
     tl.store(Y + m[:, None] * N + n[None, :], acc, m[:, None] < rows)
 
 
@@ -57,6 +60,7 @@ def linear(x, codes, scale, offset):
     y = x.new_empty((*x.shape[:-1], n))
     with torch.cuda.device(x.device):
         _linear[(n // 64,)](
-            x, codes, scale, offset, y, x.numel() // k, k, n, num_warps=4, num_stages=3
+            x, codes, scale, offset, y, x.numel() // k, k, n,
+            num_warps=4, num_stages=2 if torch.version.hip else 3,
         )
     return y

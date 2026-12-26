@@ -101,3 +101,18 @@ def test_negative_input_view(gpu):
     gpu.fused_q4 = False
     assert torch.equal(actual, q4_runtime._activation(gpu, (x,), {})[0][0])
     assert torch.equal(result, gpu(x))
+
+
+def test_long_product_cancellation(gpu):
+    from lucid2.modifiers.shared_subspace_steering import q4_fused
+
+    # Unit weights. The outer tiles cancel exactly. Each interior tile
+    # contributes 2**-18, but individual terms are below one FP32 ulp at 1.
+    k = 19968
+    codes = torch.zeros(64, k // 2, device="cuda", dtype=torch.uint8)
+    grid = torch.ones(64, k // 256, device="cuda", dtype=torch.float16)
+    x = torch.zeros(1, k, device="cuda", dtype=torch.bfloat16)
+    x[:, 128:-128] = 2**-25
+    x[0, 0], x[0, -1] = 1, -1
+    result = q4_fused.linear(x, codes, grid, grid)
+    assert torch.equal(result, x.double().sum().bfloat16().expand_as(result))

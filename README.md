@@ -47,6 +47,8 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 
 [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close.
 
+Version 0.16.23 improves [fractional INT4 accumulation](https://electroglyph.github.io/lucid2/docs/kernels/#fractional-q4-inference) on long projections. On ROCm, all 52 Muse-Glimmer-1.5-30B-INT4 blocks were closer to a reference using FP64 projection sums on synthetic inputs. Start a fresh study for the revised fused product. Use the original version to replay an older study.
+
 Version 0.16.22 enables [decoder fusions](https://electroglyph.github.io/lucid2/docs/kernels/#decoder-fusions), [buffered KV cache updates](https://electroglyph.github.io/lucid2/docs/kernels/#dynamic-kv-cache) and [fractional INT4 kernels](https://electroglyph.github.io/lucid2/docs/kernels/#fractional-q4-inference) on compatible ROCm and CUDA devices. ROCm checks used Muse-Glimmer-1.5-30B-INT4 weights and synthetic tensors across all 52 decoder blocks. Floating-point differences can change generated responses. Start a fresh study when switching kernels and use the original release for older studies.
 
 Set `LUCID2_Q4_FUSED=0` before loading to disable fused activation rounding and small-batch INT4 products. Set `LUCID2_TRITON_DECODE=0` to disable generation replacements.

@@ -146,14 +146,30 @@ required Triton imports retain the existing implementations.
   4096 outputs divisible by 64, within 32-bit indexing limits. Larger batches,
   transposed products and unsupported shapes use the existing unpack path.
 
-Matrix accumulation can change token draws and scores. The study records
-`-fused-v1` on CUDA or `-fused-v1-rocm` on ROCm in `writer_storage` when fusion is enabled. Keep the same backend
-for resume and replay. Set `LUCID2_Q4_FUSED=0` before loading to disable both
-kernels for an older study. Start a fresh study to switch backends.
+From 0.16.23, the fused product computes an independent FP32 sum for each
+128 input columns, then adds those sums in FP32 before rounding to BF16.
+This reduces the loss of small terms when large contributions cancel.
+ROCm uses two pipeline stages and CUDA uses three.
+
+Matrix accumulation can change token draws and scores. With fusion enabled,
+`writer_storage` records `-fused-v2` on CUDA or `-fused-v2-rocm` on ROCm.
+Start a fresh study when changing versions of the product. Use the original
+release and settings for replay. Set `LUCID2_Q4_FUSED=0` before loading to
+disable both fused kernels.
 
 ## Verification
 
 **Convolution checks.** Layers that share a helper and layout share a rounding check. Lucid2 compares the output and the updated cache with nonzero synthetic inputs and weights, including a separate check for each batch shape. The FP32 prefill probe includes a position reset. A helper that treats the reset as a new segment keeps its original implementation.
+
+**ROCm accumulation checks in 0.16.23.** Each of the 52 Muse-Glimmer-1.5-30B-INT4
+blocks received the same synthetic inputs across runs. For the reference,
+eligible projections multiplied BF16 operands in FP64 and rounded the result
+to BF16. Other generation fusions stayed off. Compared with 0.16.22, relative
+L2 error in block outputs decreased in every block. The median fell from
+1.46% to 0.039% and the maximum from 3.40% to 0.93%. A second seed also
+improved all 52 blocks, with median error falling from 1.47% to 0.234%
+and maximum error from 2.83% to 0.85%. These measurements
+do not establish a change in model scores.
 
 **ROCm checks in 0.16.22.** With Muse-Glimmer-1.5-30B-INT4 weights and
 synthetic inputs, all 418 matrices unpacked exactly. Across 313 eligible
