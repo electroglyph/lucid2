@@ -1120,3 +1120,35 @@ def test_abandoned_sparrow_attempt_before_method_marker(tmp_path):
     assert seen == [True, False, False, True, False]
     failed = _open_study(tmp_path).trials[abandoned.number]
     assert failed.state.name == "FAIL" and failed.user_attrs["sparrow_attempt"]
+
+
+@pytest.mark.parametrize("tail", [b'{"op_code":', b'{"op_code":\n'])
+@pytest.mark.parametrize("operation", ["rank", "resume", "replay"])
+def test_damaged_journal_tail_never_serves_stale_history_or_appends(tmp_path, tail, operation):
+    from lucid2.search.study import ranking
+
+    run(tmp_path, Model(), 1)
+    path = tmp_path / "s3.journal"
+    damaged = path.read_bytes() + tail
+    path.write_bytes(damaged)
+    with pytest.raises(ValueError, match="journal"):
+        if operation == "rank":
+            ranking(tmp_path)
+        else:
+            run(tmp_path, Model(), 2 if operation == "resume" else None)
+    assert path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize("attrs", [{"mean_kl": 0.01}, {"mean_kl": 0.2, "kl_measurement": {"raw": 0.01}}])
+def test_ranking_rejects_conflicting_kl_records(tmp_path, attrs):
+    from lucid2.search.study import ranking
+
+    backend = optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
+    journal = optuna.create_study(
+        storage=optuna.storages.JournalStorage(backend), study_name="s3",
+        directions=["maximize", "minimize"],
+    )
+    journal.set_user_attr("max_kld", 0.1)
+    journal.add_trial(optuna.trial.create_trial(values=[0.5, 0.2], user_attrs=attrs))
+    with pytest.raises(ValueError, match="KL objective"):
+        ranking(tmp_path)

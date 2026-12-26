@@ -215,6 +215,28 @@ def has_journal(directory: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
 
+def _check_journal_tail(path):
+    # Optuna ignores an incomplete final record while reading. An append
+    # would join it to the next record and corrupt the resumed history.
+    with path.open("rb") as stream:
+        end = stream.seek(0, 2)
+        size = 8192
+        while True:
+            start = max(0, end - size)
+            stream.seek(start)
+            tail = stream.read(end - start)
+            if not tail.endswith(b"\n"):
+                raise ValueError("Incomplete study journal. Restore an intact checkpoint.")
+            boundary = tail.rfind(b"\n", 0, -1)
+            if boundary >= 0 or not start:
+                break
+            size *= 2
+    try:
+        json.loads(tail[boundary + 1:])
+    except ValueError as exc:
+        raise ValueError("Invalid final study journal record. Restore an intact checkpoint.") from exc
+
+
 def _open_study(directory, *, sampler=None, directions=None):
     import optuna
     from optuna.storages import JournalStorage
@@ -222,6 +244,8 @@ def _open_study(directory, *, sampler=None, directions=None):
 
     path = str(directory / "s3.journal")
     existing = has_journal(directory)
+    if existing:
+        _check_journal_tail(Path(path))
     if not existing and directions is None:
         raise FileNotFoundError(path)
     storage = JournalStorage(JournalFileBackend(path, JournalFileOpenLock(path)))
@@ -243,6 +267,24 @@ def _directions(kl):
 def _check_objectives(study, kl):
     if [d.name.lower() for d in study.directions] != _directions(kl):
         raise ValueError("Incompatible S³ objective directions. Choose a fresh directory.")
+    for trial in study.get_trials(deepcopy=False):
+        if trial.state.name != "COMPLETE":
+            continue
+        if not 0 <= trial.values[0] <= 1:
+            raise ValueError(f"Invalid compliance objective for trial {trial.number}")
+        if kl:
+            value = trial.values[1]
+            attrs = trial.user_attrs
+            measurement = attrs.get("kl_measurement", {"raw": value})
+            if (
+                not math.isfinite(value) or value < 0
+                or type(attrs.get("mean_kl")) not in (int, float)
+                or attrs["mean_kl"] != value
+                or not isinstance(measurement, dict)
+                or type(measurement.get("raw")) not in (int, float)
+                or measurement["raw"] != value
+            ):
+                raise ValueError(f"Inconsistent KL objective for trial {trial.number}")
 
 
 def _search_plan(session, propose, *, kl, applied, composition, paired):
