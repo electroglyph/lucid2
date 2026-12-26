@@ -45,6 +45,7 @@ When improving the scorer, collect concrete false positives and false negatives 
 
 ## Keep documentation in sync
 
+- Keep the README focused on current usage. Put release history in `CHANGELOG.md` and keep research notes and run logs out of the README.
 - Update affected documentation in the same change as the code. Check the README, relevant pages under `docs/src/docs/`, CLI help and examples against the actual defaults, eligibility rules and public API.
 - When adding or changing a technique, update the technique overview, search and export guidance, generated model cards and opt-in diagnostics together. Distinguish proposals, completed trials and the deployed edit. Include a regression test that checks both active and inactive cases.
 - Verify the rendered docs and links. Exercise diagnostic uploads with a mock, check that private inputs stay out of public reports, and compare serialized sizes on the same deterministic fixture when changing the format. Document compatibility and how to read compact fields.
