@@ -230,3 +230,11 @@ def test_default_screening_counts_late_drift_on_eight_controls():
     assert report["measured"] == "mean"
     assert local.reads == [16] * 8
     assert values == pytest.approx([0.120114506958 / 16] * 8)
+
+
+def test_first_token_monitor_accepts_specialized_logits_only():
+    decoder = Decoder("first")
+    local = NS(settings=decoder.settings, first_token_logits=decoder.get_logits)
+    measure = study.first_token_monitor(local, ("a", "b"))
+    decoder.edit = 1.0
+    assert measure() == pytest.approx([0.120114506958] * 2)

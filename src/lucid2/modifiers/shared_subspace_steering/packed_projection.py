@@ -41,7 +41,7 @@ def _round(codes, scales, target, limit, seed, nearest):
     d = scales[..., None]
     fractional = torch.where(d > 0, target / d, codes).clamp(-1, 1)
     lower = fractional.floor()
-    gen = torch.Generator(device=codes.device).manual_seed(seed)
+    gen = torch.Generator(device=codes.device).manual_seed(seed % (2**64))
     rounded = lower + (
         torch.rand(lower.shape, device=codes.device, generator=gen) < fractional - lower
     )

@@ -268,7 +268,7 @@ class Local:
         batch = prompts if isinstance(prompts, BatchEncoding) else self.batch(prompts)
 
         with accelerated(getattr(self, "decode_backends", ())), torch.random.fork_rng():
-            torch.manual_seed(seed)
+            torch.manual_seed(seed % (2**64))
             out = self.model.generate(
                 **batch,
                 **({"streamer": progress} if progress is not None else {}),

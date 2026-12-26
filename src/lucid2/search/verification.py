@@ -79,7 +79,7 @@ def continuation(local, row, seed, length):
         tokens = local.draw([row], seed, length, sample=sample)[0]
     else:
         with torch.random.fork_rng():
-            torch.manual_seed(seed)
+            torch.manual_seed(seed % (2**64))
             inputs, output = local.generate(
                 [row],
                 max_new_tokens=length,

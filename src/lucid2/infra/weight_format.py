@@ -143,6 +143,12 @@ def fingerprint(source):
                     raise ValueError(
                         f"Weight index {index} assigns {tensor} to the wrong shard: {shard}"
                     )
+            for shard in set(mapping.values()):
+                for tensor in layouts[shard]:
+                    if tensor != "__metadata__" and mapping.get(tensor) != shard:
+                        raise ValueError(
+                            f"Weight index {index} does not account for {tensor} in {shard}"
+                        )
     payload = json.dumps([metadata, layouts], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 

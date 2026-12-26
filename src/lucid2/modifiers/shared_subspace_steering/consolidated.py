@@ -160,7 +160,7 @@ class NativeLocal(Local):
 
         kernels = getattr(self, "decode_backends", ())
         with accelerated(kernels), torch.random.fork_rng():
-            torch.manual_seed(seed)
+            torch.manual_seed(seed % (2**64))
             batch, tokens = self.generate(
                 prompts,
                 max_new_tokens=length,

@@ -190,12 +190,13 @@ def realign(
                 Path(output).expanduser().absolute() if output else None,
                 repo,
                 n_trials,
-                selection_max_kld or max_kld,
+                max_kld,
                 settings,
                 dict(
                     count=finalist_count, tolerance=finalist_tolerance, passes=final_passes, maximum=max_final_passes
                 ),
                 publication_key,
+                selection_max_kld=selection_max_kld,
                 refinement_trials=refinement_trials,
                 diagnostics=upload_diagnostics,
                 archive=archive,

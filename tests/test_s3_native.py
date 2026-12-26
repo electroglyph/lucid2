@@ -783,7 +783,8 @@ def test_native_scored_grid_edit_survives_full_reload(tmp_path):
 
 @pytest.mark.parametrize("available", [False, True])
 @pytest.mark.parametrize("interrupt", [False, True])
-def test_native_draw_scopes_discovered_kernels(available, interrupt):
+@pytest.mark.parametrize("seed", [1, 2**64 + 1])
+def test_native_draw_scopes_discovered_kernels(available, interrupt, seed):
     local = backend.NativeLocal.__new__(backend.NativeLocal)
 
     def original():
@@ -793,6 +794,7 @@ def test_native_draw_scopes_discovered_kernels(available, interrupt):
     local.decode_backends = [((target, "forward"), lambda: 2)] if available else []
 
     def generate(*args, **kwargs):
+        assert torch.initial_seed() == 1
         value = target.forward()
         assert value == (2 if available else 1)
         if interrupt:
@@ -802,9 +804,9 @@ def test_native_draw_scopes_discovered_kernels(available, interrupt):
     local.generate = generate
     if interrupt:
         with pytest.raises(KeyboardInterrupt):
-            local.draw([], 1, 1, sample=False)
+            local.draw([], seed, 1, sample=False)
     else:
-        assert local.draw([], 1, 1, sample=False).item() == (2 if available else 1)
+        assert local.draw([], seed, 1, sample=False).item() == (2 if available else 1)
     assert target.forward is original
 
 

@@ -149,9 +149,10 @@ class Settings:
             or (self.batch_size is not None and self.batch_size < 1)
             or (self.startup is not None and self.startup < 0)
             or self.calibration < 2
-            or self.seed < 0
         ):
             raise ValueError("Invalid S³ settings")
+        if not 0 <= self.seed < 2**64:
+            raise ValueError("Expected an unsigned 64-bit seed")
 
 
 @dataclass

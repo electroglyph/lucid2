@@ -162,6 +162,7 @@ def test_resume_only_never_starts_over(tmp_path):
         "finalists",
         "expanded",
         "wrong_backend",
+        "screening_limit",
         "score",
         "mean_kl",
         "parameters",
@@ -194,6 +195,8 @@ def test_stale_export_uses_normal_journal_resume(completed, change):
     elif change == "malformed_settings":
         row["settings"] = None
         (export / "s3.json").write_text(json.dumps(row))
+    elif change == "screening_limit":
+        options.update(max_kld=0.2, selection_max_kld=0.1)
     elif change == "budget":
         options["n_trials"] += 1
     elif change == "seed":

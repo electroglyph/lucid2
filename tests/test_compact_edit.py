@@ -13,7 +13,8 @@ from lucid2.infra.compact import NAME, build
 from lucid2.search.runner import checkpoint_id
 
 
-def test_low_rank_roundtrip_and_wrong_source(tmp_path):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_low_rank_roundtrip_and_wrong_source(tmp_path, dtype):
     src = tmp_path / "stock"
     stage = tmp_path / "export"
     src.mkdir()
@@ -41,7 +42,7 @@ def test_low_rank_roundtrip_and_wrong_source(tmp_path):
             raise AssertionError("decoded a frozen projection for compact export")
 
     model.frozen = FrozenProjection()
-    session = NS(factors={w: (left, right)}, local=NS(model=model), codec=None)
+    session = NS(factors={w: (left.to(dtype), right.to(dtype))}, local=NS(model=model), codec=None)
     row = {"checkpoint": checkpoint_id(src), "lucid2_version": "0.7.29"}
     build(src, stage, row, session)
     with ZipFile(stage / NAME) as archive:

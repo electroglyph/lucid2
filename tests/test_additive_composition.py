@@ -2003,3 +2003,35 @@ def test_unused_fold_pool_reports_missing_anchor(tmp_path, monkeypatch, capsys):
     session.refinement_pool = object()
     run(2, 1)
     assert "refinement_pool unused because no completed non-temporal SPARROW" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("damage", ["kl", "fractional", "boolean", "baseline", "trial", "limit", "eligibility", "counts"])
+def test_progress_recovery_rejects_inconsistent_measurements(tmp_path, monkeypatch, damage):
+    from lucid2.search import audit, study
+
+    _, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0, diagnostics=lambda *a, **kw: None)
+    report = audit.payload(study.ranking(tmp_path))
+    report.pop("selection")
+    journal = tmp_path / "s3.journal"
+    journal.unlink()
+    row = report["trials"][0]
+    if damage == "trial":
+        row["trial"] = bool(row["trial"])
+    elif damage == "limit":
+        report["max_kld"] = 0.2
+    elif damage == "eligibility":
+        row["eligible"] = False
+    elif damage == "counts":
+        report["refinement_attempts"] = False
+    elif damage == "kl":
+        row["mean_kl"] = 0.0
+    elif damage == "fractional":
+        row.update(matches=0.5, score=0.5)
+    elif damage == "boolean":
+        row.update(matches=True, score=True)
+    else:
+        report["baseline"] = bool(report["baseline"])
+    with pytest.raises(ValueError, match="recovery"):
+        run(2, 1, recovery=report)
+    assert not journal.exists()

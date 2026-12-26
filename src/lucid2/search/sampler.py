@@ -25,7 +25,8 @@ from .balance import Observation, confidence, deployed_sites
 
 class S3Sampler(GPSampler):
     def __init__(self, *, seed, n_startup_trials, random_percent=0):
-        super().__init__(seed=seed, n_startup_trials=n_startup_trials)
+        # Optuna uses a 32-bit RNG. Keep the full seed for generation and scheduling.
+        super().__init__(seed=seed % (2**32), n_startup_trials=n_startup_trials)
         self.seed = seed
         self.random_percent = random_percent
         self.startup = n_startup_trials
@@ -763,7 +764,7 @@ def proposals(
         full_space = space
         base = next(windows) if windows else None
         space, rows = window_space(base)
-        sampler = S3Sampler(seed=seed % (2**32), n_startup_trials=2)
+        sampler = S3Sampler(seed=seed, n_startup_trials=2)
         joint = bool(rows) and isinstance(rows[0], Observation)
         shadow = optuna.create_study(
             directions=["maximize", "minimize"] if joint else ["maximize"],

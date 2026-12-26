@@ -70,6 +70,8 @@ def test_original_gguf_quantization(tmp_path):
     [
         "model.safetensors",
         "generation_config.json",
+        "sentencepiece.model",
+        "alternate.jinja",
         "tokenizer-compat/tokenizer.json",
         "chat_template.jinja",
     ],
@@ -419,3 +421,21 @@ def test_truncated_packed_lookup_stops_upload(tmp_path):
     table.write_bytes(bytes(8))
     push_model_to_hub(tmp_path, "org/model", api=api)
     api.upload_folder.assert_called_once()
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate"])
+def test_index_covers_each_tensor_in_referenced_shards_once(tmp_path, damage):
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    native(tmp_path)
+    index = json.loads((tmp_path / "consolidated.safetensors.index.json").read_text())
+    (first, shard), (second, _) = index["weight_map"].items()
+    extra = second if damage == "duplicate" else "unlisted.weight"
+    write_safetensors_file(
+        tmp_path / shard, {key: ("U8", [1], b"x") for key in (first, extra)}
+    )
+    api = Mock()
+    api.list_repo_files.return_value = []
+    with pytest.raises(ValueError, match="index"):
+        push_model_to_hub(tmp_path, "org/repo", source_model=tmp_path, api=api)
+    api.create_repo.assert_not_called()

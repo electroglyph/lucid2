@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.11
+
+- Fixed compact edit reconstruction with low-precision factors and first-token KL on backends that expose only specialized logits.
+- Fixed Optuna initialization for large seeds and wrapped derived generation and packing seeds at 64 bits.
+- Reject inconsistent progress records and incomplete weight indexes. Upload retries check both KL limits. Publishing checks additional text files for credentials and detects conflicting tokenizer models and templates.
+
 ## 0.16.9
 
 - Packed source comparisons now reach earlier sources even when the winning window spans every calibrated writer up to its endpoint. A new leading source can earn a local strength probe.

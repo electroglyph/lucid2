@@ -47,7 +47,7 @@ def inference_asset(relative):
     """Tokenizer and generation files that can change inference on reload."""
     if len(relative.parts) > 1:
         return _model_file(relative)
-    return relative.name in _INFERENCE_FILES
+    return relative.name in _INFERENCE_FILES or relative.suffix in {".model", ".jinja"}
 
 
 def tokenizer_assets(root):
@@ -237,7 +237,11 @@ def push_model_to_hub(
                     raise ValueError(f"Missing or unsafe adapter file: lora/{name}")
                 shutil.copyfile(path, dest / name)
         for path in Path(tmp).rglob("*"):
-            if path.suffix in {".journal", ".json", ".md", ".jinja", ".py"} and path.is_file():
+            if path.is_file() and (
+                path.suffix in {".journal", ".json", ".md", ".jinja", ".py", ".txt", ".tiktoken"}
+                or path.name.startswith("LICENSE")
+                or path.name in {"NOTICE", "SHA256SUMS"}
+            ):
                 check_credentials(path.read_bytes(), token)
         repo = api.create_repo(
             repo_id=repo_id, repo_type="model", private=private, exist_ok=True

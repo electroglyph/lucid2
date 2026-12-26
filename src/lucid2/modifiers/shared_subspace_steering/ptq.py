@@ -646,7 +646,7 @@ class PackedSession(Session):
         local.lengths = []
         with torch.random.fork_rng():
             for start in generation_batches(len(rows), size):
-                torch.manual_seed(seed + start)
+                torch.manual_seed((seed + start) % (2**64))
                 batch, tokens = local.generate(
                     rows[start : start + size],
                     max_new_tokens=local.settings.max_tokens,

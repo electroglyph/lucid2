@@ -553,7 +553,7 @@ def test_interrupted_publication_retries_cleanly(tmp_path, hub):
     assert hub.files[model.name] == original
 
 
-@pytest.mark.parametrize("name", ["s3.json", "audit.json", "config.json"])
+@pytest.mark.parametrize("name", ["s3.json", "audit.json", "config.json", "LICENSE", "vocab.txt", "tokenizer.tiktoken"])
 def test_staged_metadata_cannot_publish_credentials(tmp_path, hub, name):
     secret = "hf_" + "X" * 32
     write_safetensors_file(tmp_path / "model.safetensors", {"w": ("U8", (1,), b"x")})

@@ -887,3 +887,18 @@ def test_packed_windows_only_sample_supported_methods():
     attempts = list(proposals(plan, [], 3, projections=methods, attention_sites={1}))
     assert {p["projection"] for p in attempts if p["source"] == 0} == {"stochastic"}
     assert {p["projection"] for p in attempts if p["source"] == 1} == set(methods)
+
+
+def test_large_generation_seed_is_reproducible_in_optuna():
+    from lucid2 import S3Settings
+
+    seed = S3Settings(seed=2**40 + 17).seed
+
+    def sample():
+        sampler = S3Sampler(seed=seed, n_startup_trials=2)
+        assert sampler.seed == seed
+        return optuna.create_study(sampler=sampler).ask().suggest_float("x", 0, 1)
+
+    assert sample() == sample()
+    with pytest.raises(ValueError, match="seed"):
+        S3Settings(seed=2**64)

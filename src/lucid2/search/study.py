@@ -115,7 +115,8 @@ def first_token_monitor(local, prompts):
 
     @torch.no_grad()
     def log_probs(batch):
-        logits = getattr(local, "first_token_logits", local.get_logits)(batch)
+        specialized = getattr(local, "first_token_logits", None)
+        logits = (specialized if specialized is not None else local.get_logits)(batch)
         if logits.ndim != 2 or len(logits) != len(batch):
             raise ValueError("Expected one KL logit vector per control prompt")
         return logits.detach().cpu().double().log_softmax(-1)

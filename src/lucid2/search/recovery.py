@@ -40,8 +40,16 @@ def salvage(study, data, digest, protocol, bindings, budget, refinements, scorer
 
     rows = data["trials"]
     architecture = data["architecture"]
+    counts = ("budget", "attempts", "refinement_attempts", "refinement_trials", "completed")
+    attrs = study.user_attrs
     if (
         data.get("schema") != 2 or data.get("study") != digest
+        or type(data.get("baseline")) not in (int, float)
+        or not 0 <= data["baseline"] <= 1
+        or any(type(data.get(k)) is not int or data[k] < 0 for k in counts)
+        or type(data.get("max_kld")) not in (int, float)
+        or data["max_kld"] != attrs["max_kld"]
+        or data.get("kl_policy") != attrs["kl_policy"]
         or data.get("protocol") != protocol or data.get("budget") != budget
         or data["attempts"] - data["refinement_attempts"] != budget
         or data["refinement_attempts"] > data["refinement_trials"]
@@ -79,7 +87,10 @@ def _trials(data, budget, draws):
     trials = []
     for number, row in enumerate(history):
         composition = row.get("phase") == "composition"
-        if row["trial"] != number or composition != (number >= budget):
+        if (
+            type(row.get("trial")) is not int or row["trial"] != number
+            or composition != (number >= budget)
+        ):
             raise ValueError("Invalid recovery trial order")
         attrs = {k: v for k, v in row.items() if k not in {
             "trial", "state", "score", "eligible", "balance", "kl_summary",
@@ -91,9 +102,22 @@ def _trials(data, budget, draws):
                 raise ValueError("Unsupported failed screening attempt in recovery")
         else:
             values = [row["score"], row["mean_kl"]]
-            if (not row["digest"] or not row["response_digest"]
-                    or not 0 <= values[0] <= 1 or not math.isfinite(values[1])
-                    or values[1] < 0 or row["matches"] / draws != values[0]):
+            measurement = row.get("kl_measurement")
+            if (
+                any(
+                    not isinstance(row.get(k), str) or not row[k]
+                    for k in ("digest", "response_digest")
+                )
+                or type(row.get("matches")) is not int
+                or not 0 <= row["matches"] <= draws
+                or any(type(v) not in (int, float) for v in values)
+                or row["matches"] / draws != values[0]
+                or not math.isfinite(values[1]) or values[1] < 0
+                or row.get("eligible") is not (values[1] < data["max_kld"])
+                or not isinstance(measurement, dict)
+                or type(measurement.get("raw")) not in (int, float)
+                or measurement["raw"] != values[1]
+            ):
                 raise ValueError("Invalid recovery measurements")
             attrs["recovered_from_progress"] = True
             if composition:

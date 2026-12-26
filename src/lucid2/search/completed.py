@@ -64,6 +64,7 @@ def completed_export(
     finalists,
     key,
     *,
+    selection_max_kld=None,
     refinement_trials=20,
     diagnostics,
     archive,
@@ -81,7 +82,8 @@ def completed_export(
         or report["attempts"] - report["refinement_attempts"] != budget
         or any(state in ("RUNNING", "WAITING") for state in report["states"].values())
         or decision.get("screened") != len(report["trials"])
-        or report["max_kld"] != limit
+        or report.get("screening_max_kld", report["max_kld"]) != limit
+        or report["max_kld"] != (selection_max_kld or limit)
         or metadata.get("base_model") != repo
         or not report["study"]
         or Finalists.resolve(previous=decision.get("config"), **finalists).record()

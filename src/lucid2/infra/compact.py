@@ -91,18 +91,14 @@ def encode_file(archive, src, dst, factors):
                 and new[key]["dtype"] == "BF16"
                 and new[key]["shape"] == [pair[0].size(0), pair[1].size(1)]
             ):
-                left, right = pair
+                # Predict with the exact CPU float32 factors the reader will load.
+                left, right = (v.detach().cpu().float().contiguous() for v in pair)
                 actual = b.read(length)
                 predicted = predict(a.read(length), left, right)
                 index = str(len(archive.filelist))
                 archive.writestr(
                     index + ".factors",
-                    save(
-                        {
-                            "left": left.float().contiguous(),
-                            "right": right.float().contiguous(),
-                        }
-                    ),
+                    save({"left": left, "right": right}),
                 )
                 archive.writestr(index, xor(predicted, actual))
                 records.append(
