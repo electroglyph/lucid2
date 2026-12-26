@@ -747,7 +747,10 @@ def run_search(
                     for (_, key), fn in loaded.decode_backends
                 }
             )
-            if {"centered_rms", "rounded_rms", "combine_routes"}.intersection(operations):
+            fusions = ("swiglu", "sigmoid_gate", "residual_rms", "qk_rope", "logit_softcap")
+            if any(op.startswith(fusions) for op in operations):
+                revision = "triton-v9"
+            elif {"centered_rms", "rounded_rms", "combine_routes"}.intersection(operations):
                 revision = "triton-v8"
             elif {"causal_conv1d_update", "causal_conv1d_fn"}.intersection(operations):
                 revision = "triton-v7"

@@ -208,6 +208,9 @@ def backends(model):
                     targets[module, key] = checked_convolution(original, kernel)
                 else:
                     targets[module, key] = fallback(original, kernel)
+    from .decoder_fusion import install
+
+    install(model, targets, device)
     return tuple(targets.items())
 
 

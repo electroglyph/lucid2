@@ -47,6 +47,8 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 
 [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close.
 
+Version 0.16.20 adds [CUDA decoder fusions](https://electroglyph.github.io/lucid2/docs/kernels/#decoder-fusions) for SwiGLU, sigmoid gating, normalized rotary attention inputs, post-normalization residuals and logit softcapping. Eligible studies use `triton-v9`. Keep the original kernel settings and release for replay of older studies.
+
 From 0.16.19, compatible CUDA devices use fused fractional INT4 activation rounding and small-batch matrix multiplication. The multiply can change generated responses. Start a fresh study when switching paths. Set `LUCID2_Q4_FUSED=0` before loading to use the previous path. See [kernel eligibility and replay](https://electroglyph.github.io/lucid2/docs/kernels/#fractional-q4-inference).
 
 Lucid2 uses fractional INT4 storage protocol 4. In 0.16.18, SPARROW can compare a multi-writer fit with a variant that replays decoded writes through verified RMS normalization. Start a fresh study for affected checkpoints. Very small edits can still round away. Check the signed `projection_gain` for each encoded writer. The loader applies supported activation and KV quantization declared by the checkpoint. CPU checks covered real packed weights and synthetic edits. GPU checks covered selected SPARROW attention fits on the original Muse-Glimmer-1.5-30B-INT4 checkpoint. The [format guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#fractional-int4) describes the runtime and validation limits.
