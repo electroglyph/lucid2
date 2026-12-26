@@ -54,7 +54,7 @@ def ngram_disk_table(
             for tensor in tensors:
                 # Pass weight bytes directly to the file, one shard at a time.
                 handle.write(
-                    memoryview(tensor.detach().contiguous().view(torch.uint8).numpy())
+                    memoryview(tensor.detach().resolve_neg().contiguous().view(torch.uint8).numpy())
                 )
             handle.flush()
             os.fsync(handle.fileno())
@@ -91,6 +91,7 @@ def _lookup(layer, input, *, handle, address):
     weight = layer.weight
     if (
         weight.device.type != "cpu"
+        or weight.is_neg()
         or weight.data_ptr() != address
         or not weight.is_contiguous()
         or input.device.type != "cpu"

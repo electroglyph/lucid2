@@ -7,14 +7,19 @@ import weakref
 import torch
 
 
+def tensor_layout(t):
+    """Identify a logical view independently of the storage mutation counter."""
+    return (
+        weakref.ref(t.untyped_storage()), t.storage_offset(), t.shape,
+        t.stride(), t.dtype, t.device, t.is_neg(),
+    )
+
+
 def tensor_stamp(t):
     """Identify a tensor view without retaining its storage or copying its contents."""
     if t.is_inference():
         return object()  # No mutation counter. Always refit.
-    return (
-        weakref.ref(t.untyped_storage()), t.storage_offset(), t.shape,
-        t.stride(), t.dtype, t.device, t.is_neg(), t._version,
-    )
+    return tensor_layout(t), t._version
 
 
 class IneligibleFit(ValueError):

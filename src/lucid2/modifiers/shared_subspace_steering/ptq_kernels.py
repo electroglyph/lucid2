@@ -5,6 +5,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .projection import tensor_stamp
+
 _MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype")
 
 
@@ -226,13 +228,8 @@ class TileCache:
         key = blocks.data_ptr()
         previous = self.entries.get(key)
         if previous is not None:
-            source, version, weights = previous
-            if (
-                source.untyped_storage() is blocks.untyped_storage()
-                and source.shape == blocks.shape
-                and not blocks.is_inference()
-                and blocks._version == version
-            ):
+            source, stamp, weights = previous
+            if stamp == tensor_stamp(blocks):
                 return weights
             self.remaining += weights.numel() * 2
             del self.entries[key], previous, source, weights
@@ -244,7 +241,7 @@ class TileCache:
             self.entries.clear()
             self.remaining = 0
             return None
-        self.entries[key] = blocks, blocks._version, weights
+        self.entries[key] = blocks, tensor_stamp(blocks), weights
         self.remaining -= size
         return weights
 

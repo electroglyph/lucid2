@@ -3,7 +3,6 @@
 """Shared calibration, structural writer discovery and reversible S³ edits."""
 
 import hashlib
-import weakref
 from copy import deepcopy
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
@@ -25,7 +24,7 @@ from .geometry import (
     writer_geometry,
 )
 from .layout import WRITER_PATHS
-from .projection import tensor_stamp
+from .projection import tensor_layout, tensor_stamp
 from .properties import attention_streams, feed_forward, stream_count, writer_input
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import (
@@ -1081,7 +1080,7 @@ class Session:
             stock = [None if w.is_inference() else w._version, object()]
             self._ridge_stock[id(w)] = stock
         stamp = (
-            stock[1], weakref.ref(w.untyped_storage()), w.dtype, w.device,
+            stock[1], tensor_layout(w),
             n, tensor_stamp(rows), tensor_stamp(direction),
             tensor_stamp(gradient) if redirect else None,
             tuple(map(tuple, spec.get("taps", ()))),
@@ -1172,7 +1171,7 @@ class Session:
 
         # Module conversions can replace storage without changing _version.
         def storage(t):
-            return id(t), weakref.ref(t.untyped_storage()), t.dtype, t.device
+            return id(t), tensor_layout(t)
 
         calibration = list(self._calibration_tensors(p))
         tracked = all(not t.is_inference() for t in calibration)
@@ -1493,8 +1492,8 @@ def deployed_digest(touched, original, *, deployed=None):
         return (0, int(layer), int(slot)) if slot.isdigit() else (1, int(layer), slot)
 
     for w, name in sorted(touched.items(), key=order):
-        data = w.contiguous().view(torch.uint8).cpu()
-        if torch.equal(data, original[w].contiguous().view(torch.uint8).cpu()):
+        data = w.resolve_neg().contiguous().view(torch.uint8).cpu()
+        if torch.equal(data, original[w].resolve_neg().contiguous().view(torch.uint8).cpu()):
             continue
         changed = True
         if deployed is not None:
