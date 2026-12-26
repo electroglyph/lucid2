@@ -1893,3 +1893,100 @@ def test_shared_and_layer_boundary_projections_are_compared(monkeypatch):
     separate = s.apply(q)
     s.restore()
     assert shared and separate and shared != separate
+
+
+def boundary_fixture(monkeypatch):
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    s = engine.Session(s.local, s.good, s.bad)
+    p = next(p for p in sparrow.locations(s) if "window_limit" in p)
+    return s, dict(p, layer_axes=True, column_fraction=1.0)
+
+
+@pytest.mark.parametrize("change", ["weights", "layout"])
+def test_boundary_invalidated_directions_match_fresh_session(monkeypatch, change):
+    s, p = boundary_fixture(monkeypatch)
+    s.apply(p)
+    s.restore()
+    if change == "weights":
+        s.writers[0][0].weight[0, 2].add_(2)
+    else:
+        s.good[0] = "3"
+    fresh = engine.Session(s.local, s.good, s.bad)
+    expected = fresh.apply(p)
+    fresh.restore()
+    assert s.apply(p) == expected
+    s.restore()
+
+
+@pytest.mark.parametrize("strength", [0.001, 1.5])
+def test_boundary_layer_fit_matches_dense_residual(monkeypatch, strength):
+    s, p = boundary_fixture(monkeypatch)
+    p["strength"] = strength
+    axes, factors, stats = sparrow.prepare(s, p, {})
+    source = p["source"]
+    axis, center, gap = sparrow.axis_and_target(s.g[source], s.b[source])
+    states = torch.cat([s.g[source], s.b[source]])
+    shift = sparrow.request(states @ axis[0], center, gap, p["gate"], p["slide"])
+    remaining = shift.double()[:, None] * axis.double()
+    weights = torch.ones(len(shift), dtype=torch.double)
+    weights[:len(s.good)] = p["reference_weight"]
+    for layer, slot in p["writers"]:
+        x = s.x[layer, slot].double()
+        direction = axes[layer].double()
+        gram = x.T @ (weights[:, None] * x)
+        penalty = p["ridge"] * gram.trace() / x.size(1)
+        rhs = x.T @ (weights[:, None] * remaining) @ direction.T
+        solution = torch.linalg.solve(gram + penalty * torch.eye(x.size(1)), rhs)
+        cap = p["window_limit"] / len(p["writers"]) * s.writers[layer][slot].weight.norm()
+        solution *= min(1., float(cap / (p["strength"] * solution.norm())))
+        torch.testing.assert_close(factors[layer], solution, rtol=1e-5, atol=1e-8)
+        remaining -= x @ solution @ direction
+    assert stats["residual_ratio"] == pytest.approx(float(remaining.norm() / shift.norm()))
+
+
+def test_boundary_clipping_is_visible_per_writer(monkeypatch):
+    s, p = boundary_fixture(monkeypatch)
+    s.apply(dict(p, window_limit=.01))
+    assert s.sparrow_stats["feedback_clipped"] == 2
+    for info in s.writer_stats.values():
+        assert info["clipped"] and 0 < info["applied"] < p["strength"]
+    s.restore()
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_only_boundary_plans_change_study_identity(monkeypatch, boundary):
+    import hashlib
+    import json
+
+    s = fixture(monkeypatch)
+    if boundary:
+        s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    windows = [p for p in locations(s) if p["fit"] == "sparrow"]
+    previous = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
+    current = scheduler(s, 2, 19).sparrow_plan
+    assert (previous != current) == boundary
+    assert scheduler(s, 2, 19).sparrow_plan == current
+
+
+def test_boundary_replay_export_and_bad_digest_restoration(monkeypatch, tmp_path):
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.search.replay import replay
+
+    s, p = boundary_fixture(monkeypatch)
+    p["window_limit"] = .01
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+    digest = s.apply(p)
+    stats = s.sparrow_stats.copy()
+    assert "Writers capped during fitting** 2" in " ".join(_sparrow_lines(p, stats))
+    s.restore()
+    with pytest.raises(ValueError, match="capture differs"):
+        replay(s, dict(parameters=p, sparrow_stats=dict(stats, capture_digest="invalid")))
+    for k, v in s.local.model.state_dict().items():
+        assert torch.equal(v, stock[k])
+    assert replay(s, dict(parameters=p, sparrow_stats=stats)) == digest
+    s.save(tmp_path)
+    loaded = torch.load(tmp_path / "state", weights_only=True)
+    for k, v in s.local.model.state_dict().items():
+        assert torch.equal(v, loaded[k])
+    s.restore()

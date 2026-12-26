@@ -354,8 +354,8 @@ def _sparrow_lines(params, capture):
         if capture and capture.get("post_norm_writers"):
             sites = ", ".join(f"{i}.{j}" for i, j in capture["post_norm_writers"])
             lines.append(f"- **Post-normalization feedback** Replayed decoded outputs through RMS normalization at {sites}.")
-        if capture and "feedback_clipped" in capture:
-            lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")
+    if capture and "feedback_clipped" in capture and (params.get("clip_feedback") or "window_limit" in params):
+        lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")
     if params.get("axis_modes"):
         lines.append("- **Shared calibration axis** Primary, " + ", ".join(params["axis_modes"]))
     if params.get("aligned_modes"):

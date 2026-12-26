@@ -793,7 +793,10 @@ def ridge(z, y, weights, penalty, factor=None):
     return result, factor
 
 
-def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=None, contributions=None):
+def backfit(
+    shift, reference, inputs, p, *, scale=None, deployed=None, turns=None,
+    contributions=None, directions=None,
+):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
     weights[reference] = p["reference_weight"]
@@ -818,8 +821,17 @@ def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=Non
             if i in predictions:
                 previous_reach, previous = predictions.pop(i)
                 residual += previous_reach[:, :, None] * previous[:, None, :]
-            power = a.square().sum(1).clamp_min(1e-6)
-            y = (residual * a[:, :, None]).sum(1) / power[:, None]
+            if directions is None:
+                power = a.square().sum(1).clamp_min(1e-6)
+                y = (residual * a[:, :, None]).sum(1) / power[:, None]
+            else:
+                # Single-stream, one-pass fit. Project the remaining vector
+                # onto this writer's direction using only small inner products.
+                source, axes = directions
+                local = axes[i].double().flatten()
+                y = shift.double()[:, None] * (source.double().flatten() @ local)
+                for key, (_, prediction) in contributions.items():
+                    y -= prediction.double() * (axes[key].double().flatten() @ local)
             w = weights * raw.double().square().sum(1).clamp_min(1e-6)
             original = z if deployed is not None else None
             try:
@@ -991,6 +1003,9 @@ def prepare(session, p, cache):
     limited = "window_limit" in p
     feedback = temporal_fit or p.get("clip_feedback", False) or limited
     capture_key = digest, layout
+    refresh_boundary = p.get("answer_boundary") and capture_key != getattr(
+        session, "_boundary_key", None
+    )
     if cache.get("sparrow_capture") != capture_key:
         cache.pop("token_inputs", None)
         cache.pop("temporal_paths", None)
@@ -1001,7 +1016,7 @@ def prepare(session, p, cache):
     reference = torch.cat([x[1] for x in plans])
     for (label, context), (plan, *_) in zip(modes(session, p), plans[:standard], strict=True):
         good, bad = session.g[source], session.b[source]
-        if any((last != shape[1] - 1).any() for _, shape, _, last in plan):
+        if refresh_boundary or any((last != shape[1] - 1).any() for _, shape, _, last in plan):
             with context:
                 ends = _capture(session, plan, source, [], final_visit=bool(temporal_fit))["ends"].view(-1, *good.shape[1:])
             good, bad = ends[: len(good)], ends[len(good) :]
@@ -1038,21 +1053,20 @@ def prepare(session, p, cache):
         turns = torch.zeros_like(reference)
         turns[-len(plans[-1][1]):] = True
 
-    # The calibration inventory stores the physical last column. When it
-    # contains padding, gather all local directions in the same live pass.
-    padded = limited and any((last != shape[1] - 1).any() for _, shape, _, last in plans[0][0])
+    # The calibration inventory is valid only for the same decoder and
+    # token layout. Refresh local contrasts together with writer inputs.
+    capture_layers = limited and refresh_boundary
 
     def collect(group):
         key = (capture_key, source, norms, digest) if paths else (capture_key, source, norms)
         gated = tuple(i for i in group if _site(i) in getattr(session, "sparrow_gates", {}))
-        if (p.get("answer_boundary") and not gated and not norms and len(plans) == 1
-                and capture_key == getattr(session, "_boundary_key", None)):
+        if p.get("answer_boundary") and not refresh_boundary and not gated and not norms:
             states = torch.cat((session.g[source], session.b[source]))
             return {
                 "projection": states @ axis.flatten(),
                 **{i: session.x[_site(i)].float() for i in group},
             }
-        if padded:
+        if capture_layers:
             key = key, "boundary_layers"
         if gated:
             key = key, "sigmoid", gated
@@ -1066,7 +1080,7 @@ def prepare(session, p, cache):
                 options = {"norms": norms} if norms else {}
                 if paths:
                     options["paths"] = paths
-                if padded:
+                if capture_layers:
                     options["boundary_layers"] = sorted({_site(k)[0] for k in group})
                 if p.get("answer_boundary"):
                     # Use the same reduction as the calibrated-state fast path.
@@ -1119,7 +1133,7 @@ def prepare(session, p, cache):
 
             layer, _ = _site(i)
             good, bad = session.g[layer], session.b[layer]
-            if padded:
+            if capture_layers:
                 good, bad = data["residual", layer].split((len(good), len(bad)))
             if p.get("layer_axes"):
                 axes[i] = axis_and_target(good, bad)[0]
@@ -1161,12 +1175,14 @@ def prepare(session, p, cache):
 
     caps = {}
     clipped = set()
+    fractions = {}
 
     def scale(key, factor):
         # The solve is in unit-strength coordinates. Subtract only the
         # fraction of this prediction that the writer can actually carry.
         if limited:
             fraction = min(1., float(caps[key] / factor.norm()) / p["strength"])
+            fractions[key] = fraction
             if fraction < 1.:
                 clipped.add(key)
             return fraction
@@ -1214,18 +1230,21 @@ def prepare(session, p, cache):
         )
         energy = residual.double().square().sum()
     else:
-        contributions = {} if p.get("protect_router") else None
+        directions = (axis, axes) if p.get("layer_axes") else None
+        contributions = {} if directions or p.get("protect_router") else None
         factors, residual = backfit(
             shift, reference, inputs, p,
             scale=scale if feedback and not encoded_feedback else None,
             deployed=deployed if encoded_feedback else None,
-            turns=turns, contributions=contributions,
+            turns=turns, contributions=contributions, directions=directions,
         )
         if limited:
             # Deploy exactly the scaled factors
             # subtracted from the remaining request during this pass.
-            factors = {k: v * scale(k, v) for k, v in factors.items()}
+            factors = {k: v * fractions[k] for k, v in factors.items()}
         if contributions is not None:
+            from . import routing
+
             energy = routing.residual_energy(residual, axis, axes, contributions)
         else:
             small = residual.flatten(0, 1)
@@ -1236,6 +1255,11 @@ def prepare(session, p, cache):
         "residual_ratio": float(energy.clamp_min(0).sqrt() / shift.norm()),
         "capture_digest": digest,
     }
+    if limited and clipped:
+        stats["fit_fractions"] = {
+            f"{i}.{j}": fractions[writer_key(i, j)] for i, j in p["writers"]
+            if writer_key(i, j) in clipped
+        }
     if paths:
         stats["temporal_writers"] = [
             dict(site=list(_site(key)), taps=len(h), visits=len(gain))
@@ -1297,11 +1321,13 @@ def _amount(axis, coeff, cap, strength):
 
 
 def projection(prepared, i, weight, strength):
-    axis, factors, _ = prepared
+    axis, factors, stats = prepared
     if i not in factors:
         raise InactiveWriter("No SPARROW contribution on final pass")
     if isinstance(axis, dict):
         axis = axis[i]
+    layer, slot = _site(i)
+    fraction = stats.get("fit_fractions", {}).get(f"{layer}.{slot}", 1.)
     coeff = factors[i].T.float()
     amount = _amount(axis, coeff, DEFAULT_UPDATE_LIMIT * weight.float().norm(), strength)
     return (
@@ -1310,7 +1336,7 @@ def projection(prepared, i, weight, strength):
         {
             "rank": len(axis),
             "requested": strength,
-            "applied": amount,
-            "clipped": amount < strength,
+            "applied": amount * fraction,
+            "clipped": fraction < 1. or amount < strength,
         },
     )

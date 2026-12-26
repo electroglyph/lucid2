@@ -1930,6 +1930,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 paths=[(i, j, visits(session, (i, j)), len(session.specs[i][j].get("taps", ())))
                        for i, j in sites],
             ))
+        if any(p.get("answer_boundary") for p in windows):
+            windows.append(dict(answer_boundary_protocol=2))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})
