@@ -27,10 +27,29 @@ def principal_locations(session):
     )
     streams = (
         _principal_windows(session, "adapter", adapter),
-        _principal_windows(session, "stock", stock),
+        _stock_comparison(session, stock),
     )
     for pair in zip_longest(*streams):
         yield from (p for p in pair if p is not None)
+
+
+def _stock_comparison(session, sites):
+    """Compare both output directions on the first measured post-RMS window."""
+    specs = getattr(session, "specs", {})
+    pending = True
+    for proposal in _principal_windows(session, "stock", sites):
+        # A pre-normalization writer contrast and the residual contrast can
+        # differ substantially. Neither endpoint has to win to try the other.
+        if pending and any(
+            "rms_scale" in specs.get(i, {}).get(j, {})
+            for i, j in proposal["writers"]
+        ):
+            pending = False
+            residual = dict(proposal, output_mix=1.0)
+            yield proposal
+            yield residual
+        else:
+            yield proposal
 
 
 def _principal_windows(session, basis, sites):

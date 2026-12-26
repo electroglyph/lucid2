@@ -1727,3 +1727,62 @@ def test_native_composition_retry_matches_independent_replay(dtype, monkeypatch)
         for replayed, cached in zip(expected, actual, strict=True):
             assert replayed[0] == cached[0] and replayed[3] == cached[3]
             torch.testing.assert_close(replayed[1:3], cached[1:3], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_first_normalized_stock_window_compares_residual_without_a_winner(periodic):
+    from lucid2.search.schedule import principal_locations, scheduler
+
+    s = discovery_fixture()
+    if periodic:
+        s.memory = {i: object() for i in range(0, 12, 2)}
+    s.specs = {i: {j: {"kind": "norm"} for j in (0, 1)} for i in s.writers}
+    original = list(principal_locations(s))
+    before = scheduler(s, None, 888).principal_plan
+    assert all(p["output_mix"] == 0 for p in original)
+    i, j = original[0]["writers"][0]
+    s.specs[i][j]["rms_scale"] = [1., .5, 2., 1.]
+    paired = list(principal_locations(s))
+    assert paired == [original[0], dict(original[0], output_mix=1.), *original[1:]]
+    assert scheduler(s, None, 888).principal_plan != before
+    assert list(principal_locations(s)) == paired
+
+
+def test_residual_comparison_survives_zero_score_and_resume(tmp_path, monkeypatch):
+    import optuna
+
+    from lucid2.search.replay import replay
+    from lucid2.search.schedule import scheduler
+
+    monkeypatch.setattr("lucid2.search.schedule._locations", lambda session: ())
+
+    def reopen():
+        storage = optuna.storages.JournalStorage(
+            optuna.storages.journal.JournalFileBackend(str(tmp_path / "comparison.journal"))
+        )
+        return optuna.create_study(storage=storage, study_name="comparison", load_if_exists=True,
+                                   directions=["maximize", "minimize"])
+
+    def fixture():
+        session = discovery_fixture()
+        session.specs = {i: {0: {"rms_scale": [1., .5, 2., 1.]}} for i in session.writers}
+        return session
+
+    digests = set()
+    for mix in (0., 1.):
+        s = fixture()
+        study = reopen()
+        trial = study.ask()
+        p = scheduler(s, None, 888, max_kld=.1)(trial, probe_kl=lambda digest: .05)
+        assert p["output_mix"] == mix
+        trial.set_user_attr("parameters", p)
+        trial.set_user_attr("mean_kl", .05)
+        digests.add(trial.user_attrs["digest"])
+        study.tell(trial, [mix, .05])
+        s.restore()
+        assert not s.original
+    assert len(digests) == 2
+    selected = reopen().trials[1].user_attrs
+    s = fixture()
+    assert replay(s, selected) == selected["digest"]
+    s.restore()
