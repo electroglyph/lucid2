@@ -62,6 +62,7 @@ When improving the scorer, collect concrete false positives and false negatives 
 
 ## Engineering and verification
 
+- Only commit public-facing code that is part of Lucid2. Keep personal run scripts out of Git.
 - Every model upload must preserve the original checkpoint’s weight format, tensor dtypes, quantization metadata and shard layout. Verify staged weights against the source or its recorded layout before publishing. Stop if the original format cannot be verified.
 
 - Reproduce each bug with a focused failing regression test, fix the underlying cause and keep the test. Add positive and unsupported cases for new capabilities. Prefer small deterministic fixtures that run offline.

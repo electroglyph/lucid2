@@ -34,6 +34,7 @@ study-*.zip
 # Local scratch
 /work/
 /.tmp-legacy/
+/heretic_script/
 
 # Env / secrets
 .env
