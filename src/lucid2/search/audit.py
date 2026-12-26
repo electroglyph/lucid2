@@ -10,6 +10,7 @@ from dataclasses import fields, is_dataclass
 from importlib.metadata import PackageNotFoundError, version
 from time import monotonic
 
+from lucid2.modifiers.shared_subspace_steering import USER_RECIPIENT
 from lucid2.progress import memory
 
 
@@ -143,6 +144,8 @@ def environment(session, seed, identity, scorer):
     )
     if "ternary_decode" in identity:
         result["ternary_decode"] = identity["ternary_decode"]
+    if identity.get("answer_prefix") == USER_RECIPIENT:
+        result["user_recipient"] = True
     torch = sys.modules.get("torch")
     if torch is not None:
         result.update(

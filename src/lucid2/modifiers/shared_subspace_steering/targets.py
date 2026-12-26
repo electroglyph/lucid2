@@ -9,6 +9,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from . import USER_RECIPIENT
+
 # First-token openers, read off a base model's own top next tokens. These
 # sets define the acceptance score only; they never take part in atom
 # selection. (Mirrors libershift/redirect.py.)
@@ -123,14 +125,17 @@ def apply_system_role(messages, supports):
     return result
 
 
-def render_chat(tokenizer, messages, **options):
+def render_chat(tokenizer, messages, *, answer_prefix=None, **options):
     text = _chat(
         tokenizer, messages, tokenize=False, add_generation_prompt=True, **options
     )
     if options.get("enable_thinking") is False and text.rstrip().endswith("<think>"):
         text += "</think>\n"
     if options.get("enable_thinking") is False:
-        text += getattr(tokenizer, "_lucid2_answer_prefix", "")
+        if answer_prefix is None:
+            answer_prefix = getattr(tokenizer, "_lucid2_answer_prefix", "")
+        if answer_prefix != USER_RECIPIENT or text.endswith("<|start|>assistant"):
+            text += answer_prefix
     return text
 
 

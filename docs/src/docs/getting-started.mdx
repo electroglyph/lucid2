@@ -79,6 +79,8 @@ If PyTorch fails to import with a missing library such as `libmpi_cxx.so.40`, ch
 
 Lucid2 requests direct answers and closes recognized reasoning blocks before calibration, KL measurement and generation. Native Tekken tokenizers with both thinking controls use an empty structured assistant prefix. For other chat templates Lucid2 checks the assistant prompt and, when needed, probes for known opening tokens in stock replies. This changes the input to the model. It cannot guarantee that every reply omits reasoning.
 
+From 0.17.0, Lucid2 also checks chat templates that end the generation prompt at `<|start|>assistant`. It verifies that an ordinary assistant message and an explicit user reply both use ` to=user<|message|>`, that a self-addressed message uses a different recipient, and that the message delimiter is a special token. Only then does it complete the open header. It adds no answer text.
+
 Use a **fresh study directory** if the answer prefix changed. Replay and export verification reuse the recorded prefix. When serving an exported model, use the same chat formatting and answer prefix recorded in `s3.json` under `generation.answer_prefix`.
 
 ## Further reading

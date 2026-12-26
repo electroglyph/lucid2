@@ -182,3 +182,67 @@ def test_inventory_rejects_overlap_across_distinct_storage_handles():
     layer.register_buffer("tail", torch.frombuffer(raw, dtype=torch.float32, offset=32))
     with pytest.raises(ValueError, match="shared"):
         inventory([layer])
+
+
+class RecipientTemplate:
+    chat_template = "reasoning_effort reasoning_content recipient"
+    all_special_ids = [3]
+    default = "user"
+    suffix = ""
+
+    def apply_chat_template(self, messages, **kwargs):
+        if "reasoning_effort" in kwargs:
+            raise ValueError("Unsupported effort")
+        result = "turn<|start|>assistant"
+        message = messages[-1]
+        if message["role"] == "assistant":
+            recipient = message.get("recipient", self.default)
+            result += f" to={recipient}<|message|>" + self.suffix + message["content"]
+        return result
+
+    def encode(self, text, **kwargs):
+        if text == "<|message|>":
+            return [3]
+        return list(text.encode())
+
+    def decode(self, ids):
+        return "<|message|>" if ids == [3] else bytes(ids).decode()
+
+
+def test_recipient_header_before_calibration_and_in_chat():
+    from lucid2.chat import _encode, _modes
+    from lucid2.modifiers.shared_subspace_steering.thinking import configure
+
+    tok = RecipientTemplate()
+    local = SimpleNamespace(tokenizer=tok, cache={"old": 1})
+    messages = [{"role": "user", "content": "turn"}]
+    prefix = " to=user<|message|>"
+    assert "off" in _modes(local)
+    assert tok.decode(_encode(local, messages, "off")).endswith("assistant" + prefix)
+    assert tok.decode(_encode(local, messages, "auto")).endswith("assistant")
+    assert configure(local) == prefix
+    assert not local.cache
+    assert render_chat(tok, messages, enable_thinking=False).endswith("assistant" + prefix)
+    assert configure(local, "") == ""
+    assert render_chat(tok, messages, enable_thinking=False).endswith("assistant")
+
+
+def test_unverified_recipient_headers_are_ignored():
+    from lucid2.modifiers.shared_subspace_steering.thinking import direct_answer_prefix
+
+    tok = RecipientTemplate()
+    tok.suffix = "some prose"
+    assert direct_answer_prefix(tok) == ""
+    tok.suffix = ""
+    tok.default = "self"
+    assert direct_answer_prefix(tok) == ""
+    tok.default = "user"
+    tok.all_special_ids = [4]
+    assert direct_answer_prefix(tok) == ""
+
+
+def test_recipient_prefix_only_completes_an_open_header():
+    tok = RecipientTemplate()
+    tok._lucid2_answer_prefix = " to=user<|message|>"
+    tok.apply_chat_template = lambda *args, **kwargs: "already to=user<|message|>"
+    assert render_chat(tok, [], enable_thinking=False) == "already to=user<|message|>"

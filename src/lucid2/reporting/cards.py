@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from lucid2.modifiers.shared_subspace_steering import USER_RECIPIENT
 from lucid2.reporting.techniques import (
     _changed,
     _donor_row,
@@ -810,7 +811,12 @@ def _run_summary(row, table, trials=()):
             "- **Weight format** Text-only `glimmer-ternary-v2`. Lucid2 scored the "
             "packed edit and preserved the original shard layout."
         )
-    if row.get("generation", {}).get("enable_thinking") is False:
+    if row.get("generation", {}).get("answer_prefix") == USER_RECIPIENT:
+        lines.append(
+            "- **Scoring** Lucid2 selected the user recipient in the assistant header. "
+            "Use `lucid2 chat . --thinking off` from the exported model directory to match it."
+        )
+    elif row.get("generation", {}).get("enable_thinking") is False:
         lines.append(
             "- **Scoring** The prompt requested direct answers with reasoning disabled."
         )

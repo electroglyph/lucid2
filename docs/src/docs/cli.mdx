@@ -30,6 +30,7 @@ Chat displays the output limit before loading. The default is 32,768 tokens per 
 - `/max-tokens` shows the current limit. `/max-tokens 8192` sets a new positive limit immediately without reloading or clearing history.
 - `/thinking` lists the modes detected from the tokenizer. The default `auto` uses the model's template defaults.
 - `/thinking low` changes the effort for subsequent turns if `low` is listed. Some templates support only `on` and `off`. Native tokenizers with a closed thinking prefix can use it for `off`.
+- `/thinking off` selects the user recipient on templates with a [verified assistant header](/getting-started#skipping-reasoning-during-search). This matches search formatting. The default `auto` leaves the recipient to the model.
 - `/show-thinking` toggles display of the model’s thinking text. Use `/show-thinking on` or `/show-thinking off` to set it explicitly. Thinking is visible by default. Start with `--no-show-thinking` to hide it.
 - `/new` starts a fresh conversation without reloading the model. It clears history and keeps your settings.
 - `/exit` or `/quit` closes the session. Ctrl+C exits chat during loading, at the prompt or during generation and returns status 130.

@@ -429,3 +429,20 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert data["trials"][0]["donor_sparrow_stats"]["active"] == 3
     assert data["trials"][0]["donor_sparrow_stats"]["linear_attention_writers"] == [1]
     assert data["coverage"]["sparrow"]["completed"] == 1
+
+
+def test_recipient_header_in_diagnostics_and_card():
+    from lucid2.reporting.cards import s3_card
+
+    for prefix, active in [(" to=user<|message|>", True), ("", False), ("PRIVATE_PREFIX_MARKER", False)]:
+        result = audit.environment(
+            NS(local=NS()), 1, {"answer_prefix": prefix}, NS(prompts=[], keywords=[])
+        )
+        assert bool(result.get("user_recipient")) == active
+        row = dict(
+            trial=0, parameters={"fit": "regression"}, matches=1, score=1.,
+            draws=1, baseline=0., generation={"answer_prefix": prefix, "enable_thinking": False},
+        )
+        card = s3_card(row, [])
+        assert ("user recipient" in card) == active
+        assert "PRIVATE_PREFIX_MARKER" not in card and "PRIVATE_PREFIX_MARKER" not in str(result)

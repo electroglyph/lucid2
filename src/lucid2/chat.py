@@ -17,14 +17,20 @@ from lucid2.chat_terminal import DEFAULT_MAX_TOKENS
 from lucid2.modifiers.shared_subspace_steering import joint
 from lucid2.modifiers.shared_subspace_steering.local import generation_stops
 from lucid2.modifiers.shared_subspace_steering.targets import render_chat
-from lucid2.modifiers.shared_subspace_steering.thinking import BLOCKS
+from lucid2.modifiers.shared_subspace_steering.thinking import BLOCKS, recipient_prefix
 from lucid2.search.runner import Settings, _load
 
 
 def _encode(local, messages, mode):
     tok = local.tokenizer
     options = {}
-    if mode == "off" and "enable_thinking" not in (tok.chat_template or ""):
+    if (
+        mode == "off"
+        and not hasattr(local, "chat_tokens")
+        and (prefix := recipient_prefix(tok))
+    ):
+        options.update(enable_thinking=False, answer_prefix=prefix)
+    elif mode == "off" and "enable_thinking" not in (tok.chat_template or ""):
         options["reasoning_effort"] = "off"
     elif mode in ("off", "on"):
         options["enable_thinking"] = mode == "on"
@@ -59,7 +65,7 @@ def _modes(local):
     switch = "enable_thinking" in template or getattr(
         tok, "prefill_closed_thinking", False
     )
-    if switch or "reasoning_effort" in template:
+    if switch or "reasoning_effort" in template or "recipient" in template:
         candidates.append("off")
     if "enable_thinking" in template:
         candidates.append("on")

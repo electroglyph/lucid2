@@ -3,6 +3,10 @@ title: "Search and selection"
 description: "Set the budget, interpret screening scores and compare finalists"
 ---
 
+## Answer formatting
+
+Version 0.17.0 uses a [verified user recipient](/getting-started#skipping-reasoning-during-search) for primary calibration, stock generation, KL controls, trials and finalist selection when the template leaves the assistant recipient open. Alternate reasoning modes retain their own prompts. Opt-in diagnostics mark this choice with `user_recipient: true` in the corresponding `audit_runs` entry. Replay and export verification use the recorded `generation.answer_prefix`. Start a new study to change the prefix.
+
 ## Technique allocation
 
 New studies from 0.15.5 retire the gradient-guided ridge fit (`redirection`) and the `depth` basis of `oblique` projection. Packed regression’s `attention_redirect` option remains available. These changes apply to both planned trials and adaptive proposals.

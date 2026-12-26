@@ -3,6 +3,8 @@
 
 import torch
 
+from . import USER_RECIPIENT
+
 # Recognized control pairs from electroglyph's ternary chat handling.
 BLOCKS = (
     ("<think>", "</think>"),
@@ -15,12 +17,51 @@ BLOCKS = (
 )
 
 
+def recipient_prefix(tok):
+    """Verify that an unfinished assistant header routes ordinary replies to the user."""
+    from jinja2 import TemplateError
+
+    from .targets import _chat
+
+    template = getattr(tok, "chat_template", None)
+    if not isinstance(template, str) or "recipient" not in template:
+        return ""
+    delimiter = "<|message|>"
+    try:
+        ids = tok.encode(delimiter, add_special_tokens=False)
+        if (
+            len(ids) != 1
+            or ids[0] not in tok.all_special_ids
+            or tok.decode(ids) != delimiter
+        ):
+            return ""
+        user = [{"role": "user", "content": "LUCID2_USER_TURN"}]
+        opts = {"tokenize": False, "enable_thinking": False}
+        base = _chat(tok, user, add_generation_prompt=True, **opts)
+        if not base.endswith("<|start|>assistant"):
+            return ""
+        marker = "LUCID2_ANSWER_BOUNDARY"
+        for recipient in (None, "self", "user"):
+            answer = {"role": "assistant", "content": marker}
+            if recipient:
+                answer["recipient"] = recipient
+            full = _chat(tok, [*user, answer], add_generation_prompt=False, **opts)
+            header = f" to={recipient or 'user'}{delimiter}"
+            if not full.startswith(base + header + marker):
+                return ""
+        return USER_RECIPIENT
+    except (AttributeError, TemplateError, ValueError, TypeError, KeyError, IndexError):
+        return ""
+
+
 def direct_answer_prefix(tok):
     """Recover a missing assistant text header without pre-filling any prose."""
     from jinja2 import TemplateError
 
     from .targets import _chat, supports_no_effort
 
+    if prefix := recipient_prefix(tok):
+        return prefix
     if not supports_no_effort(tok) or "reasoning_content" not in tok.chat_template:
         return ""
     special = getattr(tok, "all_special_ids", ())
