@@ -47,7 +47,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 
 [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close.
 
-Lucid2 0.16.17 uses fractional INT4 storage protocol 4. Start a fresh study for grid refitting. Very small edits can still round away. Check the signed `projection_gain` for each encoded writer. The loader applies supported activation and KV quantization declared by the checkpoint. CPU checks covered real packed weights and synthetic edits. The [format guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#fractional-int4) describes the runtime and validation limits.
+Lucid2 uses fractional INT4 storage protocol 4. In 0.16.18, SPARROW can compare a multi-writer fit with a variant that replays decoded writes through verified RMS normalization. Start a fresh study for affected checkpoints. Very small edits can still round away. Check the signed `projection_gain` for each encoded writer. The loader applies supported activation and KV quantization declared by the checkpoint. CPU checks covered real packed weights and synthetic edits. GPU checks covered selected SPARROW attention fits on the original Muse-Glimmer-1.5-30B-INT4 checkpoint. The [format guide](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#fractional-int4) describes the runtime and validation limits.
 
 ### SPARROW token fitting
 

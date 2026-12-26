@@ -215,6 +215,8 @@ def trial_techniques(trial):
     stats = trial.get("sparrow_stats", {})
     if stats.get("encoded_feedback"):
         yield "Additional techniques", "decoded writer feedback"
+    if stats.get("post_norm_writers"):
+        yield "Additional techniques", "post-normalization feedback"
     if any(_changed(v) and v.get("q4_corrected_columns") for v in trial.get("writer_stats", {}).values()):
         yield "Additional techniques", "direction-aware fractional Q4 rounding"
     if any(_changed(v) and v.get("q4_refit_groups") for v in trial.get("writer_stats", {}).values()):

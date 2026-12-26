@@ -808,6 +808,8 @@ def run_search(
                     session.sparrow_sites = tuple(i for i in session.sparrow_sites if (i, 0) not in paths)
                     session.sparrow_ff_sites = tuple(k for k in session.sparrow_ff_sites if k not in paths)
                     session.sparrow_paths = {}
+            if getattr(session, "sparrow_norms", None):
+                identity["sparrow_post_norm_v1"] = sorted(session.sparrow_norms)
             session.sparrow_refinement = policy
             if pool is not None:
                 if getattr(session, "codec", None) is not None or not session.supports_composition:

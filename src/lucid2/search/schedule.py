@@ -1303,7 +1303,7 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
 
 def token_variant(session, done, history, limit):
     """Compare one change at a time against a successful unmodified or improved fit."""
-    from lucid2.modifiers.shared_subspace_steering.sparrow import gains
+    from lucid2.modifiers.shared_subspace_steering.sparrow import can_replay_norm, gains
     from lucid2.modifiers.shared_subspace_steering.local import Local
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
 
@@ -1326,6 +1326,8 @@ def token_variant(session, done, history, limit):
                 variants.append(dict(rendering="think"))
             variants.append(dict(rendering="multiturn", turn_weight=2.))
     from lucid2.modifiers.shared_subspace_steering import routing
+    if can_replay_norm(session, base):
+        variants.insert(0, dict(post_norm=True))
     if routing.eligible(session, base):
         variants.insert(0, dict(protect_router=True))
     previous = [p for t in history for p in (

@@ -454,14 +454,14 @@ def _sparrow_direction(leader, rows, limit):
     return None
 
 
-TOKEN_OPTIONS = ("protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware")
+TOKEN_OPTIONS = ("protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware", "post_norm")
 
 
 def token_family(p):
     return (
         p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
         p.get("temporal"), p.get("clip_feedback"), p.get("rendering"),
-        p.get("gain_aware"), "slide" in p, "benign_null" in p,
+        p.get("gain_aware"), p.get("post_norm"), "slide" in p, "benign_null" in p,
         tuple(map(tuple, p["writers"])) if p.get("subset") else None,
     )
 
@@ -525,10 +525,13 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             opened = dict(p, gate=0.0)
             if proposal_key(opened) not in failed:
                 matched = opened
+        # A post-normalization solve can change the deployed edit even
+        # when it avoids every cap. Keep the direct solve in competition.
+        feedback = leader.user_attrs.get("sparrow_stats") or {}
         if (matched is None and not p.get("temporal") and p.get("clip_feedback")
-                and leader.user_attrs.get("sparrow_stats", {}).get("feedback_clipped")
+                and (feedback.get("feedback_clipped") or feedback.get("post_norm_writers"))
                 and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
-            alternative = {k: v for k, v in p.items() if k != "clip_feedback"}
+            alternative = {k: v for k, v in p.items() if k not in ("clip_feedback", "post_norm")}
             if proposal_key(alternative) not in failed:
                 matched = alternative
         if matched is None:

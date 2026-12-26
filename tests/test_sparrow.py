@@ -1120,20 +1120,26 @@ def test_feed_forward_only_plan_without_attention_inventory(monkeypatch):
     assert next(sparrow.locations(s))["writers"] == [[1, 1], [0, 1]]
 
 
-def test_improving_token_fit_probes_open_gate_and_clipped_alternative():
+@pytest.mark.parametrize("feedback", [
+    {"feedback_clipped": 1},
+    {"feedback_clipped": 0, "post_norm_writers": [[2, 0]]},
+])
+def test_improving_token_fit_probes_open_gate_and_feedback_alternative(feedback):
     from lucid2.search.sampler import sparrow_choices
 
     p = dict(fit="sparrow", writers=[[2, 0], [1, 0]], location=1, source=2,
              passes=2, strength=1.5, gate=.3, reference_weight=10., clip_feedback=True)
-    def measured(params, value, clipped=0):
+    def measured(params, value, stats=None):
         return NS(value=value, user_attrs=dict(parameters=params, mean_kl=.02,
-                                               sparrow_stats=dict(feedback_clipped=clipped)))
+                                               sparrow_stats=stats or {}))
     history = [measured(p, .5), measured(dict(p, strength=2.), .7)]
     opened = sparrow_choices([p], history, .1)[0]
     assert opened == dict(p, strength=2., gate=0.)
-    history.append(measured(opened, .8, 1))
+    if "post_norm_writers" in feedback:
+        opened = dict(opened, post_norm=True)
+    history.append(measured(opened, .8, feedback))
     alternative = sparrow_choices([p], history, .1)[0]
-    assert alternative == {k: v for k, v in opened.items() if k != "clip_feedback"}
+    assert alternative == {k: v for k, v in opened.items() if k not in ("clip_feedback", "post_norm")}
     history.append(measured(alternative, .9))
     assert "clip_feedback" not in next(sparrow_choices([p], history, .1)[1])
 
@@ -1715,3 +1721,25 @@ def test_subset_rejects_foreign_repeated_and_reordered_sites(monkeypatch):
     from lucid2.reporting.techniques import trial_techniques
     assert "omission" not in " ".join(_sparrow_lines(p, None))
     assert not any(name == "SPARROW writer omission" for _, name in trial_techniques({"parameters": p}))
+
+
+def test_normalized_feedback_requires_a_measured_site_and_preserves_direct_fit(monkeypatch):
+    from lucid2.search.sampler import token_family
+    from lucid2.search.schedule import token_variant
+
+    session = fixture(monkeypatch)
+    p = params(session)
+    t = NS(number=3, value=.25, user_attrs=dict(parameters=p, mean_kl=.01))
+    variant = dict(p, post_norm=True)
+    with pytest.raises(ValueError, match="Invalid SPARROW"):
+        sparrow.validate(session, variant)
+    assert "post_norm" not in token_variant(session, [t], [t], .05)[0]
+    session.sparrow_norms = {tuple(p["writers"][0]): torch.nn.RMSNorm(4)}
+    assert token_variant(session, [t], [t], .05) == (variant, 3)
+    assert token_family(p) != token_family(variant)
+    sparrow.validate(session, variant)
+    child = dict(variant, writers=p["writers"][1:], subset=p["writers"])
+    child.pop("clip_feedback")
+    sparrow.subset_options(session, child)
+    assert "post_norm" not in child
+    sparrow.validate(session, child)

@@ -343,6 +343,9 @@ def _sparrow_lines(params, capture):
             lines.append("- **Encoding feedback** Each pass uses the decoded writer change after applying the norm limit.")
         else:
             lines.append("- **Clipping feedback** Each pass accounts for writer norm limits before storage rounding.")
+        if capture and capture.get("post_norm_writers"):
+            sites = ", ".join(f"{i}.{j}" for i, j in capture["post_norm_writers"])
+            lines.append(f"- **Post-normalization feedback** Replayed decoded outputs through RMS normalization at {sites}.")
         if capture and "feedback_clipped" in capture:
             lines.append(f"- **Writers capped during fitting** {capture['feedback_clipped']}")
     if params.get("axis_modes"):

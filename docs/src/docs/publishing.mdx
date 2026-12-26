@@ -134,7 +134,9 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].parameters.slide`, `benign_null`, `gain_aware` | Optional displacement in group gaps, protected input energy share and output gain compensation. See [variant definitions](/search#matched-sparrow-variants). |
 | `trials[].writer_stats[site].fold_scale` | Scale applied to the combined writer update to respect its norm cap. This is separate from the fold gain. |
 | `trials[].parameters.branches` | For SPARROW, `mixed` combines both writer groups and `feed_forward` identifies a feed-forward window. An absent field selects attention. `parent` identifies a memory correction. Check `composition.donor.fit` for mixed edits. |
-| `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. The standard residual is measured before normalization. Check `gain_writers` for compensated sites. Older reports omit the field. |
+| `trials[].sparrow_stats.normalized_writers` | Optional layer indices for fitted attention outputs followed by token-local normalization. This lists attention sites regardless of whether feedback used the normalizer. |
+| `trials[].parameters.post_norm` | Requests post-normalization feedback in a multi-writer fit. Omitted for the standard fit. |
+| `trials[].sparrow_stats.post_norm_writers` | Layer and slot pairs where SPARROW used the difference between normalized stock and decoded outputs during backfitting. Includes eligible attention and feed-forward writers. Absent when inactive. |
 | `architecture.fold_version` | Fold protocol for recovery, available from 0.15.17 even before the first fold completes in a study with a refinement pool. |
 | `trials[].fold_version` | Version 3 shares a correction per block and preserves router protection for protected anchors. |
 | `trials[].parameters.composition.fold` | Earlier fold stages. An empty list marks round one. The current stage records its own parent digest and gain. |

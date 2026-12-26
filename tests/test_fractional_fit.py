@@ -81,13 +81,15 @@ def test_noop_and_zero_cap(writer):
         assert not codec.edited
 
 
-def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
+@pytest.mark.parametrize("normalized", [False, True])
+def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
     from functools import partial
     from types import SimpleNamespace
 
     from lucid2.modifiers.shared_subspace_steering import sparrow
     from lucid2.modifiers.shared_subspace_steering.engine import Session
     from lucid2.reporting.cards import _method_lines
+    from lucid2.reporting.techniques import trial_techniques
     from lucid2.search.replay import replay
 
     codec, model = writer
@@ -133,13 +135,28 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
             (0, 1): z,
         },
     )
+    if normalized:
+        norm = torch.nn.RMSNorm(512, eps=1e-5, dtype=torch.bfloat16)
+        norm.requires_grad_(False)
+        norm.weight.copy_(torch.linspace(0.3, 2., 512))
+        session.sparrow_norms = {(1, 1): norm}
+        session.specs = {1: {1: dict(kind="norm", rms_scale=norm.weight.tolist(), rms_eps=norm.eps)}}
+        session.local.get_layers = lambda: [model.second, model.text]
+        # Simulate the exact inputs seen by the packed writer.
+        z = z.bfloat16().float()
     session._local_fit = lambda params: {}
     p.update(fit="sparrow", branches="feed_forward", span=2)
     without = p.copy()
     without.pop("clip_feedback")
     plain = sparrow.prepare(session, without, {})
     assert "encoded_feedback" not in plain[2]
+    if normalized:
+        direct = sparrow.prepare(session, p, {})
+        assert "post_norm_writers" not in direct[2]
+        p["post_norm"] = True
     prepared = sparrow.prepare(session, p, {})
+    if normalized:
+        assert not torch.equal(prepared[1][0, 1], direct[1][0, 1])
     assert not torch.equal(prepared[1][0, 1], plain[1][0, 1])
     assert not codec.edited
     residual = shift.clone()
@@ -149,7 +166,12 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
         w = module.weight
         a, b, _ = sparrow.projection(prepared, key, w, p["strength"])
         actual, _ = codec.project_fit(module, w, torch.addmm(w.float(), a, b), a, 0.4, preview=True)
-        residual -= z @ ((actual.float() - w.float()).T @ axis[0]) / p["strength"]
+        if normalized and key == (1, 1):
+            base = norm(z.bfloat16() @ w.T).float()
+            changed = norm(z.bfloat16() @ actual.T).float()
+            residual -= (changed - base) @ axis[0] / p["strength"]
+        else:
+            residual -= z @ ((actual.float() - w.float()).T @ axis[0]) / p["strength"]
         requested = a.T @ (torch.addmm(w.float(), a, b) - w.float())
         observed = a.T @ (actual.float() - w.float())
         gains[f"{key[0]}.{key[1]}"] = float((requested * observed).sum() / requested.square().sum())
@@ -157,6 +179,8 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
         float(residual.norm() / shift.norm()), abs=1e-5
     )
     assert prepared[2]["encoded_feedback"]
+    assert prepared[2].get("post_norm_writers", []) == ([[1, 1]] if normalized else [])
+    assert "post_norm_writers" not in plain[2]
     stock = {name: value.clone() for name, value in model.state_dict().items()}
     digest = session.apply(p)
     assert digest and codec.edited
@@ -170,6 +194,9 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
     }
     card = "\n".join(_method_lines(row, "Winner", []))
     assert "Encoding feedback" in card and "Fractional Q4" in card
+    assert ("Post-normalization feedback" in card) == normalized
+    technique = "Additional techniques", "post-normalization feedback"
+    assert (technique in trial_techniques(row)) == normalized
     assert "Grid refitting" in card and "Projection gain" in card
     live = {name: value.clone() for name, value in model.state_dict().items()}
     out = codec.source / "export"
@@ -417,3 +444,34 @@ def test_grid_refit_rejects_a_larger_overshoot_even_if_total_error_falls(monkeyp
     )
     assert not use.any()
     assert torch.equal(result[0], fitted)
+
+
+def test_norm_response_matches_autograd_and_finite_replay():
+    from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
+    from lucid2.modifiers.shared_subspace_steering.sparrow import _norm_response
+
+    gen = torch.Generator().manual_seed(293)
+    x = torch.randn(19, 8, generator=gen)
+    writer = torch.nn.Linear(8, 6).requires_grad_(False)
+    writer.weight.copy_(torch.randn(6, 8, generator=gen))
+    writer.bias.copy_(torch.randn(6, generator=gen))
+    post = torch.nn.RMSNorm(6, eps=0.1).requires_grad_(False)
+    post.weight.copy_(torch.tensor([0., -0.5, 1., 2., 3., 4.]))
+    spec = dict(rms_scale=post.weight.tolist(), rms_eps=post.eps)
+    axis = torch.nn.functional.normalize(torch.randn(1, 6, generator=gen))
+    direction = torch.randn(1, 6, generator=gen)
+    gain = -1.5
+    y = writer(x)
+    step = torch.zeros(len(x), 1, requires_grad=True)
+    loss = (post(y + step * direction) @ axis.T).sum() * gain
+    expected, = torch.autograd.grad(loss, step)
+    args = writer, post, x, writer.weight, axis, gain
+    slope = _norm_response(*args, direction=direction, spec=spec)
+    torch.testing.assert_close(slope, expected)
+    edited = writer.weight + torch.randn(6, 8, generator=gen)
+    actual = _norm_response(*args, edited=edited)
+    expected = (post(x @ edited.T + writer.bias) - post(y)) @ axis.T * gain
+    torch.testing.assert_close(actual, expected)
+    assert not _norm_response(*args, edited=writer.weight).any()
+    with pytest.raises(IneligibleFit, match="Nonfinite"):
+        _norm_response(*args, edited=edited * torch.nan)

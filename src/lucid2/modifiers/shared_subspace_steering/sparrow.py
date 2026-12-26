@@ -266,8 +266,16 @@ def _linear_attention(session, i):
     return _attention_branch(session.local.get_layers()[i], session.writers[i][0]) == "linear_attn"
 
 
+def can_replay_norm(session, p):
+    return bool(p.get("clip_feedback") and not p.get("temporal") and any(
+        tuple(site) in getattr(session, "sparrow_norms", {}) for site in p["writers"]
+    ))
+
+
 def subset_options(session, p):
     """Drop dependencies that no longer exist after a writer omission."""
+    if p.get("post_norm") and not can_replay_norm(session, p):
+        del p["post_norm"]
     if p.get("stream_probe") and not _probe_streams(session, p["source"], p["writers"]):
         del p["stream_probe"]
     if p.get("temporal") and not _temporal(session, p["source"], p["writers"]):
@@ -322,7 +330,7 @@ def validate(session, p):
         allowed.update(("projection", "_encoded_projections"))
     else:
         allowed.update(("temporal", "stream_probe", "attention_group", "protect_router"))
-        allowed.update(("branches", "clip_feedback", "gain_aware", "rendering", "turn_weight"))
+        allowed.update(("branches", "clip_feedback", "post_norm", "gain_aware", "rendering", "turn_weight"))
         if "parent" in p and getattr(session, "memory", None):
             allowed.update(("parent", "read", "write", "balance", "protect_read"))
             if (
@@ -349,6 +357,7 @@ def validate(session, p):
         or not p["writers"]
         or ("clip_feedback" in p and (p["clip_feedback"] is not True or len(p["writers"]) < 2))
         or not _valid_window(session, p)
+        or ("post_norm" in p and (p["post_norm"] is not True or not can_replay_norm(session, p)))
         or ("protect_router" in p and (p["protect_router"] is not True or not routing.eligible(session, p)))
         or ("stream_probe" in p and (p["stream_probe"] is not True
                                      or not _probe_streams(session, p["source"], p["writers"])))
@@ -741,7 +750,8 @@ def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=Non
                     a.size(1), dtype=torch.double
                 )
             if i in predictions:
-                residual += a[:, :, None] * predictions.pop(i)[:, None, :]
+                previous_reach, previous = predictions.pop(i)
+                residual += previous_reach[:, :, None] * previous[:, None, :]
             power = a.square().sum(1).clamp_min(1e-6)
             y = (residual * a[:, :, None]).sum(1) / power[:, None]
             w = weights * raw.double().square().sum(1).clamp_min(1e-6)
@@ -755,7 +765,7 @@ def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=Non
                     remaining -= chol.nbytes
                 del chol
                 if deployed is not None:
-                    effective = deployed(i, factor)
+                    a, coeff = deployed(i, factor, original, a)
                 else:
                     fraction = scale(i, factor) if scale is not None else 1.0
             except InactiveWriter:
@@ -764,17 +774,15 @@ def backfit(shift, reference, inputs, p, *, scale=None, deployed=None, turns=Non
                 factors.pop(i, None)
                 continue
             factors[i] = factor
-            if deployed is not None:
-                # Even if the solve removed a reference span, rounding can
-                # reintroduce a component along the original inputs.
-                predictions[i] = original @ effective.to(original)
-            else:
-                predictions[i] = z @ factor.to(z)
+            if deployed is None:
+                coeff = z @ factor.to(z)
                 if scale is not None:
-                    predictions[i] *= fraction
+                    coeff *= fraction
             if contributions is not None and step + 1 == p["passes"]:
-                contributions[i] = a, predictions[i]
-            residual -= a[:, :, None] * predictions[i][:, None, :]
+                contributions[i] = a, coeff
+            if step + 1 < p["passes"]:
+                predictions[i] = a, coeff
+            residual -= a[:, :, None] * coeff[:, None, :]
             del z, original
     if not factors:
         raise IneligibleFit("No active SPARROW writer")
@@ -812,6 +820,16 @@ def shared_axis(pairs, *, require_alignment=True):
     return axis, (centers.mean(0) * axis).sum(), gap
 
 
+def _layer_gain(layers, start, source, gain=1.):
+    for layer in layers[start:source + 1]:
+        scalar = getattr(layer, "layer_scalar", None)
+        if scalar is not None:
+            if not isinstance(scalar, (int, float, torch.Tensor)) or torch.as_tensor(scalar).numel() != 1:
+                raise IneligibleFit("Unsupported residual gain")
+            gain *= float(scalar)
+    return gain
+
+
 def gains(session, p):
     """First-order diagonal gain of a measured RMS consumer and scalar residual chain."""
     if session.injection or hasattr(session, "sparrow_matrices"):
@@ -824,12 +842,7 @@ def gains(session, p):
         if spec.get("kind") == "norm" and "rms_scale" not in spec:
             continue
         scale = torch.tensor(spec.get("rms_scale", 1.), dtype=torch.float32)
-        for layer in layers[i:p["source"] + 1]:
-            scalar = getattr(layer, "layer_scalar", None)
-            if scalar is not None:
-                if not isinstance(scalar, (int, float, torch.Tensor)) or torch.as_tensor(scalar).numel() != 1:
-                    raise IneligibleFit("Unsupported residual gain")
-                scale *= float(scalar)
+        scale = _layer_gain(layers, i, p["source"], scale)
         if not scale.isfinite().all() or (scale.abs() < 1e-6).any():
             raise IneligibleFit("Singular SPARROW output gain")
         if "rms_scale" in spec:
@@ -837,6 +850,36 @@ def gains(session, p):
         if key in norms or (scale != 1).any():
             scales[key] = scale
     return scales, norms
+
+
+def _norm_response(writer, post, inputs, stock, axis, gain, *, direction=None, spec=None, edited=None):
+    """Projected RMS derivative for the solve, or finite deployed response for feedback."""
+    # Inputs were captured after activation quantization. Replay the linear
+    # operation directly so the activation hooks do not round them again.
+    a = axis.flatten().to(stock.device)
+    if edited is None:
+        d = direction.flatten().to(a)
+        scale = a.new_tensor(spec["rms_scale"])
+        diagonal = (a * scale) @ d
+    step = max(1, (4 << 20) // max(stock.shape))
+    results = []
+    for block in inputs.split(step):
+        x = block.to(stock)
+        y = torch.nn.functional.linear(x, stock, writer.bias)
+        base = post(y).float()
+        if edited is None:
+            # For N(y)=D y/r, a' J_N(y) d = a' D d/r - (a' N(y)) (y' d)/(n r²).
+            y = y.float()
+            inv = (y.square().mean(-1) + spec["rms_eps"]).rsqrt()
+            value = diagonal * inv - (base @ a) * (y @ d) * inv.square() / y.size(-1)
+        else:
+            changed = torch.nn.functional.linear(x, edited, writer.bias)
+            value = (post(changed).float() - base) @ a
+        results.append(value.cpu())
+    result = torch.cat(results)[:, None] * gain
+    if not result.isfinite().all():
+        raise IneligibleFit("Nonfinite normalized SPARROW response")
+    return result
 
 
 def prepare(session, p, cache):
@@ -966,6 +1009,17 @@ def prepare(session, p, cache):
             cache["token_inputs"] = data
     shift = request(data["projection"], center, gap, p["gate"], p.get("slide"))
 
+    project_fit = getattr(getattr(session, "codec", None), "project_fit", None)
+    encoded_feedback = feedback and callable(project_fit) and not paths
+    posts = {}
+    if p.get("post_norm") and encoded_feedback and not session.injection:
+        for i, j in p["writers"]:
+            post = getattr(session, "sparrow_norms", {}).get((i, j))
+            if post is not None:
+                gain = _layer_gain(session.local.get_layers(), i, source)
+                posts[writer_key(i, j)] = post, gain
+    slopes = {}
+
     def inputs(i):
         if i not in data:
             data.clear()
@@ -974,6 +1028,16 @@ def prepare(session, p, cache):
             data.pop("projection")
         if paths:
             return data[i]
+        if i in posts:
+            if i not in slopes:
+                writer = _writer(session, i)
+                post, gain = posts[i]
+                layer, slot = _site(i)
+                slopes[i] = _norm_response(
+                    writer, post, data[i], writer.weight, axis, gain,
+                    direction=axes.get(i, axis), spec=session.specs[layer][slot],
+                )
+            return data[i], slopes[i], slopes[i]
         if not session.injection:
             reach = data["rms", i] if i in norms else torch.ones(len(reference), 1)
             return data[i], reach, reach
@@ -1002,12 +1066,10 @@ def prepare(session, p, cache):
             clipped.add(key)
         return amount / p["strength"]
 
-    project_fit = getattr(getattr(session, "codec", None), "project_fit", None)
-    encoded_feedback = feedback and callable(project_fit) and not paths
     if encoded_feedback:
         inverse = torch.linalg.pinv(axis.double().T).float()
 
-    def deployed(key, factor):
+    def deployed(key, factor, original, reach):
         # Reproduce the final projection without writing to the export buffers.
         writer = _writer(session, key)
         weight = writer.weight
@@ -1019,11 +1081,20 @@ def prepare(session, p, cache):
         )
         if info["clipped"] or details["cap_adjusted"]:
             clipped.add(key)
+        # Even when the solve removed a reference span, rounding can
+        # reintroduce a component along the original inputs.
+        if key in posts:
+            post, gain = posts[key]
+            response = _norm_response(writer, post, original, weight, axis, gain, edited=actual)
+            # This already includes the full nonlinear response. The stock
+            # derivative belongs only in the solve, never in this subtraction.
+            return torch.ones_like(reach), response.double() / p["strength"]
         # Map the decoded change back to the original stream coordinates.
         # A scalar or per-output gain is applied after the writer.
         readout = inverse * scales.get(key, 1.)
         coeff = readout.to(weight.device) @ (actual.float() - weight.float())
-        return coeff.T.cpu() / p["strength"]
+        values = original @ (coeff.T.cpu() / p["strength"]).to(original)
+        return reach, values
 
     if paths:
         axes, factors, residual, clipped = temporal.backfit(
@@ -1069,6 +1140,9 @@ def prepare(session, p, cache):
         stats["generated_positions"] = sum(len(part[1]) for part in plans[standard:])
     if encoded_feedback:
         stats["encoded_feedback"] = True
+        normalized_sites = [list(_site(k)) for k in factors if k in posts]
+        if normalized_sites:
+            stats["post_norm_writers"] = normalized_sites
     if feedback:
         stats["feedback_clipped"] = len(clipped)
         cache["fit_strength"] = p["strength"]

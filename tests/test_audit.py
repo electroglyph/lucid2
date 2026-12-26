@@ -402,7 +402,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
         capture_digest="private", positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
         encoded_feedback=True, temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
         gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
-        normalized_writers=[1], linear_attention_writers=[1],
+        normalized_writers=[1], post_norm_writers=[[1, 0]], linear_attention_writers=[1],
     )
     row["donor_sparrow_stats"] = dict(row["sparrow_stats"], active=3, feedback_clipped=1)
     report["validation"] = {"reasoning_modes": {"stock": {"primary": {"matches": 1, "draws": 2}}}}
@@ -422,7 +422,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
         positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
         encoded_feedback=True, temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
         gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
-        normalized_writers=[1], linear_attention_writers=[1]
+        normalized_writers=[1], post_norm_writers=[[1, 0]], linear_attention_writers=[1]
     )
     assert data["reasoning_modes"] == report["validation"]["reasoning_modes"]
     assert data["trials"][0]["donor_sparrow_stats"]["feedback_clipped"] == 1

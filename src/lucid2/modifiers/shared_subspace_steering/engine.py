@@ -446,6 +446,15 @@ class Session:
             self.oblique = bool(self.oblique_sites)
             if len(self.joint) < 2:
                 self.joint.clear()
+            # Only pointer-verified, token-local RMS consumers can be replayed
+            # directly on decoded writer outputs.
+            self.sparrow_norms = {}
+            if not self.injection and callable(getattr(self.codec, "project_fit", None)):
+                self.sparrow_norms = {
+                    site: post for site, post in consumers.items()
+                    if "rms_scale" in self.specs[site[0]][site[1]]
+                    and site not in self.sparrow_gates and site not in self.visits
+                }
             self.sparrow_paths = temporal.discover(self, measured, consumers)
             if self.sparrow_paths:
                 self.sparrow_protocol = 6

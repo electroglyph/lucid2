@@ -560,7 +560,7 @@ def payload(report):
                 for field in (
                     "normalized_writers", "linear_attention_writers", "gain_writers",
                     "generated_positions", "temporal_writers", "stream_layers", "gated_writers", "router_layers",
-                    "encoded_feedback",
+                    "encoded_feedback", "post_norm_writers",
                 ):
                     if stats.get(field):
                         trial[key][field] = stats[field]
