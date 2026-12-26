@@ -1419,9 +1419,18 @@ class Session:
                         )
                 intended = basis.T @ (target - w.float())
                 residual = basis.T @ (target - updated.float())
-                self.writer_stats[f"{i}.{j}"]["relative_projection_error"] = float(
+                site_stats = self.writer_stats[f"{i}.{j}"]
+                site_stats["relative_projection_error"] = float(
                     residual.norm() / intended.norm().clamp_min(1e-12)
                 )
+                if "encoding_noise_ratio" in site_stats:
+                    # Signed response in the fitted coordinates. A residual
+                    # norm alone cannot distinguish attenuation from overshoot.
+                    energy = intended.double().square().sum()
+                    if energy > 0:
+                        site_stats["projection_gain"] = float(
+                            1 - (intended.double() * residual.double()).sum() / energy
+                        )
             if not updated.isfinite().all():
                 raise ValueError("Nonfinite projected weight")
             if p["fit"] == "oblique":

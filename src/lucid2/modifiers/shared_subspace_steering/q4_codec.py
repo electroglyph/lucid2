@@ -310,6 +310,107 @@ def _correct(stock, target, basis, fitted, packed, scale, offset):
     return fitted, codes[:, ::2] | (codes[:, 1::2] << 4), changed
 
 
+def _metadata_fit(target, parts, proposal):
+    """Search coupled FP16 scale/offset changes where all nibbles stayed fixed."""
+    packed, scale, offset = parts
+    fitted, codes, s, o = proposal
+    rows = (packed == codes).all(1).nonzero().flatten()
+    if rows.numel() == 0:
+        return proposal
+    fitted, s, o = fitted.clone(), s.clone(), o.clone()
+
+    def neighbors(values):
+        # Around a normal value, one BF16 interval spans eight FP16 steps.
+        options = [values]
+        for direction in (-torch.inf, torch.inf):
+            step = values
+            end = torch.full_like(values, direction)
+            for _ in range(4):
+                step = torch.nextafter(step, end)
+                options.append(step)
+        return torch.cat(options, 1)
+
+    # All occurrences of a code share a decoded value. Evaluate the 81
+    # grids on 16 levels using counts and residual sums, not 256 weights.
+    levels = torch.arange(16, device=target.device)
+    for block in rows.split(1024):
+        packed_rows = packed[block]
+        q = torch.stack((packed_rows & 15, packed_rows >> 4), -1).flatten(1)
+        scales, offsets = neighbors(scale[block]), neighbors(offset[block])
+        values = ((levels + offsets.float()[:, :, None, None])
+                  * scales.float()[:, None, :, None]).bfloat16().float().flatten(1, 2)
+        base = values[:, :1]
+        x = target[block]
+        error = x - base[:, 0].gather(1, q.long())
+        counts, sums = [], []
+        for code in range(16):
+            mask = q == code
+            counts.append(mask.sum(1))
+            sums.append((error * mask).sum(1))
+        delta = values - base
+        costs = (delta * (delta * torch.stack(counts, 1)[:, None, :]
+                          - 2 * torch.stack(sums, 1)[:, None, :])).sum(2)
+        valid = (scales > 0).repeat(1, offsets.size(1)) & torch.isfinite(costs)
+        index = costs.masked_fill(~valid, torch.inf).argmin(1, keepdim=True)
+        width = scales.size(1)
+        new_s = scales.gather(1, index % width)
+        new_o = offsets.gather(1, index // width)
+        new = ((q.float() + new_o.float()) * new_s.float()).bfloat16()
+        use = (x - new).square().sum(1) < (x - fitted[block]).square().sum(1)
+        fitted[block] = torch.where(use[:, None], new, fitted[block])
+        s[block] = torch.where(use[:, None], new_s, s[block])
+        o[block] = torch.where(use[:, None], new_o, o[block])
+    return fitted, codes, s, o
+
+
+def _refit_weak(stock, target, basis, parts, first):
+    """Compare the fixed-grid correction with a constrained whole-group refit."""
+    base, _, scale, offset = first
+    fitted, codes, changed = _correct(stock, target, basis, *first)
+    current = (fitted, codes, scale, offset)
+    unchanged = torch.zeros(len(stock), device=stock.device, dtype=torch.bool)
+    signal = target - stock.float()
+    intended = basis.T @ signal
+    missing = basis.T @ (target - base.float())
+    # Only compensate attenuation along the requested change. A zero
+    # request, an exact fit and an overshoot need no amplification.
+    error = target - fitted.float()
+    projected = basis.T @ error
+    shortfall = (projected * intended).sum()
+    if (shortfall <= 0) | ((missing * intended).sum() <= 0):
+        return current, changed, unchanged
+
+    # Half the projected residual gives a damped proposal. The original
+    # target, never the proposal, determines the reconstruction budget.
+    proposal = torch.addmm(target, basis, missing, alpha=0.5)
+    alternative = _metadata_fit(proposal, parts, _fit_groups(proposal, *parts))
+    move = alternative[0].float() - fitted.float()
+    extra = (move * (move - 2 * error)).sum(1, dtype=torch.float64)
+    # Rank substitutions by the first-order improvement in the projected
+    # loss minus their exact cost. Simultaneous changes interact, so check
+    # the actual combined BF16 result before accepting any substitutions.
+    benefit = 2 * (move * (basis @ projected)).sum(1) - extra
+    budget = signal.square().sum(dtype=torch.float64)
+    initial = error.square().sum(dtype=torch.float64)
+    use = benefit > 0
+    if extra[use].sum() > budget - initial:
+        use = _within_budget(extra, benefit, budget - initial)
+    candidate = tuple(
+        torch.where(use[:, None], new, old)
+        for new, old in zip(alternative, current, strict=True)
+    )
+    after = target - candidate[0].float()
+    residual = basis.T @ after
+    total = after.square().sum(dtype=torch.float64)
+    improvement = projected.square().sum() - residual.square().sum()
+    # The residual norm alone can improve even as the signed response
+    # overshoots farther from the requested gain of one.
+    closer = (residual * intended).sum().abs() < shortfall
+    if (total <= budget) & (improvement > 0) & (improvement > total - initial) & closer:
+        return candidate, changed, use
+    return current, changed, unchanged
+
+
 def _fit_direction(stock, target, basis, parts, limit):
     """Fit whole output directions in bounded, group-aligned column tiles."""
     if not torch.isfinite(target).all() or not torch.isfinite(basis).all():
@@ -322,6 +423,7 @@ def _fit_direction(stock, target, basis, parts, limit):
     encoded = tuple(torch.empty_like(t) for t in parts)
     energy = torch.empty_like(parts[1], dtype=torch.float64)
     benefit = torch.empty_like(energy)
+    refitted = torch.empty_like(energy, dtype=torch.bool)
     corrected = torch.zeros(stock.size(1), device=stock.device, dtype=torch.bool)
     base = torch.linalg.vector_norm(stock, dtype=torch.float64).square()
     bound = None if limit is None else limit ** 2 * base
@@ -337,10 +439,11 @@ def _fit_direction(stock, target, basis, parts, limit):
             x = target[:, cols]
             if attempt:
                 x = torch.lerp(w.float(), x, gain)
-            fitted, codes, s, o = _fit_groups(
-                x, parts[0][:, packed], parts[1][:, group], parts[2][:, group]
+            source = parts[0][:, packed], parts[1][:, group], parts[2][:, group]
+            tile, corrected[cols], refitted[:, j] = _refit_weak(
+                w, x, q, source, _fit_groups(x, *source)
             )
-            fitted, codes, corrected[cols] = _correct(w, x, q, fitted, codes, s, o)
+            fitted, codes, s, o = tile
             result[:, cols] = fitted
             encoded[0][:, packed] = codes
             encoded[1][:, group] = s
@@ -364,9 +467,11 @@ def _fit_direction(stock, target, basis, parts, limit):
         for j, block in enumerate(result.split(256, dim=1)):
             original = stock[:, 256 * j:256 * (j + 1)]
             block.copy_(torch.where(keep[:, j:j + 1], block, original))
+        refitted &= keep
         total = energy.masked_fill(~keep, 0).sum()
     return result, encoded, {
         "q4_corrected_columns": int(corrected.sum()),
+        "q4_refit_groups": int(refitted.sum()),
         "cap_adjusted": bool(attempt),
         "deployed_update_ratio": float((total / base.clamp_min(1e-30)).sqrt()),
     }
@@ -396,7 +501,7 @@ class PackedQ4:
             ):
                 module.s3_project = partial(self.project, name)
 
-    storage_version = "fractional-q4-v3"
+    storage_version = "fractional-q4-v4"
 
     @staticmethod
     def composition_keys(name):

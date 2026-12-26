@@ -217,6 +217,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "decoded writer feedback"
     if any(_changed(v) and v.get("q4_corrected_columns") for v in trial.get("writer_stats", {}).values()):
         yield "Additional techniques", "direction-aware fractional Q4 rounding"
+    if any(_changed(v) and v.get("q4_refit_groups") for v in trial.get("writer_stats", {}).values()):
+        yield "Additional techniques", "fractional Q4 grid refitting"
     if stats.get("router_layers"):
         yield "Additional techniques", "router-protected attention"
     if stats.get("gated_writers"):

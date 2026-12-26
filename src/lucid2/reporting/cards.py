@@ -502,6 +502,7 @@ def _method_lines(row, title, modes):
         fitted = [v for v in active.values() if "q4_corrected_columns" in v]
         if fitted and not spec:
             corrected = sum(v["q4_corrected_columns"] for v in fitted)
+            refit = sum(v.get("q4_refit_groups", 0) for v in fitted)
             adjusted = sum(v["cap_adjusted"] for v in fitted)
             peak = max(v["deployed_update_ratio"] for v in fitted)
             lines.append(
@@ -509,6 +510,11 @@ def _method_lines(row, title, modes):
                 f"Reapplied the norm limit on {adjusted} writers. "
                 f"The largest decoded update was {peak:.2%} of its stock weight norm."
             )
+            if refit:
+                lines.append(f"- **Grid refitting** Kept {refit} refitted groups after checking the decoded edit.")
+            gains = [v["projection_gain"] for v in fitted if "projection_gain" in v]
+            if gains:
+                lines.append(f"- **Projection gain** The lowest signed gain among active writers was {min(gains):.2%}.")
         clipped = sum(bool(stat.get("clipped")) for stat in active.values())
         if clipped:
             lines.append(f"- **Writer limits** Strength was clipped on {clipped} of {len(active)} active projections.")

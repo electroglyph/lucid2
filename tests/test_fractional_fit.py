@@ -143,12 +143,16 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
     assert not torch.equal(prepared[1][0, 1], plain[1][0, 1])
     assert not codec.edited
     residual = shift.clone()
+    gains = {}
     for key in ((1, 1), (0, 1)):
         module = session.writers[key[0]][1]
         w = module.weight
         a, b, _ = sparrow.projection(prepared, key, w, p["strength"])
         actual, _ = codec.project_fit(module, w, torch.addmm(w.float(), a, b), a, 0.4, preview=True)
         residual -= z @ ((actual.float() - w.float()).T @ axis[0]) / p["strength"]
+        requested = a.T @ (torch.addmm(w.float(), a, b) - w.float())
+        observed = a.T @ (actual.float() - w.float())
+        gains[f"{key[0]}.{key[1]}"] = float((requested * observed).sum() / requested.square().sum())
     assert prepared[2]["residual_ratio"] == pytest.approx(
         float(residual.norm() / shift.norm()), abs=1e-5
     )
@@ -156,6 +160,8 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
     stock = {name: value.clone() for name, value in model.state_dict().items()}
     digest = session.apply(p)
     assert digest and codec.edited
+    for site, gain in gains.items():
+        assert session.writer_stats[site]["projection_gain"] == pytest.approx(gain, abs=1e-6)
     row = {
         "parameters": p,
         "sparrow_stats": session.sparrow_stats,
@@ -164,6 +170,7 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch):
     }
     card = "\n".join(_method_lines(row, "Winner", []))
     assert "Encoding feedback" in card and "Fractional Q4" in card
+    assert "Grid refitting" in card and "Projection gain" in card
     live = {name: value.clone() for name, value in model.state_dict().items()}
     out = codec.source / "export"
     codec.export(out, model, session.original)
@@ -267,3 +274,146 @@ def test_budget_selection_matches_independent_greedy_reference():
                 remaining -= costs[i]
         result = _within_budget(torch.tensor(costs), torch.tensor(gains), torch.tensor(budget))
         assert result.tolist() == expected
+
+
+@pytest.mark.parametrize("rank, ratio", [(1, 0.01), (1, 0.025), (1, 0.05), (3, 0.025)])
+def test_weak_update_recovers_signal_beyond_fixed_grid(rank, ratio):
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import (
+        _correct,
+        _fit_direction,
+        _fit_groups,
+    )
+
+    gen = torch.Generator().manual_seed(198)
+    rows = 1024
+    parts = (
+        torch.randint(256, (rows, 128), dtype=torch.uint8, generator=gen),
+        torch.rand(rows, 1, generator=gen).add(0.5).half(),
+        torch.randn(rows, 1, generator=gen).sub(7).half(),
+    )
+    w = decode(*parts)
+    a = torch.linalg.qr(torch.randn(rows, rank, generator=gen)).Q
+    b = torch.randn(rank, 256, generator=gen)
+    x = w.float() + a @ (b * (w.float().norm() * ratio / b.norm()))
+    first = _fit_groups(x, *parts)
+    before = _correct(w, x, a, *first)[0]
+    y, encoded, stats = _fit_direction(w, x, a, parts, 0.4)
+
+    old = x.double() - before.double()
+    new = x.double() - y.double()
+    signal = x.double() - w.double()
+    axis = a.double().T
+    assert (axis @ new).norm() < (axis @ old).norm()
+    assert new.norm() <= signal.norm()
+    assert new.square().sum() + (axis @ new).square().sum() < (
+        old.square().sum() + (axis @ old).square().sum()
+    )
+    assert ((axis @ new) * (axis @ signal)).sum() < ((axis @ old) * (axis @ signal)).sum()
+    assert stats["q4_refit_groups"] > 0
+    assert torch.equal(y, decode(*encoded))
+    assert all(t.dtype == src.dtype for t, src in zip(encoded, parts, strict=True))
+    assert any(not torch.equal(t, src) for t, src in zip(encoded[1:], first[2:], strict=True))
+
+
+def test_metadata_search_matches_exhaustive_bf16_comparison():
+    from lucid2.modifiers.shared_subspace_steering.q4_codec import _metadata_fit
+
+    gen = torch.Generator().manual_seed(21)
+    codes = torch.randint(256, (32, 128), dtype=torch.uint8, generator=gen)
+    scale = torch.rand(32, 1, generator=gen).add(0.5).half()
+    offset = torch.randn(32, 1, generator=gen).sub(7).half()
+    src = codes, scale, offset
+    w = decode(*src)
+    x = w.float() + torch.randn(w.shape, generator=gen) * 0.035
+    y, cc, ss, oo = _metadata_fit(x, src, (w, *src))
+    assert torch.equal(cc, codes)
+    assert torch.equal(y, decode(cc, ss, oo))
+
+    def neighbors(v):
+        yield v
+        for sign in (-torch.inf, torch.inf):
+            step = v
+            for _ in range(4):
+                step = torch.nextafter(step, torch.full_like(step, sign))
+                yield step
+
+    def loss(y):
+        return (x.double() - y).square().sum(1)
+
+    best = loss(w)
+    for s in neighbors(scale):
+        for o in neighbors(offset):
+            best = torch.minimum(best, loss(decode(codes, s, o)))
+    torch.testing.assert_close(loss(y), best)
+    assert (loss(y) < loss(w)).any()
+    # Exact targets retain their original bytes even if other grids decode identically.
+    assert all(
+        torch.equal(a, b)
+        for a, b in zip(_metadata_fit(w.float(), src, (w, *src)), (w, *src), strict=True)
+    )
+
+
+def test_exact_or_missing_signal_never_reopens_grid(writer, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import q4_codec
+
+    codec, model = writer
+    module = model.text
+    w = module.weight
+    basis = torch.ones(len(w), 1)
+    monkeypatch.setattr(q4_codec, "_metadata_fit", lambda *a: pytest.fail("unexpected grid search"))
+    for step in (0.0, 0.03125):
+        target = w.float() + step
+        y, stats = codec.project_fit(module, w, target, basis, 0.4)
+        assert torch.equal(y, target)
+        assert stats["q4_refit_groups"] == 0
+
+
+def test_unrepresentable_change_does_not_force_larger_weight_change(writer):
+    codec, model = writer
+    module = model.text
+    w = module.weight
+    basis = torch.ones(len(w), 1)
+    target = w.float() + 1e-6
+    assert not torch.equal(target, w)
+    y, stats = codec.project_fit(module, w, target, basis, 0.4)
+    assert torch.equal(y, w)
+    assert not codec.edited
+    assert stats["q4_refit_groups"] == 0
+
+
+def test_grid_refit_rejects_a_larger_overshoot_even_if_total_error_falls(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import q4_codec
+
+    # A rank-one tile with two occupied input columns. The alternative
+    # removes cross-column error but doubles the error along the request.
+    w = torch.zeros(1, 256, dtype=torch.bfloat16)
+    target = w.float()
+    target[0, 0] = 1.0
+    fitted = w.clone()
+    fitted[0, :2] = torch.tensor([0.875, -0.375])
+    alt = w.clone()
+    alt[0, 0] = 1.25
+    codes = torch.zeros(1, 128, dtype=torch.uint8)
+    codes[0, 0] = 10
+    scale = torch.tensor([[0.125]], dtype=torch.half)
+    offset = torch.tensor([[-3.0]], dtype=torch.half)
+    codes[:, 1:] = 0x33
+    assert torch.equal(decode(codes, scale, offset), fitted)
+    alt_codes = torch.zeros_like(codes)
+    alt_codes[0, 0] = 10
+    other = alt, alt_codes, scale, torch.zeros_like(offset)
+    assert torch.equal(decode(*other[1:]), alt)
+    monkeypatch.setattr(
+        q4_codec, "_correct", lambda *a: (fitted, codes, torch.zeros(256, dtype=torch.bool))
+    )
+    monkeypatch.setattr(q4_codec, "_fit_groups", lambda *a: other)
+    monkeypatch.setattr(q4_codec, "_metadata_fit", lambda *a: other)
+    result, _, use = q4_codec._refit_weak(
+        w,
+        target,
+        torch.ones(1, 1),
+        (torch.zeros_like(codes), scale, torch.zeros_like(offset)),
+        (fitted, codes, scale, offset),
+    )
+    assert not use.any()
+    assert torch.equal(result[0], fitted)
