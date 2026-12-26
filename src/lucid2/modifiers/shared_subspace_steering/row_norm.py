@@ -8,6 +8,57 @@ import triton
 import triton.language as tl
 
 
+def rms_lanes(x):
+    """Match the ROCm vectorized FP32 mean for complete groups of four per lane."""
+    if not (
+        torch.version.hip is not None
+        and x.dtype == torch.bfloat16
+        and x.size(-1) % 128 == 0
+        and hasattr(tl, "gather")
+        and torch.cuda.get_device_properties(x.device).warp_size == 32
+    ):
+        return 0
+    # ROCm assigns up to 512 threads per block. With fewer output
+    # rows, multiple waves cooperate on each row (ATen Reduce.cuh).
+    d = x.size(-1)
+    rows = x.numel() // d
+    height = min(16, 1 << (rows.bit_length() - 1))
+    return min(512 // height, 1 << ((d // 4).bit_length() - 1))
+
+
+@triton.jit
+def _inverse_rms(X, start, x, eps, D: tl.constexpr, LANES: tl.constexpr):
+    if LANES:
+        # At 256 values per lane, ATen also reduces across block rows.
+        N: tl.constexpr = 512 if D >= 8192 else LANES
+        lane = tl.arange(0, N)
+        col = tl.arange(0, 4 * N)
+        sums = tl.full((4 * N,), 0.0, tl.float32)
+        for j in tl.static_range((D + 4 * N - 1) // (4 * N)):
+            idx = col + j * (4 * N)
+            v = tl.load(X + start + idx, idx < D, 0.0).to(tl.float32)
+            sums += v * v
+        even, odd = tl.split(tl.reshape(sums, (N, 2, 2)))
+        a, c = tl.split(even)
+        b, d = tl.split(odd)
+        total = a + b + c + d
+        # Combine waves first, then adjacent lanes within each wave.
+        for i in tl.static_range(1, 5):
+            if LANES >> i >= 32:
+                total += tl.gather(total, lane ^ (LANES >> i), axis=0)
+        for i in tl.static_range(5):
+            total += tl.gather(total, lane ^ (1 << i), axis=0)
+        for i in tl.static_range(1, 5):
+            if N >> i >= LANES:
+                total += tl.gather(total, lane ^ (N >> i), axis=0)
+        mean = tl.max(total, 0) * (1.0 / D)
+        # Native reciprocal sqrt can be one FP32 step off. Round once
+        # before the FP32 normalization and learned scale.
+        return tl.rsqrt((mean + eps).to(tl.float64)).to(tl.float32)
+    else:
+        return tl.rsqrt(tl.sum(x * x, 0) / D + eps)
+
+
 @triton.jit
 def _rms(
     X,
@@ -18,11 +69,12 @@ def _rms(
     B: tl.constexpr,
     ROUND: tl.constexpr,
     OFFSET: tl.constexpr,
+    LANES: tl.constexpr,
 ):
     col = tl.arange(0, B)
     i = tl.program_id(0) * D + col
     x = tl.load(X + i, col < D, 0.0).to(tl.float32)
-    y = x * tl.rsqrt(tl.sum(x * x, 0) / D + eps)
+    y = x * _inverse_rms(X, tl.program_id(0) * D, x, eps, D, LANES)
     if W is not None:
         if ROUND:
             y = y.to(X.dtype.element_ty).to(tl.float32)
@@ -77,6 +129,7 @@ def normalize(x, w, eps, *, rounded=False, offset=False):
     with torch.cuda.device(x.device):
         dtype = torch.promote_types(x.dtype, w.dtype) if rounded else x.dtype
         y = torch.empty_like(x, dtype=dtype)
+        lanes = rms_lanes(x)
         _rms[(x.numel() // d,)](
             x,
             w,
@@ -86,7 +139,9 @@ def normalize(x, w, eps, *, rounded=False, offset=False):
             triton.next_power_of_2(d),
             rounded,
             offset,
-            num_warps=1 if d <= 256 else 4,
+            lanes,
+            num_warps=1 if lanes or d <= 256 else 4,
+            enable_fp_fusion=not lanes,
         )
         return y
 

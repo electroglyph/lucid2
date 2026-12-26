@@ -749,9 +749,15 @@ def run_search(
                 }
             )
             fusions = ("swiglu", "sigmoid_gate", "residual_rms", "qk_rope", "logit_softcap")
-            if any(op.startswith(fusions) for op in operations):
-                import torch
+            import torch
 
+            rms = {"norm", "rms", "centered_rms", "rounded_rms"}
+            if torch.version.hip and (
+                rms.intersection(operations)
+                or any(op.startswith(("residual_rms", "qk_rope")) for op in operations)
+            ):
+                revision = "triton-v12-rocm"
+            elif any(op.startswith(fusions) for op in operations):
                 revision = "triton-v11-rocm" if torch.version.hip else "triton-v11"
             elif any(op.startswith("kv_append_") for op in operations):
                 revision = "triton-v10"

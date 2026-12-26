@@ -248,3 +248,60 @@ def test_bf16_rotary_rounding_and_negative_views():
     assert torch.equal(decoder_ops.gate(neg, q), neg.sigmoid() * q)
     assert torch.equal(decoder_ops.gate(q, neg), q.sigmoid() * neg)
     assert row_norm.rms(norm, neg) is None
+
+
+@pytest.mark.skipif(not torch.version.hip, reason="ROCm reduction order")
+@torch.no_grad()
+def test_wave32_bf16_rounding(ops):
+    from lucid2.modifiers.shared_subspace_steering import row_norm
+
+    if torch.cuda.get_device_properties(0).warp_size != 32:
+        pytest.skip("Requires wave32")
+    rng = torch.Generator(device="cuda").manual_seed(2026)
+
+    def sample(*shape):
+        return torch.randn(*shape, device="cuda", dtype=torch.bfloat16, generator=rng)
+
+    layer = torch.nn.Module().eval()
+    layer.eps = 1e-8
+    for rows, width in ((1024, 4096), (1024, 6656), (32, 8192)):
+        x = sample(rows, width)
+        layer.weight = sample(width)
+        skip = sample(*x.shape)
+        ref = x.float() * torch.rsqrt(x.float().square().mean(-1, True) + layer.eps)
+        ref = (ref * (1 + layer.weight.float())).to(x)
+        assert torch.equal(row_norm.centered_rms(layer, x), ref)
+        assert torch.equal(ops.residual(layer, x, skip, True), skip + ref)
+
+    # Small decode batches use multiple waves per row. Keep each
+    # reference reduction separate so PyTorch sees the same row count.
+    for rows in (1, 2, 4, 8):
+        w = sample(6656)
+        for _ in range(256 // rows):
+            x = sample(rows, 6656)
+            ref = x.float() * torch.rsqrt(x.float().square().mean(-1, True) + layer.eps)
+            assert torch.equal(row_norm.normalize(x, w, layer.eps), (ref * w).to(x))
+
+    norm = Norm().eval()
+    q = sample(32, 32, 32, 128).transpose(1, 2)
+    k = sample(32, 32, 2, 128).transpose(1, 2)
+    angle = sample(32, 32, 128)
+    for pos in (None, (angle.cos(), angle.sin())):
+        a, b = norm(q) * 3.87, norm(k)
+        expected = rotary(a, b, *pos) if pos else (a, b)
+        actual = ops.qk(norm, q, k, 3.87, pos, rotary)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.version.hip, reason="ROCm BF16 rounding")
+@torch.no_grad()
+def test_bf16_gate_and_softcap_all_finite(ops):
+    x = torch.arange(-32768, 32768, device="cuda", dtype=torch.int16).view(torch.bfloat16)
+    x = x[torch.isfinite(x)]
+    ones = torch.ones_like(x)
+    silu = torch.nn.SiLU().eval()
+    assert torch.equal(ops.gate(x, ones, silu), silu(x))
+    assert torch.equal(ops.gate(x, ones), torch.sigmoid(x))
+    block = Block()
+    scale, cap = block.mult, block.cap
+    assert torch.equal(ops.softcap(x, scale, cap), torch.tanh(x * scale / cap) * cap)

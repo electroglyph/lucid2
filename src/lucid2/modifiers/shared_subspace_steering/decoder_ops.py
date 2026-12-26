@@ -6,6 +6,8 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from .row_norm import _inverse_rms, rms_lanes
+
 
 def eligible(x):
     return (
@@ -81,7 +83,7 @@ def softcap(x, multiplier, cap):
 
 @triton.jit
 def _residual(
-    X, W, R, Y, eps, D: tl.constexpr, BLOCK: tl.constexpr, OFFSET: tl.constexpr
+    X, W, R, Y, eps, D: tl.constexpr, BLOCK: tl.constexpr, OFFSET: tl.constexpr, LANES: tl.constexpr
 ):
     c = tl.arange(0, BLOCK)
     i = tl.program_id(0) * D + c
@@ -90,7 +92,7 @@ def _residual(
     w = tl.load(W + c, c < D, 0.0).to(tl.float32)
     if OFFSET:
         w += 1.0
-    norm = x * tl.rsqrt(tl.sum(x * x, 0) / D + eps)
+    norm = x * _inverse_rms(X, tl.program_id(0) * D, x, eps, D, LANES)
     rounded = (norm * w).to(X.dtype.element_ty).to(tl.float32)
     tl.store(Y + i, r.to(tl.float32) + rounded, c < D)
 
@@ -121,6 +123,7 @@ def residual(norm, x, skip, offset):
     d = x.size(-1)
     with torch.cuda.device(x.device):
         y = torch.empty_like(x)
+        lanes = rms_lanes(x)
         _residual[(x.numel() // d,)](
             x,
             w,
@@ -130,6 +133,9 @@ def residual(norm, x, skip, offset):
             d,
             triton.next_power_of_2(d),
             offset,
+            lanes,
+            num_warps=1 if lanes else 4,
+            enable_fp_fusion=not lanes,
         )
         return y
 
@@ -149,6 +155,8 @@ def _qk(
     H: tl.constexpr,
     G: tl.constexpr,
     D: tl.constexpr,
+    Q_LANES: tl.constexpr,
+    K_LANES: tl.constexpr,
 ):
     row = tl.program_id(0)
     head = row % (H + G)
@@ -158,9 +166,11 @@ def _qk(
     ki = (token * G + head - H) * D + col
     if head < H:
         x = tl.load(Q + qi).to(tl.float32)
+        inv = _inverse_rms(Q, (token * H + head) * D, x, eps, D, Q_LANES)
     else:
         x = tl.load(K + ki).to(tl.float32)
-    y = (x * tl.rsqrt(tl.sum(x * x, 0) / D + eps)).to(Q.dtype.element_ty)
+        inv = _inverse_rms(K, (token * G + head - H) * D, x, eps, D, K_LANES)
+    y = (x * inv).to(Q.dtype.element_ty)
     if head < H:
         y = (y.to(tl.float32) * scale).to(Q.dtype.element_ty)
     if COS is not None:
@@ -225,6 +235,8 @@ def qk(norm, q, k, scale, embeddings, rotate):
                 h,
                 g,
                 d,
+                rms_lanes(q),
+                rms_lanes(k),
                 num_warps=1,
                 enable_fp_fusion=False,
             )

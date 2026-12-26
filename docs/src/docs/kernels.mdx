@@ -75,13 +75,24 @@ rounding of gates and residuals on ROCm. Inputs with deferred negation use
 PyTorch for these operations, RMS normalization, KV appends and fractional Q4
 activation rounding and products. Studies with decoder fusions record the
 selected operations and `triton-v11` on CUDA or `triton-v11-rocm` on ROCm.
+From 0.17.3, ROCm studies using row RMS, fused residual RMS or fused query
+and key normalization record `triton-v12-rocm`. The BF16 wave32 kernels
+match PyTorch's accumulation order for supported vectorized reductions
+and round the reciprocal square root to FP32 before scaling.
 Start a fresh study when changing revisions.
 Use the same settings and package version for replay. To disable the generation
 dispatcher before loading a new study, set `LUCID2_TRITON_DECODE=0`.
 
 Earlier CUDA verification covered synthetic Glimmer decoder blocks including a
 full-width BF16 block with generated weights, plus stock generation on
-Muse-Glimmer-1.5-30B-INT4. Full-checkpoint BF16 generation remains unverified.
+Muse-Glimmer-1.5-30B-INT4.
+On ROCm wave32, checks with the full BF16 Muse-Glimmer-1.5-30B checkpoint
+matched PyTorch across all 52 blocks during prefill and the first decode step
+for RMS, residuals, both gates and query and key normalization with and without
+rotary embeddings. Logit softcapping also matched. With buffered KV updates
+enabled, the full default ComplianceScorer evaluation produced the same response
+digest as standard generation at batch size 32 and a 200-token limit. Other
+batch sizes, seeds and devices can still produce different responses.
 
 ## Backend and packed-weight kernels
 
