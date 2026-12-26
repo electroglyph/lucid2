@@ -222,6 +222,69 @@ def compare_round(ranked, tolerance, last):
     return promoted, leader
 
 
+def valid_hits(indices, draws):
+    """A draw can match once. Repeated prompts still have distinct row indices."""
+    return (
+        isinstance(indices, list)
+        and all(type(i) is int and 0 <= i < draws for i in indices)
+        and all(a < b for a, b in zip(indices, indices[1:]))
+    )
+
+
+def validate_selection(selection, trials, limit, *, active=None):
+    """Bind a saved decision to the exact completed edits before reuse or export."""
+    by_number = {t.number: t for t in trials}
+    error = "Inconsistent finalist decision in study journal"
+    if not isinstance(selection, dict) or not isinstance(selection.get("finalists"), list):
+        raise ValueError(error)
+    winner = selection.get("winner")
+    if (
+        type(winner) is not int or winner not in by_number
+        or selection.get("screened") != len(trials)
+        or not by_number[winner].values[1] < limit
+    ):
+        raise ValueError(error)
+    rows = selection["finalists"]
+    if not rows:
+        leaders = active if active is not None else shortlist(trials, limit, 1)
+        if selection.get("protocol") != "clear_v1" or [t.number for t in leaders] != [winner]:
+            raise ValueError(error)
+        return
+    if not all(isinstance(r, dict) for r in rows) or rows[0].get("trial") != winner:
+        raise ValueError(error)
+    seen = set()
+    for row in rows:
+        number = row.get("trial")
+        if type(number) is not int or number in seen or number not in by_number:
+            raise ValueError(error)
+        seen.add(number)
+        trial = by_number[number]
+        hits = row.get("hits_by_seed")
+        draws = row.get("draws")
+        if (
+            not row.get("digest") or row["digest"] != trial.user_attrs.get("digest")
+            or not trial.values[1] < limit
+            or row.get("mean_kl", trial.values[1]) != trial.values[1]
+            or type(draws) is not int or draws <= 0 or not isinstance(hits, list)
+            or not hits or draws % len(hits)
+            or any(type(h) is not int or not 0 <= h <= draws // len(hits) for h in hits)
+            or row.get("matches") != sum(hits) or row.get("score") != sum(hits) / draws
+        ):
+            raise ValueError(error)
+    if active is not None and not seen.issubset(t.number for t in active):
+        raise ValueError(error)
+    if rounds := selection.get("rounds"):
+        last = rounds[-1]["results"]
+        if selection.get("protocol") == "paired_v3":
+            selected = [r["trial"] for r in last if r.get("reason") == "selected"]
+        else:
+            selected = [r["trial"] for r in last[:1]]
+        if selected != [winner] or rows != [r for r in last if r["trial"] == winner] + [
+            r for r in last if r["trial"] != winner
+        ]:
+            raise ValueError(error)
+
+
 def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, preselected=False):
     """Journal each fresh pass separately from screening and resume by trial and seed."""
     cache = study.user_attrs
@@ -240,6 +303,7 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
     decision = decision_id({**cache, "paired_v1": config.record()}, len(trials), config.count)
     prior = cache.get(f"selection_v1/{decision}")
     if not pilot and prior and prior["config"] == config.record():
+        validate_selection(prior, trials, limit, active=active)
         return prior
     if len(active) == 1:
         winner = active[0].number
@@ -336,9 +400,7 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
                     if record["digest"] != digest or record["draws"] != n:
                         raise ValueError("Finalist checkpoint mismatch")
                     indices = record["hits"]
-                    if indices != sorted(set(indices)) or any(
-                        type(i) is not int or not 0 <= i < n for i in indices
-                    ):
+                    if not valid_hits(indices, n):
                         raise ValueError("Invalid finalist hit indices")
                     for index in indices:
                         grouped[scorer.prompts[index]] += 1

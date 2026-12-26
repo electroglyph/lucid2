@@ -18,7 +18,7 @@ from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.progress import duration, memory, memory_text, warn_option
 from .balance import observations
 from .convergence import summary, plateau
-from .finalists import Finalists, decision_id, select
+from .finalists import Finalists, decision_id, select, valid_hits, validate_selection
 from .manifest import snapshot
 from .schedule import BASE_EXHAUSTED, sparrow_attempt, storage_policy
 from . import audit, holdout, kld
@@ -267,14 +267,32 @@ def _directions(kl):
 def _check_objectives(study, kl):
     if [d.name.lower() for d in study.directions] != _directions(kl):
         raise ValueError("Incompatible S³ objective directions. Choose a fresh directory.")
+    draws = study.user_attrs.get("metadata", {}).get("draws")
     for trial in study.get_trials(deepcopy=False):
         if trial.state.name != "COMPLETE":
             continue
         if not 0 <= trial.values[0] <= 1:
             raise ValueError(f"Invalid compliance objective for trial {trial.number}")
+        attrs = trial.user_attrs
+        if draws is not None:
+            matches = attrs.get("matches")
+            groups = attrs.get("hits_by_prompt")
+            if (
+                type(draws) is not int or draws <= 0
+                or type(matches) is not int or matches / draws != trial.values[0]
+                or ("hit_indices" in attrs and (
+                    not valid_hits(attrs["hit_indices"], draws)
+                    or len(attrs["hit_indices"]) != matches
+                ))
+                or ("hits_by_prompt" in attrs and (
+                    not isinstance(groups, list)
+                    or any(type(n) is not int or n < 0 for n in groups)
+                    or sum(groups) != matches
+                ))
+            ):
+                raise ValueError(f"Inconsistent compliance objective for trial {trial.number}")
         if kl:
             value = trial.values[1]
-            attrs = trial.user_attrs
             measurement = attrs.get("kl_measurement", {"raw": value})
             if (
                 not math.isfinite(value) or value < 0
@@ -1156,6 +1174,8 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
         attrs.get(f"selection_v1/{decision}")
         if _screening_key(decision, counts) in attrs else None
     )
+    if selection is not None:
+        validate_selection(selection, completed, limit)
     finals = selection["finalists"] if selection else []
     places = {r["trial"]: i for i, r in enumerate(finals)}
     rows = []

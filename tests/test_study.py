@@ -1152,3 +1152,26 @@ def test_ranking_rejects_conflicting_kl_records(tmp_path, attrs):
     journal.add_trial(optuna.trial.create_trial(values=[0.5, 0.2], user_attrs=attrs))
     with pytest.raises(ValueError, match="KL objective"):
         ranking(tmp_path)
+
+
+@pytest.mark.parametrize("damage", ["matches", "repeated", "range", "grouped", "score", None])
+def test_screening_objective_matches_recorded_draws(tmp_path, damage):
+    from lucid2.search.study import _open_study, ranking
+
+    journal = _open_study(tmp_path, directions=["maximize"])
+    journal.set_user_attr("metadata", {"draws": 4})
+    attrs = dict(matches=2, hit_indices=[0, 3], hits_by_prompt=[2, 0])
+    attrs.update({
+        "matches": {"matches": 3},
+        "repeated": {"hit_indices": [0, 0]},
+        "range": {"hit_indices": [0, 4]},
+        "grouped": {"hits_by_prompt": [1, 0]},
+    }.get(damage, {}))
+    journal.add_trial(optuna.trial.create_trial(
+        value=.75 if damage == "score" else .5, user_attrs=attrs
+    ))
+    if damage:
+        with pytest.raises(ValueError, match="compliance objective"):
+            ranking(tmp_path)
+    else:
+        assert ranking(tmp_path)["trials"][0]["score"] == .5

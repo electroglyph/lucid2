@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.14
+
+- Check screening scores against recorded matches and saved finalist decisions against completed trials and the final round before ranking or reuse.
+- Preserve gradients and cache values in the consolidated recurrence when the Triton kernel cannot handle the inputs. Correct fractional Q4 packing and decoding for lazily negated views.
+- Reject malformed packed expert layouts before decoding and ambiguous weight or quantization metadata before publication.
+
 ## 0.17.13
 
 - Corrected GPU kernel results for tensors with lazy negation, including FLA and portable gated delta kernels.

@@ -524,3 +524,43 @@ def test_sparrow_pilot_uses_distinct_windows_and_reuses_full_passes():
     rows[1].values[0] = 1
     select(study, rows, session, scorer, 10, .1, Finalists(2, 2, 2))
     assert len(session.calls) == 4
+
+
+@pytest.mark.parametrize("operation", ["resume", "rank"])
+@pytest.mark.parametrize("damage", ["winner", "digest", "kl", "score", "screened", "duplicate", "clear", "swapped", "missing"])
+def test_invalid_cached_decision_cannot_override_screening(tmp_path, operation, damage):
+    from lucid2.search import study
+
+    optuna = pytest.importorskip("optuna")
+    journal = study._open_study(tmp_path, directions=["maximize", "minimize"])
+    journal.set_user_attr("max_kld", 0.1)
+    journal.set_user_attr("budget", 2)
+    journal.set_user_attr("refinement_trials", 0)
+    config = Finalists(1 if damage == "clear" else 2, 2, 2)
+    journal.set_user_attr("paired_v1", config.record())
+    for trial in [row(0, 1), row(1, 1, 0.02)]:
+        journal.add_trial(optuna.trial.create_trial(values=trial.values, user_attrs=trial.user_attrs))
+    session = Session()
+    scorer = ComplianceScorer([{"text": "repeat", "keywords": ["yes"]}] * 2)
+
+    def run():
+        return select(journal, journal.trials, session, scorer, 10, 0.1, config)
+
+    result = run()
+    if damage in ("winner", "clear", "swapped"):
+        result["winner"] = 1
+        if damage == "swapped":
+            result["finalists"].reverse()
+    elif damage == "missing":
+        del result["finalists"][0]["hits_by_seed"]
+    elif damage == "screened":
+        result["screened"] = 3
+    elif damage == "duplicate":
+        result["finalists"].append(result["finalists"][0])
+    else:
+        key, value = {"digest": ("digest", "wrong"), "kl": ("mean_kl", .04), "score": ("score", .8)}[damage]
+        result["finalists"][0][key] = value
+    journal.set_user_attr("selection_v1/2", result)
+    journal.set_user_attr("screening_v2/2:0/0/2/2", {})
+    with pytest.raises(ValueError, match="finalist"):
+        run() if operation == "resume" else study.ranking(tmp_path)
