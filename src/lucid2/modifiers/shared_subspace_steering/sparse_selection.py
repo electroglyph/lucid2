@@ -71,7 +71,7 @@ def select(scores, attention_mask, budget, group_size, include_tail=True, **kwar
         _expand[(triton.cdiv(width, 256), batch * t)](
             groups,
             live.contiguous(),
-            mask.contiguous(),
+            mask.resolve_neg().contiguous(),
             out,
             t,
             mask.size(1),

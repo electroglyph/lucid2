@@ -119,7 +119,7 @@ def routed(m, x, index, weights):
             out_int32=True,
         )
         gate, up = _linear(
-            m.gate_up_proj, x.contiguous(), ids, order, bounds, index.size(1)
+            m.gate_up_proj, x.resolve_neg().contiguous(), ids, order, bounds, index.size(1)
         ).chunk(2, -1)
         values = _linear(
             m.down_proj, (m.act_fn(gate) * up).contiguous(), ids, order, bounds, 1
@@ -131,10 +131,10 @@ def combine(values, weights, ids, count):
     """The kernel addresses every routing tensor in row-major slot order."""
     width = values.size(1)
     out = values.new_empty((ids.size(0), width))
-    ids = ids.contiguous()
+    ids = ids.resolve_neg().contiguous()
     _combine[(width // 256, ids.size(0))](
-        values,
-        weights.contiguous(),
+        values.resolve_neg(),
+        weights.resolve_neg().contiguous(),
         ids,
         ids.argsort(dim=1, stable=True).contiguous(),
         out,

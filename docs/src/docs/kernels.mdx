@@ -11,6 +11,8 @@ Check [tensor formats](/formats-and-baking#weight-formats-and-editing) to distin
 
 Terminal chat and study generation share the same dispatch. No CLI switch is required. Transformers and consolidated checkpoints install replacements only during generation and restore them on return or failure. Packed backends also call their own kernels directly. A registered helper can still fall back for an unsupported input shape, cache layout or precision.
 
+Accelerated operations that read lazily negated PyTorch views resolve the sign before passing tensor storage to a kernel. Cached convolution falls back when a negated view would require a temporary buffer for an in-place update.
+
 From 0.16.6, convolution discovery accepts both `conv` and `conv1d` modules. RMS probes check the output dtype, rounding before learned scaling and scaling by one plus a learned offset. Consolidated decoders can use RMS normalization, cached convolution, sparse SDPA mask construction and weighted expert reduction in route order. Sparse selection retains its stable tie handling. The consolidated recurrence applies the gate before normalization.
 
 ROCm load checks covered LFM3-1.7B, MiniCPM5-2B, Loyal-Puli-30B and Pack-of-Pups. Separate checks exercised individual Qwen4, NemoChonk and Bonsai blocks with local weights and synthetic tensors. These checks cover dispatch and arithmetic. They do not measure generation speed or response quality.

@@ -46,8 +46,8 @@ def clip(layer, hidden_states):
     with torch.cuda.device(x.device):
         y = torch.empty_like(x)
         _clip[(x.numel() // d,)](
-            x,
-            w,
+            x.resolve_neg(),
+            None if w is None else w.resolve_neg(),
             y,
             layer.threshold,
             1 if w is None else w.size(0),

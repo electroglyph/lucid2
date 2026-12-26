@@ -42,7 +42,9 @@ def mix_streams(layer, hyper_input):
         return None
     with torch.cuda.device(x.device):
         y = x.new_empty(*x.shape[:-1], d)
-        _mix[(d // 256, y.numel() // d)](norm.contiguous(), gate.contiguous(), y, h, d)
+        _mix[(d // 256, y.numel() // d)](
+            norm.resolve_neg().contiguous(), gate.resolve_neg().contiguous(), y, h, d
+        )
     if layer.block_inject_weight is None:
         return y
     return y, x, 2 * torch.sigmoid(layer.block_inject_weight(norm) / h)

@@ -81,7 +81,7 @@ def decode(q, k, v, g, b, s):
         # Both stages write every element. Do not contract the rounded outer
         # product and state addition into a single multiply-add.
         grid = (s.numel() // 256,)
-        _decay_product[grid](s, decay, k, state, product, 256, enable_fp_fusion=False)
+        _decay_product[grid](s.resolve_neg(), decay, k, state, product, 256, enable_fp_fusion=False)
         memory = product.sum(dim=-2)
         delta = ((v[:, :, 0] - memory) * b[:, :, 0].unsqueeze(-1)).contiguous()
         _write_product[grid](state, k, delta, q, product, 256, enable_fp_fusion=False)

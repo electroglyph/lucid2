@@ -106,7 +106,7 @@ def project(x, bank, route, transpose):
     with torch.cuda.device(x.device):
         y = x.new_zeros((len(order), n))
         _project[(n // 64, len(owners))](
-            x.contiguous(),
+            x.resolve_neg().contiguous(),
             bank.codes,
             bank.scale,
             bank.factor,
@@ -171,8 +171,8 @@ def combine(values, weights, ids=None):
         order = None if ids is None else ids.argsort(dim=1, stable=True).contiguous()
         out = values.new_empty((len(weights), values.size(1)))
         _combine[(len(weights), triton.cdiv(values.size(1), 256))](
-            values,
-            weights,
+            values.resolve_neg(),
+            weights.resolve_neg(),
             order,
             out,
             values.size(1),

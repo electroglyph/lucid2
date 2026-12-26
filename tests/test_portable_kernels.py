@@ -87,6 +87,10 @@ def test_chunk_boundary_and_continuation():
     torch.testing.assert_close(state.cpu(), expected, atol=2e-6, rtol=1e-5)
     a, s = prefill(*(x[:, :65] for x in args), **opts)
     z, last = prefill(*(x[:, 65:] for x in args), initial_state=s, **opts)
+    viewed, cache = prefill(
+        *(torch._neg_view(-x[:, 65:]) for x in args), initial_state=torch._neg_view(-s), **opts
+    )
+    assert torch.equal(viewed, z) and torch.equal(cache, last)
     torch.testing.assert_close(y, torch.cat((a, z), 1), atol=0.001, rtol=0.01)
     torch.testing.assert_close(last, state, atol=2e-6, rtol=1e-5)
     assert prefill(*args, cu_seqlens=torch.ones(1), **opts) is None
@@ -1155,3 +1159,78 @@ def test_flash_resource_limit_uses_native_delta():
     assert calls == [True]
     for a, b in zip(actual, expected, strict=True):
         assert torch.equal(a, b)
+
+
+@pytest.mark.parametrize("index", range(6))
+@torch.no_grad()
+def test_delta_reads_logical_values_of_negative_views(index):
+    from lucid2.modifiers.shared_subspace_steering import gated_delta, delta_kernel
+
+    q, k, v = torch.randn(3, 1, 1, 2, 128, device="cuda", dtype=torch.bfloat16)
+    g = torch.rand(1, 1, 2, device=q.device)
+    state = torch.randn(1, 2, 128, 128, device=q.device)
+    args = [q, k, v, g, g.sigmoid(), state]
+    args[index] = torch._neg_view(args[index])
+    materialized = [t.resolve_neg() for t in args]
+    for decode in (gated_delta.decode, delta_kernel.decode):
+        expected = decode(*materialized)
+        actual = decode(*args)
+        for result, ref in zip(actual, expected, strict=True):
+            assert torch.equal(result, ref)
+
+
+@torch.no_grad()
+def test_negative_convolution_cache_falls_back_without_mutation():
+    from lucid2.modifiers.shared_subspace_steering.conv_step import float_step, history_step
+
+    x = torch.randn(1, 32, 1, device="cuda")
+    w = torch.randn(32, 3, device=x.device)
+    for step, inputs, shape in (
+        (float_step, x, (1, 32, 3)), (history_step, x.transpose(1, 2), (1, 2, 32))
+    ):
+        state = torch._neg_view(torch.randn(*shape, device=x.device))
+        old = state.clone()
+        assert step(inputs, state, w) is None
+        assert torch.equal(state, old)
+
+
+@pytest.mark.parametrize("operation", [
+    "group", "gated", "clip", "softcap", "combine", "mask", "selection", "routes", "stream",
+])
+@torch.no_grad()
+def test_kernel_negative_views_match_materialized_inputs(operation):
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering import (
+        bank_kernel, capped_gate, gated_norm, group_norm, head_clip, packed_experts,
+        sparse_mask, sparse_selection, stream_mix,
+    )
+
+    x = torch.randn(2, 256, device="cuda", dtype=torch.bfloat16)
+    layer = NS(weight=torch.ones_like(x[0]), eps=1e-6, group_size=256, threshold=1.,
+               variance_epsilon=1e-6, activation="sigmoid")
+    cap = NS(softcap=2., _forward_hooks={})
+    layer.gate_softcap = layer.up_softcap = cap
+    ids = torch.tensor([[[0, 1, 2]]], device=x.device)
+    mask = torch.arange(5, device=x.device)[None]
+    scores = torch.ones(1, 1, 2, device=x.device)
+    weights = torch.ones(1, 2, device=x.device)
+    layer.hc_count, layer.hidden_size = 2, 256
+    layer.hc_norm = layer.input_mix_weight_down = layer.input_mix_weight_up = lambda z: z
+    layer.block_inject_weight = None
+    cases = {
+        "group": (x, lambda z: group_norm.group_rms(layer, z)),
+        "gated": (x, lambda z: gated_norm.gated_norm(layer, x, z)),
+        "clip": (x, lambda z: head_clip.clip(layer, z)),
+        "softcap": (x, lambda z: capped_gate.capped_gate(layer, z, x)),
+        "combine": (weights, lambda z: bank_kernel.combine(x, z)),
+        "mask": (ids, lambda z: sparse_mask.selection_mask(z, 4)),
+        "selection": (mask, lambda z: sparse_selection.select(scores, z, 4, 2)),
+        "routes": (weights.bfloat16(), lambda z: packed_experts.combine(x, z, ids[0, :, :2], 2)),
+        "stream": (x.view(1, 512), lambda z: stream_mix.mix_streams(layer, z)),
+    }
+    data, run = cases[operation]
+    negative = torch._neg_view(-data)
+    assert negative.is_neg()
+    expected = run(data)
+    assert expected is not None
+    assert torch.equal(run(negative), expected)

@@ -83,8 +83,8 @@ def decode(q, k, v, g, b, s):
         y = torch.empty_like(v, memory_format=torch.contiguous_format)
         new = torch.empty_like(s)
         _step[(v.size(0) * v.size(2), v.size(3) // 16)](
-            *(t.contiguous() for t in (q, k, v, g, b)),
-            s,
+            *(t.resolve_neg().contiguous() for t in (q, k, v, g, b)),
+            s.resolve_neg(),
             y,
             new,
             q.size(3),
@@ -155,8 +155,8 @@ def prefill(
             else None
         )
         _prefill[(batch * h, f // 16)](
-            *(x.contiguous() for x in (query, key, value, g, beta)),
-            initial_state,
+            *(x.resolve_neg().contiguous() for x in (query, key, value, g, beta)),
+            None if initial_state is None else initial_state.resolve_neg(),
             y,
             new,
             t,

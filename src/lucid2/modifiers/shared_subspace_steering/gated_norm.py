@@ -47,9 +47,9 @@ def gated_norm(layer, hidden_states, gate):
     with torch.cuda.device(x.device):
         y = torch.empty_like(x)
         _norm[(x.numel() // w.numel(),)](
-            x,
-            gate,
-            w,
+            x.resolve_neg(),
+            gate.resolve_neg(),
+            w.resolve_neg(),
             y,
             layer.variance_epsilon,
             w.numel(),

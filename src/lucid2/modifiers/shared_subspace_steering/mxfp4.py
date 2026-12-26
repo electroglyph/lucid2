@@ -82,7 +82,7 @@ def project(x, weight, scales, route, repeat):
         raise ValueError("Unsupported grouped MXFP4 projection")
     output = x.new_empty(len(order), n)
     _linear[(n // 64, len(owners))](
-        x.contiguous(),
+        x.resolve_neg().contiguous(),
         weight,
         scales,
         output,

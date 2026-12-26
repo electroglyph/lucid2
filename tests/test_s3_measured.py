@@ -655,6 +655,10 @@ def test_flash_delta_cache(dtype, width, values):
         old = None if state is None else state.clone()
         expected, cache = fn(q, k, v, g=g, beta=beta, **opts)
         out, new = run(q, k, v, g, beta, **opts)
+        views = (torch._neg_view(-x) for x in (q, k, v, g, beta))
+        initial = None if state is None else torch._neg_view(-state)
+        actual, updated = run(*views, **dict(opts, initial_state=initial))
+        assert torch.equal(actual, out) and torch.equal(updated, new)
         if old is not None:
             assert torch.equal(state, old)
         assert new.shape == (2, 4, width, values) and new.dtype == torch.float32

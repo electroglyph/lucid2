@@ -49,7 +49,7 @@ def linear(x, w, route, repeat):
     e, n, k = w.shape
     y = x.new_zeros((order.numel(), n))
     _project[(n // 64, owners.numel())](
-        x.contiguous(), w, y, order, ends, tiles, owners, e, n, k, repeat, m
+        x.resolve_neg().contiguous(), w.resolve_neg(), y, order, ends, tiles, owners, e, n, k, repeat, m
     )
     return y
 

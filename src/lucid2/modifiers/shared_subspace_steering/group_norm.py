@@ -31,7 +31,7 @@ def group_rms(layer, x):
         return None
     with torch.cuda.device(x.device):
         y = torch.empty_like(x)
-        _rms[(x.numel() // d,)](x, w, y, layer.eps, w.numel(), d)
+        _rms[(x.numel() // d,)](x.resolve_neg(), w.resolve_neg(), y, layer.eps, w.numel(), d)
         return y
 
 

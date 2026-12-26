@@ -278,7 +278,9 @@ def flash_delta(fn, q, k, v, g, beta, state, final):
     with torch.cuda.device(q.device):
         try:
             return fn(
-                q, k, v, g=g, beta=beta, initial_state=state,
+                q.resolve_neg(), k.resolve_neg(), v.resolve_neg(),
+                g=g.resolve_neg(), beta=beta.resolve_neg(),
+                initial_state=None if state is None else state.resolve_neg(),
                 output_final_state=final, use_qk_l2norm_in_kernel=True, state_v_first=False,
             )
         except TritonError:

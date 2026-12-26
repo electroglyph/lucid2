@@ -44,6 +44,6 @@ def selection_mask(ids, kv_length):
     with torch.cuda.device(ids.device):
         words = ids.new_zeros((b, t, stride), dtype=torch.int32)
         _mark[(triton.cdiv(ids.numel(), 256),)](
-            ids.contiguous(), words, ids.numel(), width, kv_length, stride
+            ids.resolve_neg().contiguous(), words, ids.numel(), width, kv_length, stride
         )
         return words.view(torch.bool)[..., :kv_length]

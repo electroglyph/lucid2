@@ -42,8 +42,8 @@ def capped_gate(layer, gate, up):
     with torch.cuda.device(gate.device):
         y = torch.empty_like(gate, memory_format=torch.contiguous_format)
         _gate[(triton.cdiv(gate.numel(), 256),)](
-            gate,
-            up,
+            gate.resolve_neg(),
+            up.resolve_neg(),
             y,
             gate.numel(),
             gate.size(1),

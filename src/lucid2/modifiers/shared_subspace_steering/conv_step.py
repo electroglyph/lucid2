@@ -93,7 +93,7 @@ def _launch(hidden_states, conv_state, weight, bias, activation, fused=False):
         or activation not in (None, "silu", "swish")
         or (bias is not None and bias.shape != (w.size(0),))
         or any(
-            t.device != x.device or t.dtype != x.dtype or not t.is_contiguous()
+            t.device != x.device or t.dtype != x.dtype or t.is_neg() or not t.is_contiguous()
             for t in (x, s, w, bias)
             if t is not None
         )
@@ -131,7 +131,7 @@ def history_step(x, history, weight):
         or not 2 <= weight.size(1) <= 4
         or history.shape != (x.size(0), weight.size(1) - 1, x.size(2))
         or any(
-            t.device != x.device or t.dtype != torch.float32 or not t.is_contiguous()
+            t.device != x.device or t.dtype != torch.float32 or t.is_neg() or not t.is_contiguous()
             for t in (x, history, weight)
         )
     ):
@@ -240,6 +240,7 @@ def float_prefill(
         or w.ndim != 2
         or w.size(0) != x.size(1)
         or not 2 <= w.size(1) <= 8
+        or x.is_neg() or w.is_neg()
         or not w.is_contiguous()
         or not 0 < x.numel() < 2**31
         or x.size(0) > 65535
