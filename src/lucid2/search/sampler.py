@@ -410,6 +410,9 @@ def adaptive_range(name, initial, history, limit):
             high = x * 2
         if x <= low / 0.8 and x / 2 >= float_info.min:
             low = x / 2
+    # These upper bounds are deployment constraints, not initial search guesses.
+    if name in ("window_limit", "column_fraction"):
+        high = min(high, initial.high)
     return FloatDistribution(low, high, log=True)
 
 

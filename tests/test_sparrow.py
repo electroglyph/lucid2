@@ -2060,3 +2060,20 @@ def test_dense_boundary_replay_requires_verified_storage(monkeypatch, prefix, cu
     assert ((0, 0) in session.boundary_norms) == (prefix and not custom)
     assert ((1, 0) in session.boundary_norms) == prefix
     assert not session.sparrow_norms
+
+
+@pytest.mark.parametrize("field,limit", [("window_limit", .6), ("column_fraction", 1.)])
+def test_boundary_winner_cannot_expand_past_hard_limit(monkeypatch, field, limit):
+    from lucid2.search.balance import Observation
+    from lucid2.search.sampler import adaptive_range, FloatDistribution, proposals
+
+    s = fixture(monkeypatch)
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    p = next(p for p in locations(s) if "window_limit" in p)
+    p.update(location=0, window_limit=.3, column_fraction=.075)
+    p[field] = limit
+    row = Observation(0, dict(parameters=p, mean_kl=.026), 31 / 32, .2)
+    for candidate in proposals([p], [row], 888, max_kld=.05):
+        sparrow.validate(s, candidate)
+    space = FloatDistribution(.01, limit, log=True)
+    assert adaptive_range(field, space, [row], .05).high == limit
