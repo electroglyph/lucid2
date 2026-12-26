@@ -3,11 +3,92 @@
 
 from collections import Counter
 from dataclasses import replace
-from math import isfinite, sqrt
+from math import exp, isfinite, isqrt, sqrt
 
 from .balance import deployed_sites, observations
 from .finalists import Finalists, select
 from .sampler import proposal_key
+
+
+def stronger(leader, done, limit):
+    """Try a stronger edit only while matched measurements support it."""
+    if leader.score <= 0:
+        return None
+    p = leader.user_attrs["parameters"]
+    for t in done:
+        q = t.user_attrs["parameters"]
+        if t is leader or dict(q, strength=p["strength"]) != p:
+            continue
+        if q["strength"] >= p["strength"] or (
+            t.user_attrs["mean_kl"] < limit and t.score >= leader.score
+        ):
+            return None
+    # With quadratic KL, the fourth root targets the geometric midpoint
+    # between observed KL and the ceiling. The ordinary KL probe still checks
+    # the deployment and backtracks on overshoot.
+    kl = leader.user_attrs["mean_kl"]
+    factor = exp(1 - leader.score)
+    if kl > 0:
+        factor = min(factor, sqrt(sqrt(limit / kl)))
+    return p["strength"] * factor
+
+
+def coverage_order(options, done, limit):
+    """Delay a stalled source for one new window elsewhere per distinct miss."""
+    best, misses, last = {}, {}, {}
+    visited = set()
+    for t in done:
+        p = t.user_attrs["parameters"]
+        if "parent" in p:
+            continue
+        source, loc = p["source"], p["location"]
+        fresh = loc not in visited
+        visited.add(loc)
+        kl = t.user_attrs["mean_kl"]
+        quality = t.score, -kl
+        if kl < limit and t.score > 0 and quality > best.get(source, (0, 0)):
+            best[source] = quality
+            misses[source] = 0
+        elif fresh:
+            misses[source] = misses.get(source, 0) + 1
+            last[source] = len(visited)
+    delayed = {source for source, count in misses.items()
+               if count > 1 and len(visited) - last[source] < count}
+    if not options or options[0]["source"] not in delayed:
+        return options
+    # Stable partition retains the original location IDs and leaves every
+    # deferred window available as a fallback if the alternatives fail.
+    return sorted(options, key=lambda p: p["source"] in delayed)
+
+
+def gate_pair(done, history, limit, tried):
+    """Open the gate once per source and branch on a matched feasible edit."""
+    if not done or history[-1].user_attrs.get("phase_reason") == "gate_pair":
+        return None
+    tested = set()
+    windows = set()
+    candidates = []
+    for t in done:
+        p = t.user_attrs["parameters"]
+        if "parent" in p:
+            continue
+        windows.add(p["location"])
+        family = p["source"], p.get("branches")
+        if not p["gate"]:
+            tested.add(family)
+        elif t.user_attrs["mean_kl"] < limit:
+            candidates.append(t)
+    # Reserve ordinary turns for coverage, other variants and local tuning.
+    if len(windows) < 2 or len(tested) >= isqrt(len(windows)):
+        return None
+    for t in sorted(candidates, key=lambda t: (t.score == 0, -t.value, t.number)):
+        p = t.user_attrs["parameters"]
+        if (p["source"], p.get("branches")) in tested:
+            continue
+        opened = dict(p, gate=0.)
+        if proposal_key(opened) not in tried:
+            return opened, t.number
+    return None
 
 
 def pilot(study, rows, session, scorer, seed, limit, config):

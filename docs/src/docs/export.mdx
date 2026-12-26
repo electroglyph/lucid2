@@ -35,6 +35,8 @@ For directly mapped dense safetensors, Lucid2 copies unchanged entries from the 
 
 ## Replay a SPARROW edit
 
+Policy 3 changes screening only. Replay uses the selected trial’s recorded gate and strength, including any reduction after a KL check. A completed gate comparison on the model card describes search history. Check `parameters.gate` on the selected SPARROW edit to see which setting was exported.
+
 From schedule 8, the journal records the attention subset and the ordered writer sites. A protected trial rebuilds the projected directions from stock router weights. Replay checks their capture digest and the deployed edit. The router itself stays unchanged. A protected fit can still change routing during generation.
 
 Replay rechecks gated output bindings on stock weights. Version 0.15.12 also verifies token alignment and router dependence. If an old binding fails these checks, replay stops before publishing. For `stream_probe=true`, replay repeats the signed interventions and checks the capture digest, which includes accepted propagation matrices. Check `gated_writers` and `stream_layers` in the component statistics, then use `writer_stats` and the deployed digest to confirm the exported changes. The gates and transfer matrices are never added to the checkpoint.

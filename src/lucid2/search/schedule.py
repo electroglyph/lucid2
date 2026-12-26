@@ -955,7 +955,7 @@ def protection_step(done, limit):
     return None, None
 
 
-def strength_step(done, max_kld):
+def strength_step(done, max_kld, *, sparrow=False):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
 
     if not done or not isinstance(done[0], Observation):
@@ -984,7 +984,14 @@ def strength_step(done, max_kld):
         if gap >= 0 and max_kld is not None and leader.user_attrs["mean_kl"] >= max_kld:
             # A relative loss can be small even when the absolute cutoff is exceeded.
             gap = -leader.loss
-        strength = p["strength"] * exp(gap)
+        if sparrow and not recover and leader.score < 1:
+            from .sparrow_refine import stronger
+
+            strength = stronger(leader, done, max_kld)
+            if strength is None:
+                return None, None
+        else:
+            strength = p["strength"] * exp(gap)
         if max_kld is not None and all(
             t.user_attrs["mean_kl"] >= max_kld for t in done
         ):
@@ -1481,6 +1488,14 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 reason = "coverage"
             planned = reason in ("coverage", "improving")
         options = plan[cursor:] if planned else []
+        explore = token_phase and propose.sparrow_refinement >= 3
+        reordered = False
+        if explore and options:
+            from .sparrow_refine import coverage_order
+
+            ordered = coverage_order(options, done, max_kld)
+            reordered = ordered is not options
+            options = ordered
         count = len(options)
         refits = [] if token_phase else list(principal_trials(
             session, done, propose.plan_counts.get("principal", 0),
@@ -1537,7 +1552,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     seed=seed, coverage=propose.packed_coverage,
                 )
             else:
-                step, strength_parent = strength_step(done, max_kld)
+                step, strength_parent = strength_step(done, max_kld, sparrow=explore)
         variant = None
         if (token_phase and not planned and probe is None and step is None and memory is None
                 and history and history[-1].state.name == "COMPLETE"
@@ -1635,7 +1650,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
 
         rotate = leader is not None and not planned and not done[-1].user_attrs.get("direction_probe")
         transfer = None
-        if token_budget and (count or not options):
+        gate = None
+        if explore and not (continuing and planned):
+            from .sparrow_refine import gate_pair
+
+            gate = gate_pair(done, history, max_kld, tried)
+        if not gate and token_budget and (count or not options):
             other = observations([
                 t for t in screening if t.state.name == "COMPLETE"
                 and sparrow_attempt(t) != token_phase
@@ -1643,8 +1663,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             transfer = shared_window(
                 options if count else plan, done, other, max_kld, coverage=bool(count), tried=tried,
             )
+        ahead = gate or transfer
         candidates = chain(
-            (transfer[0],) if transfer else (), options, pending if matched else (), rotations() if rotate else (),
+            (ahead[0],) if ahead else (), options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
         # Rounding can map several gains to one over-limit deployment.
@@ -1680,12 +1701,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             attempts += 1
             return same_deployment(session, candidate, digest)
 
-        # A cross-method probe leaves the normal coverage cursor in place.
-        indexed = enumerate(candidates, start=-1 if transfer else 0)
+        # Matched gate and cross-method probes leave the coverage cursor in place.
+        indexed = enumerate(candidates, start=-1 if ahead else 0)
         if defer:
             indexed = suppression_last(indexed, count)
         for attempt, p in indexed:
-            if covered and attempt < count and p["location"] in covered:
+            if covered and 0 <= attempt < count and p["location"] in covered:
                 continue
             if p.get("template_digest") in unavailable:
                 continue
@@ -1801,7 +1822,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                                     "rejected_strength_parent",
                                     details["packed_parents"][0],
                                 )
-                if step is not None:
+                if step is not None and not (attempt < 0 and gate):
                     name = (
                         f"{recovery}_parent"
                         if p is step
@@ -1814,7 +1835,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 if variant and p is variant[0]:
                     reason = "matched_variant"
                     trial.set_user_attr("variant_parent", variant[1])
-                if attempt < 0:
+                if attempt < 0 and gate:
+                    trial.set_user_attr("sparrow_parent", gate[1])
+                    reason = "gate_pair"
+                elif attempt < 0:
                     trial.set_user_attr("window_source", transfer[1])
                     reason = "shared_window"
                 trial.set_user_attr(
@@ -1827,7 +1851,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 )
                 if direction_probe:
                     trial.set_user_attr("direction_probe", True)
-                trial.set_user_attr("cursor", cursor + min(count, attempt + 1))
+                # Out-of-order coverage is tracked by location on the next turn.
+                trial.set_user_attr("cursor", cursor if reordered else cursor + min(count, attempt + 1))
                 trial.set_user_attr("digest", digest)
                 record_attempts(rejected[:-1])
                 if p["fit"] == "sparrow":

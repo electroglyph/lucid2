@@ -758,6 +758,9 @@ def _run_summary(row, table, trials=()):
             }
             if windows:
                 lines.append(f"- **Distinct SPARROW windows screened** {len(windows)}")
+            pairs = sum(t.get("phase_reason") == "gate_pair" for t in trials)
+            if pairs:
+                lines.append(f"- **Completed SPARROW gate comparisons** {pairs}")
         if row.get("refinement_trials") is not None and row.get("refinement_attempts") is not None:
             lines.append(
                 f"- **Additive refinement** {row['refinement_attempts']} of "

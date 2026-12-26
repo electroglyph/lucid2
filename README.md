@@ -57,6 +57,8 @@ lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --r
 
 This interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` to skip base search. Add `--refinement-trials 0` to run SPARROW screening alone.
 
+New SPARROW studies with a KL limit compare gated and ungated fits early, defer sources after repeated misses and size strength increases using measured KL. These proposals spend the existing SPARROW budget. Resumed studies keep their recorded [scheduling policy](https://electroglyph.github.io/lucid2/docs/search/#sparrow-parent-refinement).
+
 For [answer refinement](https://electroglyph.github.io/lucid2/docs/search/#compliancescorer-answer-refinement) on supported native models, add `--refinement-pool ./pool.jsonl`. Use separate prompts with `text` and a list of accepted phrases in `keywords`. **The default study archive includes these rows.**
 
 ## Resume and export

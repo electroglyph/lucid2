@@ -170,7 +170,13 @@ The consolidated decoder uses its own tokenization and generation paths. The opt
 
 ### SPARROW parent refinement
 
-New SPARROW studies from 0.15.16 record `sparrow_refinement=2` in the study bindings. Version 0.15.15 recorded policy 1. Earlier journals keep their previous scheduling policy. To target a strict KL threshold throughout a new search, set `max_kld` at the start. A later selection cutoff cannot change which edits were screened.
+From 0.16.13, new SPARROW studies with a KL limit record `sparrow_refinement=3`. Resume keeps the recorded policy, including policy 2 from 0.15.16 and policy 1 from 0.15.15. Use a fresh directory to try policy 3 on an older checkpoint. To target a strict KL threshold throughout a new search, set `max_kld` at the start. A later selection cutoff cannot change which edits were screened.
+
+Policy 3 changes how the same screening budget is spent. Timing has no influence on proposals or ranking.
+
+- **Coverage.** After two or more distinct new windows at one source fail to improve its best positive KL-eligible match rate, the scheduler favors other sources for one new window per miss. Lower KL breaks positive score ties. An improvement resets the delay. Deferred windows remain available if alternatives fail.
+- **Gate comparison.** After two distinct windows the scheduler can repeat a feasible fit with only the token gate changed to zero. It prefers positive matches, then balance. It spaces these probes apart and considers new source and branch combinations as the square root of the distinct window count grows. A zero gate applies the target to all retained positions. It does not disable model routing.
+- **Strength.** For a partially matching feasible leader, the local step estimates how much stronger the same edit can be. Assuming quadratic KL growth, it targets the geometric mean of measured KL and the limit. The multiplier cannot exceed `exp(1 − score)`, which also handles zero KL. Lucid2 measures the actual KL and backtracks inside the same attempt on overshoot. A stronger setting already tested or a weaker eligible setting with as many matches stops this upward step. Other optimizer proposals remain available.
 
 Between ordinary optimizer turns, the scheduler tries less frequently tested moves on promising parents. It discounts repeatedly visited parents and skips attempted recipes. These moves spend SPARROW attempts.
 
