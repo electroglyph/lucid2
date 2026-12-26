@@ -65,6 +65,8 @@ Lucid2 uses fractional INT4 storage protocol 4. In 0.16.18, SPARROW can compare 
 
 Version 0.17.4 corrects layer-specific residual fitting and refreshes boundary directions when the decoder or calibration layout changes. Start a fresh study for plans with answer boundary fits. Replay earlier studies with their original release.
 
+Version 0.17.6 reports the estimated remaining movement after rounding and RMS normalization for supported SPARROW answer boundary fits. This diagnostic leaves trial selection and deployed weights unchanged.
+
 [SPARROW](https://electroglyph.github.io/lucid2/docs/search/#sparrow-token-fitting) is experimental and off by default. It uses individual calibration tokens to fit attention outputs, feed-forward outputs or both. For templates with a configured answer prefix, it can also fit the final valid position of each calibration prompt. It competes with the base search under the same scoring rules. [Temporal fitting](https://electroglyph.github.io/lucid2/docs/search/#temporal-sparrow) supports verified BF16 projections alongside frozen packed experts.
 
 ```sh

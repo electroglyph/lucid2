@@ -960,6 +960,48 @@ def _norm_response(writer, post, inputs, stock, axis, gain, *, direction=None, s
     return result
 
 
+def plain_linear(writer):
+    return (type(writer) is torch.nn.Linear
+            and not any(hasattr(writer, k) for k in ("s3_project", "s3_grid", "s3_deploy")))
+
+
+def boundary_measurement(session, p, cache, axis):
+    """Measure a shared-axis edit on fixed inputs without changing the solve."""
+    norms = getattr(session, "boundary_norms", {})
+    if ("window_limit" not in p or p.get("layer_axes") or "token_inputs" not in cache
+            or not all(tuple(site) in norms for site in p["writers"])):
+        return None
+    inputs = cache["token_inputs"]
+    request = cache["boundary_request"].double() * p["strength"]
+    residual = request.clone()
+    layers = session.local.get_layers()
+    try:
+        gains = {i: _layer_gain(layers, i, p["source"]) for i, _ in p["writers"]}
+    except IneligibleFit:
+        return None
+
+    def measure(i, j, stock, updated):
+        nonlocal residual
+        if residual is None:
+            return
+        # Use the actual rounded weights before the writer is overwritten.
+        # The unselected columns still affect the RMS denominator.
+        try:
+            change = _norm_response(
+                session.writers[i][j], norms[i, j], inputs[writer_key(i, j)],
+                stock, axis, gains[i], edited=updated,
+            )
+        except IneligibleFit:
+            # A partial diagnostic must neither reject an edit nor enter the journal.
+            residual = None
+            session.sparrow_stats.pop("normalized_residual_ratio", None)
+            return
+        residual.sub_(change.flatten().double())
+        session.sparrow_stats["normalized_residual_ratio"] = float(residual.norm() / request.norm())
+
+    return measure
+
+
 def prepare(session, p, cache):
     from .sparrow_inputs import calibration_plan, capture_group, draw_key
 
@@ -1111,6 +1153,8 @@ def prepare(session, p, cache):
             cache["token_inputs"] = data
     shift = request(data["projection"], center, gap, p["gate"], p.get("slide"))
 
+    if limited:
+        cache["boundary_request"] = shift
     project_fit = getattr(getattr(session, "codec", None), "project_fit", None)
     encoded_feedback = feedback and not limited and callable(project_fit) and not paths
     posts = {}

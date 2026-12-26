@@ -81,8 +81,8 @@ def test_noop_and_zero_cap(writer):
         assert not codec.edited
 
 
-@pytest.mark.parametrize("normalized", [False, True])
-def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
+@pytest.mark.parametrize("normalized,boundary", [(False, False), (True, False), (True, True)])
+def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized, boundary):
     from functools import partial
     from types import SimpleNamespace
 
@@ -148,16 +148,30 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
     p.update(fit="sparrow", branches="feed_forward", span=2)
     without = p.copy()
     without.pop("clip_feedback")
+    if boundary:
+        session.local.tokenizer = SimpleNamespace(_lucid2_answer_prefix="fixture")
+        session.sparrow_norms[0, 1] = norm
+        session._boundary_key = ("digest", ())
+        states = -shift[:, None] * axis
+        reference, target = states[ref], states[~ref]
+        session.g = dict.fromkeys((0, 1), reference)
+        session.b = dict.fromkeys((0, 1), target)
+        session.x = {(i, 1): z for i in (0, 1)}
+        axis, center, _ = sparrow.axis_and_target(reference, target)
+        shift = center - states @ axis[0]
+        without.update(answer_boundary=True, window_limit=.4, column_fraction=.2, passes=1, ridge=1.)
+        p = without.copy()
     plain = sparrow.prepare(session, without, {})
     assert "encoded_feedback" not in plain[2]
-    if normalized:
+    if normalized and not boundary:
         direct = sparrow.prepare(session, p, {})
         assert "post_norm_writers" not in direct[2]
         p["post_norm"] = True
     prepared = sparrow.prepare(session, p, {})
-    if normalized:
+    if normalized and not boundary:
         assert not torch.equal(prepared[1][0, 1], direct[1][0, 1])
-    assert not torch.equal(prepared[1][0, 1], plain[1][0, 1])
+    if not boundary:
+        assert not torch.equal(prepared[1][0, 1], plain[1][0, 1])
     assert not codec.edited
     residual = shift.clone()
     gains = {}
@@ -166,7 +180,7 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
         w = module.weight
         a, b, _ = sparrow.projection(prepared, key, w, p["strength"])
         actual, _ = codec.project_fit(module, w, torch.addmm(w.float(), a, b), a, 0.4, preview=True)
-        if normalized and key == (1, 1):
+        if normalized and (boundary or key == (1, 1)):
             base = norm(z.bfloat16() @ w.T).float()
             changed = norm(z.bfloat16() @ actual.T).float()
             residual -= (changed - base) @ axis[0] / p["strength"]
@@ -175,15 +189,19 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
         requested = a.T @ (torch.addmm(w.float(), a, b) - w.float())
         observed = a.T @ (actual.float() - w.float())
         gains[f"{key[0]}.{key[1]}"] = float((requested * observed).sum() / requested.square().sum())
-    assert prepared[2]["residual_ratio"] == pytest.approx(
-        float(residual.norm() / shift.norm()), abs=1e-5
-    )
-    assert prepared[2]["encoded_feedback"]
-    assert prepared[2].get("post_norm_writers", []) == ([[1, 1]] if normalized else [])
+    expected = float(residual.norm() / shift.norm())
+    if boundary:
+        session.boundary_norms = session.sparrow_norms
+    else:
+        assert prepared[2]["residual_ratio"] == pytest.approx(expected, abs=1e-5)
+        assert prepared[2]["encoded_feedback"]
+        assert prepared[2].get("post_norm_writers", []) == ([[1, 1]] if normalized else [])
     assert "post_norm_writers" not in plain[2]
     stock = {name: value.clone() for name, value in model.state_dict().items()}
     digest = session.apply(p)
     assert digest and codec.edited
+    if boundary:
+        assert session.sparrow_stats["normalized_residual_ratio"] == pytest.approx(expected, abs=1e-5)
     for site, gain in gains.items():
         assert session.writer_stats[site]["projection_gain"] == pytest.approx(gain, abs=1e-6)
     row = {
@@ -193,10 +211,11 @@ def test_sparrow_subtracts_deployed_prediction(writer, monkeypatch, normalized):
         "trial": 1,
     }
     card = "\n".join(_method_lines(row, "Winner", []))
-    assert "Encoding feedback" in card and "Fractional Q4" in card
-    assert ("Post-normalization feedback" in card) == normalized
+    assert ("Encoding feedback" in card) == (not boundary)
+    assert "Fractional Q4" in card
+    assert ("Post-normalization feedback" in card) == (normalized and not boundary)
     technique = "Additional techniques", "post-normalization feedback"
-    assert (technique in trial_techniques(row)) == normalized
+    assert (technique in trial_techniques(row)) == (normalized and not boundary)
     assert "Grid refitting" in card and "Projection gain" in card
     live = {name: value.clone() for name, value in model.state_dict().items()}
     out = codec.source / "export"

@@ -558,8 +558,9 @@ def payload(report):
         for key in ("sparrow_stats", "donor_sparrow_stats"):
             if stats := source.get(key):
                 trial[key] = {k: stats[k] for k in ("positions", "active", "residual_ratio")}
-                if "feedback_clipped" in stats:
-                    trial[key]["feedback_clipped"] = stats["feedback_clipped"]
+                for field in ("feedback_clipped", "normalized_residual_ratio"):
+                    if field in stats:
+                        trial[key][field] = stats[field]
                 for field in (
                     "normalized_writers", "linear_attention_writers", "gain_writers",
                     "generated_positions", "temporal_writers", "stream_layers", "gated_writers", "router_layers",

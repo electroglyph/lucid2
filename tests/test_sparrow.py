@@ -1994,3 +1994,65 @@ def test_boundary_replay_export_and_bad_digest_restoration(monkeypatch, tmp_path
     for k, v in s.local.model.state_dict().items():
         assert torch.equal(v, loaded[k])
     s.restore()
+
+
+@torch.no_grad()
+def test_sparse_normalized_measurement_preserves_fit(monkeypatch):
+    from lucid2.search.replay import replay
+    from lucid2.reporting.cards import _sparrow_lines
+
+    s, p = boundary_fixture(monkeypatch)
+    p.pop("layer_axes")
+    p.update(column_fraction=.5, window_limit=.05)
+    stock = {i: s.writers[i][j].weight.detach().clone() for i, j in p["writers"]}
+    direct = s.apply(p)
+    assert "normalized_residual_ratio" not in s.sparrow_stats
+    s.restore()
+    s.boundary_norms = {(i, j): torch.nn.RMSNorm(4, eps=1e-6) for i, j in p["writers"]}
+    for post in s.boundary_norms.values():
+        post.weight.copy_(torch.tensor([.5, 1., 1.5, 2.]))
+    assert s.apply(p) == direct
+    stats = s.sparrow_stats.copy()
+    assert "Normalized residual" in " ".join(_sparrow_lines(p, stats))
+    source = p["source"]
+    a, center, gap = sparrow.axis_and_target(s.g[source], s.b[source])
+    states = torch.cat([s.g[source], s.b[source]])
+    shift = sparrow.request(states @ a[0], center, gap, p["gate"], p["slide"])
+    residual = shift.double().clone()
+    for i, j in p["writers"]:
+        inputs = s.x[i, j]
+        post = s.boundary_norms[i, j]
+        change = post(s.writers[i][j](inputs)) - post(inputs @ stock[i].T)
+        residual -= (change @ a[0]).double() / p["strength"]
+    assert stats["normalized_residual_ratio"] == pytest.approx(float(residual.norm() / shift.norm()), abs=1e-6)
+    s.restore()
+    assert replay(s, dict(parameters=p, sparrow_stats=stats)) == direct
+    s.restore()
+    post.weight.fill_(float("nan"))
+    assert s.apply(p) == direct
+    assert "normalized_residual_ratio" not in s.sparrow_stats
+    s.restore()
+    s.boundary_norms.pop(tuple(p["writers"][-1]))
+    assert s.apply(p) == direct
+    assert "normalized_residual_ratio" not in s.sparrow_stats
+    s.restore()
+
+
+@pytest.mark.parametrize("prefix,custom", [(False, False), (True, False), (True, True)])
+def test_dense_boundary_replay_requires_verified_storage(monkeypatch, prefix, custom):
+    s = fixture(monkeypatch)
+    if prefix:
+        s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    if custom:
+        s.writers[0][0].s3_project = lambda w: w
+
+    def measure(*args):
+        args[-1].update({(i, 0): torch.nn.RMSNorm(4) for i in (0, 1)})
+        return {i: {0: dict(kind="norm", rms_scale=[1.] * 4, rms_eps=1e-6,
+                            pointwise=True, probed_ratio=.25)} for i in (0, 1)}
+
+    monkeypatch.setattr(engine.scan, "measure", measure)
+    session = engine.Session(s.local, s.good, s.bad)
+    assert ((0, 0) in session.boundary_norms) == (prefix and not custom)
+    assert ((1, 0) in session.boundary_norms) == prefix
+    assert not session.sparrow_norms

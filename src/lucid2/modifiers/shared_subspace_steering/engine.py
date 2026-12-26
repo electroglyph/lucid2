@@ -447,14 +447,17 @@ class Session:
             if len(self.joint) < 2:
                 self.joint.clear()
             # Only pointer-verified, token-local RMS consumers can be replayed
-            # directly on decoded writer outputs.
-            self.sparrow_norms = {}
-            if not self.injection and callable(getattr(self.codec, "project_fit", None)):
-                self.sparrow_norms = {
+            # directly on rounded writer outputs.
+            self.boundary_norms = {}
+            encoded = callable(getattr(self.codec, "project_fit", None))
+            if not self.injection and (encoded or (self.codec is None and sparrow._answer_prefix(self))):
+                self.boundary_norms = {
                     site: post for site, post in consumers.items()
                     if "rms_scale" in self.specs[site[0]][site[1]]
                     and site not in self.sparrow_gates and site not in self.visits
+                    and (encoded or sparrow.plain_linear(self.writers[site[0]][site[1]]))
                 }
+            self.sparrow_norms = self.boundary_norms if encoded else {}
             self.sparrow_paths = temporal.discover(self, measured, consumers)
             if self.sparrow_paths:
                 self.sparrow_protocol = 6
@@ -1236,10 +1239,13 @@ class Session:
 
             directions = principal.prepare(self, p, [tuple(k) for k in p["writers"]])
         cache = self._local_fit(p)
+        measurement = None
         if p["fit"] == "sparrow":
             from . import sparrow
 
             prepared = sparrow.prepare(self, p, cache)
+            self.sparrow_stats = prepared[2].copy()
+            measurement = sparrow.boundary_measurement(self, p, cache, prepared[0])
         if p["fit"] == "regression":
             amounts = window_amounts(p, parallel=bool(self.injection))
             if "regression" in cache:
@@ -1451,6 +1457,8 @@ class Session:
                 self.writer_stats[f"{i}.{j}"]["deployed_reference_rms"] = float(
                     drift.square().mean().sqrt()
                 )
+            if measurement is not None:
+                measurement(i, j, w, updated)
             if torch.equal(updated, w):
                 self.writer_stats[f"{i}.{j}"]["skipped"] = "Unchanged after rounding"
                 continue

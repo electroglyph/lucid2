@@ -326,6 +326,9 @@ def _sparrow_lines(params, capture):
         lines.append(f"- **{label}** Requested {params['column_fraction']:.2%} "
                      f"of input columns and shared a relative norm budget of {params['window_limit']:.6g} "
                      "across the window before rounding.")
+    if capture and "normalized_residual_ratio" in capture:
+        lines.append(f"- **Normalized residual** {capture['normalized_residual_ratio']:.3g} "
+                     "of the requested movement on fixed calibration inputs after rounding and RMS normalization.")
     if params.get("attention_group"):
         kind = "Recurrent" if params["attention_group"] == "recurrent" else "Remaining"
         lines.append(f"- **Attention subset** {kind} attention outputs.")

@@ -22,6 +22,8 @@ The [window selector](/search#window-selection) uses writer overlap to find near
 
 [SPARROW](/search#sparrow-token-fitting) interleaves with base search when enabled. Both searches use `phase="startup"` and `phase="refinement"`. Use `parameters.fit` to identify SPARROW trials. The separate additive budget uses `phase="composition"`. Check `parameters.composition.donor.fit` for a SPARROW donor and the presence of `parameters.composition.fold` for an answer fold. A mixed SPARROW window fits both branches in one trial. A composition combines or refines earlier edits. Two SPARROW edits can combine even when a different fit leads the pilot. If their deployed writers are disjoint, the scheduler can try a full-strength sum early. It measures the combined KL before scoring the edit.
 
+On supported sparse answer boundary fits, Lucid2 measures the rounded edit through each verified RMS normalization using fixed calibration inputs. The model card reports the estimated residual separately from compliance and KL.
+
 ### Editing fits
 
 | Fit | How it changes the model | When Lucid2 considers it |

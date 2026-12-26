@@ -400,7 +400,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     row["writer_stats"] = {"blk.2.attn_output.weight": dict(skipped="unchanged", site=[2, 0])}
     report["projection_bindings"] = {"sparrow_plan": "windows"}
     row["sparrow_stats"] = dict(
-        capture_digest="private", positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
+        capture_digest="private", positions=32, active=8, residual_ratio=0.25, normalized_residual_ratio=0., feedback_clipped=0,
         encoded_feedback=True, temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
         gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
         normalized_writers=[1], post_norm_writers=[[1, 0]], linear_attention_writers=[1],
@@ -421,7 +421,7 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert data["trials"][0]["window_source"] == 0
     assert data["trials"][0]["writer_stats"] == row["writer_stats"]
     assert data["trials"][0]["sparrow_stats"] == dict(
-        positions=32, active=8, residual_ratio=0.25, feedback_clipped=0,
+        positions=32, active=8, residual_ratio=0.25, normalized_residual_ratio=0., feedback_clipped=0,
         encoded_feedback=True, temporal_writers=[dict(site=[1, 0], visits=3, taps=2)],
         gated_writers=[[1, 1]], stream_layers=[1], router_layers=[1],
         normalized_writers=[1], post_norm_writers=[[1, 0]], linear_attention_writers=[1]
