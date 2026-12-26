@@ -92,31 +92,3 @@ the same captured inputs, strength, ridge penalty and packed feedback.
 At this source and seed, widening the window improved both gated fits.
 The gate kept the wider multidirectional fit within the KL ceiling.
 The gated eight-writer pair warrants replication at other sources.
-
-## Fractional INT4 inference kernel prototypes
-
-The gated eight-writer edit with four extra directions was held fixed.
-These single-run timings cover generation on the full evaluation batch
-at seed 888, excluding calibration, fitting and KL measurement. The
-experimental kernels ran outside the package.
-
-| Backend | Seconds | Matches | Responses identical to default |
-| --- | ---: | ---: | --- |
-| Default | 43.21 | 10/32 | Yes |
-| Fused activation rounding | 39.34 | 10/32 | Yes |
-| Fused activation and packed matrix multiply | 13.25 | 9/32 | No |
-
-The activation kernel combined per-token absolute maximum, FP16 scale
-rounding, quantization and rescaling in one Triton program per row. Both
-control KL measurements were unchanged. Test boundary values and additional
-shapes before enabling it generally.
-
-The multiply kernel decoded fractional groups of 256 weights inside a
-32-row BF16 dot product with FP32 accumulation, avoiding a full temporary
-weight matrix. The test used 64 output columns per tile and 128 input
-features per step. It selected contiguous BF16 inputs with 32 rows, no
-bias, and at least 4096 output features divisible by 64. Smaller projections
-used the original path. Synthetic inputs on actual feed-forward weights
-showed absolute output differences up to 0.03125. The combined speedup
-was 3.26×. Numerical differences require separate validation and explicit
-backend tracking for replay. No speedup for an entire search was measured.
