@@ -226,7 +226,7 @@ def stage_weights(directory, model, snapshots):
             header = json.loads(stream.read(length))
             for key in changed:
                 tensor = src.get_tensor(key)
-                data = edits[key].cpu().contiguous()
+                data = edits[key].resolve_neg().cpu().contiguous()
                 if tensor.shape != data.shape or tensor.dtype != data.dtype:
                     raise ValueError(f"Native layout changed for {key}")
                 stream.seek(8 + length + header[key]["data_offsets"][0])

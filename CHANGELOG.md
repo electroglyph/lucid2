@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.15
+
+- Request one sequence per input in Transformers generation and honor encoded attention masks during PTQ1_0 prefill.
+- Invalidate cached writer fits and PTQ1_0 tiles when the logical tensor view changes.
+- Respect negated tensor views in edit digests, n-gram tables and weight exports. Reject nonfinite dense edits, unsupported integer block scales and floating-point scale overflow.
+
 ## 0.17.14
 
 - Check screening scores against recorded matches and saved finalist decisions against completed trials and the final round before ranking or reuse.

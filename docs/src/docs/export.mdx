@@ -84,6 +84,8 @@ Replay checks recorded calibration position digests and deployed weights. The lo
 
 For completed PTQ1_0 projection comparisons, the journal records `packed_action="projection"` and the parent in `packed_parents`. Diagnostics count completed comparisons. If one wins, the card identifies its parent and replay uses the winning projection directly.
 
+Lucid2 hashes and exports the logical values of edited writers, including lazily negated views. Direct dense Safetensors export rejects nonfinite edited weights. Consolidated block scales must use floating-point values or unsigned byte exponents. An edit stops if its expanded scale would overflow the source dtype.
+
 For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. Lucid2 uses a fixed-order cutoff for ternary changes and checks the displacement after binary16 scale rounding. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Replay requires these packing rules in the journal.
 
 For regression windows with exact storage projection, replay uses the recorded `update_limit` before rounding. Older windows without this field retain the 40% cap. Start a new study to search this parameter.

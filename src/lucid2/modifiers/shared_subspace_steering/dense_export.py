@@ -39,6 +39,8 @@ def save_dense(local, originals, stage):
 
     patches = {}
     for key, weight in edits.items():
+        if not torch.isfinite(weight).all():
+            raise ValueError(f"Nonfinite dense writer {key}")
         path = root / mapping[key]
         with safe_open(path, framework="pt", device="cpu") as f:
             stock = f.get_tensor(key)
@@ -68,7 +70,7 @@ def save_dense(local, originals, stage):
         ):
             for key, weight in patches[path]:
                 stock = source.get_tensor(key)
-                deployed = weight.detach().cpu()
+                deployed = weight.detach().resolve_neg().cpu()
                 data = deployed.to(stock.dtype).contiguous()
                 if deployed.dtype != stock.dtype:
                     # A fused writer may only edit value rows. Preserve all

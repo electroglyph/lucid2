@@ -440,7 +440,7 @@ def storage_digest(session, donor_count=None, gain=None):
             if w not in remaining:
                 continue
             remaining.remove(w)
-            data = w.detach().contiguous().cpu()
+            data = w.detach().resolve_neg().contiguous().cpu()
             if torch.equal(data, session.original[w].cpu()):
                 continue
             digest.update(f"{name}:".encode())
@@ -452,7 +452,7 @@ def storage_digest(session, donor_count=None, gain=None):
         # Working BF16 parameters can hide differences in exported codes.
         for key, tensor in sorted(session.codec.edited.items()):
             digest.update(f"{key}:".encode())
-            digest.update(tensor.contiguous().view(torch.uint8).cpu().numpy())
+            digest.update(tensor.resolve_neg().contiguous().view(torch.uint8).cpu().numpy())
     if donor_count is not None:
         _record_stats(session, deployed, donor_count, gain)
     return digest.hexdigest() if deployed else ""

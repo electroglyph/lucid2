@@ -7,6 +7,7 @@ import torch
 def _previous(weight, old, width):
     if (
         weight.ndim != 2
+        or (old.dtype != torch.uint8 and not old.is_floating_point())
         or width < 1
         or weight.size(1) % width
         or old.shape != (len(weight), weight.size(1) // width)
@@ -50,7 +51,10 @@ def encode(values, old):
         if (codes > 254).any():
             raise ValueError("Block scale overflow")
         return codes.byte()
-    return values.to(old.dtype)
+    encoded = values.to(old.dtype)
+    if not encoded.isfinite().all():
+        raise ValueError("Block scale overflow")
+    return encoded
 
 
 def deploy(weight, target, old, width, basis):
@@ -64,7 +68,7 @@ def deploy(weight, target, old, width, basis):
     nearest = rounded(target)
     stats = {
         "expanded_blocks": int(
-            (encode(scale, old).view(torch.uint8) != old.contiguous().view(torch.uint8))
+            (encode(scale, old).view(torch.uint8) != old.resolve_neg().contiguous().view(torch.uint8))
             .reshape(*scale.shape, -1)
             .any(-1)
             .sum()
