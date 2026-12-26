@@ -646,3 +646,30 @@ def test_retired_technique_card(fit, basis, retired):
                parameters=dict(fit=fit, basis=basis, writers=[[1, 0]], source=1,
                                rank=1, branches="attention", weighted=False, protection=.5))
     assert ("retired from new searches" in s3_card(row, [])) == retired
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.uint8, torch.int8])
+def test_block_scale_must_survive_storage_roundtrip(dtype):
+    from lucid2.modifiers.shared_subspace_steering.grid import supported
+
+    old = torch.ones(1, 1, dtype=dtype)
+    w = torch.ones(1, 4, dtype=torch.bfloat16)
+    target = torch.full((1, 4), 448. * 65536)
+    if dtype == torch.int8:
+        assert not supported(w, (old, 4))
+        with pytest.raises(ValueError, match="scale"):
+            deploy(w, target, old, 4, None)
+    elif dtype == torch.float16:
+        with pytest.raises(ValueError, match="overflow"):
+            deploy(w, target, old, 4, None)
+    else:
+        actual, _ = deploy(w, target, old, 4, None)
+        assert torch.equal(actual.float(), target)
+
+
+def test_block_scale_negative_view_matches_materialized():
+    old = torch.ones(2, 2)
+    target = torch.arange(8).float().view(2, 4)
+    actual = deploy(target, target, (-old)._neg_view(), 2, None)
+    expected = deploy(target, target, old, 2, None)
+    torch.testing.assert_close(actual, expected)

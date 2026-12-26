@@ -318,3 +318,10 @@ def test_local_cache_reuses_only_matching_stock_factors(monkeypatch):
     converted = apply(covariance_ridge=0.2)
     session._fit_versions = {}
     assert apply(covariance_ridge=0.2) == converted
+
+    # Rebinding the input to a different view can leave the counter unchanged.
+    x = session.x[0, 0]
+    x.data = x.detach().view(7, 8).T
+    rebound = apply(covariance_ridge=0.2)
+    session._fit_versions = {}
+    assert apply(covariance_ridge=0.2) == rebound

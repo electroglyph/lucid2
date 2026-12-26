@@ -786,3 +786,24 @@ def test_ptq_checkpoint_kernels():
             error = (result - ref[:count]).norm()
             assert error <= 0.0005 * ref[:count].norm(), (matrix.tensor.name, count)
     assert seen
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+@pytest.mark.parametrize("layout", ["transpose", "negative", "dtype"])
+def test_ptq_cache_distinguishes_views_of_same_storage(layout):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.ptq_kernels import TileCache, unpack
+
+    blocks = torch.arange(4 * 4 * 28, device="cuda").byte().reshape(4, 4, 28)
+    blocks[..., 26:] = torch.tensor([0, 60], device="cuda", dtype=torch.uint8)
+    cache = TileCache(4 * 4 * 256)
+    first = cache.get(blocks)
+    assert cache.get(blocks.view_as(blocks)) is first
+    if layout == "dtype":
+        with pytest.raises(ValueError, match="PTQ"):
+            cache.get(blocks.view(torch.int8))
+        return
+    view = blocks.transpose(0, 1) if layout == "transpose" else blocks._neg_view()
+    assert torch.equal(cache.get(view), unpack(view))
+    assert torch.equal(cache.get(blocks), unpack(blocks))
+    assert cache.remaining == 0

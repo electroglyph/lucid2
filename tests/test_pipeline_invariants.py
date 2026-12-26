@@ -331,3 +331,85 @@ def test_writer_requires_persistent_storage(kind):
     with pytest.raises(ValueError, match="writer"):
         inventory([layer])
     assert not supported
+
+
+@pytest.mark.parametrize("setting", ["return_dict_in_generate", "num_return_sequences", "default"])
+@pytest.mark.parametrize("sample", [False, True])
+def test_draw_keeps_one_token_row_per_input(setting, sample):
+    hf = pytest.importorskip("transformers")
+    obj = local.Local.__new__(local.Local)
+    obj.model = hf.GPT2LMHeadModel(hf.GPT2Config(
+        vocab_size=16, n_layer=1, n_head=1, n_embd=8, n_positions=8,
+        eos_token_id=15, pad_token_id=0, bos_token_id=1,
+    )).eval()
+    config = obj.model.generation_config
+    if setting == "return_dict_in_generate":
+        config.return_dict_in_generate = True
+    elif setting == "num_return_sequences":
+        config.do_sample = True
+        config.num_return_sequences = 2
+    saved = config.to_dict()
+    obj.tokenizer = NS(pad_token_id=0, eos_token_id=15)
+    obj.settings = NS(top_k=0)
+    obj.temperature, obj.top_p = 0.7, 0.95
+    ids = torch.tensor([[1, 2], [1, 2], [1, 3]])
+    batch = hf.BatchEncoding({"input_ids": ids, "attention_mask": torch.ones_like(ids)})
+    tokens = obj.draw(batch, 12, 1, sample=sample)
+    assert tokens.shape == (3, 1)
+    assert config.to_dict() == saved
+
+
+@pytest.mark.parametrize("mask", [
+    [[0, 1, 1], [1, 1, 0]], [[1, 1, 1], [1, 1, 1]],
+    [[1, 2, 0], [1, 1, 1]], [[0, 0, 0], [1, 1, 1]], [[1, 1], [1, 1]],
+])
+def test_ptq_prefill_respects_encoded_attention_mask(monkeypatch, mask):
+    import sys
+    hf = pytest.importorskip("transformers")
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    seen = []
+    class Decoder:
+        def __init__(self, model):
+            pass
+
+        def forward(self, rows):
+            seen.extend(row.tolist() for row in rows)
+            return torch.nn.functional.one_hot(torch.tensor([r[-1] for r in rows]), 10).float()
+
+    monkeypatch.setitem(sys.modules, ptq.__package__ + ".ptq_decode", NS(Decoder=Decoder))
+    obj = ptq._Bonsai.__new__(ptq._Bonsai)
+    obj.model, obj.settings = NS(), NS()
+    obj.tokenizer = NS(pad_token_id=0, eos_token_id=9)
+    ids = torch.tensor([[6, 1, 2], [3, 4, 7]])
+    mask = torch.tensor(mask)
+    batch = hf.BatchEncoding({"input_ids": ids, "attention_mask": mask})
+    opts = dict(max_new_tokens=1, do_sample=False, temperature=1., top_p=1.)
+    if mask.shape != ids.shape or mask.max() > 1 or not mask.any(1).all():
+        with pytest.raises(ValueError, match="mask"):
+            obj.generate(batch, **opts)
+        assert not seen
+    else:
+        inputs, output = obj.generate(batch, **opts)
+        assert seen == [r[m.bool()].tolist() for r, m in zip(ids, mask)]
+        assert torch.equal(inputs["input_ids"], ids)
+        assert torch.equal(output[:, :-1], ids)
+        assert output[:, -1].tolist() == [r[-1] for r in seen]
+
+
+@pytest.mark.parametrize("view", ["writer", "codes"])
+def test_storage_digest_uses_logical_tensor_bytes(view):
+    from lucid2.modifiers.shared_subspace_steering.composition import storage_digest
+
+    def digest(negative):
+        model = torch.nn.Linear(3, 2, bias=False).requires_grad_(False)
+        data = torch.arange(6.).view(2, 3)
+        codes = torch.arange(4.).half()
+        model.weight.data = (-data)._neg_view() if negative == "writer" else data
+        edited = {"codes": (-codes)._neg_view() if negative == "codes" else codes}
+        return storage_digest(NS(
+            local=NS(model=model), original={model.weight: torch.zeros_like(data)},
+            codec=NS(edited=edited),
+        ))
+
+    assert digest(view) == digest(None)

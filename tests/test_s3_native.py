@@ -137,7 +137,7 @@ def test_cache_and_streams():
     assert injection[2].shape == (2, 3)
 
 
-@pytest.mark.parametrize("projection", ["routed", "wo", "wv"])
+@pytest.mark.parametrize("projection", ["routed", "wo", "wv", "negative"])
 def test_native_export(tmp_path, projection):
     net = tiny()
     net.source = tmp_path
@@ -145,6 +145,7 @@ def test_native_export(tmp_path, projection):
     writer = {
         "routed": layer.mlp.routed_output,
         "wv": net.model.layers[0].attention.wv,
+        "negative": net.model.layers[0].attention.wv,
         "wo": layer.attention.wo,
     }[projection]
     key = writer.native_key
@@ -165,6 +166,8 @@ def test_native_export(tmp_path, projection):
     (tmp_path / "tekken.json").touch()
     out = tmp_path / "export"
     out.mkdir()
+    if projection == "negative":
+        writer.weight.data = (-writer.weight)._neg_view()
     writer.weight[0, 0] = 512
     backend.stage_weights(out, net, {writer.weight: original})
     saved = load_file(out / "test.safetensors")
@@ -1197,3 +1200,21 @@ def test_native_recurrence_cache_and_gradients(mode, monkeypatch):
             torch.testing.assert_close(layer.wv.weight.grad.cpu(), expected_grad, atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(cache["state"].detach().cpu(), ref["state"], atol=1e-5, rtol=1e-4)
     torch.testing.assert_close(actual.detach().cpu(), expected, atol=1e-5, rtol=1e-4)
+
+
+@pytest.mark.parametrize("when", ["write", "read"])
+def test_ngram_table_negated_view(tmp_path, when):
+
+    values = torch.arange(12.).reshape(4, 3)
+    if when == "write":
+        with ExitStack() as stack:
+            table = ngram.ngram_disk_table(tmp_path, [values._neg_view()], values, None, stack)
+            assert torch.equal(table, -values)
+    else:
+        path = tmp_path / "table.bin"
+        path.write_bytes(values.numpy().tobytes())
+        layer = torch.nn.Embedding.from_pretrained(values._neg_view())
+        ids = torch.tensor([1, 3])
+        with path.open("rb") as f:
+            actual = ngram._lookup(layer, ids, handle=f, address=values.data_ptr())
+        assert torch.equal(actual, -values[ids])

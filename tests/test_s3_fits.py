@@ -301,18 +301,19 @@ def test_liberara_gradients_align_across_batches_and_remove_hooks():
         expected = gradients
 
 
-@pytest.mark.parametrize("changed", ["input", "visits", "direction", "weight", "gradient", "tap"])
+@pytest.mark.parametrize("changed", ["input", "visits", "direction", "weight", "gradient", "tap", "transpose", "negative"])
 def test_ridge_cache_tracks_calibration_and_stock(changed):
     from lucid2.modifiers.shared_subspace_steering.engine import Session
 
     s = Session.__new__(Session)
     s.good, s.original, s.eligible = range(3), {}, {(0, 0)}
-    m = torch.nn.Linear(5, 4, bias=False).requires_grad_(False)
+    width = 4 if changed == "transpose" else 5
+    m = torch.nn.Linear(width, 4, bias=False).requires_grad_(False)
     gen = torch.Generator().manual_seed(137)
-    m.weight.copy_(torch.randn(4, 5, generator=gen))
+    m.weight.copy_(torch.randn(4, width, generator=gen))
     s.writers = {0: [m]}
     s.d, s.gradients = torch.eye(4)[:2], {0: torch.eye(4)[2]}
-    s.x, s.visits = {(0, 0): torch.randn(6, 5, generator=gen)}, {}
+    s.x, s.visits = {(0, 0): torch.randn(6, width, generator=gen)}, {}
     s.specs = {0: {0: {"taps": []}}}
     p = dict(fit="redirection", writers=[[0, 0]], gamma=1., fraction=.8, preserve=1.)
     if changed == "tap":
@@ -323,7 +324,11 @@ def test_ridge_cache_tracks_calibration_and_stock(changed):
     assert s.apply(p) == first
     s.restore()
     assert s.ridge_stats(0, 0, p) is cached
-    if changed == "weight":
+    if changed == "transpose":
+        m.weight.data = m.weight.detach().T
+    elif changed == "negative":
+        m.weight.data = m.weight.detach()._neg_view()
+    elif changed == "weight":
         m.weight.add_(0.25)
     elif changed == "direction":
         s.d[1].copy_(torch.eye(4)[0])

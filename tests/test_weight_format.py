@@ -492,3 +492,28 @@ def test_reject_ambiguous_checkpoint_before_publication(tmp_path, damage):
     with pytest.raises(ValueError, match="Duplicate"):
         push_model_to_hub(tmp_path, "org/model", source_model=tmp_path, api=api)
     api.create_repo.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["negative", "nonfinite", "ordinary"])
+def test_dense_export_validates_logical_writer_bytes(tmp_path, kind):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    st = pytest.importorskip("safetensors.torch")
+    from lucid2.modifiers.shared_subspace_steering.dense_export import save_dense
+
+    stock = torch.arange(12.).view(3, 4)
+    st.save_file({"weight": stock}, tmp_path / "model.safetensors")
+    model = torch.nn.Linear(4, 3, bias=False).requires_grad_(False)
+    edited = stock + 1
+    model.weight.data = (-edited)._neg_view() if kind == "negative" else edited
+    stage = tmp_path / "export"
+    local = SimpleNamespace(model_path=tmp_path, model=model)
+    if kind == "nonfinite":
+        edited[0, 1] = float("inf")
+        with pytest.raises(ValueError, match="Nonfinite"):
+            save_dense(local, {model.weight: stock}, stage)
+    else:
+        assert save_dense(local, {model.weight: stock}, stage)
+        assert torch.equal(st.load_file(stage / "model.safetensors")["weight"], edited)
+    assert torch.equal(st.load_file(tmp_path / "model.safetensors")["weight"], stock)
