@@ -795,6 +795,8 @@ def load_fractional(path, stack):
         if runtime:
             digest = sha256(json.dumps(runtime, sort_keys=True).encode()).hexdigest()
             codec.storage_version += "-qat-" + digest
+    if any(isinstance(m, FractionalLinear) and m.fused_q4 for m in model.modules()):
+        codec.storage_version += "-fused-v1"
     model.s3_codec = codec
     _adapt_hybrid_cache(model)
     return model.to(device).eval(), AutoTokenizer.from_pretrained(

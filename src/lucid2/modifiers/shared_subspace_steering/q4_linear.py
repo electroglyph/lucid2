@@ -1,11 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """Frozen fractional Q4 projections with bounded BF16 workspace."""
 
+import os
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .packed_linear import FrozenLinearFunction
+
+
+def fused_available(device):
+    if (
+        torch.device(device).type != "cuda"
+        or torch.version.hip
+        or os.getenv("LUCID2_Q4_FUSED") == "0"
+        or torch.cuda.get_device_capability(device)[0] < 8
+    ):
+        return False
+    try:
+        from . import q4_fused
+    except ImportError:
+        return False
+    return True
 
 
 def decode(codes, scale, offset):
@@ -50,6 +67,7 @@ class FractionalLinear(nn.Linear):
         ):
             raise ValueError("Unsupported fractional Q4 linear layout")
         validate_grid(scale, offset)
+        self.fused_q4 = fused_available(device)
         self.sizes = tuple(t.nbytes for t in parts)
         self.register_buffer("s3_storage", self.pack(parts, device))
 
@@ -78,6 +96,18 @@ class FractionalLinear(nn.Linear):
         return self.decode_storage(self.s3_storage)
 
     def multiply(self, x, transpose=False):
+        if (
+            self.fused_q4 and not transpose and self.bias is None
+            and x.is_cuda and x.device == self.s3_storage.device
+            and x.dtype == torch.bfloat16 and x.is_contiguous()
+            and x.ndim and x.size(-1) == self.in_features
+            and 0 < x.numel() <= 32 * self.in_features
+            and self.out_features >= 4096 and self.out_features % 64 == 0
+            and self.sizes[0] < 2**31 and self.out_features * 32 < 2**31
+        ):
+            from .q4_fused import linear
+
+            return linear(x, *self.parts())
         # Bound the temporary for large vocabulary projections.
         step = max(1, (128 << 20) // (2 * self.in_features))
         parts = self.parts()

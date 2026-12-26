@@ -19,6 +19,14 @@ def _rounded(x, values):
 def _activation(module, args, kwargs):
     # Register before calibration hooks so they see the inputs used by matmul.
     x = args[0] if args else kwargs["input"]
+    if (
+        module.fused_q4 and x.is_cuda and x.dtype == torch.bfloat16
+        and x.is_contiguous() and x.numel() and 0 < x.size(-1) <= 32768
+    ):
+        from .q4_fused import activate
+
+        y = _rounded(x, activate(x.detach()))
+        return ((y,), kwargs) if args else (args, dict(kwargs, input=y))
     # Large prefill batches can have very wide FFN activations.
     tokens = x.detach().reshape(-1, x.size(-1))
     output = torch.empty_like(tokens)
