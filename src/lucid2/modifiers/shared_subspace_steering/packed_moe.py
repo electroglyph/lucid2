@@ -24,9 +24,19 @@ class ExpertWeights:
 
     def __init__(self, archive, key):
         self.shape = tuple(archive.meta["expert_shapes"][key])
-        self.sign = archive.signs[self.shape[-1]]
+        if len(self.shape) != 3 or any(type(n) is not int or n <= 0 for n in self.shape):
+            raise ValueError(f"Invalid expert shape for {key}")
+        _, rows, width = self.shape
+        self.sign = archive.signs.get(width)
         self.rotation = archive.rotation
         self.levels = archive.levels
+        if (
+            self.sign is None or self.sign.shape != (width,)
+            or self.levels.shape != (4,)
+            or rows * width % 256
+            or rows * width % self.rotation.size(0)
+        ):
+            raise ValueError(f"Invalid packed expert layout for {key}")
         self.decode = None
         if self.sign.is_cuda and self.shape[1] * self.shape[2] % 1024 == 0:
             try:
@@ -45,25 +55,28 @@ class ExpertWeights:
             archive.where[key + ".trits"], archive.where[key + ".ratio"], strict=True
         ):
             rows, width = part.get_tensor(key + ".shape").tolist()
-            if width != self.shape[-1] or rows % self.shape[1]:
+            if (
+                type(rows) is not int or rows <= 0 or rows % self.shape[1]
+                or type(width) is not int or width != self.shape[-1]
+            ):
                 raise ValueError(f"Unaligned expert shard for {key}")
             count = rows * width
+            data = part.get_tensor(key + ".trits")
+            scale = part.get_tensor(key + ".scale")
+            ratio = extra.get_tensor(key + ".ratio")
             if (
-                part.get_tensor(key + ".trits").numel() != (count + 4) // 5
-                or part.get_tensor(key + ".scale").numel() != count // 256
-                or extra.get_tensor(key + ".ratio").numel() != count // 16
-                or self.levels.numel() != 4
+                data.dtype != torch.uint8 or data.numel() != (count + 4) // 5
+                or ratio.dtype != torch.uint8 or ratio.numel() != count // 16
+                or not scale.is_floating_point() or scale.numel() != count // 256
             ):
-                raise ValueError(f"Invalid packed expert sizes for {key}")
+                raise ValueError(f"Invalid packed expert tensors for {key}")
             end += rows // self.shape[1]
-            self.parts.append(
-                (
-                    end,
-                    part.get_tensor(key + ".trits").flatten().to(archive.device),
-                    part.get_tensor(key + ".scale").flatten().to(archive.device),
-                    extra.get_tensor(key + ".ratio").flatten().to(archive.device),
-                )
-            )
+            self.parts.append((
+                end,
+                data.flatten().to(archive.device),
+                scale.flatten().to(archive.device),
+                ratio.flatten().to(archive.device),
+            ))
         if end != self.shape[0]:
             raise ValueError(f"Incomplete expert group {key}")
 

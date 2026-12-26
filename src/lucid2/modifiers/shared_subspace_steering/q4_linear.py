@@ -22,7 +22,7 @@ def fused_available(device):
     ):
         return False
     try:
-        from . import q4_fused
+        from . import q4_fused  # noqa: F401 - probe optional Triton imports
     except (ImportError, OSError):
         return False
     return True
@@ -77,7 +77,7 @@ class FractionalLinear(nn.Linear):
     @staticmethod
     def pack(parts, device):
         return torch.cat(
-            [t.contiguous().view(torch.uint8).flatten() for t in parts]
+            [t.resolve_neg().contiguous().view(torch.uint8).flatten() for t in parts]
         ).to(device)
 
     def parts(self, storage=None):

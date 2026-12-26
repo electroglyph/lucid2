@@ -334,3 +334,37 @@ def test_packed_archive_reload_reproduces_projection(tmp_path, crossover):
     assert packed_identity(out)
     assert (out / files[1]).read_bytes() == (tmp_path / files[1]).read_bytes()
     assert torch.equal(PackedMoE(out, "cpu").shared("weight"), scored)
+
+
+@pytest.mark.parametrize("damage", [None, "sign", "levels", "alignment", "trits", "ratio", "scale"])
+def test_packed_expert_layout_checked_before_decode(damage):
+    from lucid2.modifiers.shared_subspace_steering.packed_moe import ExpertWeights
+
+    width = 128
+    rows = 1 if damage == "alignment" else 2
+    count = 2 * rows * width
+    tensors = {
+        "bank.shape": torch.tensor([rows * 2, width]),
+        "bank.trits": torch.zeros((count + 4) // 5, dtype=torch.uint8),
+        "bank.ratio": torch.zeros(count // 16, dtype=torch.uint8),
+        "bank.scale": torch.ones(count // 256),
+    }
+    if damage in ("trits", "ratio", "scale"):
+        key = "bank." + damage
+        tensors[key] = tensors[key].short()
+    shard = SimpleNamespace(get_tensor=tensors.__getitem__)
+    archive = SimpleNamespace(
+        meta={"expert_shapes": {"bank": [2, rows, width]}},
+        signs={width: torch.ones(1 if damage == "sign" else width)},
+        rotation=torch.eye(4),
+        levels=torch.zeros((2, 2) if damage == "levels" else (4,)),
+        where={"bank.trits": [shard], "bank.ratio": [shard]},
+        device="cpu",
+    )
+    if damage:
+        with pytest.raises(ValueError, match="expert"):
+            ExpertWeights(archive, "bank")
+    else:
+        bank = ExpertWeights(archive, "bank")
+        for index in (0, 1):
+            assert torch.equal(bank[index], -torch.ones(rows, width))

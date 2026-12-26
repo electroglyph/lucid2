@@ -181,11 +181,31 @@ class Mixer(nn.Module):
         state = cache.get("state")
         if state is None:
             state = q.new_zeros(batch, h, vdim, kdim)
-        if q.is_cuda and vdim % 16 == 0 and kdim.bit_count() == 1:
-            from .recurrent import recurrent
-
-            result = recurrent(q, k, v, beta, decay, state)
-        else:
+        if state.shape != (batch, h, vdim, kdim) or state.device != q.device:
+            raise ValueError("Invalid recurrent cache layout")
+        result = None
+        if (
+            q.is_cuda and vdim % 16 == 0 and kdim.bit_count() == 1
+            and state.is_contiguous() and not state.is_neg()
+            and all(t.dtype == torch.float32 and t.numel() < 2**31
+                    for t in (q, k, v, beta, decay, state))
+            and not (torch.is_grad_enabled() and any(
+                t.requires_grad for t in (q, k, v, beta, decay, state)
+            ))
+        ):
+            try:
+                from .recurrent import recurrent
+                from triton.errors import TritonError
+            except (ImportError, OSError):
+                pass
+            else:
+                with torch.cuda.device(q.device):
+                    try:
+                        result = recurrent(q, k, v, beta, decay, state)
+                    except TritonError:
+                        # Compilation and resource errors precede the in-place launch.
+                        pass
+        if result is None:
             outputs = []
             for t in range(length):
                 state = state * decay[:, t, :, None, None]

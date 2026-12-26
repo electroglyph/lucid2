@@ -26,6 +26,7 @@ def unpack(codes, scale, offset):
     )
     with torch.cuda.device(codes.device):
         _unpack[(scale.numel(),)](
-            codes.contiguous(), scale.contiguous(), offset.contiguous(), out, num_warps=1
+            codes.resolve_neg().contiguous(), scale.resolve_neg().contiguous(),
+            offset.resolve_neg().contiguous(), out, num_warps=1
         )
     return out

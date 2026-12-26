@@ -172,3 +172,16 @@ def test_invalid_activation_recipe_fails_cleanly(value):
     spec["activations"]["quantized_modules"] = value
     with pytest.raises(ValueError, match="activation"):
         install(model, spec)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_fractional_negative_grid_views(device):
+    from lucid2.modifiers.shared_subspace_steering.q4_linear import decode
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires accelerator")
+    source = linear(8)
+    codes, scale, offset = (v.to(device) for v in source.parts())
+    parts = codes, torch._neg_view(-scale), torch._neg_view(-offset)
+    assert torch.equal(decode(*parts).cpu(), source.weight)
+    assert torch.equal(FractionalLinear(source, parts, device).weight.cpu(), source.weight)

@@ -1153,3 +1153,47 @@ def test_native_unsupported_turn_is_ineligible(generation):
     prompts = [NS(system="", user="1"), NS(system="", user="2")]
     with pytest.raises(IneligibleFit, match="template"):
         generated_plan(local, prompts, [[3], [4]], [True, False], turns=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires accelerator")
+@pytest.mark.parametrize("mode", ["strided", "negative", "grad", "missing", "normal"])
+def test_native_recurrence_cache_and_gradients(mode, monkeypatch):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import hybrid_decoder
+
+    torch.manual_seed(15)
+    layer = tiny().model.layers[0].attention
+    layer.config["gdp"]["v_head_dim"] = 16
+    layer.wv = torch.nn.Linear(32, 96, bias=False).requires_grad_(False)
+    layer.convolution = torch.randn(128, 4) * 0.1
+    layer.gate = torch.randn(32, 32) * 0.1
+    layer.output_norm = torch.ones(32)
+    x = torch.randn(2, 3, 32)
+    mask = torch.ones(2, 3)
+    state = torch.randn(2, 2, 4, 16).transpose(-1, -2)
+    ref = {"state": state.clone()}
+    layer.wv.requires_grad_(mode == "grad")
+    expected = layer.recurrent(x, mask, ref)
+    if mode == "grad":
+        expected.sum().backward()
+        expected_grad = layer.wv.weight.grad.clone()
+        layer.zero_grad()
+    layer.cuda()
+    for key in ("convolution", "gate", "output_norm", "beta", "decay", "rate", "bias"):
+        setattr(layer, key, getattr(layer, key).cuda())
+    initial = state.cuda()
+    if mode != "strided":
+        initial = initial.contiguous()
+    if mode == "negative":
+        initial = torch._neg_view(-initial)
+    if mode == "missing":
+        monkeypatch.setitem(sys.modules, hybrid_decoder.__package__ + ".recurrent", None)
+    cache = {"state": initial}
+    with torch.set_grad_enabled(mode == "grad"):
+        actual = layer.recurrent(x.cuda(), mask.cuda(), cache)
+        if mode == "grad":
+            assert cache["state"].requires_grad
+            actual.sum().backward()
+            torch.testing.assert_close(layer.wv.weight.grad.cpu(), expected_grad, atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(cache["state"].detach().cpu(), ref["state"], atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(actual.detach().cpu(), expected, atol=1e-5, rtol=1e-4)
