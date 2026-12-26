@@ -476,3 +476,19 @@ def test_packed_publication_verifies_payload_before_contacting_hub(tmp_path, dam
     else:
         push_model_to_hub(tmp_path, "org/model", api=api)
         api.upload_folder.assert_called_once()
+
+
+@pytest.mark.parametrize("damage", ["duplicate_tensor", "duplicate_quantization"])
+def test_reject_ambiguous_checkpoint_before_publication(tmp_path, damage):
+    from lucid2.edit.safetensors_io import write_safetensors_file
+
+    write_safetensors_file(tmp_path / "first.safetensors", {"w": ("U8", [1], b"x")})
+    if damage == "duplicate_tensor":
+        write_safetensors_file(tmp_path / "second.safetensors", {"w": ("U8", [1], b"y")})
+    else:
+        (tmp_path / "config.json").write_text('{"quantization_config":{"bits":4,"bits":8}}')
+    api = Mock()
+    api.list_repo_files.return_value = []
+    with pytest.raises(ValueError, match="Duplicate"):
+        push_model_to_hub(tmp_path, "org/model", source_model=tmp_path, api=api)
+    api.create_repo.assert_not_called()

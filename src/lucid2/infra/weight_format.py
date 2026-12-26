@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from lucid2.edit.safetensors_io import _unique_keys
+
 from . import ternary
 
 WEIGHTS = (".safetensors", ".gguf", ".bin", ".st")
@@ -104,9 +106,9 @@ def fingerprint(source):
                 metadata[p.name] = mapping
                 files.update(mapping.values())
             elif p.name in PACKING:
-                metadata[p.name] = json.loads(p.read_text())
+                metadata[p.name] = json.loads(p.read_text(), object_pairs_hook=_unique_keys)
             elif p.name == "config.json":
-                config = json.loads(p.read_text())
+                config = json.loads(p.read_text(), object_pairs_hook=_unique_keys)
                 metadata.update(_quantization(config))
         if "pack.json" in metadata:
             pack = metadata["pack.json"]
@@ -149,6 +151,16 @@ def fingerprint(source):
                         raise ValueError(
                             f"Weight index {index} does not account for {tensor} in {shard}"
                         )
+    if (
+        "pack.json" not in metadata and not any(k.endswith(INDEXES) for k in metadata)
+        and all(name.endswith(".safetensors") for name in layouts)
+    ):
+        seen = set()
+        for layout in layouts.values():
+            names = layout.keys() - {"__metadata__"}
+            if duplicate := seen.intersection(names):
+                raise ValueError(f"Duplicate unindexed weight: {min(duplicate)}")
+            seen.update(names)
     payload = json.dumps([metadata, layouts], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
