@@ -13,23 +13,26 @@ from .packed_linear import FrozenLinearFunction
 def fused_available(device):
     if (
         torch.device(device).type != "cuda"
-        or torch.version.hip
         or os.getenv("LUCID2_Q4_FUSED") == "0"
-        or torch.cuda.get_device_capability(device)[0] < 8
+        or (
+            not torch.cuda.is_bf16_supported()
+            if torch.version.hip
+            else torch.cuda.get_device_capability(device)[0] < 8
+        )
     ):
         return False
     try:
         from . import q4_fused
-    except ImportError:
+    except (ImportError, OSError):
         return False
     return True
 
 
 def decode(codes, scale, offset):
-    if codes.is_cuda and not torch.version.hip:
+    if codes.is_cuda:
         try:
             from .q4_kernel import unpack
-        except ImportError:
+        except (ImportError, OSError):
             pass
         else:
             return unpack(codes, scale, offset)
@@ -99,7 +102,7 @@ class FractionalLinear(nn.Linear):
         if (
             self.fused_q4 and not transpose and self.bias is None
             and x.is_cuda and x.device == self.s3_storage.device
-            and x.dtype == torch.bfloat16 and x.is_contiguous()
+            and x.dtype == torch.bfloat16 and x.is_contiguous() and not x.is_neg()
             and x.ndim and x.size(-1) == self.in_features
             and 0 < x.numel() <= 32 * self.in_features
             and self.out_features >= 4096 and self.out_features % 64 == 0

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CUDA inference kernels for fractional Q4 projections and per-token activation grids."""
+"""GPU inference kernels for fractional Q4 projections and per-token activation grids."""
 
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from triton.language.extra import libdevice
 
 
 @triton.jit
@@ -16,7 +16,7 @@ def _activate(X, Y, K: tl.constexpr, BLOCK: tl.constexpr):
     # Preserve the declared FP16 scale and round ties to even.
     scale = tl.maximum(tl.div_rn(peak, 127.), 5.960464477539063e-8)
     scale = scale.to(tl.float16).to(tl.float32)
-    code = libdevice.rint(tl.div_rn(x, scale))
+    code = libdevice.nearbyint(tl.div_rn(x, scale))
     value = tl.minimum(127., tl.maximum(-127., code)) * scale
     invalid = (tl.max((x != x).to(tl.int32), 0) != 0) | (scale == float("inf"))
     tl.store(Y + idx, tl.where(invalid, float("nan"), value), col < K)

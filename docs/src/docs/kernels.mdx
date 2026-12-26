@@ -34,7 +34,7 @@ These Triton kernels target compatible CUDA and ROCm installations. Unsupported 
 
 ### Dynamic KV cache
 
-From 0.16.21, the CUDA generation dispatcher checks the installed Transformers
+The CUDA and ROCm generation dispatcher checks the installed Transformers
 dynamic and sliding-window cache layers with synthetic updates. For matching
 layers, one Triton launch appends both keys and values during single-token
 decoding. Inputs must be contiguous FP16 or BF16 tensors of equal shape
@@ -47,8 +47,8 @@ Prefill, past-state recording, unsupported layouts and failed buffer allocations
 use the standard update. Cache reorder or crop invalidates the saved position
 when it replaces the layer views. Overrides and buffer tracking are scoped to
 one generation. Set `LUCID2_TRITON_DECODE=0` before loading to disable the
-generation dispatcher. Registration changes study identity to `triton-v10`
-and records the selected cache classes. Use the same backend for replay.
+generation dispatcher. The study records the selected cache classes and uses `triton-v10`
+unless decoder fusions select a newer revision. Use the same backend for replay.
 
 ### Decoder fusions
 
@@ -67,14 +67,19 @@ of the checkpoint name and weight encoding.
 | Post-normalization residual | A verified weighted RMS norm followed by residual addition. Supports direct scale and one plus the learned weight. The normalized result is rounded before addition. |
 | Logit softcap | A scalar multiplier, division by a positive cap, tanh and rescaling by the same cap. |
 
-The kernels run on CUDA FP16 and BF16 activations without gradients. Unsupported
+The kernels run on CUDA and ROCm FP16 and BF16 activations without gradients. Unsupported
 layouts and hooked normalization or activation modules retain their original
 operations. Kernel fusion can affect floating-point rounding and token selection.
-Studies with these replacements record `triton-v9` and the selected operations.
+Version 0.16.22 rounds each rotary product before adding and preserves the
+rounding of gates and residuals on ROCm. Inputs with deferred negation use
+PyTorch for these operations, RMS normalization, KV appends and fractional Q4
+activation rounding and products. Studies with decoder fusions record the
+selected operations and `triton-v11` on CUDA or `triton-v11-rocm` on ROCm.
+Start a fresh study when changing revisions.
 Use the same settings and package version for replay. To disable the generation
 dispatcher before loading a new study, set `LUCID2_TRITON_DECODE=0`.
 
-CUDA verification covered synthetic Glimmer decoder blocks including a
+Earlier CUDA verification covered synthetic Glimmer decoder blocks including a
 full-width BF16 block with generated weights, plus stock generation on
 Muse-Glimmer-1.5-30B-INT4. Full-checkpoint BF16 generation remains unverified.
 
@@ -87,7 +92,7 @@ These operations belong to the checkpoint backend. Only the rotated ternary text
 | [Packed expert projections](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Decodes NVFP4 nibble pairs or MXFP8 E4M3 bytes in tiles, reuses block scales and projects routed inputs. Supports interleaved gate/up weights and transposed projections for input gradients. |
 | [Weighted expert reduction](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/bank_kernel.py) | Combines BF16 expert outputs with FP32 routing weights in stable expert order for 1–16 routes per token during inference. |
 | [Native NVFP4 matrix multiplication](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/nvfp4_linear.py) | Probes PyTorch block-scaled FP4 execution for eligible BF16 inputs and calibrated activation scales. Set `LUCID2_NVFP4` to `auto`, `native`, `packed` or `bf16`. |
-| [Fractional Q4 unpacking](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/q4_kernel.py) | Decodes 256-weight groups with a single BF16 rounding. CUDA uses Triton when available. ROCm uses PyTorch. |
+| [Fractional Q4 unpacking](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/q4_kernel.py) | Decodes 256-weight groups with a single BF16 rounding. CUDA and ROCm use Triton when available. |
 | [Rotated ternary text projections and embeddings](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/ternary_kernel.py) | CUDA and ROCm share a Triton kernel for ternary projections and rotated tables with 512-column rotations. From 0.12.55, embedding and linear modules both infer INT3, INT4 or signed INT8 tables from packed row width and dtype. The [archive loader](/formats-and-baking#optional-backends) checks which roles the format permits. Empty embedding batches return the requested shape. The GPU wrappers reject incomplete tiles and unsupported bit widths before launch. From 0.12.54, the embedding path gathers only the requested rows and fuses unpacking, scaling and rotation. Ternary digit extraction uses exact integer multiplication and shifts. ROCm uses one warp per tile for weight decoding and keeps the original reduction order for fused dot products. One or two input vectors use fused partial dot products. A pair shares one unpack and rotation per tile, retaining independent reductions. Larger batches use tiled BF16 weights. Set `LUCID2_TRITON_DECODE=0` before loading to use PyTorch. CPU uses the reference matrix transform. Floating-point reduction order can change token selection. The projection kernel ran on CUDA and ROCm. The INT3 embedding path matched the PyTorch decoder on ROCm with Loyal-Puli-30B weights and synthetic row indices. From 0.12.49, batched GPU products and input gradients use FP32 accumulation before rounding to BF16. PyTorch builds supporting FP32 output from BF16 matrix multiplication keep the inputs in BF16. Older builds expand each tile to FP32. |
 | [Ternary archive decoding](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_decode.py) | Fuses base-3 unpacking, grouped scaling and sign flips before FP32 rotation. |
 | [Routed ternary experts](https://github.com/electroglyph/lucid2/blob/main/src/lucid2/modifiers/shared_subspace_steering/packed_experts.py) | Fuses ternary decoding, Hadamard rotation and grouped BF16 projection on CUDA and ROCm. Combines up to 16 routes in expert order. Both the input and intermediate widths must be 256, 512, 1024 or 2048. Set `LUCID2_TRITON_EXPERTS=0` to disable this path. |
@@ -125,10 +130,10 @@ Edits and restores invalidate affected tiles before reuse. Packed bytes remain a
 
 ## Fractional Q4 inference
 
-From 0.16.19, the fractional Q4 backend enables two Triton kernels on CUDA
-devices with compute capability 8.0 or newer. Selection depends on the
+The fractional Q4 backend enables two Triton kernels on CUDA devices with
+compute capability 8.0 or newer and, from 0.16.22, BF16-capable ROCm devices. Selection depends on the
 projection layout and input tensor. The matrix kernel reads the current packed weights
-on every call. Neither kernel changes the checkpoint format. CPU, ROCm and installations without the
+on every call. Neither kernel changes the checkpoint format. CPU and installations without the
 required Triton imports retain the existing implementations.
 
 - **Activation rounding** applies only where the checkpoint requests dynamic
@@ -142,7 +147,7 @@ required Triton imports retain the existing implementations.
   transposed products and unsupported shapes use the existing unpack path.
 
 Matrix accumulation can change token draws and scores. The study records
-`-fused-v1` in `writer_storage` when fusion is enabled. Keep the same backend
+`-fused-v1` on CUDA or `-fused-v1-rocm` on ROCm in `writer_storage` when fusion is enabled. Keep the same backend
 for resume and replay. Set `LUCID2_Q4_FUSED=0` before loading to disable both
 kernels for an older study. Start a fresh study to switch backends.
 
@@ -150,9 +155,21 @@ kernels for an older study. Start a fresh study to switch backends.
 
 **Convolution checks.** Layers that share a helper and layout share a rounding check. Lucid2 compares the output and the updated cache with nonzero synthetic inputs and weights, including a separate check for each batch shape. The FP32 prefill probe includes a position reset. A helper that treats the reset as a new segment keeps its original implementation.
 
-**Fractional Q4 checks.** CUDA tests compare per-token rounding with PyTorch,
+**ROCm checks in 0.16.22.** With Muse-Glimmer-1.5-30B-INT4 weights and
+synthetic inputs, all 418 matrices unpacked exactly. Across 313 eligible
+projections at 1, 15 and 32 input rows, the largest relative L2 error against
+FP32 products of BF16 operands was below 0.18%. Repeat the matrix checks with
+`LUCID2_Q4_CHECKPOINT=./model python -m pytest -qs tests/test_q4_checkpoint.py`.
+
+Separate checks fed each of the 52 decoder blocks synthetic activations for a
+three-position prefill and three single-position updates. Stored keys and
+values matched exactly. Relative L2 differences in block outputs reached 3.52%
+with all fusions and 0.42% with only generation replacements. These checks
+measure arithmetic and cache behavior. They do not measure compliance.
+
+**Fractional Q4 checks.** CUDA and ROCm tests compare per-token rounding with PyTorch,
 exercise partial batches and input gradients, and restore packed weights after
-an edit. Two full stock evaluations on Muse-Glimmer-1.5-30B-INT4 exercised
+an edit. Two earlier CUDA stock evaluations on Muse-Glimmer-1.5-30B-INT4 exercised
 both kernels. This checks execution and repeatability of the stock score.
 Edited responses can differ from the unpack path.
 

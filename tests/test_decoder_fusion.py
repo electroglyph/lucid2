@@ -103,8 +103,8 @@ def test_unavailable_kernels_and_mismatched_source(monkeypatch):
 
 @pytest.fixture
 def ops():
-    if not torch.cuda.is_available() or torch.version.hip:
-        pytest.skip("CUDA required")
+    if not torch.cuda.is_available():
+        pytest.skip("GPU required")
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering import decoder_ops
 
@@ -225,3 +225,26 @@ def test_decoder_layer(ops):
     with fast_decode.accelerated(targets):
         actual = steps()
     torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.02)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@torch.no_grad()
+def test_bf16_rotary_rounding_and_negative_views():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import decoder_ops, row_norm
+
+    # Isolate product rounding from the normalization reduction.
+    torch.manual_seed(2026)
+    norm = Norm().eval()
+    q = torch.randn(2, 32, 1, 128, device="cuda", dtype=torch.bfloat16)
+    k = q[:, :2].contiguous()
+    angle = torch.randn(2, 1, 128, device="cuda").bfloat16()
+    pos = angle.cos(), angle.sin()
+    a, b = decoder_ops.qk(norm, q, k, 3.87, None, rotary)
+    result = decoder_ops.qk(norm, q, k, 3.87, pos, rotary)
+    torch.testing.assert_close(result, rotary(a, b, *pos), atol=0, rtol=0)
+
+    neg = torch._neg_view(q)
+    assert torch.equal(decoder_ops.gate(neg, q), neg.sigmoid() * q)
+    assert torch.equal(decoder_ops.gate(q, neg), q.sigmoid() * neg)
+    assert row_norm.rms(norm, neg) is None

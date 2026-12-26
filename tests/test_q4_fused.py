@@ -28,6 +28,9 @@ def test_fused_dispatch(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 5))
     assert not q4_linear.fused_available("cuda")
     monkeypatch.setattr(torch.version, "hip", "6")
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    assert q4_linear.fused_available("cuda")
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
     assert not q4_linear.fused_available("cuda")
 
 
@@ -35,7 +38,7 @@ def test_fused_dispatch(monkeypatch):
 def gpu(monkeypatch):
     monkeypatch.delenv("LUCID2_Q4_FUSED", raising=False)
     if not torch.cuda.is_available() or not q4_linear.fused_available("cuda"):
-        pytest.skip("requires CUDA SM80+ and Triton")
+        pytest.skip("requires BF16 GPU and Triton")
     gen = torch.Generator().manual_seed(25)
     codes = torch.randint(256, (4096, 256), generator=gen, dtype=torch.uint8)
     scale = torch.rand(4096, 2, generator=gen).half() * .01 + .001
@@ -89,3 +92,12 @@ def test_multiply_and_restore(gpu, rows, monkeypatch):
     gpu.bias = torch.nn.Parameter(x.new_zeros(4096), requires_grad=False)
     gpu(x)
     assert not calls
+
+
+def test_negative_input_view(gpu):
+    x = torch._neg_view(torch.ones(1, 512, device="cuda", dtype=torch.bfloat16))
+    actual = q4_runtime._activation(gpu, (x,), {})[0][0]
+    result = gpu(x)
+    gpu.fused_q4 = False
+    assert torch.equal(actual, q4_runtime._activation(gpu, (x,), {})[0][0])
+    assert torch.equal(result, gpu(x))

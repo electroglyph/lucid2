@@ -21,7 +21,7 @@ def _activation(module, args, kwargs):
     x = args[0] if args else kwargs["input"]
     if (
         module.fused_q4 and x.is_cuda and x.dtype == torch.bfloat16
-        and x.is_contiguous() and x.numel() and 0 < x.size(-1) <= 32768
+        and x.is_contiguous() and not x.is_neg() and x.numel() and 0 < x.size(-1) <= 32768
     ):
         from .q4_fused import activate
 

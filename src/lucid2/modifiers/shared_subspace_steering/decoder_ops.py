@@ -4,7 +4,7 @@
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from triton.language.extra import libdevice
 
 
 def eligible(x):
@@ -14,6 +14,7 @@ def eligible(x):
         and x.is_cuda
         and x.dtype in (torch.bfloat16, torch.float16)
         and x.is_contiguous()
+        and not x.is_neg()
         and 0 < x.numel() < 2**31
     )
 
@@ -23,6 +24,7 @@ def pair(x, y):
         eligible(x)
         and isinstance(y, torch.Tensor)
         and y.is_contiguous()
+        and not y.is_neg()
         and x.shape == y.shape
         and x.dtype == y.dtype
         and x.device == y.device
@@ -38,7 +40,8 @@ def _gate(X, Y, OUT, count, SILU: tl.constexpr):
         gate = x / (1.0 + tl.exp(-x))
     else:
         gate = tl.sigmoid(x)
-    tl.store(OUT + i, gate.to(Y.dtype.element_ty) * y, i < count)
+    rounded = gate.to(Y.dtype.element_ty).to(tl.float32)
+    tl.store(OUT + i, rounded * y.to(tl.float32), i < count)
 
 
 def gate(x, y, activation=None):
@@ -88,7 +91,8 @@ def _residual(
     if OFFSET:
         w += 1.0
     norm = x * tl.rsqrt(tl.sum(x * x, 0) / D + eps)
-    tl.store(Y + i, r + (norm * w).to(X.dtype.element_ty), c < D)
+    rounded = (norm * w).to(X.dtype.element_ty).to(tl.float32)
+    tl.store(Y + i, r.to(tl.float32) + rounded, c < D)
 
 
 def hooked(module):
@@ -111,6 +115,7 @@ def residual(norm, x, skip, offset):
         and w.shape == x.shape[-1:]
         and w.device == x.device
         and w.is_contiguous()
+        and not w.is_neg()
     ):
         return skip + norm(x)
     d = x.size(-1)
@@ -164,7 +169,11 @@ def _qk(
         sin = tl.load(SIN + pos)
         opposite = tl.gather(y, col ^ (D // 2), axis=0)
         rotated = tl.where(col < D // 2, -opposite, opposite)
-        y = (y * cos + rotated * sin).to(Q.dtype.element_ty)
+        # Round both products before adding, including on backends that
+        # truncate native BF16 arithmetic instead of rounding to nearest.
+        left = (y.to(tl.float32) * cos.to(tl.float32)).to(Q.dtype.element_ty)
+        right = (rotated.to(tl.float32) * sin.to(tl.float32)).to(Q.dtype.element_ty)
+        y = (left.to(tl.float32) + right.to(tl.float32)).to(Q.dtype.element_ty)
     if head < H:
         tl.store(YQ + qi, y)
     else:

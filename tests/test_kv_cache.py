@@ -13,8 +13,8 @@ from lucid2.modifiers.shared_subspace_steering import fast_decode, kv_cache
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_append(monkeypatch, device, sliding):
     if device == "cuda":
-        if not torch.cuda.is_available() or torch.version.hip:
-            pytest.skip("requires CUDA")
+        if not torch.cuda.is_available():
+            pytest.skip("requires GPU")
         pytest.importorskip("triton")
         from lucid2.modifiers.shared_subspace_steering.kv_append import append
     else:
@@ -92,3 +92,18 @@ def test_failed_reservation_keeps_original_history(monkeypatch):
     k, v = update(layer, x + 1, -x - 1)
     assert torch.equal(k, torch.cat((x, x + 1), 2))
     assert torch.equal(v, -k)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@torch.no_grad()
+def test_negative_cache_views():
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering.kv_append import append
+
+    layer = cache.DynamicLayer()
+    x = torch.ones(2, 2, 1, 128, device="cuda", dtype=torch.bfloat16)
+    layer.update(x, x)
+    update = kv_cache.bind(type(layer), type(layer).update, append, False)
+    k, v = update(layer, x, torch._neg_view(x))
+    assert torch.equal(k, torch.cat((x, x), 2))
+    assert torch.equal(v, torch.cat((x, -x), 2))

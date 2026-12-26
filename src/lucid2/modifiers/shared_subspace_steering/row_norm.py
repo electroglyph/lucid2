@@ -57,7 +57,7 @@ def normalize(x, w, eps, *, rounded=False, offset=False):
     if (
         torch.is_grad_enabled()
         or not x.is_cuda
-        or not x.is_contiguous()
+        or x.is_neg() or not x.is_contiguous()
         or x.dtype not in (torch.float16, torch.bfloat16, torch.float32)
         or not 0 < x.numel() < 2**31
         or not x.ndim
@@ -67,7 +67,7 @@ def normalize(x, w, eps, *, rounded=False, offset=False):
             and (
                 w.device != x.device
                 or w.shape != x.shape[-1:]
-                or not w.is_contiguous()
+                or w.is_neg() or not w.is_contiguous()
                 or w.dtype not in (torch.float32, torch.float16, torch.bfloat16)
             )
         )

@@ -248,7 +248,7 @@ def _rewrite(layer, base, tree, device, targets, rotary):
 
 @torch.no_grad()
 def install(model, targets, device):
-    if device is None or torch.version.hip:
+    if device is None:
         return
     try:
         from . import decoder_ops

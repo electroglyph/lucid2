@@ -15,6 +15,8 @@ def _compatible(k, v, keys, values):
         and k.dtype in (torch.bfloat16, torch.float16)
         and k.is_contiguous()
         and v.is_contiguous()
+        and not k.is_neg()
+        and not v.is_neg()
         and v.shape == k.shape
         and keys.ndim == 4
         and keys.shape == values.shape
@@ -106,11 +108,7 @@ def _matches(cls, sliding):
 
 
 def install(model, targets, device):
-    if (
-        device is None
-        or torch.version.hip
-        or not callable(getattr(model, "generate", None))
-    ):
+    if device is None or not callable(getattr(model, "generate", None)):
         return
     try:
         from transformers.cache_utils import DynamicLayer, DynamicSlidingWindowLayer
