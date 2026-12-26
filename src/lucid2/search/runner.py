@@ -741,6 +741,10 @@ def run_search(
         ):
             identity["memory_grid"] = 1
         if getattr(loaded, "decode_backends", ()):
+            for _, fn in loaded.decode_backends:
+                if hasattr(fn, "fla_version"):
+                    identity["flash_linear_attention"] = fn.fla_version
+                    break
             operations = sorted(
                 {
                     f"kv_append_{target.__name__}" if hasattr(fn, "new_generation")

@@ -54,7 +54,13 @@ def backends(model):
     except (ImportError, OSError):
         return ()
 
+    flash = None
+
     def cached(*args):
+        if flash:
+            result = flash_step(flash[2], *args)
+            if result is not None:
+                return result
         result = fused(*args)
         return decode(*args) if result is None else result
 
@@ -186,6 +192,8 @@ def backends(model):
         module = sys.modules.get(unwrap(layer.forward).__module__)
         if module is None:
             continue
+        if flash is None:
+            flash = flash_kernels(device)
         key = "torch_recurrent_gated_delta_rule"
         original = getattr(module, key, None)
         if (
@@ -195,6 +203,8 @@ def backends(model):
         ):
             replacement = dispatch(original, cached)
             if compatible(getattr(original, "forward", original), replacement):
+                if flash:
+                    replacement.fla_version = flash[0]
                 targets[module, key] = replacement
         for key, kernel in (
             ("torch_chunk_gated_delta_rule", prefill),
@@ -207,7 +217,12 @@ def backends(model):
                 if key == "causal_conv1d_update":
                     targets[module, key] = checked_convolution(original, kernel)
                 else:
-                    targets[module, key] = fallback(original, kernel)
+                    if flash:
+                        kernel = flash_prefill(flash[1], kernel)
+                    replacement = fallback(original, kernel)
+                    if flash:
+                        replacement.fla_version = flash[0]
+                    targets[module, key] = replacement
     from .decoder_fusion import install
 
     install(model, targets, device)
@@ -215,6 +230,71 @@ def backends(model):
 
     install_cache(model, targets, device)
     return tuple(targets.items())
+
+
+def flash_kernels(device):
+    import torch
+
+    if device is None or torch.version.hip or torch.cuda.get_device_capability(device)[0] < 8:
+        return ()
+    try:
+        from fla import __version__
+        from fla.ops.gated_delta_rule import (
+            chunk_gated_delta_rule as chunk,
+            fused_recurrent_gated_delta_rule as step,
+        )
+        required = {"g", "beta", "initial_state", "output_final_state",
+                    "use_qk_l2norm_in_kernel", "state_v_first"}
+        for fn in (chunk, step):
+            sig = signature(fn)
+            if not required.issubset(sig.parameters):
+                return ()
+            sig.bind(None, None, None, **dict.fromkeys(required))
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return ()
+    return __version__, chunk, step
+
+
+def flash_delta(fn, q, k, v, g, beta, state, final):
+    import torch
+
+    from .gated_delta import supported
+
+    if not supported(q, k, v, g, beta, state) or torch.cuda.get_device_capability(q.device)[0] < 8:
+        return None
+    with torch.cuda.device(q.device):
+        return fn(
+            q, k, v, g=g, beta=beta, initial_state=state,
+            output_final_state=final, use_qk_l2norm_in_kernel=True, state_v_first=False,
+        )
+
+
+def flash_step(fn, q, k, v, g, beta, state):
+    if state is None or q.ndim != 4 or q.size(1) != 1:
+        return None
+    return flash_delta(fn, q, k, v, g, beta, state, True)
+
+
+def flash_prefill(fn, kernel):
+    def run(
+        query, key, value, g, beta, chunk_size=64, initial_state=None,
+        output_final_state=False, use_qk_l2norm_in_kernel=False, **kwargs,
+    ):
+        if (
+            use_qk_l2norm_in_kernel and chunk_size == 64
+            and all(v is None or k == "output_router_logits" for k, v in kwargs.items())
+        ):
+            result = flash_delta(
+                fn, query, key, value, g, beta, initial_state, output_final_state
+            )
+            if result is not None:
+                return result
+        return kernel(
+            query, key, value, g, beta, chunk_size, initial_state,
+            output_final_state, use_qk_l2norm_in_kernel, **kwargs,
+        )
+
+    return run
 
 
 def compatible(original, kernel):

@@ -206,9 +206,19 @@ def test_cached_delta_steps(batch, keys, values, dtype, steps):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.delta_kernel import decode
 
-    reference = pytest.importorskip(
-        "transformers.models.qwen4_moe.modeling_qwen4_moe"
-    ).torch_recurrent_gated_delta_rule
+    # Transformers can redirect its torch reference to installed FLA kernels.
+    def reference(q, k, v, g, beta, state):
+        def normalize(x):
+            x = x[:, 0].repeat_interleave(values // keys, dim=1).float()
+            return x * torch.rsqrt((x * x).sum(-1, keepdim=True) + 1e-6)
+
+        query = normalize(q) / (q.size(-1) ** 0.5)
+        key = normalize(k).unsqueeze(-1)
+        state = state * g[:, 0, :, None, None].exp()
+        error = v[:, 0].float() - (state * key).sum(-2)
+        state = state + key * (error * beta[:, 0, :, None].float()).unsqueeze(-2)
+        return (state * query.unsqueeze(-1)).sum(-2).unsqueeze(1).to(q.dtype), state
+
     torch.manual_seed(43)
     state = torch.randn(batch, values, 128, 128, device="cuda")
     expected = state.clone()
@@ -224,16 +234,7 @@ def test_cached_delta_steps(batch, keys, values, dtype, steps):
         out, new = decode(q, k, v, g, b, state)
         assert torch.equal(state, old)
         state = new
-        ref, expected = reference(
-            q,
-            k,
-            v,
-            g,
-            b,
-            initial_state=expected,
-            output_final_state=True,
-            use_qk_l2norm_in_kernel=True,
-        )
+        ref, expected = reference(q, k, v, g, b, expected)
         assert torch.equal(state.view(torch.int32), expected.view(torch.int32)), step
         assert torch.equal(out.view(torch.uint8), ref.view(torch.uint8)), step
 
@@ -365,6 +366,14 @@ def test_default_decode_dispatch(monkeypatch):
         assert getattr(module, key)(1, 2, 3, 4, 5, 6, True, True) == "kernel"
         assert getattr(module, key)(1, 2, 3, 4, 5, 6, False, True) == "reference"
     assert getattr(module, key) is reference
+    with monkeypatch.context() as patch:
+        patch.setattr(fast_decode, "flash_kernels", lambda device: ("test", None, reference))
+        patch.setattr(fast_decode, "flash_step", lambda fn, *args: "flash")
+        targets = fast_decode.backends(model)
+        assert dict(targets)[module, key].fla_version == "test"
+        with fast_decode.accelerated(targets):
+            assert getattr(module, key)(1, 2, 3, 4, 5, 6, True, True) == "flash"
+        assert getattr(module, key) is reference
     monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
     assert not fast_decode.backends(model)
     monkeypatch.delenv("LUCID2_TRITON_DECODE")
@@ -612,3 +621,60 @@ def test_recurrent_fallback_preserves_beta_keyword(options):
         1, 2, 3, g=4, beta=5, initial_state=6,
         output_final_state=True, use_qk_l2norm_in_kernel=True, **options,
     ) == (4, None, None, 5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+@torch.no_grad()
+def test_flash_delta_cache():
+    pytest.importorskip("fla.ops.gated_delta_rule")
+    from lucid2.modifiers.shared_subspace_steering import fast_decode as fast
+
+    kernels = fast.flash_kernels(torch.device("cuda"))
+    if not kernels:
+        pytest.skip("requires compatible CUDA and FLA")
+    _, chunk, step = kernels
+    prefill = fast.flash_prefill(chunk, lambda *a, **kw: pytest.fail("fallback"))
+    decode = fast.dispatch(
+        lambda *a, **kw: pytest.fail("fallback"),
+        lambda *args: fast.flash_step(step, *args),
+    )
+    torch.manual_seed(41)
+    state = None
+    for n, run, fn in [(65, prefill, chunk), (1, decode, step)]:
+        q, k = torch.randn(2, 2, n, 2, 64, device="cuda", dtype=torch.bfloat16)
+        v = torch.randn(2, n, 4, 128, device="cuda", dtype=q.dtype)
+        g = -torch.rand(2, n, 4, device="cuda")
+        beta = torch.rand_like(g).to(q)
+        opts = dict(initial_state=state, output_final_state=True, use_qk_l2norm_in_kernel=True)
+        old = None if state is None else state.clone()
+        expected, cache = fn(q, k, v, g=g, beta=beta, **opts)
+        out, new = run(q, k, v, g, beta, **opts)
+        if old is not None:
+            assert torch.equal(state, old)
+        assert new.shape == (2, 4, 64, 128) and new.dtype == torch.float32
+        assert torch.equal(new, cache) and torch.equal(out, expected)
+        state = new
+
+
+def test_optional_flash_import(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from lucid2.modifiers.shared_subspace_steering.fast_decode import flash_kernels
+
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 0))
+    device = torch.device("cuda")
+    monkeypatch.setitem(sys.modules, "fla", None)
+    assert not flash_kernels(device)
+    monkeypatch.setitem(sys.modules, "fla", SimpleNamespace(__version__="test"))
+
+    def kernel(q, k, v, g, beta, initial_state, output_final_state,
+               use_qk_l2norm_in_kernel, state_v_first):
+        pass
+
+    ops = SimpleNamespace(chunk_gated_delta_rule=kernel,
+                          fused_recurrent_gated_delta_rule=lambda q, k, v: None)
+    monkeypatch.setitem(sys.modules, "fla.ops.gated_delta_rule", ops)
+    assert not flash_kernels(device)
+    ops.fused_recurrent_gated_delta_rule = kernel
+    assert flash_kernels(device) == ("test", kernel, kernel)

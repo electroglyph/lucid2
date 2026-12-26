@@ -82,6 +82,8 @@ Lucid2 replays the winner, checks the weight digest and reloads the export to ve
 
 Chat and study generation automatically use [supported kernels](https://electroglyph.github.io/lucid2/docs/kernels/#generation-kernels) on CUDA and ROCm. To disable generation replacements, set `LUCID2_TRITON_DECODE=0` before loading. For fractional INT4 models, `LUCID2_Q4_FUSED=0` disables fused activation rounding and small-batch products.
 
+On CUDA compute capability 8.0 or newer, Lucid2 prefers compatible Flash Linear Attention (FLA) kernels for grouped gated delta prefill and cached decoding when installed.
+
 ## Documentation
 
 | I want to… | Guide |

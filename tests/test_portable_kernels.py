@@ -269,7 +269,8 @@ def test_sparse_sdpa_mask(length):
 
 
 @torch.no_grad()
-def test_hybrid_generation_dispatch(monkeypatch):
+@pytest.mark.parametrize("use_flash", [False, True])
+def test_hybrid_generation_dispatch(monkeypatch, use_flash):
     from lucid2.modifiers.shared_subspace_steering import fast_decode, gated_delta
 
     hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
@@ -316,20 +317,29 @@ def test_hybrid_generation_dispatch(monkeypatch):
 
     calls = []
 
-    def record(fn):
+    def record(fn, name):
         from functools import wraps
 
         @wraps(fn)
         def wrapped(*args, **kwargs):
             result = fn(*args, **kwargs)
             if result is not None:
-                calls.append(fn.__name__)
+                calls.append(name)
             return result
 
         return wrapped
 
-    for name in ("prefill", "decode"):
-        monkeypatch.setattr(gated_delta, name, record(getattr(gated_delta, name)))
+    flash = ()
+    if use_flash:
+        kernels = fast_decode.flash_kernels(model.device)
+        if not kernels:
+            pytest.skip("requires compatible CUDA and FLA")
+        version, chunk, step = kernels
+        flash = version, record(chunk, "prefill"), record(step, "decode")
+    else:
+        for name in ("prefill", "decode"):
+            monkeypatch.setattr(gated_delta, name, record(getattr(gated_delta, name), name))
+    monkeypatch.setattr(fast_decode, "flash_kernels", lambda device: flash)
     ops = fast_decode.backends(model)
     assert {"select_compression_indices", "build_attention_mask_from_topk"} <= {
         key for (_, key), _ in ops
