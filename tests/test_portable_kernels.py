@@ -1234,3 +1234,49 @@ def test_kernel_negative_views_match_materialized_inputs(operation):
     expected = run(data)
     assert expected is not None
     assert torch.equal(run(negative), expected)
+
+
+@pytest.mark.parametrize("changed", ["selection", "mask", None])
+@torch.no_grad()
+def test_sparse_dispatch_probes_helper_semantics(monkeypatch, changed):
+    import sys
+    from types import SimpleNamespace
+    from lucid2.modifiers.shared_subspace_steering import fast_decode
+
+    hf = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+
+    class RenamedIndexer(torch.nn.Module):
+        token_budget = 4
+        compress_ratio = 2
+
+        def forward(self, scores, counts):
+            return module.select_compression_indices(scores, counts, 4, 2)
+
+    def selection(scores, attention_mask, budget, group_size, include_tail=True, **kwargs):
+        indices = hf.select_compression_indices(
+            scores, attention_mask, budget, group_size, include_tail, **kwargs
+        )
+        return indices.flip(-1) if changed == "selection" else indices
+
+    def mask(config, topk_indices, query_states, kv_length):
+        result = hf.build_attention_mask_from_topk(config, topk_indices, query_states, kv_length)
+        return ~result if changed == "mask" else result
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "select_compression_indices", selection, raising=False)
+    monkeypatch.setattr(module, "build_attention_mask_from_topk", mask, raising=False)
+    layer = RenamedIndexer().eval()
+    layer.anchor = torch.nn.Parameter(torch.zeros(1, device="cuda"))
+    targets = fast_decode.backends(layer)
+    cfg = SimpleNamespace(_attn_implementation="sdpa")
+    scores = torch.tensor([[[2., 1.]]], device="cuda")
+    counts = torch.arange(6, device="cuda")[None]
+    indices = selection(scores, counts, 4, 2)
+    expected = mask(cfg, indices, scores, 5)
+    with fast_decode.accelerated(targets):
+        assert torch.equal(layer(scores, counts), indices)
+        assert torch.equal(module.build_attention_mask_from_topk(cfg, indices, scores, 5), expected)
+    assert ((module, "select_compression_indices") in dict(targets)) == (changed != "selection")
+    assert ((module, "build_attention_mask_from_topk") in dict(targets)) == (changed != "mask")
+    assert module.select_compression_indices is selection
+    assert module.build_attention_mask_from_topk is mask

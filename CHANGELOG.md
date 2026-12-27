@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.16
+
+- Keep interrupted additive trials in the refinement budget, including interruptions before the objective starts.
+- Verify the archived manifest, ZIP digest and member checksums before returning an archive path on a publication retry.
+- Validate consolidated MXFP4 expert shapes and dtypes before stacking. Use PyTorch for unsupported projection widths, unavailable Triton kernels and calls requiring gradients.
+- Probe sparse selection and mask behavior independently before replacing either helper.
+
 ## 0.17.15
 
 - Request one sequence per input in Transformers generation and honor encoded attention masks during PTQ1_0 prefill.

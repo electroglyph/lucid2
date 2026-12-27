@@ -70,6 +70,7 @@ def backends(model):
         else None
     )
     targets = {}
+    checked_sparse = set()
     from . import hybrid_decoder as native
 
     if isinstance(model, native.Decoder) and not model.training and device is not None:
@@ -184,8 +185,14 @@ def backends(model):
                 ("select_compression_indices", select),
                 ("build_attention_mask_from_topk", mask),
             ):
+                if (module, key) in checked_sparse:
+                    continue
+                checked_sparse.add((module, key))
                 original = getattr(module, key, None)
-                if callable(original) and compatible(original, kernel):
+                if (
+                    callable(original) and compatible(original, kernel)
+                    and _matches_sparse(original, kernel, device, selection=kernel is select)
+                ):
                     targets[module, key] = fallback(original, kernel)
         if not fused_delta_writer(layer):
             continue
@@ -230,6 +237,38 @@ def backends(model):
 
     install_cache(model, targets, device)
     return tuple(targets.items())
+
+
+def _matches_sparse(original, kernel, device, *, selection):
+    """Check index order, padding and mask polarity on private inputs."""
+    from types import SimpleNamespace
+    import torch
+
+    if device is None:
+        return False
+    with torch.no_grad():
+        if selection:
+            scores = torch.tensor([[[1., 2., 0.], [2., 1., 0.]]], device=device)
+            counts = torch.tensor([[0, 0, 1, 2, 3, 4, 5]], device=device)
+            probes = [(scores, counts, 4, 2, tail) for tail in (False, True)]
+        else:
+            cfg = SimpleNamespace(_attn_implementation="sdpa")
+            ids = torch.tensor([[[2, -1, 2], [0, 1, 4]]], device=device, dtype=torch.int32)
+            probes = [(cfg, ids, torch.zeros(1, 1, 2, 16, device=device), 5)]
+        try:
+            for args in probes:
+                actual = kernel(*args)
+                expected = original(*args)
+                if (
+                    not isinstance(expected, torch.Tensor) or actual is None
+                    or expected.dtype != actual.dtype or not torch.equal(expected, actual)
+                ):
+                    return False
+        except torch.OutOfMemoryError:
+            raise
+        except (AttributeError, RuntimeError, TypeError, ValueError, AssertionError):
+            return False
+    return True
 
 
 def flash_kernels(device):
