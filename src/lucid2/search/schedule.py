@@ -1518,6 +1518,14 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     token_plan = [p for p in plan if p["fit"] == "sparrow"]
     normal_plan = [p for p in plan if p["fit"] != "sparrow"]
     token_budget = sparrow_trials if token_plan else 0
+    source_order = ()
+    if token_budget and max_kld and getattr(session, "sparrow_refinement", 0) == SPARROW_REFINEMENT:
+        if getattr(session, "g", None) and getattr(session, "b", None):
+            from ..modifiers.shared_subspace_steering.geometry import residual_contrasts
+
+            _, scores = residual_contrasts(session.g, session.b)
+            sources = dict.fromkeys(p["source"] for p in token_plan)
+            source_order = tuple(sorted(sources, key=scores.get, reverse=True))
     normal_expansion = expansion
     normal_packed = packed
 
@@ -1550,7 +1558,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
         # Matched neighbor probes can screen windows ahead of the coverage
         # cursor. Keep the original plan indices for replay and later tuning.
-        covered = {t.user_attrs["parameters"]["location"] for t in done} if token_phase else set()
+        covered = {t.user_attrs["parameters"]["location"] for t in done
+                   if "subset" not in t.user_attrs["parameters"]} if token_phase else set()
         while cursor < len(plan) and (
             plan[cursor]["location"] in covered or defer and plan[cursor]["fit"] == "suppression"
         ):
@@ -1803,7 +1812,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             transfer = shared_window(
                 targets, done, other, max_kld, coverage=bool(count), tried=tried,
             )
-        ahead = gate or regression or transfer
+        exploration = None
+        if explore and not planned and not gate:
+            from .sparrow_refine import explore_window
+
+            exploration = explore_window(session, token_plan, source_order, done, history, tried, max_kld)
+        ahead = gate or regression or exploration or transfer
         candidates = chain(
             (ahead[0],) if ahead else (), options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
@@ -2002,6 +2016,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 elif attempt < 0 and regression:
                     trial.set_user_attr("regression_parent", regression[1])
                     reason = regression[2]
+                elif attempt < 0 and exploration:
+                    _, parent, reason = exploration
+                    if parent is not None:
+                        trial.set_user_attr("sparrow_parent", parent)
                 elif attempt < 0:
                     trial.set_user_attr("window_source", transfer[1])
                     reason = "shared_window"
@@ -2061,6 +2079,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 paths=[(i, j, visits(session, (i, j)), len(session.specs[i][j].get("taps", ())))
                        for i, j in sites],
             ))
+        if source_order:
+            windows.append(dict(source_order=source_order))
         if any(p.get("answer_boundary") for p in windows):
             windows.append(dict(answer_boundary_protocol=2))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()

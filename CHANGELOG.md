@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.24
+
+- Explore SPARROW writer windows independently of contrast sources within the existing screening budget. Compare sources on the same writers and pause local gain increases after a fully capped comparison shows no improvement.
+- Start a fresh SPARROW study. Use the original release to resume earlier SPARROW journals.
+
 ## 0.17.23
 
 - Try half gain earlier for the first SPARROW pair when the two edits share active writers and each adds distinct writers. The trial budget, KL checks and ranking are unchanged.

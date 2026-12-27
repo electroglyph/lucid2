@@ -10,9 +10,139 @@ from .finalists import Finalists, select
 from .sampler import proposal_key
 
 
+def _capped(t):
+    p = t.user_attrs["parameters"]
+    return ("window_limit" in p and bool(p["writers"])
+            and (t.user_attrs.get("sparrow_stats") or {}).get("feedback_clipped") == len(p["writers"]))
+
+
+def flat_gain(t, rows, limit):
+    """A matched capped gain comparison failed to improve either objective."""
+    if not _capped(t) or t.user_attrs["mean_kl"] >= limit:
+        return False
+    p = t.user_attrs["parameters"]
+    for other in rows:
+        if other is t or not _capped(other) or other.user_attrs["mean_kl"] >= limit:
+            continue
+        q = other.user_attrs["parameters"]
+        if q.get("location") != p.get("location") or other.score != t.score:
+            continue
+        for k in ("strength", "slide"):
+            if k in q and k in p and q[k] != p[k] and dict(q, **{k: p[k]}) == p:
+                higher, lower = (t, other) if p[k] > q[k] else (other, t)
+                if higher.user_attrs["mean_kl"] >= lower.user_attrs["mean_kl"]:
+                    return True
+    return False
+
+
+def explore_window(session, plan, order, done, history, tried, limit):
+    """Alternate independent writer discovery with matched contrast comparisons."""
+    if not order or len(done) < 2:
+        return None
+    probes = [i for i, t in enumerate(history)
+              if t.user_attrs.get("phase_reason") in ("writer_explore", "writer_neighbor", "source_compare")]
+    eligible = [t for t in done if t.score > 0 and t.user_attrs["mean_kl"] < limit
+                and "parent" not in t.user_attrs["parameters"]]
+    leaders = sorted(eligible, key=screening_rank, reverse=True)
+    # Retain ordinary refinement turns. Increase exploration when the best
+    # deployed window is fully capped or progress has stalled.
+    gap = len(history) - 1 - probes[-1] if probes else len(history)
+    if gap < 1 or (leaders and not _capped(leaders[0]) and gap < isqrt(len(done))
+                   and leaders[0] in done[-isqrt(len(done)):]):
+        return None
+
+    ranks = {source: i for i, source in enumerate(order)}
+    seen = set()
+    exposure = Counter()
+    for t in done:
+        p = t.user_attrs["parameters"]
+        sites = frozenset(deployed_sites(t.user_attrs))
+        if not sites or "parent" in p:
+            continue
+        key = sites, p["source"]
+        if key not in seen:
+            exposure[max(i for i, _ in sites)] += 1
+            seen.add(key)
+
+    def compare():
+        from ..modifiers.shared_subspace_steering import sparrow
+
+        # Borrow a validated enclosing window, keeping the deployed subset
+        # in backfit order. Never move temporal dependencies to another path.
+        by_sites = {}
+        for t in leaders:
+            p = t.user_attrs["parameters"]
+            sites = frozenset(deployed_sites(t.user_attrs))
+            if sites and not p.get("temporal") and len(sites) == len(p["writers"]):
+                by_sites.setdefault(sites, t)
+        sources = sorted(plan, key=lambda w: (ranks[w["source"]], w["span"]))
+        for sites, t in by_sites.items():
+            p = t.user_attrs["parameters"]
+            for w in sources:
+                if (sites, w["source"]) in seen or w.get("temporal"):
+                    continue
+                if any(w.get(k) != p.get(k) for k in (
+                    "branches", "attention_group", "answer_boundary", "storage_policy"
+                )):
+                    continue
+                if [s for s in w["writers"] if tuple(s) in sites] != p["writers"]:
+                    continue
+                q = dict(p, source=w["source"], span=w["span"], location=w["location"])
+                q.pop("subset", None)
+                if w["writers"] != p["writers"]:
+                    q["subset"] = w["writers"]
+                if proposal_key(q) in tried:
+                    continue
+                try:
+                    sparrow.validate(session, q)
+                except ValueError:
+                    continue
+                return q, t.number, "source_compare"
+
+    def discover():
+        # Alternate calibration rank with distance from tested endpoints.
+        # Prefer compact multi-layer probes covering the available branches.
+        distinct = {sites for sites, _ in seen}
+        spread = sum(t.user_attrs.get("phase_reason") == "writer_explore" for t in history) % 2
+
+        # Follow an improving discovery once, without using up a distance turn.
+        previous = next((t for t in reversed(done) if t.user_attrs.get("phase_reason")
+                         in ("writer_explore", "writer_neighbor")), None)
+        neighbor = (previous is not None and previous.user_attrs["phase_reason"] == "writer_explore"
+                    and leaders and deployed_sites(previous.user_attrs) == deployed_sites(leaders[0].user_attrs))
+        center = deployed_sites(previous.user_attrs) if neighbor else set()
+
+        def shape(sites):
+            end = max(i for i, _ in sites)
+            return {(end - i, j) for i, j in sites}
+
+        def shifted(sites):
+            return center & sites and shape(center) == shape(sites)
+
+        def priority(w):
+            layers = {i for i, _ in w["writers"]}
+            end = max(layers)
+            distance = min((abs(end - i) for i in exposure), default=0) if spread else 0
+            sites = set(map(tuple, w["writers"]))
+            overlap = len(center & sites) if shifted(sites) else 0
+            return (exposure[end], -overlap, -distance, ranks[w["source"]], len(layers) == 1,
+                    len(layers), -len(w["writers"]), w["location"])
+
+        for w in sorted(plan, key=priority):
+            sites = frozenset(map(tuple, w["writers"]))
+            if sites not in distinct and proposal_key(w) not in tried:
+                if shifted(sites):
+                    return w, previous.number, "writer_neighbor"
+                return w, None, "writer_explore"
+
+    if probes and history[probes[-1]].user_attrs["phase_reason"] != "source_compare":
+        return compare() or discover()
+    return discover() or compare()
+
+
 def stronger(leader, done, limit):
     """Try a stronger edit only while matched measurements support it."""
-    if leader.score <= 0:
+    if leader.score <= 0 or flat_gain(leader, done, limit):
         return None
     p = leader.user_attrs["parameters"]
     low = p["strength"]
@@ -253,6 +383,8 @@ def _subsets(t, session=None):
 
 def _slide(t, rows, limit):
     p = t.user_attrs["parameters"]
+    if flat_gain(t, rows, limit):
+        return
     fixed = {k: v for k, v in p.items() if k != "slide"}
     peers = [r for r in rows if r.number != t.number and
              r.user_attrs["parameters"].get("location") == p.get("location") and

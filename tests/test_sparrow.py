@@ -232,6 +232,12 @@ def test_search_and_reporting(monkeypatch):
     assert "3 attempts allocated for screening, 1 completed" in card
     assert "Distinct SPARROW windows screened** 1" in card
     assert "**Gate** disabled" in card
+    for reason, label in (("writer_explore", "writer probes"),
+                          ("writer_neighbor", "neighbor probes"),
+                          ("source_compare", "fixed-writer source comparisons")):
+        heading = f"Completed SPARROW {label}**"
+        assert heading not in card
+        assert heading + " 1" in s3_card(row, [dict(row, phase_reason=reason)])
     assert "Completed SPARROW mixed branch comparisons" not in card
     assert "Completed SPARROW mixed branch comparisons** 1" in s3_card(
         row, [dict(row, phase_reason="boundary_mixed", sparrow_parent=0)]
@@ -302,7 +308,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
             paired=False,
         )
 
-    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60) | (1 << 61) | (1 << 62)
+    assert identity(True)[0] ^ identity(False)[0] == (1 << 54) | (1 << 58) | (1 << 59) | (1 << 60) | (1 << 61) | (1 << 62) | (1 << 71)
     assert "sparrow_plan" in identity(True)[1]
 
 
@@ -2220,3 +2226,63 @@ def test_pruning_recovery_deploys_distinct_edits_and_replays_cold(monkeypatch):
         else:
             assert .2 < change < .4
         history.append(NS(user_attrs=row))
+
+
+def test_local_gain_stops_on_small_capped_weight_changes_unless_scores_improve(monkeypatch):
+    from dataclasses import replace
+    from lucid2.search.balance import Observation
+    from lucid2.search.sparrow_refine import flat_gain, stronger
+
+    session, base = boundary_fixture(monkeypatch)
+
+    def weights():
+        return torch.cat([session.writers[i][j].weight.flatten() for i, j in base["writers"]])
+
+    stock = weights()
+    rows, updates = [], []
+    for index, slide in enumerate((.75, 1.)):
+        p = dict(base, location=0, slide=slide, window_limit=.01)
+        digest = session.apply(p)
+        rows.append(Observation(index, dict(
+            parameters=p, digest=digest, sparrow_stats=session.sparrow_stats.copy(), mean_kl=.02,
+        ), .75, .5))
+        updates.append(weights() - stock)
+        session.restore()
+        assert torch.equal(weights(), stock)
+
+    assert rows[0].user_attrs["digest"] != rows[1].user_attrs["digest"]
+    assert (updates[1] - updates[0]).norm() < .001 * updates[0].norm()
+    assert flat_gain(rows[1], rows, .06)
+    assert stronger(rows[1], rows, .06) is None
+    rows[1] = replace(rows[1], score=.9)
+    assert not flat_gain(rows[1], rows, .06)
+    assert stronger(rows[1], rows, .06) > base["strength"]
+
+
+def test_shifted_source_replays_and_exports_only_retained_writers(monkeypatch, tmp_path):
+    from lucid2.search.balance import Observation
+    from lucid2.search.replay import replay
+    from lucid2.search.sparrow_refine import explore_window
+
+    s = fixture(monkeypatch, depth=4)
+    plan = [p for p in locations(s) if p["fit"] == "sparrow"]
+    parent = next(p for p in plan if p["source"] == 1 and len(p["writers"]) == 2)
+    done = [Observation(0, dict(parameters=parent, mean_kl=.02, phase_reason="writer_explore"), .9, .5),
+            Observation(1, dict(parameters=plan[0], mean_kl=.02), .5, .5)]
+    q, anchor, reason = explore_window(s, plan, [3, 2, 1, 0], done, done, set(), .06)
+    assert (anchor, reason) == (0, "source_compare")
+    assert q["source"] > 1 and q["writers"] == parent["writers"]
+    assert len(q["subset"]) > len(q["writers"])
+    stock = [w.clone() for w in s.local.model.parameters()]
+    digest = s.apply(q)
+    stats = s.writer_stats.copy()
+    s.restore()
+    assert all(torch.equal(a, b) for a, b in zip(stock, s.local.model.parameters()))
+    assert replay(s, {"parameters": q, "writer_stats": stats}) == digest
+    s.save(tmp_path)
+    clone = torch.nn.Sequential(*(Block() for _ in stock))
+    clone.load_state_dict(torch.load(tmp_path / "state", weights_only=True))
+    for i, (original, edited, loaded) in enumerate(zip(stock, s.local.model.parameters(), clone.parameters())):
+        assert torch.equal(edited, loaded)
+        assert torch.equal(original, loaded) == (i >= 2)
+    s.restore()
