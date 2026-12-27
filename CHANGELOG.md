@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.25
+
+- Balance distant SPARROW probes across writer families, token modes and window widths. Repeated tuning of the same writer set counts once per family and mode.
+- Start a fresh study for SPARROW with a KL limit. Resume earlier studies with the original release.
+
 ## 0.17.24
 
 - Explore SPARROW writer windows independently of contrast sources within the existing screening budget. Compare sources on the same writers and pause local gain increases after a fully capped comparison shows no improvement.

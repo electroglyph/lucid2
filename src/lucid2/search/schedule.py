@@ -2080,7 +2080,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                        for i, j in sites],
             ))
         if source_order:
-            windows.append(dict(source_order=source_order))
+            windows.append(dict(source_order=source_order, writer_exploration=2))
         if any(p.get("answer_boundary") for p in windows):
             windows.append(dict(answer_boundary_protocol=2))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()

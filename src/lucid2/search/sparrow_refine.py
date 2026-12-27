@@ -119,12 +119,33 @@ def explore_window(session, plan, order, done, history, tried, limit):
         def shifted(sites):
             return center & sites and shape(center) == shape(sites)
 
+        # On distance turns balance actual writer slots, token mode and
+        # width. Repeated tuning at a single site earns no extra coverage.
+        def family(sites, p):
+            return frozenset(j for _, j in sites), bool(p.get("answer_boundary")), p.get("attention_group")
+
+        families = Counter()
+        widths = Counter()
+        if spread:
+            covered = set()
+            for t in done:
+                p = t.user_attrs["parameters"]
+                sites = frozenset(deployed_sites(t.user_attrs))
+                group = family(sites, p)
+                if sites and "parent" not in p and (sites, group) not in covered:
+                    covered.add((sites, group))
+                    families[group] += 1
+                    widths[len({i for i, _ in sites})] += 1
+
         def priority(w):
             layers = {i for i, _ in w["writers"]}
             end = max(layers)
             distance = min((abs(end - i) for i in exposure), default=0) if spread else 0
             sites = set(map(tuple, w["writers"]))
             overlap = len(center & sites) if shifted(sites) else 0
+            if spread and not overlap:
+                return (exposure[end], 0, -distance, families[family(sites, w)],
+                        widths[len(layers)], ranks[w["source"]], w["location"])
             return (exposure[end], -overlap, -distance, ranks[w["source"]], len(layers) == 1,
                     len(layers), -len(w["writers"]), w["location"])
 

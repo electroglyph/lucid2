@@ -70,7 +70,7 @@ def inventory(session, **kw):
         yield dict(p, location=i)
 
 
-def simulate(depth, peak, seed, budget, resume=None, distant=False):
+def simulate(depth, peak, seed, budget, resume=None, distant=False, flat=False):
     from lucid2.modifiers.shared_subspace_steering import sparrow
     from lucid2.search.sampler import proposal_key
 
@@ -91,11 +91,8 @@ def simulate(depth, peak, seed, budget, resume=None, distant=False):
         t.set_user_attr("sparrow_attempt", True)
         p = propose(t)
         sites = {layer for layer, _ in p["writers"]}
-        score = .5
-        if distant:
-            if max(sites) == depth - 1:
-                score = 1.
-        elif p.get("branches") == "mixed" and p.get("answer_boundary"):
+        score = 1. if distant and max(sites) == depth - 1 else .5
+        if not (flat or distant) and p.get("branches") == "mixed" and p.get("answer_boundary"):
             if sites == {peak - 1, peak - 2}:
                 score = .9
             if sites == {peak - 2, peak - 3}:
@@ -117,6 +114,13 @@ def test_reach_unseen_writers_and_change_only_the_source(monkeypatch, depth, pea
     winners = [p for _, p, score, _ in rows if score == 1.]
     assert len({p["source"] for p in winners}) >= 2
     assert len({str(p["writers"]) for p in winners}) == 1
+    # Require the full recipes, including writer order, norm limit, gate
+    # and enclosing window. Merely touching the same layers is insufficient.
+    direct = window(peak - 2, [peak - 2, peak - 3], None)
+    enclosing = window(peak, range(peak, peak - 4, -1), None)
+    alternate = dict(direct, source=peak, span=4, subset=enclosing["writers"])
+    deployed = [dict(p, location=None) for p in winners]
+    assert direct in deployed and alternate in deployed
     assert any(reason == "writer_neighbor" and score == 1. for reason, _, score, _ in rows)
     assert any(reason == "source_compare" and score == 1. for reason, _, score, _ in rows)
 
@@ -210,3 +214,15 @@ def test_long_search_preserves_broad_coverage_and_local_tuning(monkeypatch):
     assert any(score == 1. for _, _, score, _ in rows)
     for part in (rows[:40], rows[40:]):
         assert {"coverage", "refining", "writer_explore", "source_compare"} <= {r[0] for r in part}
+
+
+def test_flat_results_cover_both_token_modes_and_writer_families(monkeypatch):
+    monkeypatch.setattr(schedule, "locations", inventory)
+    rows = simulate(40, 30, 888, 100, flat=True)
+    probes = [p for reason, p, *_ in rows if reason == "writer_explore"]
+    assert len({max(i for i, _ in p["writers"]) for p in probes}) >= 20
+    for family in ("mixed", "feed_forward", "attention"):
+        group = [p for p in probes if p.get("branches", "attention") == family]
+        assert {bool(p.get("answer_boundary")) for p in group} == {False, True}
+        assert len({p["span"] for p in group}) >= 2
+    assert any(p["span"] > 4 for p in probes)

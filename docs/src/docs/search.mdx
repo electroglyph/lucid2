@@ -98,9 +98,9 @@ On resume, repeat the SPARROW count. Interrupted screening attempts count toward
 
 ### Window selection
 
-From 0.17.24, use a fresh SPARROW study. With a KL limit, adaptive turns alternate between exploring writer sets and changing the contrast source on a promising set. These probes share the screening budget with ordinary tuning. Planned coverage and gate checks keep priority.
+From 0.17.25, use a fresh SPARROW study. With a KL limit, adaptive turns alternate between exploring writer sets and changing the contrast source on a promising set. These probes share the screening budget with ordinary tuning. Planned coverage and gate checks keep priority.
 
-- **Writer exploration** favors less tested window endpoints. Each distinct deployed writer set and source counts once. The scheduler alternates between split-half contrast agreement and distance from tested endpoints. When an exploratory set leads, it can try a neighboring window with the same relative slot layout before continuing the rotation.
+- **Writer exploration** favors less tested window endpoints. Each distinct deployed writer set and source counts once. The scheduler alternates between split-half contrast agreement and distance from tested endpoints. At distant endpoints it favors less tested combinations of writer slots, attention group and token mode, then less tested window widths. Repeated tuning of the same set contributes one vote per combination. When an exploratory set leads, it can try a neighboring window with the same relative slot layout before continuing the rotation.
 - **Source comparisons** keep writer order and fit controls fixed. A new source can require a larger enclosing window. Only the recorded subset is fitted. Temporal dependencies and parents with skipped writers are excluded from these comparisons.
 - **Capped fits** can pause local strength and slide increases when all writers hit their feedback caps at both settings, match rates tie and the higher setting fails to reduce KL. The sampler can still vary these controls.
 
