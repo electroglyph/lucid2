@@ -20,7 +20,7 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence, deployed_sites, omission_evidence
+from .balance import Observation, confidence, deployed_sites, omission_evidence, screening_rank
 
 
 class S3Sampler(GPSampler):
@@ -405,7 +405,7 @@ def adaptive_range(name, initial, history, limit):
         if limit is None or t.user_attrs.get("mean_kl", float("inf")) < limit:
             eligible.append(t)
     if eligible:
-        leader = max(eligible, key=lambda t: t.value)
+        leader = max(eligible, key=screening_rank)
         x = leader.user_attrs["parameters"][name]
         if x >= high * 0.8 and isfinite(x * 2):
             high = x * 2
@@ -431,7 +431,7 @@ def _sparrow_direction(leader, rows, limit):
     space = space_for("sparrow", 1)
     for other in reversed(rows):
         if other is leader or (
-            other.value >= leader.value
+            screening_rank(other) >= screening_rank(leader)
             and (limit is None or other.user_attrs["mean_kl"] < limit)
         ):
             continue
@@ -496,7 +496,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         attempted[loc] += 1
         if limit is not None and attrs["mean_kl"] >= limit:
             stalls[loc] += 1
-        elif loc not in best or trial.value > best[loc].value:
+        elif loc not in best or screening_rank(trial) > screening_rank(best[loc]):
             best[loc] = trial
             stalls[loc] = 0
             totals[loc] = trial.value
@@ -557,7 +557,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         support, exposure = Counter(), Counter()
         for loc in leaders:
             for site in deployed_sites(best[loc].user_attrs):
-                support[site] += best[loc].score if isinstance(best[loc], Observation) else best[loc].value
+                support[site] += screening_rank(best[loc])[0]
                 exposure[site] += 1
 
         votes = omission_evidence(history, limit)
@@ -859,7 +859,7 @@ def proposals(
                     if local:
                         anchors = local
                         evidence = len(local)
-                leader = max(anchors, key=lambda t: t.value)
+                leader = max(anchors, key=screening_rank)
                 params = regularize(params, leader.user_attrs["parameters"], space, evidence)
             if not windows:
                 if not attempt and params["location"] in missed:

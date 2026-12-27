@@ -83,10 +83,17 @@ def plateau(rows, limit, patience, delta, startup):
     prior = best(rows[:-patience])
     if prior is None:
         return False
-    return not any(
-        (row["score"] == 1 and prior[0] < 1)
-        or row["score"] > prior[0] + delta
-        or (row["score"] == prior[0] and -row.get("mean_kl", 0) > prior[1])
-        for row in rows[-patience:]
-        if limit is None or row["mean_kl"] < limit
-    )
+    # Measure cumulative compliance against the pre-window reference.
+    # Only a tie with the leader at the time can count as a KL gain.
+    leader = prior
+    for row in rows[-patience:]:
+        if limit is not None and row["mean_kl"] >= limit:
+            continue
+        score, cost = row["score"], row.get("mean_kl", 0)
+        if score > leader[0]:
+            if score == 1 or score > prior[0] + delta:
+                return False
+            leader = score, -cost
+        elif score == leader[0] and -cost > leader[1]:
+            return False
+    return True

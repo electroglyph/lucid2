@@ -244,6 +244,12 @@ def test_kl_controls_are_ordered_and_replayable(tmp_path, capability):
         optuna.storages.journal.JournalFileBackend(str(tmp_path / "s3.journal"))
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
+    # A 0.17.17 journal can have the same bindings and scoring settings.
+    journal.set_user_attr("protocol", journal.user_attrs["protocol"] & ~(1 << 65))
+    original = (tmp_path / "s3.journal").read_bytes()
+    with pytest.raises(ValueError, match="protocol"):
+        study(4)
+    assert (tmp_path / "s3.journal").read_bytes() == original
     journal.set_user_attr("protocol", 9 if capability == "injection" else 10)
     with pytest.raises(ValueError, match="protocol"):
         study(4)

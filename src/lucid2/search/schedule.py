@@ -11,7 +11,7 @@ from math import exp, isfinite, isqrt, sqrt
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, observations, confidence, deployed_sites, uncertainty
+from .balance import Observation, observations, confidence, deployed_sites, screening_rank, uncertainty
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
@@ -1282,17 +1282,14 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
     def eligible(t):
         return limit is None or t.user_attrs["mean_kl"] < limit
 
-    def rank(t):
-        return t.value, -t.user_attrs.get("mean_kl", 0)
-
     # Leave local improvements alone between coverage turns.
     if not coverage and eligible(done[-1]) and all(
-        rank(done[-1]) > rank(t) for t in done[:-1] if eligible(t)
+        screening_rank(done[-1]) > screening_rank(t) for t in done[:-1] if eligible(t)
     ):
         return None
     leader = max(
         (t for t in other if eligible(t) and deployed_sites(t.user_attrs)),
-        key=rank, default=None,
+        key=screening_rank, default=None,
     )
     if leader is None:
         return None

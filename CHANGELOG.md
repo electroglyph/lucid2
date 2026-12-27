@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.18
+
+- Keep the highest eligible compliance at each SPARROW location when reusing writers. Use the same order for cross-method window transfers, matched directions and continuous tuning anchors. Lower KL breaks ties.
+- During early stopping, count a KL improvement only at the leading compliance rate at that point in the trial history.
+- Start a fresh KL study for the revised proposal and patience rules. Continue older studies with their original release.
+
 ## 0.17.17
 
 - Rank eligible screening results by compliance, then KL. Protect perfect paired compliance even with nonzero tolerance. Report compliance and Pareto progress separately.

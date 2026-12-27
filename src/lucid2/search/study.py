@@ -324,7 +324,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         if active:
             bits.update(positions)
 
-    enable(kl, 64)  # Compliance-first selection and evidence-driven proposals.
+    enable(kl, 64, 65)  # Compliance-first selection, writer evidence and patience.
     enable(streams, 0)
     enable(streams and getattr(propose, "sparrow_plan", None), 57)
     enable(getattr(propose, "local_first", False), LOCAL_FIRST_BIT)

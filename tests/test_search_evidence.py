@@ -188,5 +188,72 @@ def test_kl_protocol_identifies_new_selection_and_proposal_policy():
     def protocol(kl):
         return _search_plan(NS(), NS(), kl=kl, applied=True, composition=False, paired=True)[0]
 
-    assert protocol(True) & (1 << 64)
-    assert not protocol(False) & (1 << 64)
+    for bit in (64, 65):
+        assert protocol(True) & (1 << bit)
+        assert not protocol(False) & (1 << bit)
+
+
+def test_kl_at_superseded_score_does_not_extend_patience():
+    from lucid2.search.convergence import plateau
+
+    rows = [dict(score=s, mean_kl=k) for s, k in
+            [(.95, .03), (.955, .04), (.95, .01)]]
+    assert plateau(rows, .05, 2, .01, 0)
+    rows[-1]["score"] = .955
+    assert not plateau(rows, .05, 2, .01, 0)
+
+
+@pytest.mark.parametrize("perfect_cost", [.049, .05])
+def test_sparrow_location_retains_best_eligible_writers(perfect_cost):
+    from lucid2.search.sampler import sparrow_choices
+
+    parent = edit(0, .94, .002, [8, 7, 6])
+    child = edit(1, 1., perfect_cost, [7, 6], location=0, parent=0,
+                 subset=parent.user_attrs["parameters"]["writers"])
+    rows = observations([parent, child, edit(2, .90, .003, [8, 7, 6], location=0, gate=.2)])
+    plan = [parent.user_attrs["parameters"]]
+    _, windows = sparrow_choices(plan, rows, .05)
+    winner = child if perfect_cost < .05 else parent
+    assert next(windows)["writers"] == winner.user_attrs["parameters"]["writers"]
+
+
+def test_shared_window_uses_eligible_compliance_leader():
+    from lucid2.search.schedule import shared_window
+
+    other = observations([edit(0, .95, .001, [7]), edit(1, 1., .04, [8]),
+                          edit(2, .9, .001, [6])])
+    plan = [dict(fit="joint", location=i, writers=[[i, 0]]) for i in [6, 7, 8]]
+    done = observations([edit(3, .9, .01, [6], fit="joint", location=6)])
+    assert shared_window(plan, done, other, .05, coverage=True) == (plan[2], 1)
+    done += observations([edit(4, 1., .04, [6], fit="joint", location=6)])
+    assert shared_window(plan, done, other, .05, coverage=False) is None
+
+
+@pytest.mark.parametrize("perfect_cost", [.049, .05])
+def test_sparrow_gp_range_and_anchor_agree_on_best_eligible_trial(monkeypatch, perfect_cost):
+    from lucid2.search import sampler
+
+    trials = [edit(0, .94, .002, [8, 7], reference_weight=10.),
+              edit(1, 1., perfect_cost, [8, 7], location=0, strength=3.4, gate=.4,
+                   reference_weight=10.),
+              edit(2, .9, .003, [8, 7], location=0, gate=.2, reference_weight=10.)]
+    observed = []
+
+    def capture(params, leader, space, evidence):
+        observed.append((leader["strength"], space["strength"].high))
+        return params
+
+    monkeypatch.setattr(sampler, "regularize", capture)
+    plan = [trials[0].user_attrs["parameters"]]
+    next(sampler.proposals(plan, observations(trials), 11, max_kld=.05))
+    assert observed == ([(3.4, 6.8)] if perfect_cost < .05 else [(1.5, 3.5)])
+
+
+def test_sparrow_direction_compares_against_same_compliance_leader():
+    from lucid2.search.sampler import sparrow_choices
+
+    trials = [edit(0, .94, .001, [8, 7], reference_weight=10.),
+              edit(1, 1., .04, [8, 7], location=0, reference_weight=20.)]
+    plan = [trials[0].user_attrs["parameters"]]
+    q, _ = sparrow_choices(plan, observations(trials), .05)
+    assert q and q["reference_weight"] > 20.

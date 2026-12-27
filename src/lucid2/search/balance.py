@@ -32,6 +32,12 @@ def observations(trials):
     ]
 
 
+def screening_rank(trial):
+    """Order eligible observations by matches, then lower KL. Keep the first exact tie."""
+    score = trial.score if isinstance(trial, Observation) else trial.value
+    return score, -trial.user_attrs.get("mean_kl", 0)
+
+
 def uncertainty(count, total):
     return sqrt(log1p(total) / count) if count else float("inf")
 
