@@ -352,6 +352,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(getattr(propose, "sparrow_plan", None), 54, 58, 59, 60, 61, 62)
     enable(getattr(propose, "sparrow_plan", None), 71)  # Independent writer and source exploration.
     enable(getattr(propose, "sparrow_plan", None), 72)  # Retained writer coverage and fit identity.
+    enable(getattr(propose, "sparrow_plan", None), 73)  # Neighbor token mode and matched KL brackets.
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)

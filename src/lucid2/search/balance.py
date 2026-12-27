@@ -60,6 +60,13 @@ def relaxed_gate(p, rows, limit):
     return dict(p, gate=p["gate"] / 2 if cautious else 0.)
 
 
+def fit_parameters(p):
+    """Separate the SPARROW fit from the enclosing window used for replay."""
+    if p.get("fit") == "sparrow" and "writers" in p:
+        return {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
+    return p
+
+
 def deployed_sites(attrs):
     """Residual sites contributing to a screened edit, before composition."""
     p = attrs["parameters"]

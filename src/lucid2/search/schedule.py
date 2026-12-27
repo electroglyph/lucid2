@@ -11,7 +11,9 @@ from math import exp, isfinite, isqrt, sqrt
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, observations, confidence, deployed_sites, relaxed_gate, screening_rank, uncertainty
+from .balance import (
+    Observation, confidence, deployed_sites, fit_parameters, observations, relaxed_gate, screening_rank, uncertainty,
+)
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
@@ -846,6 +848,13 @@ def _recoverable(p, max_kld):
     return max_kld is not None and p["fit"] in ("joint", "oblique", "convolution", "principal", "sparrow")
 
 
+def _same_strength_fit(p, q):
+    """Compare all fit controls except strength, independent of SPARROW enclosure."""
+    if p.get("fit") != q.get("fit") or p.get("source") != q.get("source"):
+        return False
+    return dict(fit_parameters(q), strength=p["strength"]) == fit_parameters(p)
+
+
 def tied_boundary(done, used, limit):
     """Test a tied near miss when the cutoff lies within measured KL uncertainty."""
 
@@ -873,7 +882,7 @@ def tied_boundary(done, used, limit):
         if strength >= p["strength"] or kl * (strength / p["strength"]) ** 2 >= limit:
             continue
         if any(
-            dict(q, strength=p["strength"]) == p and q["strength"] < p["strength"]
+            _same_strength_fit(p, q) and q["strength"] < p["strength"]
             for row in done
             for q in (row.user_attrs["parameters"], *row.user_attrs.get("rejected", ()))
         ):
@@ -907,7 +916,7 @@ def bracket_step(done, used, limit):
             t
             for t in done
             if (q := t.user_attrs["parameters"]).get("strength", 0) < p["strength"]
-            and dict(q, strength=p["strength"]) == p
+            and _same_strength_fit(p, q)
         ]
         if not below:
             # A multi-writer regression can jump straight from stock to
@@ -932,8 +941,9 @@ def bracket_step(done, used, limit):
         # Blend the estimated crossing with bisection to keep both ends moving.
         strength = start + (p["strength"] - start) * (fraction + 0.5) / 2
         step = dict(p, strength=strength)
+        controls = fit_parameters(step)
         if start < strength < p["strength"] and not any(
-            step in t.user_attrs.get("rejected", ()) for t in done
+            fit_parameters(q) == controls for t in done for q in t.user_attrs.get("rejected", ())
         ):
             return step, high.number
     return None
@@ -1157,8 +1167,7 @@ def boundary_step(done, used, feasible, limit):
         if projected.value <= best or kl * ratio >= limit:
             continue
         if any(
-            dict(other, strength=p["strength"]) == p
-            and other["strength"] < p["strength"]
+            _same_strength_fit(p, other) and other["strength"] < p["strength"]
             for other in (o.user_attrs["parameters"] for o in done)
         ):
             continue

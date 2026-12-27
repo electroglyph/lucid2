@@ -5,9 +5,11 @@ from collections import Counter
 from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
-from .balance import relaxed_gate, deployed_sites, observations, omission_evidence, prune_pairs, screening_rank
+from .balance import (
+    deployed_sites, fit_parameters, observations, omission_evidence, prune_pairs, relaxed_gate, screening_rank,
+)
 from .finalists import Finalists, select
-from .sampler import fit_parameters, proposal_key
+from .sampler import proposal_key
 
 
 def _capped(t):
@@ -112,13 +114,17 @@ def explore_window(session, plan, order, done, history, tried, limit):
         neighbor = (previous is not None and previous.user_attrs["phase_reason"] == "writer_explore"
                     and leaders and deployed_sites(previous.user_attrs) == deployed_sites(leaders[0].user_attrs))
         center = deployed_sites(previous.user_attrs) if neighbor else set()
+        boundary = bool(center and previous.user_attrs["parameters"].get("answer_boundary"))
 
         def shape(sites):
             end = max(i for i, _ in sites)
             return {(end - i, j) for i, j in sites}
 
-        def shifted(sites):
-            return center & sites and shape(center) == shape(sites)
+        def shifted(sites, w):
+            # Boundary and full-token windows share sites. Plan order alone
+            # would always switch an ordinary leader to the boundary solve.
+            return (bool(center & sites) and shape(center) == shape(sites)
+                    and bool(w.get("answer_boundary")) == boundary)
 
         # On distance turns balance actual writer slots, token mode and
         # width. Repeated tuning at a single site earns no extra coverage.
@@ -143,7 +149,7 @@ def explore_window(session, plan, order, done, history, tried, limit):
             end = max(layers)
             distance = min((abs(end - i) for i in exposure), default=0) if spread else 0
             sites = set(map(tuple, w["writers"]))
-            overlap = len(center & sites) if shifted(sites) else 0
+            overlap = len(center & sites) if shifted(sites, w) else 0
             if spread and not overlap:
                 return (exposure[end], 0, -distance, families[family(sites, w)],
                         widths[len(layers)], ranks[w["source"]], w["location"])
@@ -153,7 +159,7 @@ def explore_window(session, plan, order, done, history, tried, limit):
         for w in sorted(plan, key=priority):
             sites = frozenset(map(tuple, w["writers"]))
             if sites not in distinct and proposal_key(w) not in tried:
-                if shifted(sites):
+                if shifted(sites, w):
                     return w, previous.number, "writer_neighbor"
                 return w, None, "writer_explore"
 

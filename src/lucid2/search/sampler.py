@@ -20,7 +20,7 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence, deployed_sites, omission_evidence, relaxed_gate, screening_rank
+from .balance import Observation, confidence, deployed_sites, fit_parameters, omission_evidence, relaxed_gate, screening_rank
 
 
 class S3Sampler(GPSampler):
@@ -56,13 +56,6 @@ WINDOW_DEFAULTS = {
     "local_fraction": 0.0,
     "projection": "stochastic",
 }
-
-
-def fit_parameters(p):
-    """Separate the SPARROW fit from the enclosing window used for replay."""
-    if p.get("fit") == "sparrow" and "writers" in p:
-        return {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
-    return p
 
 
 def proposal_key(p):

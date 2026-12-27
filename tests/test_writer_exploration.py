@@ -57,7 +57,7 @@ def decoder(depth, peak):
         cosine = 1 - distance / (2 * depth)
         g[i] = torch.tensor([[1., 0.], [cosine, (1 - cosine**2)**.5]] * 2)
     return NS(g=g, b={i: torch.zeros_like(v) for i, v in g.items()},
-              sparrow_sites=tuple(range(depth)), sparrow_ff_sites=[(i, 1) for i in range(depth)],
+              sparrow_sites=tuple(range(depth)), sparrow_ff_sites=[(i, 1) for i in reversed(range(depth))],
               local=NS(tokenizer=NS(_lucid2_answer_prefix="answer")),
               injection=None, modes={}, sparrow_stats={}, writer_stats={},
               sparrow_refinement=schedule.SPARROW_REFINEMENT, restore=lambda: None)
@@ -326,3 +326,50 @@ def test_matched_probes_recognize_equivalent_enclosures():
     assert flat_gain(rows[0], rows, .06)
     better = observations([trial(0, direct, .9), trial(1, dict(retained, slide=.75), .5)])
     assert list(_slide(better[0], better, .06))
+
+
+def test_full_token_leader_reaches_full_token_neighbor():
+    from lucid2.search.sparrow_refine import explore_window
+
+    session = decoder(15, 7)
+    plan = list(inventory(session))
+    full = next(p for p in plan if p["source"] == 7 and p["span"] == 2
+                and p.get("branches") == "mixed" and not p.get("answer_boundary"))
+    rows = observations([trial(0, full, .96, phase_reason="writer_explore"),
+                         trial(1, window(6, [6, 5], 1), .7, phase_reason="source_compare"),
+                         trial(2, window(2, [2, 1], 2), .6)])
+    q, parent, reason = explore_window(session, plan, list(range(15)), rows, rows, set(), .06)
+    assert (reason, parent) == ("writer_neighbor", 0)
+    assert q["writers"] == [[i + 1, j] for i, j in full["writers"]]
+    assert q.get("answer_boundary") == full.get("answer_boundary")
+    assert q["passes"] == full["passes"]
+
+
+def test_kl_bracket_uses_same_fit_across_enclosures():
+    low = window(8, [8, 7], 0)
+    larger = window(8, [8, 7, 6], 1)
+    high = dict(larger, writers=low["writers"], subset=larger["writers"], strength=2.)
+    rows = observations([trial(0, low, .9, .03), trial(1, high, 1., .08)])
+    step = schedule.bracket_step(rows, set(), .06)
+    assert step is not None
+    q, parent = step
+    assert parent == 1 and low["strength"] < q["strength"] < high["strength"]
+    assert dict(q, strength=high["strength"]) == high
+    rows[0].user_attrs["rejected"] = [dict(low, strength=q["strength"])]
+    assert schedule.bracket_step(rows, set(), .06) is None
+    # A closer failed measurement on the direct window blocks interpolation.
+    rows = observations([trial(0, low, .9, .03), trial(1, high, 1., .08),
+                         trial(2, dict(low, strength=1.8), .8, .07)])
+    assert schedule.bracket_step(rows, set(), .06) is None
+    for change in (dict(gate=.15), dict(writers=larger["writers"]), dict(source=9)):
+        rows = observations([trial(0, dict(low, **change), .9, .03), trial(1, high, 1., .08)])
+        assert schedule.bracket_step(rows, set(), .06) is None
+
+
+def test_tied_kl_recovery_respects_weaker_equivalent_window():
+    low = window(8, [8, 7], 0)
+    larger = window(8, [8, 7, 6], 1)
+    high = dict(larger, writers=low["writers"], subset=larger["writers"], strength=2.)
+    rows = observations([trial(0, low, 1., .03),
+                         trial(1, high, 1., .061, kl_measurement=dict(prompt_se=.005))])
+    assert schedule.tied_boundary(rows, set(), .06) is None
