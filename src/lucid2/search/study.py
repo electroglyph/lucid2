@@ -740,7 +740,9 @@ def run_study(
         # entry. Recover its allocation before an extension changes the ratio.
         previous_budget = attrs.get("budget", budget)
         for trial in study.get_trials(states=(TrialState.RUNNING,)):
-            if token_budget and "sparrow_attempt" not in trial.user_attrs and "phase" not in trial.user_attrs:
+            if trial.number == attrs.get("refinement_trial") and "phase" not in trial.user_attrs:
+                optuna.trial.Trial(study, trial._trial_id).set_user_attr("phase", "composition")
+            elif token_budget and "sparrow_attempt" not in trial.user_attrs and "phase" not in trial.user_attrs:
                 prior = [
                     t for t in study.get_trials(deepcopy=False)
                     if t.number < trial.number and t.state.is_finished()
@@ -939,6 +941,9 @@ def run_study(
             base_stopped = exhausted or stopped()
             if not base_stopped or token_used < token_budget:
                 check_ram(session, ram_limit_gib)
+                # A previous process may have stopped before opening the planned trial.
+                if attrs.get("refinement_trial") == len(study.get_trials(deepcopy=False)):
+                    study.set_user_attr("refinement_trial", None)
                 study.optimize(objective, n_trials=budget - started, callbacks=[progress])
             if audit_start is not None and refined < refinement_trials:
                 diagnostics(study, prior_compositions + len(screening), final=True)
@@ -984,6 +989,8 @@ def run_study(
                 )
                 if attempt == 1:
                     refinement_start = monotonic()
+                # Journal the allocation before Optuna creates the RUNNING trial.
+                study.set_user_attr("refinement_trial", len(study.get_trials(deepcopy=False)))
                 study.optimize(partial(objective, refinement=params), n_trials=1)
                 elapsed = monotonic() - refinement_start
                 eta = elapsed / attempt * (refinement_trials - refined)

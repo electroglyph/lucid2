@@ -82,6 +82,8 @@ result = realign(
 
 This example allows 600 screening attempts and up to 100 additional refinements. `--startup` and opt-in early stopping apply to the base search. SPARROW always schedules its own coverage and adaptive proposals. The two searches keep separate proposal histories, skip duplicate deployed weights across methods and compete in the same finalist selection. A second backfitting pass happens inside a trial and uses no additional attempts.
 
+From 0.17.16, Lucid2 records the planned refinement trial number before opening the trial. If the process stops after the trial opens, resume charges the failed attempt to refinement even when the objective never started. An unopened trial consumes no budget.
+
 The scheduler runs the search that has spent the smaller fraction of its budget. SPARROW goes first on ties. For 300 base and 100 SPARROW attempts, each SPARROW attempt is followed by three base attempts. If base search stops early, remaining SPARROW attempts still run.
 
 Each search can probe an unscreened window that overlaps the other search’s best KL-eligible writer set. Similarity is the number of shared layer and slot pairs divided by the number of distinct pairs across both windows. Coverage probes preserve the planned fit. Between coverage turns, a stalled search can probe another fit when no local step is pending. Each receiving fit borrows at most once per leader trial. The receiving fit supplies all parameters. A previously rejected recipe is skipped before choosing the closest window, so the next overlap remains available. A probe leaves the coverage cursor in place.

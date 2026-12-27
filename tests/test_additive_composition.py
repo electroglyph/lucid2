@@ -2035,3 +2035,62 @@ def test_progress_recovery_rejects_inconsistent_measurements(tmp_path, monkeypat
     with pytest.raises(ValueError, match="recovery"):
         run(2, 1, recovery=report)
     assert not journal.exists()
+
+
+@pytest.mark.parametrize("extend", [False, True])
+def test_refinement_interruption_before_objective_keeps_its_budget(tmp_path, monkeypatch, extend):
+    optuna = pytest.importorskip("optuna")
+    from lucid2.search import study
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    def interrupt(journal, *args, **kwargs):
+        assert journal.ask().number == 2
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(optuna.Study, "optimize", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(2, 1)
+    budget = 3 if extend else 2
+    run(budget, 1)
+    report = study.ranking(tmp_path)
+    history = study._open_study(tmp_path).trials
+    assert history[2].state.name == "FAIL"
+    assert history[2].user_attrs.get("phase") == "composition"
+    assert report["attempts"] == budget + 1
+    assert report["refinement_attempts"] == 1
+    if extend:
+        assert history[3].user_attrs.get("phase") != "composition"
+    assert session.edit is None
+    run(budget, 1)
+    assert study.ranking(tmp_path) == report
+
+
+def test_unopened_refinement_does_not_claim_later_base_trial(tmp_path, monkeypatch):
+    optuna = pytest.importorskip("optuna")
+    from lucid2.search import study
+
+    _, run = _composition_run(tmp_path, monkeypatch)
+    run(2, 0)
+    with monkeypatch.context() as patch:
+        def interrupt(journal, *args, **kwargs):
+            raise KeyboardInterrupt
+
+        patch.setattr(optuna.Study, "optimize", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(2, 1)
+
+        def interrupt_base(journal, *args, **kwargs):
+            assert journal.ask().number == 2
+            raise KeyboardInterrupt
+
+        patch.setattr(optuna.Study, "optimize", interrupt_base)
+        with pytest.raises(KeyboardInterrupt):
+            run(3, 1)
+    run(3, 1)
+    history = study._open_study(tmp_path).trials
+    assert len(history) == 4
+    assert history[2].state.name == "FAIL"
+    assert history[2].user_attrs.get("phase") != "composition"
+    assert history[3].user_attrs["phase"] == "composition"
