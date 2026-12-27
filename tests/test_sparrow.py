@@ -2109,3 +2109,54 @@ def test_tuned_boundary_neighbor_deploys_and_replays(monkeypatch):
     s.restore()
     for key, weight in s.local.model.state_dict().items():
         assert torch.equal(weight, stock[key])
+
+
+@torch.no_grad()
+def test_pruning_recovery_deploys_distinct_edits_and_replays_cold(monkeypatch):
+    pytest.importorskip("optuna")
+    from lucid2.search.balance import Observation
+    from lucid2.search.replay import replay
+    from lucid2.search.sparrow_refine import refine
+
+    s, parent = boundary_fixture(monkeypatch)
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+    child = dict(parent, subset=parent["writers"], writers=parent["writers"][:1])
+    layer, slot = child["writers"][0]
+    weight = s.writers[layer][slot].weight
+    original = weight.clone()
+
+    def deploy(p):
+        digest = s.apply(p)
+        change = (weight - original).norm() / original.norm()
+        row = dict(parameters=p, sparrow_stats=s.sparrow_stats.copy(),
+                   writer_stats=s.writer_stats.copy())
+        s.restore()
+        s.release_caches()
+        assert digest and replay(s, row) == digest
+        s.restore()
+        for name, tensor in s.local.model.state_dict().items():
+            assert torch.equal(tensor, stock[name])
+        return digest, float(change), row
+
+    # Synthetic measurements give a fourth-root multiplier of one half.
+    # The single retained writer saturates below the original window limit.
+    base_digest, _, base = deploy(parent)
+    child_digest, change, pruned = deploy(child)
+    assert change == pytest.approx(.4)
+    base.update(mean_kl=.002)
+    pruned.update(mean_kl=.032, sparrow_parent=0, phase_reason="writer_prune")
+    rows = [Observation(0, base, .8, .1), Observation(1, pruned, 1., .6)]
+    history = rows.copy()
+    digests = {base_digest, child_digest}
+    for axis, expected in (("window_limit", .2), ("strength", child["strength"] / 2)):
+        q, origin, reason = refine(rows, history, .05, session=s)
+        assert (origin, reason) == (1, "prune_" + axis)
+        assert q == dict(child, **{axis: expected})
+        digest, change, row = deploy(q)
+        assert digest not in digests
+        digests.add(digest)
+        if axis == "window_limit":
+            assert change == pytest.approx(expected)
+        else:
+            assert .2 < change < .4
+        history.append(NS(user_attrs=row))
