@@ -49,7 +49,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 | `mean_kl` | Lower means less change on separate control prompts. By default, Lucid2 averages KL divergence over up to 16 continuation tokens per control. |
 | `eligible` | An edit must fall strictly below the KL limit, which defaults to 0.1 nats. |
 
-During screening, `balance` combines phrase matches and KL. The first row can have fewer matches than another eligible edit. [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close.
+The screening ranking puts eligible edits first, then higher match rates and lower KL. The optimizer uses `balance` to guide proposals. [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close. A perfect paired match rate always beats a lower one.
 
 ### SPARROW token fitting
 

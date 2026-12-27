@@ -1626,7 +1626,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 active,
                 completed,
                 seed + i,
-                attempts=history if token_phase else None,
+                attempts=history,
                 max_kld=max_kld,
                 sequential=getattr(session, "sequential", False),
                 measured=getattr(session, "measured_regression", False),

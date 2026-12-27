@@ -74,7 +74,7 @@ result = realign("./model", work_dir="small-study", settings=settings, n_trials=
 | `--max-kld` | `max_kld` | 0.1 nats, exclusive |
 | `--kl-mode`, `--kl-tokens` | `settings.kl_mode`, `settings.kl_tokens` | [Mean KL](/search#kld-measurement) over up to 16 positions per control |
 | `--drift-tokens` | `settings.drift_tokens` | 32 positions for post-selection diagnostics. Zero disables this check |
-| `--finalist-count`, `--finalist-tolerance` | `finalist_count`, `finalist_tolerance` | Up to 20 distinct edits and a 0.01 paired compliance tolerance for new studies |
+| `--finalist-count`, `--finalist-tolerance` | `finalist_count`, `finalist_tolerance` | Up to 20 distinct edits and a 0.01 paired compliance tolerance below 100%. Perfect paired results take priority |
 | `--final-passes`, `--max-final-passes` | `final_passes`, `max_final_passes` | 10 initial and 40 maximum cumulative [paired passes](/search#how-lucid2-picks-the-winner) |
 | `--joint-writers` | `settings.joint_writers` | On. `--no-joint-writers` disables joint and oblique fits |
 | `--compact-edit`, `--lora` | `settings.compact_edit`, `settings.lora` | Compact edit on for compatible exports, PEFT adapter off |

@@ -142,10 +142,9 @@ def first_token_monitor(local, prompts):
 
 
 def _leader(completed, limit):
-    # Recompute the KL scale across all completed trials, including on resume.
     return max(
-        (t for t in observations(completed) if eligible(t.user_attrs, limit)),
-        key=lambda t: (t.value, -t.number),
+        (t for t in completed if eligible(t.user_attrs, limit)),
+        key=lambda t: (t.values[0], -t.user_attrs.get("mean_kl", 0), -t.number),
         default=None,
     )
 
@@ -325,6 +324,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         if active:
             bits.update(positions)
 
+    enable(kl, 64)  # Compliance-first selection and evidence-driven proposals.
     enable(streams, 0)
     enable(streams and getattr(propose, "sparrow_plan", None), 57)
     enable(getattr(propose, "local_first", False), LOCAL_FIRST_BIT)
@@ -871,6 +871,7 @@ def run_study(
                     used = started + attempts
                     eta = 0 if stop_now else elapsed / attempts * (budget - used)
                     stats = summary(screening, limit, metadata or {})
+                    stats["frontier_size"] = len(stats.pop("frontier"))
                     since = stats["since_improvement"]
                     leader = screening[-1 - since] if since is not None else None
                     fields = {
@@ -924,7 +925,8 @@ def run_study(
                         f"[lucid2] {used}/{budget} ({used / budget:.1%}) | trial #{t.number} | "
                         f"{phase}{label} | {fields['matches']}/{len(scorer.prompts)} "
                         f"({fields['score']:.2%}){kl} | screening best {best} | "
-                        f"since gain {stats['since_improvement'] if leader is not None else '-'} | "
+                        f"since compliance gain {stats['since_compliance_gain']} | "
+                        f"since frontier gain {stats['since_frontier_gain']} | "
                         f"duplicates {stats['duplicate_rate']:.1%} | "
                         f"locations {stats['locations_seen']}/{stats['locations_total'] or '?'} | "
                         f"trial {duration(now - previous)} | elapsed {duration(elapsed)} | search ETA {duration(eta)}{memory_text(fields)}",
@@ -1098,10 +1100,7 @@ def run_study(
             if diagnostics is not None and measured:
                 diagnostics(study, len(completed), final=True)
             return winner
-        leader = _leader(completed, limit)
-        if leader is None:
-            return None
-        return next(t for t in completed if t.number == leader.number)
+        return _leader(completed, limit)
 
 
 def ranking(directory, *, screened=None, finalist_count=None, refinement_snapshot=None, replay_max_kld=None, replay_tolerance=None):
@@ -1241,7 +1240,8 @@ def _ranking(study, *, screened=None, finalist_count=None, refinement_snapshot=N
                 not r.get("eligible", True),
                 bool(selection and r["trial"] != selection["winner"]),
                 places.get(r["trial"], len(places)),
-                -r.get("balance", r["score"]),
+                -r["score"],
+                r.get("mean_kl", 0),
                 r["trial"],
             ),
         ),

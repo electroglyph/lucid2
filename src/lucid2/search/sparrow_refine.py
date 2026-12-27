@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
-from .balance import deployed_sites, observations
+from .balance import deployed_sites, observations, omission_evidence, prune_pairs
 from .finalists import Finalists, select
 from .sampler import proposal_key
 
@@ -290,6 +290,40 @@ def _boundary_parent(rows, measured, limit):
     return None
 
 
+def _recover_pruning(done, limit, tried):
+    """Probe each axis separately, retaining the pruned recipe and contrast."""
+    from ..modifiers.shared_subspace_steering import DEFAULT_UPDATE_LIMIT
+
+    for parent, child, _ in sorted(prune_pairs(done, limit),
+                                   key=lambda pair: (-pair[1].score, pair[1].user_attrs["mean_kl"])):
+        old, new = parent.user_attrs["mean_kl"], child.user_attrs["mean_kl"]
+        if child.score <= parent.score or not old < new < limit:
+            continue
+        p = child.user_attrs["parameters"]
+        # Halfway in log gain to the parent's KL under quadratic scaling.
+        ratio = (old / new) ** .25 if old else 1 / sqrt(2)
+        for axis in ("window_limit", "strength"):
+            if axis not in p:
+                continue
+            start = p[axis]
+            if axis == "window_limit":
+                start = min(start, len(p["writers"]) * DEFAULT_UPDATE_LIMIT)
+            q = dict(p, **{axis: start * ratio})
+            if proposal_key(q) not in tried:
+                return q, child.number, "prune_" + axis
+
+
+def _ordered_subsets(t, session, votes):
+    active = deployed_sites(t.user_attrs)
+    options = []
+    for q in _subsets(t, session):
+        removed = frozenset(active.difference(map(tuple, q["writers"])))
+        if votes[removed] > -2:
+            options.append((votes[removed], q))
+    for _, q in sorted(options, key=lambda pair: -pair[0]):
+        yield q
+
+
 def refine(done, history, limit, *, session=None, plan=()):
     """Alternate matched moves with ordinary sampling, skipping attempted recipes."""
     if not done or limit is None:
@@ -300,6 +334,9 @@ def refine(done, history, limit, *, session=None, plan=()):
     by_id = {t.number: t for t in rows}
     tried = {proposal_key(p) for t in history for p in (
         t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ())) if p}
+    if recovery := _recover_pruning(done, limit, tried):
+        return recovery
+    votes = omission_evidence(done, limit)
     visits = Counter(t.user_attrs.get("sparrow_parent") for t in history)
     counts = Counter(t.user_attrs.get("phase_reason") for t in history)
     # On equal counts, try the matched boundary probes first. Each
@@ -329,7 +366,7 @@ def refine(done, history, limit, *, session=None, plan=()):
         elif t.user_attrs["mean_kl"] < limit:
             if p.get("location") in slide_windows:
                 groups["slide_step"].append((t, _slide(t, rows, limit)))
-            groups["writer_prune"].append((t, _subsets(t, session)))
+            groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
     for kind in sorted(groups, key=counts.__getitem__):
         for t, moves in groups[kind]:
             for q in moves:

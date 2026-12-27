@@ -437,8 +437,8 @@ def test_paired_v3_promotes_close_and_frontier_and_checks_tolerance():
     assert promoted == {0, 1, 2, 3}
     assert rows[2]["reason"] == "competitive_frontier"
     assert rows[4]["reason"] == "outside_margin"
-    assert compare_round(rows, .01, True)[1]["trial"] == 2
-    assert rows[3]["reason"] == "tolerance_unproven"
+    assert compare_round(rows, .01, True)[1]["trial"] == 0
+    assert rows[2]["reason"] == rows[3]["reason"] == "below_perfect"
     assert compare_round(rows, 0, True)[1]["trial"] == 0
 
 
@@ -493,7 +493,7 @@ def test_inclusive_paired_tolerance_at_decimal_boundary():
     from lucid2.search.finalists import compare_round
 
     rows = [dict(trial=i, mean_kl=kl, hits_by_seed=[hits]*2, draws=200, score=hits/100)
-            for i, (kl, hits) in enumerate([(.003, 100), (.002, 71)])]
+            for i, (kl, hits) in enumerate([(.003, 99), (.002, 70)])]
     assert compare_round(rows, .29, True)[1]["trial"] == 1
 
 

@@ -112,6 +112,10 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `max_kld`, `screening_max_kld` | The effective eligibility ceiling and, after stricter reselection, the original screening ceiling. Both are exclusive. |
 | `trials[].refinement_timing` | From 0.13.9, refinement attempts record `retries` and wall time in `deployment_seconds`, `kl_seconds` and `generation_seconds`. Older trials omit this field. |
 | `audit_failures[].sparrow_attempt` | When SPARROW is enabled, true identifies a SPARROW screening attempt and false identifies a base attempt. Additive attempts have their own phase. |
+| `convergence.frontier` | Eligible nondominated trials, highest compliance first. Each entry contains only `trial`, `score` and `mean_kl`. Exact ties retain the earliest result. |
+| `convergence.since_compliance_gain` | Completed trials since the last strict increase in eligible compliance. A KL improvement alone leaves this clock running. |
+| `convergence.since_frontier_gain` | Completed trials since any nondominated improvement, including cheaper alternatives at lower compliance. The leader clock `since_improvement` resets only for higher compliance or lower KL at the same leading score. All three are null before the first eligible trial. |
+| `trials[].phase_reason` | `prune_strength` and `prune_window_limit` identify matched recovery attempts. Compare with `sparrow_parent`, the trial containing the successful subset. |
 | `trials[].window_source` | Trial number whose writer set suggested this window. Present for successful cross-method proposals with `phase_reason="shared_window"`. |
 | `sparrow_trials` | Number of screening attempts reserved for SPARROW. Subtract it from `budget` to get the normal search allocation. Older reports omit this field. |
 | `attempts`, `refinement_attempts` | Total attempts and the subset spent on additive refinement. Subtract the latter to count SPARROW and base attempts together. |

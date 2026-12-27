@@ -651,7 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
         command.add_argument(
             "--finalist-tolerance", type=float,
-            help="Paired compliance loss allowed for lower KLD (new studies 0.01, explicit value upgrades legacy selection)",
+            help="Paired compliance loss allowed for lower KLD below 100%% compliance (default 0.01). Perfect paired results always win over imperfect ones.",
         )
         command.add_argument(
             "--final-passes",

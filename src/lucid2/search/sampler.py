@@ -20,7 +20,7 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence, deployed_sites
+from .balance import Observation, confidence, deployed_sites, omission_evidence
 
 
 class S3Sampler(GPSampler):
@@ -552,14 +552,22 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     if leaders and matched is None and explore:
         anchor = best[leaders[0]].user_attrs["parameters"]
         center = deployed_sites(best[leaders[0]].user_attrs)
-        support = Counter()
+        # One vote per location. Repeated tuning of one window should
+        # not outweigh a writer that performs well at several sources.
+        support, exposure = Counter(), Counter()
         for loc in leaders:
             for site in deployed_sites(best[loc].user_attrs):
-                support[site] += priority(loc)
+                support[site] += best[loc].score if isinstance(best[loc], Observation) else best[loc].value
+                exposure[site] += 1
+
+        votes = omission_evidence(history, limit)
 
         def distance(p):
             writers = sites(p)
-            return (len(center ^ writers), -sum(support[w] for w in sorted(writers)),
+            # Use only exact measured omissions. A change of contrast
+            # source doesn't change which residual sites are retained.
+            return (-votes[frozenset(center - writers)], len(center ^ writers),
+                    -sum(support[w] / (exposure[w] + 1) for w in sorted(writers)) / len(writers),
                     abs(p["source"] - anchor["source"]), p["location"])
 
         neighbor = min(
@@ -593,6 +601,35 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         key=lambda p: attempted[p["location"]],
     ))
     return matched, (ordered[i % len(ordered)] for i in range(16))
+
+
+def fit_priority(fit, history, limit, total, rejected):
+    """Discount repeated dominated deployments while retaining the exploration bonus."""
+    rows = history[fit]
+    if limit is None:
+        return confidence([t.value for t in rows], total, rejected)
+
+    def cost(t):
+        return t.user_attrs.get("mean_kl", 0)
+
+    rivals = [t for name, group in history.items() if name != fit
+              for t in group if cost(t) < limit]
+    rewards = []
+    dominated = feasible = 0
+    for t in rows:
+        if cost(t) >= limit:
+            rewards.append(0.)
+        else:
+            feasible += 1
+            rewards.append(t.value)
+            if any(r.score >= t.score and cost(r) <= cost(t)
+                   and (r.score > t.score or cost(r) < cost(t)) for r in rivals):
+                dominated += 1
+    # A single bad window is weak evidence. A fresh frontier point
+    # restores full priority, even when earlier windows were poor.
+    if dominated >= 2 and dominated == feasible:
+        rewards = [v / (1 + dominated) for v in rewards]
+    return confidence(rewards, total, rejected)
 
 
 def proposals(
@@ -629,21 +666,13 @@ def proposals(
     # Rejected attempts consume effort without adding synthetic GP measurements.
     failures = Counter(
         p["fit"]
-        for t in completed
+        for t in (completed if attempts is None else attempts)
         for p in t.user_attrs.get("rejected", ())
         if "parent" not in p and "companion" not in p
     )
 
     def priority(k):
-        rows = history[k]
-        # Use the same feasibility rule as window selection. Retain the
-        # actual objectives below so the GP can learn from overshoots.
-        rewards = [
-            0.0 if max_kld is not None and t.user_attrs.get("mean_kl", 0) >= max_kld
-            else t.value
-            for t in rows
-        ]
-        return confidence(rewards, len(completed), failures[k])
+        return fit_priority(k, history, max_kld, len(completed), failures[k])
 
     if not fits:
         return

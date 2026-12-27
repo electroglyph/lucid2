@@ -862,7 +862,8 @@ def _run_summary(row, table, trials=()):
         tolerance = selection["config"]["tolerance"]
         lines.append(
             f"- **Paired selection** Used a {tolerance:.2%} compliance tolerance. A lower-KLD "
-            "challenger wins if its paired deficit plus two standard errors fits the tolerance."
+            "challenger must fit that tolerance including two standard errors. A perfect paired "
+            "match rate always outranks a lower one."
         )
         lines.extend(["", "<details><summary>Paired rounds and decisions</summary>", "",
                       "| Passes | Trial | Matches | KLD | Leader | Gap in hits | Two SE | Decision |",

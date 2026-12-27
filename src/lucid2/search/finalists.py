@@ -209,7 +209,7 @@ def compare_round(ranked, tolerance, last):
             continue
         promoted.add(row["trial"])
         row["reason"] = reason
-        if row is not leader and proven:
+        if row is not leader and proven and (leader["score"] < 1 or gap == 0):
             candidates.append(row)
     if last or len(promoted) == 1:
         winner = min(candidates, key=lambda r: (r["mean_kl"], -r["score"], r["trial"]))
@@ -217,7 +217,10 @@ def compare_round(ranked, tolerance, last):
             if row is winner:
                 row["reason"] = "selected"
             elif row["trial"] in promoted:
-                row["reason"] = "higher_kl" if row in candidates else "tolerance_unproven"
+                if leader["score"] == 1 and row["score"] < 1:
+                    row["reason"] = "below_perfect"
+                else:
+                    row["reason"] = "higher_kl" if row in candidates else "tolerance_unproven"
         return set(), winner
     return promoted, leader
 

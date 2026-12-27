@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.17
+
+- Rank eligible screening results by compliance, then KL. Protect perfect paired compliance even with nonzero tolerance. Report compliance and Pareto progress separately.
+- Use matched SPARROW omissions to guide subsets and neighboring windows. Probe strength and window limits separately after a successful omission raises KL.
+- Shift adaptive base proposals away from repeatedly dominated fits while retaining exploration and the configured attempt budgets.
+- Start a fresh KL study for the new search protocol. Use the original release to continue earlier studies.
+
 ## 0.17.16
 
 - Keep interrupted additive trials in the refinement budget, including interruptions before the objective starts.

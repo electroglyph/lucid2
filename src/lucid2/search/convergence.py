@@ -5,7 +5,8 @@ from collections import Counter
 
 def summary(rows, limit, metadata):
     best = None
-    last = None
+    last = compliance = frontier_gain = None
+    frontier = {}
     locations = set()
     fits = Counter()
     branches = Counter()
@@ -28,11 +29,28 @@ def summary(rows, limit, metadata):
         duplicates += skipped
         attempts += row.get("proposal_attempts", 1 + skipped)
         if limit is None or row.get("mean_kl", float("inf")) < limit:
-            quality = row["score"], -row.get("mean_kl", 0)
+            score, cost = row["score"], row.get("mean_kl", 0)
+            quality = score, -cost
+            if best is None or score > best[0]:
+                compliance = index
+            # Keep one cheapest eligible deployment per nondominated score.
+            if not any(s >= score and k <= cost for s, (k, _) in frontier.items()):
+                frontier = {s: point for s, point in frontier.items()
+                            if s > score or point[0] < cost}
+                frontier[score] = cost, row.get("trial", index)
+                frontier_gain = index
             if best is None or quality > best:
                 best, last = quality, index
+
+    def since(index):
+        return None if index is None else len(rows) - 1 - index
+
     return dict(
-        since_improvement=None if last is None else len(rows) - 1 - last,
+        since_improvement=since(last),
+        since_compliance_gain=since(compliance),
+        since_frontier_gain=since(frontier_gain),
+        frontier=[dict(trial=n, score=s, mean_kl=k)
+                  for s, (k, n) in sorted(frontier.items(), reverse=True)],
         duplicate_rate=duplicates / attempts if attempts else 0,
         locations_seen=len(locations),
         locations_total=sum(metadata.get("plan_counts", {}).values()) or None,
@@ -66,7 +84,8 @@ def plateau(rows, limit, patience, delta, startup):
     if prior is None:
         return False
     return not any(
-        row["score"] > prior[0] + delta
+        (row["score"] == 1 and prior[0] < 1)
+        or row["score"] > prior[0] + delta
         or (row["score"] == prior[0] and -row.get("mean_kl", 0) > prior[1])
         for row in rows[-patience:]
         if limit is None or row["mean_kl"] < limit

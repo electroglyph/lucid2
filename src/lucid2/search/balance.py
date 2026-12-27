@@ -53,3 +53,46 @@ def deployed_sites(attrs):
         if stat.get("skipped") and "site" in stat:
             sites.discard(tuple(stat["site"]))
     return {(i, j) for i, j in sites if not stats.get(f"{i}.{j}", {}).get("skipped")}
+
+
+def prune_pairs(rows, limit):
+    """Compare direct, matched SPARROW omissions on the same screening panel."""
+    children = [t for t in rows if t.user_attrs.get("phase_reason") == "writer_prune"]
+    if not children:
+        return
+    parents = {t.number: t for t in rows}
+    for child in children:
+        attrs = child.user_attrs
+        parent = parents.get(attrs.get("sparrow_parent"))
+        if parent is None:
+            continue
+        if limit is not None and parent.user_attrs["mean_kl"] >= limit:
+            continue
+        before = deployed_sites(parent.user_attrs)
+        after = deployed_sites(attrs)
+        if not after or not after < before:
+            continue
+        # Don't attribute a skipped writer or a changed solve to the omission.
+        p, q = (t.user_attrs["parameters"] for t in (parent, child))
+        if after != set(map(tuple, q["writers"])):
+            continue
+        ignored = {"writers", "subset", "location"}
+        if any(p.get(k) != q.get(k) for k in (p.keys() | q.keys()) - ignored):
+            continue
+        yield parent, child, before - after
+
+
+def omission_evidence(rows, limit):
+    """Count independent wins and losses for each exact group, never its individual members."""
+    from collections import Counter
+
+    votes = Counter()
+    for parent, child, removed in prune_pairs(rows, limit):
+        kl = child.user_attrs["mean_kl"]
+        if limit is not None and kl >= limit:
+            votes[frozenset(removed)] -= 1
+        else:
+            a = parent.score, -parent.user_attrs["mean_kl"]
+            b = child.score, -kl
+            votes[frozenset(removed)] += (b > a) - (b < a)
+    return votes
