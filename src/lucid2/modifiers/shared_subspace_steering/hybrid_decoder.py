@@ -311,6 +311,7 @@ class FeedForward(nn.Module):
         values = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
         self.lut = self.gate.new_tensor(values + [-v for v in values])
         self.experts = []
+        inputs = self.down.size(0)
         for key in ("w1", "w2"):
             parts = []
             for suffix in ("weight", "weight_scale"):
@@ -319,11 +320,23 @@ class FeedForward(nn.Module):
                     return read(f"{prefix}experts.{i}.{key}.{suffix}")
 
                 first = tensor(0)
+                columns = inputs // (2 if suffix == "weight" else 32)
+                if (
+                    not inputs or inputs % 32 or first.ndim != 2
+                    or not first.size(0) or first.size(1) != columns
+                    or (parts and first.size(0) != parts[0].size(1))
+                    or (key == "w2" and first.size(0) != self.down.size(0))
+                ):
+                    raise ValueError(f"Invalid packed expert layout for {key}.{suffix}")
                 group = first.new_empty(self.cfg["num_experts"], *first.shape)
                 group[0] = first
                 for i in range(1, len(group)):
-                    group[i] = tensor(i)
+                    value = tensor(i)
+                    if value.shape != first.shape or value.dtype != first.dtype:
+                        raise ValueError(f"Inconsistent expert {i} layout for {key}.{suffix}")
+                    group[i] = value
                 parts.append(group)
+            inputs = parts[0].size(1)
             self.experts.append(parts)
 
     def activate(self, x):
@@ -354,19 +367,43 @@ class FeedForward(nn.Module):
             latent[start:end] = self.route(hidden[start:end])
         return shared.add_(self.routed_output(latent.view(*x.shape[:2], -1)))
 
+    def _packed_route(self, z, ids):
+        # The Triton projection has no backward and reads flat, complete tiles.
+        if (
+            not z.is_cuda or z.dtype != torch.bfloat16
+            or (torch.is_grad_enabled() and z.requires_grad)
+            or not ids.numel() or len(self.bias) + ids.numel() // 16 > 65535
+            or any(w.size(1) % 64 for w, _ in self.experts)
+            or any(
+                t.device != z.device or t.dtype != torch.uint8
+                or not t.is_contiguous() or t.is_neg()
+                for pair in self.experts for t in pair
+            )
+        ):
+            return None
+        try:
+            from .mxfp4 import project, routing
+            from triton.errors import TritonError
+        except (ImportError, OSError):
+            return None
+        with torch.cuda.device(z.device):
+            if not torch.cuda.is_bf16_supported():
+                return None
+            route = routing(ids, len(self.bias))
+            try:
+                h = project(z, *self.experts[0], route, ids.size(1))
+                return project(self.activate(h), *self.experts[1], route, 1)
+            except TritonError:
+                return None
+
     def route(self, hidden):
         scores = F.linear(hidden.float(), self.gate).sigmoid()
         top = self.cfg["num_experts_per_tok"]
         ids = (scores + self.bias).topk(top).indices
         mix = F.normalize(scores.gather(1, ids), p=1, dim=1) * self.cfg["routed_scale"]
         z = F.linear(hidden, self.down)
-        if z.is_cuda:
-            from .mxfp4 import project, routing
-
-            route = routing(ids, len(self.bias))
-            h = project(z, *self.experts[0], route, top)
-            y = project(self.activate(h), *self.experts[1], route, 1)
-        else:
+        y = self._packed_route(z, ids)
+        if y is None:
             y = z.new_empty(len(z) * top, z.size(-1))
             for e in ids.unique().tolist():
                 loc = (ids.flatten() == e).nonzero().flatten()

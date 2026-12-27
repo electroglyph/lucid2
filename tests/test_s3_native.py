@@ -1218,3 +1218,121 @@ def test_ngram_table_negated_view(tmp_path, when):
         with path.open("rb") as f:
             actual = ngram._lookup(layer, ids, handle=f, address=values.data_ptr())
         assert torch.equal(actual, -values[ids])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires accelerator")
+@pytest.mark.parametrize("mode", ["aligned", "narrow", "float", "grad", "missing", "strided", "resource"])
+def test_native_expert_dispatch_matches_reference(monkeypatch, mode):
+    import sys
+    from lucid2.modifiers.shared_subspace_steering import hybrid_decoder
+
+    torch.manual_seed(90)
+    layer = tiny().model.layers[1].mlp
+    width = 32 if mode == "narrow" else 64
+    dtype = torch.float32 if mode == "float" else torch.bfloat16
+    layer.down = torch.eye(width, dtype=dtype)
+    layer.post_norm = torch.ones(width, dtype=dtype)
+    layer.gate = torch.zeros(3, width)
+    layer.bias = torch.tensor([0., 1., 2.])
+    layer.experts = [
+        [torch.randint(256, (3, width, width // 2), dtype=torch.uint8),
+         torch.randint(120, 124, (3, width, width // 32), dtype=torch.uint8)]
+        for _ in range(2)
+    ]
+    x = torch.eye(width, dtype=dtype)[:4].requires_grad_(mode == "grad")
+    expected = layer.route(x)
+    if mode == "grad":
+        expected[:, 0].sum().backward()
+        assert x.grad.abs().sum() > 0
+    for name in ("gate", "bias", "down", "post_norm", "lut"):
+        setattr(layer, name, getattr(layer, name).cuda())
+    def to_gpu(t):
+        t = t.cuda()
+        return t.transpose(1, 2).contiguous().transpose(1, 2) if mode == "strided" else t
+    layer.experts = [[to_gpu(t) for t in pair] for pair in layer.experts]
+    if mode == "missing":
+        monkeypatch.setitem(sys.modules, hybrid_decoder.__package__ + ".mxfp4", None)
+    if mode in ("aligned", "resource"):
+        pytest.importorskip("triton")
+        from unittest.mock import Mock
+        from lucid2.modifiers.shared_subspace_steering import mxfp4
+        monkeypatch.setattr(mxfp4, "project", Mock(wraps=mxfp4.project))
+        if mode == "resource":
+            from triton.runtime.errors import OutOfResources
+            mxfp4.project.side_effect = OutOfResources(2, 1, "shared memory")
+    inputs = x.detach().cuda().requires_grad_(mode == "grad")
+    actual = layer.route(inputs)
+    if mode == "aligned":
+        assert mxfp4.project.call_count == 2
+    if mode == "grad":
+        actual[:, 0].sum().backward()
+        torch.testing.assert_close(inputs.grad.cpu(), x.grad, atol=.02, rtol=.02)
+    torch.testing.assert_close(actual.cpu(), expected, atol=.02, rtol=.02)
+
+
+@pytest.mark.parametrize("damage", ["broadcast", "dtype", "scale", "bridge", None])
+def test_native_experts_reject_incompatible_layout_before_stacking(tmp_path, damage):
+    from lucid2.modifiers.shared_subspace_steering.hybrid_decoder import FeedForward
+
+    tiny(tmp_path)
+    config = json.loads((tmp_path / "params.json").read_text())
+    tensors = load_file(tmp_path / "fixture.safetensors")
+    prefix = next(k.split("experts.0.w1.weight")[0] for k in tensors if k.endswith("experts.0.w1.weight"))
+    for key, value in list(tensors.items()):
+        if damage == "broadcast" and key.endswith("experts.1.w1.weight"):
+            tensors[key] = value[:1]
+        elif damage == "dtype" and key.endswith("experts.1.w1.weight"):
+            tensors[key] = value.float() + 0.5
+        elif damage == "scale" and ".experts." in key and key.endswith("w1.weight_scale"):
+            tensors[key] = value[:, :1]
+        elif damage == "bridge" and ".experts." in key and ".w1." in key:
+            tensors[key] = value[:16]
+    if damage:
+        with pytest.raises(ValueError, match="expert"):
+            FeedForward(config, "E", prefix, tensors.__getitem__)
+    else:
+        layer = FeedForward(config, "E", prefix, tensors.__getitem__)
+        assert torch.equal(layer.experts[0][0][1], tensors[prefix + "experts.1.w1.weight"])
+
+
+def test_packed_route_dispatch_without_accelerator(monkeypatch):
+    import sys
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from lucid2.modifiers.shared_subspace_steering import hybrid_decoder
+
+    layer = tiny().model.layers[1].mlp
+    layer.experts = [
+        [torch.zeros(3, 64, n, dtype=torch.uint8) for n in (32, 2)]
+        for _ in range(2)
+    ]
+    z = NS(is_cuda=True, device=torch.device("cpu"), dtype=torch.bfloat16, requires_grad=False)
+    ids = torch.tensor([[0, 1]])
+    output = torch.ones(2, 64)
+    kernels = NS(project=Mock(return_value=output), routing=Mock())
+    module = hybrid_decoder.__package__ + ".mxfp4"
+    monkeypatch.setitem(sys.modules, module, kernels)
+    monkeypatch.setitem(sys.modules, "triton.errors", NS(TritonError=RuntimeError))
+    monkeypatch.setattr(torch.cuda, "device", nullcontext)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    assert layer._packed_route(z, ids) is output
+    assert kernels.project.call_count == 2
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, module, None)
+        assert layer._packed_route(z, ids) is None
+    assert layer._packed_route(z, ids) is output
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    assert layer._packed_route(z, ids) is None
+    assert kernels.project.call_count == 4
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires accelerator")
+@torch.no_grad()
+def test_loaded_native_experts_match_cpu(tmp_path, monkeypatch):
+    tiny(tmp_path)
+    monkeypatch.setattr(backend, "Tokenizer", lambda path: None)
+    decoder, _ = backend.load(tmp_path)
+    layer = decoder.model.layers[1].mlp
+    x = torch.eye(layer.down.size(1))[:4]
+    expected = tiny().model.layers[1].mlp.route(x)
+    torch.testing.assert_close(layer.route(x.cuda()).cpu(), expected, atol=1e-5, rtol=1e-4)
