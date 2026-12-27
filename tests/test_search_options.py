@@ -1577,3 +1577,47 @@ def test_policy_protocol_and_diagnostics():
         report = dict(study="id", baseline=0, max_kld=.1, convergence={}, early_stop=None,
                       trials=[], projection_bindings=bindings)
         assert bool(audit.payload(report)["architecture"].get("local_first")) is not legacy
+
+
+def test_clipped_regression_leader_gets_matched_local_probes():
+    session = fixture(codec=NS(project_refinement=lambda *_: None),
+                      windows=[(1, [0, 1]), (2, [1, 2])])
+    windows = [p for p in schedule.locations(session) if p["fit"] == "regression"]
+    p = windows[0]
+    leader = record(0, p, matches=31, writer_stats={"0.0": {"clipped": True}})
+    leader.values[0] = 31 / 32
+    q, attrs = ask(session, [leader], startup=None)
+    assert attrs["phase_reason"] == "regression_limit" and attrs["regression_parent"] == 0
+    assert attrs["phase"] == "startup" and attrs["cursor"] == 0
+    assert .4 < q["update_limit"] < .6 and dict(q, update_limit=.4) == p
+    leader.user_attrs["rejected"] = [q]
+    lower, _ = ask(session, [leader])
+    assert .2 < lower["update_limit"] < .4
+    leader.user_attrs["rejected"].append(lower)
+    neighbor, attrs = ask(session, [leader])
+    assert attrs["phase_reason"] == "regression_neighbor" and neighbor == windows[1]
+    leader.user_attrs["rejected"].append(neighbor)
+    protected, attrs = ask(session, [leader])
+    assert attrs["phase_reason"] == "regression_preservation"
+    assert protected == dict(p, preservation="projected")
+    leader.user_attrs["writer_stats"]["0.0"]["clipped"] = False
+    assert "regression_parent" not in ask(session, [leader])[1]
+
+
+def test_regression_probe_respects_perfect_ties_spacing_and_eligibility():
+    s = fixture(codec=NS(project_refinement=lambda *_: None))
+    p = next(schedule.locations(s))
+    leader = record(0, p, matches=32, writer_stats={"0.0": {"clipped": True}})
+    leader.values[0] = 1.
+    q, attrs = ask(s, [leader])
+    assert q == dict(p, update_limit=pytest.approx(.3))
+    child = record(1, q, regression_parent=0, phase_reason="regression_limit")
+    assert "regression_parent" not in ask(s, [leader, child])[1]
+    other = record(2, dict(p, strength=2.))
+    assert ask(s, [leader, child, other])[0]["update_limit"] > .4
+    leader.values[1] = leader.user_attrs["mean_kl"] = .1
+    assert "regression_parent" not in ask(s, [leader])[1]
+    leader.values[1] = leader.user_attrs["mean_kl"] = .01
+    leader.values[0] = 30 / 32
+    leader.user_attrs["matches"] = 30
+    assert "regression_parent" not in ask(s, [leader])[1]

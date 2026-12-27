@@ -50,6 +50,16 @@ def confidence(values, total, rejected=0):
     return sum(values) / count + uncertainty(count, total)
 
 
+def relaxed_gate(p, rows, limit):
+    """Avoid a discontinuous jump to every position on boundary fits or after overshoot."""
+    cautious = limit is not None and (p.get("answer_boundary") or any(
+        any(probe["mean_kl"] >= limit for probe in t.user_attrs.get("gate_probes", ())) or (
+            t.user_attrs["parameters"].get("gate") == 0 and t.user_attrs["mean_kl"] >= limit
+        ) for t in rows
+    ))
+    return dict(p, gate=p["gate"] / 2 if cautious else 0.)
+
+
 def deployed_sites(attrs):
     """Residual sites contributing to a screened edit, before composition."""
     p = attrs["parameters"]

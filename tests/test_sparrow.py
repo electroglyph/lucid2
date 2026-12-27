@@ -240,6 +240,10 @@ def test_search_and_reporting(monkeypatch):
     assert "Completed SPARROW norm budget comparisons** 1" in s3_card(
         row, [dict(row, phase_reason="window_limit", sparrow_parent=0)]
     )
+    assert "Completed regression update limit comparisons" not in card
+    probe = dict(row, phase_reason="regression_limit", regression_parent=0,
+                 parameters=dict(fit="regression", update_limit=.43))
+    assert "Completed regression update limit comparisons** 1" in s3_card(row, [probe])
     assert "Completed SPARROW gate comparisons" not in card
     assert "Completed SPARROW gate comparisons** 1" in s3_card(
         row, [dict(row, phase_reason="gate_pair", sparrow_parent=0)]
@@ -1662,6 +1666,7 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, pol
             scorer=scorer, applied=True, propose=scheduler(s, None, 10, max_kld=.1, sparrow_trials=12),
             sampler=pytest.importorskip("optuna").samplers.RandomSampler(seed=10),
             kl_prompts=("control",), finalists=Finalists(2, 2, 2, .01), refinement_trials=0,
+            diagnostics=(lambda *args, **kwargs: None) if policy == 6 else None,
         )
 
     winner = run()
@@ -1672,6 +1677,12 @@ def test_matched_refinement_journal_replay_and_export(tmp_path, monkeypatch, pol
     assert [t["trial"] for t in sorted(pilots, key=lambda t: t["trial"])] == [4, 8]
     checkpoint = audit.payload(report)
     assert checkpoint["architecture"]["sparrow_refinement"] == policy
+    assert sparrow.trial_timing.get() is None
+    timings = [t.get("audit", {}).get("sparrow_timing") for t in checkpoint["trials"]]
+    if policy == 6:
+        assert any(t and t["fit_seconds"] > 0 and t["capture_seconds"] > 0 for t in timings)
+    else:
+        assert not any(timings)
     if policy == 6:
         pair = next(t for t in checkpoint["trials"] if t["phase_reason"] == "gate_pair")
         parent = next(t for t in report["trials"] if t["trial"] == pair["sparrow_parent"])

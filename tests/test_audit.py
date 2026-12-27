@@ -397,6 +397,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
         requested_gain=1., gain=.5, disjoint=True,
     )
     row["window_source"] = 0
+    row["gate_probes"] = [dict(gate=.15, mean_kl=.2, digest="over")]
+    row["audit"]["sparrow_timing"] = dict(capture_seconds=1., fit_seconds=2.)
     row["writer_stats"] = {"blk.2.attn_output.weight": dict(skipped="unchanged", site=[2, 0])}
     report["projection_bindings"] = {"sparrow_plan": "windows"}
     row["sparrow_stats"] = dict(
@@ -419,6 +421,8 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
     assert data["trials"][0]["parameters"] == row["parameters"]
     assert data["trials"][0]["parameters"]["composition"] == row["parameters"]["composition"]
     assert data["trials"][0]["window_source"] == 0
+    assert data["trials"][0]["gate_probes"] == row["gate_probes"]
+    assert data["trials"][0]["audit"] == row["audit"]
     assert data["trials"][0]["writer_stats"] == row["writer_stats"]
     assert data["trials"][0]["sparrow_stats"] == dict(
         positions=32, active=8, residual_ratio=0.25, normalized_residual_ratio=0., feedback_clipped=0,

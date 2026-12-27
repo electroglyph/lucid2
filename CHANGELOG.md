@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.20
+
+- Defer ordinary full-token SPARROW windows when answer-boundary fits repeatedly win on matching sources and deployed writers. Opt-in diagnostics separate input collection and fitting time.
+- Try intermediate gate thresholds for answer-boundary comparisons and backtrack after a measured KL miss within the same screening attempt.
+- Give clipped exact-storage regression leaders with at most one miss local comparisons of the norm limit, writer window and preservation method.
+- Start a fresh directory for the revised KL search protocol. Use the original release to continue an existing study.
+
 ## 0.17.19
 
 - Preserve tuned SPARROW norm limits, column fractions and residual direction settings between compatible answer boundary windows. Refine slide settings from the highest eligible match rate, with lower KL breaking ties.

@@ -262,3 +262,66 @@ def test_paired_boundary_move_keeps_budget_and_resumes(monkeypatch, mixed):
     assert run(292) == run(292, resume=True)
     assert run(292)[0] == 0
     assert run(190)[0] == 1
+
+
+def test_full_token_delay_uses_distinct_matched_windows_and_expires():
+    from lucid2.search.sparrow_refine import coverage_order
+
+    full = [window(i, i + 10) for i in range(6)]
+    boundary = [dict(p, answer_boundary=True, passes=1, location=10+i) for i, p in enumerate(full)]
+    options = [full[2], boundary[3]]
+
+    def order(rows):
+        return coverage_order(options, observations(history(rows).trials), .1)
+
+    pairs = [(p, score, .02) for i in range(2)
+             for p, score in [(boundary[i], .8), (full[i], .4)]]
+    assert order(pairs[:2] * 2) == (options, 2)
+    assert order(pairs) == (options[::-1], 1)
+    assert order(pairs + [(dict(full[0], strength=2.), 1., .09)]) == (options, 2)
+    assert order(pairs + [(boundary[4], .7, .01), (boundary[5], .6, .02)]) == (options, 2)
+    assert order(pairs[:2] + [(boundary[1], 1., .11), (full[1], .7, .05)]) == (options, 2)
+
+
+def test_boundary_gate_bisects_kl_miss_inside_one_attempt(monkeypatch):
+    plan = [dict(window(i, i+10), answer_boundary=True, passes=1) for i in range(4)]
+    study = history([(plan[0], .8, .02), (plan[1], .5, .03)])
+    readings = iter([.4, .04])
+    q, attrs = next_edit(monkeypatch, study, plan, probe_kl=lambda _: next(readings))
+    assert q == dict(plan[0], gate=pytest.approx(.225))
+    assert len(study.trials) == 3 and attrs["phase_reason"] == "gate_pair"
+    assert attrs["gate_probes"] == [
+        dict(gate=p["gate"], mean_kl=kl, digest=str(p))
+        for p, kl in [(dict(plan[0], gate=.15), .4), (q, .04)]
+    ]
+    assert attrs["rejected"] == [dict(plan[0], gate=.15)]
+    assert "strength_probes" not in attrs and attrs["cursor"] == 2
+
+
+def test_repeated_gate_miss_reuses_kl_and_falls_through(monkeypatch):
+    plan = [dict(window(i, i+10), answer_boundary=True, passes=1) for i in range(4)]
+    study = history([(plan[0], .8, .02), (plan[1], .5, .03)])
+    checked = []
+
+    def apply(p):
+        return "over" if p["gate"] < .3 else str(p)
+
+    def probe(digest):
+        checked.append(digest)
+        return .3 if digest == "over" else .02
+
+    p, attrs = next_edit(monkeypatch, study, plan, apply=apply, probe_kl=probe)
+    assert checked.count("over") == 1
+    assert [r["gate"] for r in attrs["gate_probes"]] == pytest.approx([.15, .225])
+    assert p["gate"] == .3 and attrs["phase_reason"] != "gate_pair"
+    assert "sparrow_parent" not in attrs and attrs["digest"] != "over"
+
+
+def test_failed_gate_changes_next_ordinary_comparison():
+    from lucid2.search.sparrow_refine import gate_pair
+
+    plan = [window(i, i+10) for i in range(4)]
+    trials = history([(p, .8, .02) for p in plan]).trials
+    assert gate_pair(observations(trials), trials, .1, set())[0]["gate"] == 0.
+    trials[0].user_attrs["gate_probes"] = [dict(gate=0., mean_kl=.2)]
+    assert gate_pair(observations(trials), trials, .1, set())[0]["gate"] == .15

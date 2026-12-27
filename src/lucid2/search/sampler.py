@@ -20,7 +20,7 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence, deployed_sites, omission_evidence, screening_rank
+from .balance import Observation, confidence, deployed_sites, omission_evidence, relaxed_gate, screening_rank
 
 
 class S3Sampler(GPSampler):
@@ -526,7 +526,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         # to compare clipping, follow a direction or explore a neighbor.
         if (len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2
                 and p.get("gate") and not any(t.user_attrs["parameters"]["gate"] == 0 for t in rows)):
-            opened = dict(p, gate=0.0)
+            opened = relaxed_gate(p, history, limit)
             if proposal_key(opened) not in failed:
                 matched = opened
         # A post-normalization solve can change the deployed edit even

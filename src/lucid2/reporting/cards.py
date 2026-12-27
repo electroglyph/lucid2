@@ -800,6 +800,12 @@ def _run_summary(row, table, trials=()):
                                   ("column_fraction", "column fraction")):
                 if comparisons[reason]:
                     lines.append(f"- **Completed SPARROW {label} comparisons** {comparisons[reason]}")
+        local = Counter(t.get("phase_reason") for t in trials)
+        for reason, label in (("regression_limit", "update limit"),
+                              ("regression_neighbor", "neighboring window"),
+                              ("regression_preservation", "preservation")):
+            if local[reason]:
+                lines.append(f"- **Completed regression {label} comparisons** {local[reason]}")
         if row.get("refinement_trials") is not None and row.get("refinement_attempts") is not None:
             lines.append(
                 f"- **Additive refinement** {row['refinement_attempts']} of "
@@ -910,7 +916,7 @@ def _compliance_table(trials):
         if joint:
             row += f" {t['mean_kl']:.6g} | {t['balance']:.4f} |"
         choices = sorted({name for _, name in trial_techniques(t)})
-        for key in ("strength_parent", "endpoint_parent", "protection_parent"):
+        for key in ("strength_parent", "endpoint_parent", "protection_parent", "regression_parent"):
             if t.get(key) is not None:
                 choices.append(f"from trial {t[key]}")
         lines.append(row + f" {t.get('phase', '—')} | {', '.join(choices) or '—'} |")

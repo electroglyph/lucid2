@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
-from .balance import deployed_sites, observations, omission_evidence, prune_pairs, screening_rank
+from .balance import relaxed_gate, deployed_sites, observations, omission_evidence, prune_pairs, screening_rank
 from .finalists import Finalists, select
 from .sampler import proposal_key
 
@@ -46,7 +46,37 @@ def stronger(leader, done, limit):
     return step if low < step < upper else None
 
 
-def coverage_order(options, done, limit):
+def boundary_preferred(done, limit):
+    """One vote per source and deployed writer set, independent of tuning frequency."""
+    best = {}
+    visited = set()
+    since_full = 0
+    for t in done:
+        attrs = t.user_attrs
+        p = attrs["parameters"]
+        if "parent" in p or p.get("temporal") or p.get("rendering"):
+            continue
+        boundary = bool(p.get("answer_boundary"))
+        loc = p["location"]
+        if loc not in visited:
+            visited.add(loc)
+            since_full = since_full + 1 if boundary else 0
+        sites = frozenset(deployed_sites(attrs))
+        if not sites:
+            continue
+        pair = best.setdefault((p["source"], sites), {})
+        quality = screening_rank(t) if attrs["mean_kl"] < limit else (-1., 0.)
+        pair[boundary] = max(quality, pair.get(boundary, quality))
+    losses = sum((pair[True] > pair[False]) - (pair[True] < pair[False])
+                 for pair in best.values() if len(pair) == 2)
+    return losses >= 2 and since_full < losses
+
+
+def full_token(p):
+    return not (p.get("answer_boundary") or p.get("temporal") or p.get("rendering"))
+
+
+def coverage_order(options, done, limit, *, prefer_boundary=None):
     """Return the stable coverage order and size of its non-deferred prefix."""
     best, misses, last = {}, {}, {}
     visited = set()
@@ -67,17 +97,22 @@ def coverage_order(options, done, limit):
             last[source] = len(visited)
     delayed = {source for source, count in misses.items()
                if count > 1 and len(visited) - last[source] < count}
-    if not delayed:
+    if prefer_boundary is None:
+        prefer_boundary = boundary_preferred(done, limit)
+    if not delayed and not prefer_boundary:
         return options, len(options)
     # A failed deployment can expose any later window. Apply the delay to
     # the entire fallback order and to cross-method coverage probes.
-    preferred = [p for p in options if p["source"] not in delayed]
-    ordered = preferred + [p for p in options if p["source"] in delayed]
+    def defer(p):
+        return p["source"] in delayed or (prefer_boundary and full_token(p))
+
+    preferred = [p for p in options if not defer(p)]
+    ordered = preferred + [p for p in options if defer(p)]
     return ordered, len(preferred)
 
 
 def gate_pair(done, history, limit, tried):
-    """Open the gate once per source and branch on a matched feasible edit."""
+    """Relax the gate once per source and branch on a matched feasible edit."""
     if not done or history[-1].user_attrs.get("phase_reason") == "gate_pair":
         return None
     tested = set()
@@ -89,6 +124,8 @@ def gate_pair(done, history, limit, tried):
         if "parent" in p:
             continue
         windows.add(p["location"])
+        if t.user_attrs.get("phase_reason") == "gate_pair":
+            tested.add((p["source"], p.get("branches")))
         if not p["gate"]:
             opened.add(proposal_key(p))
         elif t.user_attrs["mean_kl"] < limit:
@@ -107,10 +144,23 @@ def gate_pair(done, history, limit, tried):
         p = t.user_attrs["parameters"]
         if (p["source"], p.get("branches")) in tested:
             continue
-        candidate = dict(p, gate=0.)
+        candidate = relaxed_gate(p, done, limit)
         if proposal_key(candidate) not in tried:
             return candidate, t.number
     return None
+
+
+def gate_retries(p, parent, probes, limit):
+    """Bisect toward the eligible threshold. Stop at a repeated gate mask."""
+    yield p
+    while probes and probes[-1]["mean_kl"] >= limit:
+        if len(probes) > 1 and probes[-1]["digest"] == probes[-2]["digest"]:
+            return
+        low = probes[-1]["gate"]
+        gate = (low + parent["gate"]) / 2
+        if not low < gate < parent["gate"]:
+            return
+        yield dict(p, gate=gate)
 
 
 def pilot(study, rows, session, scorer, seed, limit, config):

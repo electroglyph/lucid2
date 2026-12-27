@@ -140,7 +140,10 @@ The regular S³ progress and audit reports use schema 2. Read trial parameters, 
 | `trials[].sparrow_pilot` | Paired trial numbers, matches and draws measured before this attempt. |
 | `trials[].memory_upper` | Last rejected read and write gains before a successful backtrack. |
 | `trials[].parameters.composition.anchor_gain` | Multiplier on the verified anchor change. Defaults to one. |
-| `trials[].phase_reason="gate_pair"` | Completed early matched comparison with `parameters.gate=0`. Compare with `sparrow_parent`. Model cards count these comparisons independently of the winning edit. Check `strength_parent` and `strength_probes` for separate gain trials and in-attempt KL checks. |
+| `trials[].phase_reason="gate_pair"` | Completed matched gate comparison. Compare `parameters.gate` with the threshold on `sparrow_parent`. A positive threshold can be the result of a backtrack. |
+| `trials[].gate_probes` | Threshold, deployment digest and mean KL for each gate check in the attempt, including rejected checks. A fallback can complete with a different recipe. |
+| `trials[].regression_parent` | Clipped base leader used for a completed `regression_limit`, `regression_neighbor` or `regression_preservation` comparison. |
+| `trials[].audit.sparrow_timing` | Elapsed seconds collecting writer inputs (`capture_seconds`) and backfitting (`fit_seconds`, excluding nested input collection). Totals include retries. Cached operations can omit either field. Timing never affects selection. |
 | `trials[].variant_parent` | Earlier SPARROW leader used for a matched variant comparison. Check `phase_reason` and compare the two recipes. |
 | `trials[].parameters.slide`, `benign_null`, `gain_aware` | Optional displacement in group gaps, protected input energy share and output gain compensation. See [variant definitions](/search#matched-sparrow-variants). |
 | `trials[].writer_stats[site].fold_scale` | Scale applied to the combined writer update to respect its norm cap. This is separate from the fold gain. |

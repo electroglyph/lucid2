@@ -493,6 +493,8 @@ def payload(report):
         "readout_probes",
         "memory_upper",
         "strength_probes",
+        "gate_probes",
+        "regression_parent",
         "packed_action",
         "rejected_packed_action",
         "packed_parents",

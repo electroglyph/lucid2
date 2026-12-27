@@ -324,6 +324,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         if active:
             bits.update(positions)
 
+    enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 64, 65)  # Compliance-first selection, writer evidence and patience.
     enable(kl or getattr(propose, "sparrow_plan", None) or applied, 66)  # Window and GP proposals.
     enable(streams, 0)
@@ -517,6 +518,12 @@ def run_study(
         trace = (
             audit.TrialAudit(session, audit_start) if diagnostics is not None else None
         )
+        timing_token = None
+        if trace and token_budget:
+            from ..modifiers.shared_subspace_steering.sparrow import trial_timing
+
+            timings = {}
+            timing_token = trial_timing.set(timings)
         try:
             measured = {}
             if refinement is not None:
@@ -610,6 +617,10 @@ def run_study(
                 trace.data["interrupted"] = not isinstance(exc, optuna.TrialPruned)
             raise
         finally:
+            if timing_token is not None:
+                trial_timing.reset(timing_token)
+                if timings:
+                    trace.data["sparrow_timing"] = timings
             if trace:
                 trace.restore(session, trial)
             else:

@@ -4,7 +4,9 @@
 import hashlib
 import math
 from contextlib import ExitStack, nullcontext
+from contextvars import ContextVar
 from itertools import zip_longest
+from time import perf_counter
 
 import torch
 
@@ -16,6 +18,24 @@ from .properties import attention_streams, connection, feed_forward, writer_inpu
 
 MAX_ROWS = 40_000
 CACHE_BYTES = 1 << 30
+# Diagnostics are scoped to the trial, including failed proposals and KL retries.
+trial_timing = ContextVar("sparrow_trial_timing", default=None)
+
+
+def _timed(field, fn, *args, **kwargs):
+    timing = trial_timing.get()
+    if timing is None:
+        return fn(*args, **kwargs)
+    before = timing.get("capture_seconds", 0.)
+    start = perf_counter()
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        elapsed = perf_counter() - start
+        if field == "fit_seconds":
+            # Backfitting can load additional groups lazily.
+            elapsed -= timing.get("capture_seconds", 0.) - before
+        timing[field] = timing.get(field, 0.) + elapsed
 
 
 def _attention_branch(layer, writer):
@@ -1100,6 +1120,9 @@ def prepare(session, p, cache):
     capture_layers = limited and refresh_boundary
 
     def collect(group):
+        return _timed("capture_seconds", load_group, group)
+
+    def load_group(group):
         key = (capture_key, source, norms, digest) if paths else (capture_key, source, norms)
         gated = tuple(i for i in group if _site(i) in getattr(session, "sparrow_gates", {}))
         if p.get("answer_boundary") and not refresh_boundary and not gated and not norms:
@@ -1269,15 +1292,15 @@ def prepare(session, p, cache):
         return reach, values
 
     if paths:
-        axes, factors, residual, clipped = temporal.backfit(
-            session, shift, reference, inputs, p, paths, axis, turns
+        axes, factors, residual, clipped = _timed(
+            "fit_seconds", temporal.backfit, session, shift, reference, inputs, p, paths, axis, turns
         )
         energy = residual.double().square().sum()
     else:
         directions = (axis, axes) if p.get("layer_axes") else None
         contributions = {} if directions or p.get("protect_router") else None
-        factors, residual = backfit(
-            shift, reference, inputs, p,
+        factors, residual = _timed(
+            "fit_seconds", backfit, shift, reference, inputs, p,
             scale=scale if feedback and not encoded_feedback else None,
             deployed=deployed if encoded_feedback else None,
             turns=turns, contributions=contributions, directions=directions,
