@@ -457,8 +457,8 @@ def candidates(study, trials, session, scorer, seed, limit, config):
                     remember(study.get_trials(deepcopy=False)[-1])
 
 
-def _complementary_donors(base, pool, anchor, results, limit):
-    """Promote one independent sum, then compare coverage at matched gain."""
+def _complementary_donors(base, pool, anchor, first, results, limit):
+    """Try independent and partially overlapping sums before expanding coverage."""
     scores = {t.number: t.value for t in observations(base)}
     sites = deployed_sites(anchor.user_attrs)
     evidence = [r for r in results if r["trial"] == anchor.number]
@@ -482,6 +482,12 @@ def _complementary_donors(base, pool, anchor, results, limit):
         )
         if preferred is not None:
             yield preferred, 1.0
+
+        # Compare the leading pair at two gains before a long coverage sweep.
+        # Shared writers interact, but each edit also contributes unique sites.
+        other = active[first.number]
+        if first.values[0] > 0 and sites & other and sites - other and other - sites:
+            yield first, .5
 
     best = 0
     for donor in sorted(donors, key=lambda d: (-scores[d.number], -coverage(d))):
@@ -595,12 +601,12 @@ def _additive(base, results, limit):
             for gain in gains:
                 if gain == 1.0 and key == promoted:
                     continue
-                if gain != .25 or (a.number, d.number) not in probed:
+                if (a.number, d.number, gain) not in probed:
                     yield proposal(a, d, gain, True)
                 if group == "sparrow" and not probed:
-                    probed.add((a.number, d.number))
-                    for donor, start in _complementary_donors(base, pool, a, anchors, limit):
-                        pair = a.number, donor.number
+                    probed.add((a.number, d.number, gain))
+                    for donor, start in _complementary_donors(base, pool, a, d, anchors, limit):
+                        pair = a.number, donor.number, start
                         if start == 1.0:
                             promoted = frozenset((a.user_attrs["digest"], donor.user_attrs["digest"]))
                             early = proposal(a, donor, start, True)
@@ -608,9 +614,12 @@ def _additive(base, results, limit):
                             yield early
                         elif pair not in probed:
                             probed.add(pair)
-                            yield proposal(a, donor, .25, True)
+                            early = proposal(a, donor, start, True)
+                            if start == .5:
+                                early["composition"]["partial_overlap"] = True
+                            yield early
                 if (gain != 1.0 and "parent" not in anchor
-                        and (gain != .25 or (d.number, a.number) not in probed)):
+                        and (d.number, a.number, gain) not in probed):
                     yield proposal(d, a, gain, True)
 
     def tokens():

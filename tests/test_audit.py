@@ -383,7 +383,8 @@ def test_audit_preserves_total_and_refinement_attempts():
     assert data["completed"] == len(report["trials"])
 
 
-def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch, partial):
     from unittest.mock import Mock
     from lucid2.infra.hub import PeriodicDiagnostics
 
@@ -396,6 +397,13 @@ def test_sparrow_diagnostic_upload_excludes_capture_digest(monkeypatch):
         donor=dict(fit="sparrow", gate=.3, writers=[[2, 0]]),
         requested_gain=1., gain=.5, disjoint=True,
     )
+    if partial:
+        p = row["parameters"]
+        p["writers"].append([3, 0])
+        spec = p["composition"]
+        spec.pop("disjoint")
+        spec["donor"]["writers"].append([3, 0])
+        spec.update(requested_gain=.5, gain=.25, partial_overlap=True)
     row["window_source"] = 0
     row["gate_probes"] = [dict(gate=.15, mean_kl=.2, digest="over")]
     row["audit"]["sparrow_timing"] = dict(capture_seconds=1., fit_seconds=2.)

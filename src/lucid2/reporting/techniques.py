@@ -268,6 +268,8 @@ def trial_techniques(trial):
             yield "Refinements", "SPARROW additive refinement"
             if "anchor_gain" in p["composition"]:
                 yield "Refinements", "KL-guided SPARROW pairing"
+            if p["composition"].get("partial_overlap"):
+                yield "Refinements", "early SPARROW pairing on partially overlapping writers"
             if p["composition"].get("disjoint"):
                 yield "Refinements", "early SPARROW pairing on disjoint writers"
             if {p["fit"], p["composition"]["donor"]["fit"]} == {"sparrow", "joint"}:

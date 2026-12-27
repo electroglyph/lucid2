@@ -1828,6 +1828,9 @@ def test_disjoint_sparrow_pair_early_gain_selection_and_resume():
     for spec in initial[:2]:
         history.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": spec}))
     assert proposals() == initial[2:]
+    assert initial[2]["partial_overlap"] and initial[2]["requested_gain"] == .5
+    history.append(NS(state=NS(name="COMPLETE"), user_attrs={"composition": initial[2]}))
+    assert proposals() == initial[3:]
     history.clear()
     trials[3].values = (7 / 16, .002)
     assert proposals()[1]["donor_trial"] == 3
@@ -2094,3 +2097,38 @@ def test_unopened_refinement_does_not_claim_later_base_trial(tmp_path, monkeypat
     assert history[2].state.name == "FAIL"
     assert history[2].user_attrs.get("phase") != "composition"
     assert history[3].user_attrs["phase"] == "composition"
+
+
+def test_half_gain_for_leading_partial_overlap_precedes_extra_coverage():
+    from lucid2.search.composition import _additive
+    from lucid2.reporting.techniques import trial_techniques
+
+    # A broad donor overlaps the anchor, a second donor is independent,
+    # and a weaker alternative adds even more sites.
+    trials = [
+        row(i, [[j, 1] for j in sites], score, .02)
+        for i, (sites, score) in enumerate([
+            ([4, 6], .95), ([6, 7, 8], .9), ([9], .8), ([4, 7, 8, 9], .75),
+        ])
+    ]
+    for t in trials:
+        t.user_attrs["parameters"].update(fit="sparrow", gate=.3)
+
+    def proposals():
+        return list(_additive(trials, [dict(trial=0, matches=95)], .06))
+
+    choices = proposals()
+    specs = [p["composition"] for p in choices]
+    assert [(s["donor_trial"], s["gain"]) for s in specs[:3]] == [(1, .25), (2, 1.), (1, .5)]
+    assert specs[2]["partial_overlap"]
+    assert specs[2]["requested_gain"] == .5
+    assert sum(s["anchor_trial"] == 0 and s["donor_trial"] == 1 and s["gain"] == .5 for s in specs) == 1
+    assert any(s["anchor_trial"] == 1 and s["donor_trial"] == 0 and s["gain"] == .5 for s in specs)
+    label = ("Refinements", "early SPARROW pairing on partially overlapping writers")
+    assert label in list(trial_techniques({"parameters": choices[2]}))
+    assert label not in list(trial_techniques({"parameters": choices[0]}))
+
+    # A failed writer can remove the overlap or the anchor's only unique site.
+    for site in (4, 6):
+        trials[0].user_attrs["writer_stats"] = {f"{site}.1": {"skipped": True}}
+        assert not any(p["composition"].get("partial_overlap") for p in proposals())

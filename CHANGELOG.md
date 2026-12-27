@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.23
+
+- Try half gain earlier for the first SPARROW pair when the two edits share active writers and each adds distinct writers. The trial budget, KL checks and ranking are unchanged.
+- Start a fresh study for composition-capable SPARROW plans. Continue existing studies with their original release.
+
 ## 0.17.22
 
 - Recognize regression writer limits enforced after encoding when choosing local and endpoint comparisons. Exclude skipped writers. An encoding adjustment alone does not prove that different strengths deploy identical weights.

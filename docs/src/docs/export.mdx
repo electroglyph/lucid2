@@ -76,6 +76,7 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 | `parameters.rendering`, `turn_weight` | Optional generated calibration and the reference multiplier for final turns. Replay regenerates calibration inputs from stock. |
 | `parameters.composition.fold` | Earlier fold stages, in replay order. Each stage must contain its parent digest and a finite positive gain. An empty list marks the first fold. The current stage uses `anchor_digest` and `gain` in the composition. |
 | `fold_version` | Version 3 shares a correction per block and preserves requested router protection. Earlier fold protocols are incompatible with the current runner. |
+| `parameters.composition.partial_overlap` | True for the early half-gain request on partially overlapping SPARROW writers. The flag records scheduling only. Check `gain` for the deployed multiplier after KL checks. |
 | `parameters.composition.disjoint` | The scheduler promoted this SPARROW pair because the deployed writer sets were disjoint. Replay uses the recorded final `gain`, which can be below the requested 1. |
 | `parameters.composition.donor.fit` | The second fit when two edits were added. Either or both components can use SPARROW. |
 | `sparrow_stats`, `donor_sparrow_stats` | Capture measurements for each SPARROW component. Check `writer_stats` for skipped writers when comparing the requested window with the deployed edit. |
