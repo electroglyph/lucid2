@@ -257,3 +257,63 @@ def test_sparrow_direction_compares_against_same_compliance_leader():
     plan = [trials[0].user_attrs["parameters"]]
     q, _ = sparrow_choices(plan, observations(trials), .05)
     assert q and q["reference_weight"] > 20.
+
+
+@pytest.mark.parametrize("cost", [.05, .12, .049])
+def test_gp_regularizes_only_toward_eligible_edits(monkeypatch, cost):
+    from lucid2.search import sampler
+
+    plan = [dict(fit="convolution", writers=[[1, 0]], source=1, location=0, strength=1.)]
+    trial = NS(number=0, values=[1., cost],
+               user_attrs=dict(parameters=plan[0], mean_kl=cost))
+    anchors = []
+
+    def capture(params, leader, space, evidence):
+        anchors.append(leader)
+        return params
+
+    monkeypatch.setattr(sampler, "regularize", capture)
+    assert next(sampler.proposals(plan, observations([trial]), 17, max_kld=.05))
+    assert anchors == (plan if cost < .05 else [])
+
+
+@pytest.mark.parametrize("rejected", [0, 1])
+def test_stream_sampler_accounts_for_unscored_rejections(rejected):
+    from lucid2.search.sampler import proposals
+    from lucid2.search.schedule import regression_window
+
+    plan = [dict(regression_window(i, [i]), location=i, input_fit="displacement")
+            for i in range(2)]
+    attempts = [NS(number=0, user_attrs={"rejected": [plan[rejected]]})]
+    proposal = next(proposals(plan, [], 3, parallel=True, max_kld=.05, attempts=attempts))
+    assert proposal["location"] == 1 - rejected
+
+
+def test_matched_boundary_neighbor_keeps_tuned_controls():
+    from lucid2.search.sampler import sparrow_choices
+
+    plan = [dict(fit="sparrow", location=i, source=8, span=n, passes=1,
+                 writers=[[8-j, 0] for j in range(n)], answer_boundary=True,
+                 window_limit=.6, column_fraction=.075, ridge=1., reference_weight=64.,
+                 strength=1.5, gate=.3, slide=1.) for i, n in enumerate((2, 3))]
+    tuned = dict(plan[0], window_limit=.39, column_fraction=.11, layer_axes=True)
+    trial = NS(number=0, values=[1., .02], user_attrs=dict(parameters=tuned, mean_kl=.02))
+    q, _ = sparrow_choices(plan, observations([trial]), .05)
+    assert q == dict(tuned, location=1, span=3, writers=plan[1]["writers"])
+    ordinary = {k: v for k, v in plan[1].items()
+                if k not in ("window_limit", "column_fraction", "answer_boundary", "slide")}
+    ordinary.update(passes=2, ridge=.01)
+    q, _ = sparrow_choices([plan[0], ordinary], observations([trial]), .05)
+    assert not {"layer_axes", "window_limit", "column_fraction"} & q.keys()
+
+
+@pytest.mark.parametrize("perfect_kl,leader", [(.04, 1), (.05, 0)])
+def test_matched_slide_moves_follow_best_eligible_setting(perfect_kl, leader):
+    from lucid2.search.sparrow_refine import refine
+
+    rows = observations([edit(0, .94, .001, [8, 7], slide=.6),
+                         edit(1, 1., perfect_kl, [8, 7], slide=1., location=0),
+                         edit(2, .7, .005, [8, 7], slide=.5, location=0)])
+    q, n, reason = refine(rows, rows, .05)
+    assert (n, reason) == (leader, "slide_step")
+    assert q["slide"] != rows[n].user_attrs["parameters"]["slide"]

@@ -576,6 +576,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         )
         if neighbor is not None:
             keys = ("strength", "gate", "reference_weight", "projection", "slide", "benign_null")
+            if "window_limit" in neighbor and "window_limit" in anchor:
+                keys += ("window_limit", "column_fraction", "layer_axes")
             matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
             if anchor.get("passes") == 2 and not anchor.get("clip_feedback"):
                 matched.pop("clip_feedback", None)
@@ -663,10 +665,11 @@ def proposals(
         if fit in history:
             history[fit].append(t)
 
-    # Rejected attempts consume effort without adding synthetic GP measurements.
+    # Include rejections from pruned attempts in both fit and window allocation.
+    allocation_history = completed if attempts is None else attempts
     failures = Counter(
         p["fit"]
-        for t in (completed if attempts is None else attempts)
+        for t in allocation_history
         for p in t.user_attrs.get("rejected", ())
         if "parent" not in p and "companion" not in p
     )
@@ -698,7 +701,7 @@ def proposals(
             or (fit == "regression" and (parallel or projections))
         ):
             windows = stream_windows(
-                choices, history[fit], seed, attempts=completed, limit=max_kld
+                choices, history[fit], seed, attempts=allocation_history, limit=max_kld
             )
         missed = set()
         if not windows and max_kld is not None:
@@ -845,7 +848,7 @@ def proposals(
                     # a feasible deployment whenever one has been measured.
                     anchors = [
                         t for t in anchors if t.user_attrs["mean_kl"] < max_kld
-                    ] or anchors
+                    ]
                 evidence = len(rows)
                 if fit == "principal":
                     evidence = len(anchors)
@@ -859,13 +862,14 @@ def proposals(
                     if local:
                         anchors = local
                         evidence = len(local)
-                leader = max(anchors, key=screening_rank)
-                params = regularize(params, leader.user_attrs["parameters"], space, evidence)
+                if anchors:
+                    leader = max(anchors, key=screening_rank)
+                    params = regularize(params, leader.user_attrs["parameters"], space, evidence)
             if not windows:
                 if not attempt and params["location"] in missed:
                     alternative = next(
                         stream_windows(
-                            choices, history[fit], seed, attempts=completed, limit=max_kld
+                            choices, history[fit], seed, attempts=allocation_history, limit=max_kld
                         )
                     )
                     params["location"] = alternative["location"]

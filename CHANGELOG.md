@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.19
+
+- Preserve tuned SPARROW norm limits, column fractions and residual direction settings between compatible answer boundary windows. Refine slide settings from the highest eligible match rate, with lower KL breaking ties.
+- Include rejected windows from pruned attempts when scheduling later proposals. Keep over-limit observations in the Gaussian process without pulling suggestions toward an ineligible edit.
+- Start a fresh study for the revised scheduler. Use the original version for older journals.
+
 ## 0.17.18
 
 - Keep the highest eligible compliance at each SPARROW location when reusing writers. Use the same order for cross-method window transfers, matched directions and continuous tuning anchors. Lower KL breaks ties.

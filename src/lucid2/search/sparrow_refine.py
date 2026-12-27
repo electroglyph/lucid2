@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
-from .balance import deployed_sites, observations, omission_evidence, prune_pairs
+from .balance import deployed_sites, observations, omission_evidence, prune_pairs, screening_rank
 from .finalists import Finalists, select
 from .sampler import proposal_key
 
@@ -191,7 +191,9 @@ def _slide(t, rows, limit):
     peers = [r for r in rows if r.number != t.number and
              r.user_attrs["parameters"].get("location") == p.get("location") and
              {k: v for k, v in r.user_attrs["parameters"].items() if k != "slide"} == fixed]
-    if not peers:
+    # A weaker third point must not make a losing slide look like a leader.
+    if not peers or any(r.user_attrs["mean_kl"] < limit and screening_rank(r) > screening_rank(t)
+                        for r in peers):
         return
     if "slide" not in p:
         # Recover a failed first slide without assuming the gated baseline
@@ -204,7 +206,7 @@ def _slide(t, rows, limit):
     x = p["slide"]
     for r in sorted(peers, key=lambda r: abs(x - r.user_attrs["parameters"].get("slide", 0.))):
         y = r.user_attrs["parameters"].get("slide", 0.)
-        if r.user_attrs["mean_kl"] < limit and r.value >= t.value:
+        if r.user_attrs["mean_kl"] < limit and screening_rank(r) == screening_rank(t):
             continue
         # A gated request and a constant slide are different targets. Only
         # interpolate between two measured constant displacements.

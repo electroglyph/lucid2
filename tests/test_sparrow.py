@@ -2077,3 +2077,35 @@ def test_boundary_winner_cannot_expand_past_hard_limit(monkeypatch, field, limit
         sparrow.validate(s, candidate)
     space = FloatDistribution(.01, limit, log=True)
     assert adaptive_range(field, space, [row], .05).high == limit
+
+
+def test_tuned_boundary_neighbor_deploys_and_replays(monkeypatch):
+    from lucid2.search.balance import Observation
+    from lucid2.search.replay import replay
+    from lucid2.search.sampler import proposals
+
+    s = fixture(monkeypatch)
+    s.local.model.append(Block())
+    s.local.tokenizer._lucid2_answer_prefix = "fixture"
+    monkeypatch.setattr(
+        engine.scan, "measure", lambda *a: {i: {0: {"kind": "clean"}} for i in range(3)}
+    )
+    s = engine.Session(s.local, s.good, s.bad)
+    plan = [p for p in locations(s) if "window_limit" in p]
+    base = next(p for p in plan if len(p["writers"]) == 3)
+    anchor = dict(base, layer_axes=True, column_fraction=.75, window_limit=.31)
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+    original = s.apply(anchor)
+    s.restore()
+    history = [Observation(0, dict(parameters=anchor, mean_kl=.02, digest=original), 1., .5)]
+    candidate = next(proposals(plan, history, 23, max_kld=.05))
+    assert candidate["writers"] != anchor["writers"]
+    for key in ("layer_axes", "column_fraction", "window_limit"):
+        assert candidate[key] == anchor[key]
+    digest = s.apply(candidate)
+    row = dict(parameters=candidate, sparrow_stats=s.sparrow_stats.copy())
+    s.restore()
+    assert digest and digest != original and replay(s, row) == digest
+    s.restore()
+    for key, weight in s.local.model.state_dict().items():
+        assert torch.equal(weight, stock[key])
