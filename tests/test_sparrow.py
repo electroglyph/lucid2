@@ -84,9 +84,9 @@ class Block(torch.nn.Module):
         return x + self.self_attn.o_proj(x)
 
 
-def fixture(monkeypatch, padding="left", batch_size=2, enabled=True):
+def fixture(monkeypatch, padding="left", batch_size=2, enabled=True, *, depth=2):
     torch.manual_seed(9)
-    model = torch.nn.Sequential(Block(), Block())
+    model = torch.nn.Sequential(*(Block() for _ in range(depth)))
     model.save_pretrained = lambda path: torch.save(model.state_dict(), path / "state")
     calls = []
     settings = Settings(sparrow=enabled, reasoning_calibration=False)
@@ -114,7 +114,7 @@ def fixture(monkeypatch, padding="left", batch_size=2, enabled=True):
         tokenizer=NS(save_pretrained=lambda path: None),
     )
     monkeypatch.setattr(
-        engine.scan, "measure", lambda *a: {i: {0: {"kind": "clean"}} for i in range(2)}
+        engine.scan, "measure", lambda *a: {i: {0: {"kind": "clean"}} for i in range(depth)}
     )
     return engine.Session(local, ["1", "2", "2"], ["3", "5", "4"])
 
@@ -493,6 +493,55 @@ def test_sparrow_additive_orders_and_replay(monkeypatch, tmp_path, disjoint):
     s.restore()
     trials[1].values = (1., .1)
     assert not list(_additive(trials, [{"trial": 0, "matches": 10}], .1))
+
+
+@pytest.mark.parametrize("reject_half", [False, True])
+def test_partial_overlap_sparrow_deployment(monkeypatch, reject_half):
+    from lucid2.search.composition import _additive, deploy
+    from lucid2.search.replay import replay
+
+    session = fixture(monkeypatch, depth=3)
+
+    def weights():
+        return [w.detach().clone() for w in session.local.model.parameters()]
+
+    stock = weights()
+    windows = locations(session)
+    trials, edits = [], []
+    for i in range(2):
+        sites = [[i + 1, 0], [i, 0]]
+        p = next(q for q in windows if q["fit"] == "sparrow" and q["writers"] == sites)
+        digest = session.apply(p)
+        edits.append(weights())
+        trials.append(NS(number=i, values=(1 - i / 10, .02), user_attrs=dict(
+            parameters=p, digest=digest, writer_stats=session.writer_stats,
+        )))
+        session.restore()
+
+    proposals = _additive(trials, [dict(trial=0, matches=10)], .06)
+    seen = {t.user_attrs["digest"] for t in trials}
+    measurements = iter([.02, .07 if reject_half else .03])
+    for gain in (.25, .5):
+        params = next(proposals)
+        spec = params["composition"]
+        assert spec["requested_gain"] == gain
+        assert bool(spec.get("partial_overlap")) == (gain == .5)
+        record = dict(parameters=params)
+        trial = NS(set_user_attr=record.__setitem__)
+        measured = deploy(session, trial, params, .06, lambda: ([], {"raw": next(measurements)}), seen)
+        if reject_half and gain == .5:
+            # Backtracking lands on the already screened quarter-gain digest.
+            assert measured is None
+            assert record["skip_reason"] == "Unchanged or duplicate composition"
+        else:
+            assert measured is not None
+            for a, b, original, actual in zip(*edits, stock, weights(), strict=True):
+                assert torch.equal(actual, a + gain * (b - original))
+            session.restore()
+            assert replay(session, record) == record["digest"]
+            session.restore()
+        assert not session.original
+        assert all(torch.equal(a, b) for a, b in zip(stock, weights(), strict=True))
 
 
 def test_nearly_cancelling_streams_still_clip():
