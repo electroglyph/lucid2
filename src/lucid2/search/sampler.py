@@ -58,6 +58,13 @@ WINDOW_DEFAULTS = {
 }
 
 
+def fit_parameters(p):
+    """Separate the SPARROW fit from the enclosing window used for replay."""
+    if p.get("fit") == "sparrow" and "writers" in p:
+        return {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
+    return p
+
+
 def proposal_key(p):
     """Compare singles and companions using the effective backend defaults."""
 
@@ -72,7 +79,7 @@ def proposal_key(p):
             if k not in defaults or v != defaults[k]
         }
 
-    canonical = normalize(p)
+    canonical = normalize(fit_parameters(p))
     if "companion" in p:
         canonical["companion"] = normalize(p["companion"])
     return json.dumps(canonical, sort_keys=True)
@@ -458,12 +465,9 @@ def _sparrow_direction(leader, rows, limit):
     return None
 
 
-TOKEN_OPTIONS = ("layer_axes", "protect_router", "slide", "benign_null", "rendering", "turn_weight", "gain_aware", "post_norm")
-
-
 def token_family(p):
     return (
-        p.get("layer_axes"), p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
+        p.get("passes"), p.get("layer_axes"), p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
         p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("answer_boundary"), "window_limit" in p,
         p.get("gain_aware"), p.get("post_norm"), "slide" in p, "benign_null" in p,
         tuple(map(tuple, p["writers"])) if p.get("subset") else None,
@@ -476,6 +480,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     best = {}
     stalls = Counter()
     attempted = Counter()
+    full_attempts = set()
     totals = Counter()
     failed = set()
     # Only completed observations have normalized rewards. Replay rejections
@@ -486,6 +491,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             if rejected["fit"] == "sparrow" and "parent" not in rejected:
                 failed.add(proposal_key(rejected))
                 loc = rejected["location"]
+                if "subset" not in rejected:
+                    full_attempts.add(loc)
                 attempted[loc] += 1
                 stalls[loc] += 1
         trial = entry if completed is None else completed.get(entry.number)
@@ -493,6 +500,8 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             continue
         attrs = trial.user_attrs
         loc = attrs["parameters"]["location"]
+        if "subset" not in attrs["parameters"]:
+            full_attempts.add(loc)
         attempted[loc] += 1
         if limit is not None and attrs["mean_kl"] >= limit:
             stalls[loc] += 1
@@ -571,7 +580,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
                     abs(p["source"] - anchor["source"]), p["location"])
 
         neighbor = min(
-            (p for p in choices if p["location"] not in attempted and center & sites(p)),
+            (p for p in choices if p["location"] not in full_attempts and center & sites(p)),
             key=distance, default=None,
         )
         if neighbor is not None:
@@ -588,16 +597,10 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     for k in leaders:
         if k not in by_location:
             continue
-        base = by_location[k]
-        if base.get("clip_feedback") and not best[k].user_attrs["parameters"].get("clip_feedback"):
-            base = {name: v for name, v in base.items() if name != "clip_feedback"}
-        leader = best[k].user_attrs["parameters"]
-        if leader.get("subset"):
-            base = dict(base, writers=leader["writers"], subset=leader["subset"])
-            for flag in ("stream_probe", "temporal"):
-                if flag not in leader:
-                    base.pop(flag, None)
-        ordered.append({**base, **{key: leader[key] for key in TOKEN_OPTIONS if key in leader}})
+        # A retained window can move to a location with different defaults
+        # (e.g. two passes or a capped solve on one remaining writer).
+        # Start from the validated leader and resample only active controls.
+        ordered.append(best[k].user_attrs["parameters"].copy())
     ordered.extend(sorted(
         (p for p in choices if p["location"] not in best),
         key=lambda p: attempted[p["location"]],

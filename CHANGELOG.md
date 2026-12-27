@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.26
+
+- Preserve SPARROW fit settings when tuning retained writers at a different source. Separate sampler observations by pass count.
+- Keep full windows available after partial probes. Skip repeated subset proposals that change only the enclosing window.
+- Start a fresh SPARROW study. Resume older studies with their original release.
+
 ## 0.17.25
 
 - Balance distant SPARROW probes across writer families, token modes and window widths. Repeated tuning of the same writer set counts once per family and mode.

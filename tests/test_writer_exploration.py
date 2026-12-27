@@ -226,3 +226,103 @@ def test_flat_results_cover_both_token_modes_and_writer_families(monkeypatch):
         assert {bool(p.get("answer_boundary")) for p in group} == {False, True}
         assert len({p["span"] for p in group}) >= 2
     assert any(p["span"] > 4 for p in probes)
+
+
+def test_rejected_source_is_not_retried_with_a_larger_enclosure():
+    from lucid2.search.sparrow_refine import explore_window
+    from lucid2.search.sampler import proposal_key
+
+    session = decoder(15, 8)
+    plan = list(inventory(session))
+    order = list(range(8, 15)) + list(range(8))
+    done = observations([trial(0, window(6, [6, 5], 0), .9, phase_reason="writer_explore"),
+                         trial(1, window(4, [4, 3], 1), .6)])
+    first, _, _ = explore_window(session, plan, order, done, done, set(), .06)
+    done[-1].user_attrs["rejected"] = [first]
+    second, parent, reason = explore_window(session, plan, order, done, done, {proposal_key(first)}, .06)
+    assert reason == "source_compare" and parent == 0
+    assert first["source"] == 8 and second["source"] == 9
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_tuning_reanchored_single_writer_preserves_fit(boundary):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sparrow_refine import explore_window
+    from lucid2.search.sampler import proposals, sparrow_choices, token_family
+
+    session = decoder(12, 6)
+    plan = list(inventory(session))
+    parent = next(p for p in plan if p["writers"] == [[7, 0], [6, 0]]
+                  and bool(p.get("answer_boundary")) == boundary)
+    retained = dict(parent, writers=[[6, 0]], subset=parent["writers"])
+    retained.pop("clip_feedback", None)
+    if boundary:
+        retained["layer_axes"] = True
+    sparrow.validate(session, retained)
+    done = observations([trial(0, parent, .6, phase_reason="writer_explore"),
+                         trial(1, retained, .9, phase_reason="writer_prune")])
+    order = [6] + [i for i in range(12) if i != 6]
+    q, anchor, reason = explore_window(session, plan, order, done, done, set(), .06)
+    assert (q["source"], anchor, reason) == (6, 1, "source_compare")
+    rows = observations([trial(2, q, 1., phase_reason=reason)])
+    _, windows = sparrow_choices(plan, rows, .06)
+    base = next(windows)
+    sparrow.validate(session, base)
+    assert base["passes"] == q["passes"]
+    assert base.get("window_limit") == q.get("window_limit")
+    assert token_family(q) != token_family(next(w for w in plan if w["location"] == q["location"]))
+    sampled = next(proposals([base for base in plan if base["location"] == q["location"]],
+                             rows, 11, max_kld=.06))
+    sparrow.validate(session, sampled)
+    assert token_family(sampled) == token_family(q)
+
+
+def test_shared_probe_keeps_full_window_after_subset():
+    full = window(8, [8, 7, 6], 0)
+    retained = dict(full, writers=full["writers"][2:], subset=full["writers"])
+    done = observations([trial(0, window(3, [3, 2], 1), .8),
+                         trial(1, retained, .7, phase_reason="source_compare")])
+    other = observations([trial(2, dict(full, fit="joint"), .9)])
+    assert schedule.shared_window([full], done, other, .06, coverage=False) == (full, 2)
+
+
+def test_sampler_neighbor_still_considers_enclosing_window():
+    from lucid2.search.sampler import sparrow_choices
+
+    full = window(8, [8, 7, 6], 0)
+    retained = dict(full, writers=full["writers"][2:], subset=full["writers"])
+    rows = observations([trial(0, retained, .9, phase_reason="source_compare")])
+    neighbor, _ = sparrow_choices([full], rows, .06)
+    assert neighbor == full
+
+
+def test_same_source_and_retained_writers_identify_one_fit():
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key
+
+    session = decoder(12, 8)
+    plan = list(inventory(session))
+    direct = next(w for w in plan if w["source"] == 8 and w.get("branches") == "mixed"
+                  and w.get("answer_boundary") and w["span"] == 2)
+    larger = next(w for w in plan if w["source"] == 8 and w.get("branches") == "mixed"
+                  and w.get("answer_boundary") and w["span"] == 4)
+    subset = dict(larger, subset=larger["writers"], writers=direct["writers"])
+    sparrow.validate(session, subset)
+    assert proposal_key(subset) == proposal_key(direct)
+    assert proposal_key(subset) != proposal_key(larger)
+    assert proposal_key(subset) != proposal_key(dict(direct, gate=.15))
+
+
+def test_matched_probes_recognize_equivalent_enclosures():
+    from lucid2.search.sparrow_refine import flat_gain, gate_anchor, _slide
+
+    direct = window(8, [8, 7], 0)
+    larger = window(8, [8, 7, 6], 1)
+    retained = dict(larger, subset=larger["writers"], writers=direct["writers"])
+    stats = {"feedback_clipped": 4}
+    rows = observations([trial(0, direct, .9, sparrow_stats=stats),
+                         trial(1, dict(retained, slide=.75), .9, sparrow_stats=stats)])
+    assert gate_anchor(dict(retained, gate=.15), rows, .06) == rows[0]
+    assert flat_gain(rows[0], rows, .06)
+    better = observations([trial(0, direct, .9), trial(1, dict(retained, slide=.75), .5)])
+    assert list(_slide(better[0], better, .06))

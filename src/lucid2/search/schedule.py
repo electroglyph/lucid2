@@ -1384,7 +1384,7 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
         p = t.user_attrs["parameters"]
         # A stream probe can change source without matching a planned
         # window. Its score is valid, but it covers no plan index.
-        if "location" in p:
+        if "location" in p and not (p["fit"] == "sparrow" and "subset" in p):
             screened.add((p["fit"], p["location"]))
         if t.user_attrs.get("window_source") == leader.number:
             borrowed.add(p["fit"])

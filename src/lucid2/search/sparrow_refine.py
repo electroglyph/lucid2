@@ -7,7 +7,7 @@ from math import exp, isfinite, isqrt, sqrt
 
 from .balance import relaxed_gate, deployed_sites, observations, omission_evidence, prune_pairs, screening_rank
 from .finalists import Finalists, select
-from .sampler import proposal_key
+from .sampler import fit_parameters, proposal_key
 
 
 def _capped(t):
@@ -20,13 +20,14 @@ def flat_gain(t, rows, limit):
     """A matched capped gain comparison failed to improve either objective."""
     if not _capped(t) or t.user_attrs["mean_kl"] >= limit:
         return False
-    p = t.user_attrs["parameters"]
+    p = fit_parameters(t.user_attrs["parameters"])
     for other in rows:
         if other is t or not _capped(other) or other.user_attrs["mean_kl"] >= limit:
             continue
         q = other.user_attrs["parameters"]
-        if q.get("location") != p.get("location") or other.score != t.score:
+        if q.get("source") != p.get("source") or other.score != t.score:
             continue
+        q = fit_parameters(q)
         for k in ("strength", "slide"):
             if k in q and k in p and q[k] != p[k] and dict(q, **{k: p[k]}) == p:
                 higher, lower = (t, other) if p[k] > q[k] else (other, t)
@@ -307,7 +308,7 @@ def gate_anchor(p, done, limit):
     closest = None
     for t in done:
         q = t.user_attrs["parameters"]
-        if (q["location"] != p["location"] or q["gate"] <= p["gate"]
+        if (q.get("source") != p.get("source") or q["gate"] <= p["gate"]
                 or t.user_attrs["mean_kl"] >= limit or "parent" in q):
             continue
         if proposal_key(dict(q, gate=p["gate"])) != key:
@@ -406,10 +407,14 @@ def _slide(t, rows, limit):
     p = t.user_attrs["parameters"]
     if flat_gain(t, rows, limit):
         return
-    fixed = {k: v for k, v in p.items() if k != "slide"}
+
+    def fixed(q):
+        return {k: v for k, v in fit_parameters(q).items() if k != "slide"}
+
+    controls = fixed(p)
     peers = [r for r in rows if r.number != t.number and
-             r.user_attrs["parameters"].get("location") == p.get("location") and
-             {k: v for k, v in r.user_attrs["parameters"].items() if k != "slide"} == fixed]
+             r.user_attrs["parameters"].get("source") == p.get("source") and
+             fixed(r.user_attrs["parameters"]) == controls]
     # A weaker third point must not make a losing slide look like a leader.
     if not peers or any(r.user_attrs["mean_kl"] < limit and screening_rank(r) > screening_rank(t)
                         for r in peers):
@@ -573,7 +578,7 @@ def refine(done, history, limit, *, session=None, plan=()):
         # Discount repeatedly visited parents without forcing a sweep of weak fits.
         return -t.value / sqrt(1 + visits[t.number] / sqrt(len(rows))), t.number
 
-    slide_windows = {t.user_attrs["parameters"].get("location") for t in rows
+    slide_sources = {t.user_attrs["parameters"].get("source") for t in rows
                      if "slide" in t.user_attrs["parameters"]}
     for t in sorted(rows, key=priority):
         p = t.user_attrs["parameters"]
@@ -585,7 +590,7 @@ def refine(done, history, limit, *, session=None, plan=()):
                     and (session is None or getattr(session, "memory", None))):
                 groups["memory_gain"].append((t, _memory(t, parent, limit)))
         elif t.user_attrs["mean_kl"] < limit:
-            if p.get("location") in slide_windows:
+            if p.get("source") in slide_sources:
                 groups["slide_step"].append((t, _slide(t, rows, limit)))
             groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
     for kind in sorted(groups, key=counts.__getitem__):
