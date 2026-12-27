@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import zlib
 from dataclasses import asdict
 from zipfile import BadZipFile, ZipFile
 
@@ -42,14 +43,18 @@ def publication_key(repo, revision, settings, inputs):
 
 
 def _archive(work, row):
+    from lucid2.infra.reproduction import encode, verify_bundle
+
     for path in sorted(work.glob("study-*.zip")):
         if path.is_symlink():
             continue
         try:
             with ZipFile(path) as bundle:
-                if json.loads(bundle.read("s3.json")) == row:
-                    return path
-        except (BadZipFile, KeyError, OSError, ValueError):
+                if encode(json.loads(bundle.read("s3.json"))) != encode(row):
+                    continue
+            verify_bundle(path)
+            return path
+        except (BadZipFile, KeyError, OSError, ValueError, zlib.error):
             continue
     return None
 

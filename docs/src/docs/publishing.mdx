@@ -26,6 +26,8 @@ For unindexed Safetensors checkpoints, each tensor name must occur in only one s
 
 For checksummed packed archives, Lucid2 verifies the staged manifest, weight shards and lookup tables against `SHA256SUMS` before uploading. A missing or mismatched required checksum stops publication. Newly exported archives exclude the generated model card from this check.
 
+On a publication retry, Lucid2 returns an existing study ZIP only when its manifest matches the export, its filename matches the ZIP digest and all member checksums pass. If no archive qualifies, the verified model can still be published and `archive_path` is empty.
+
 Set `resume_only=True` to prevent a fresh search when the journal is missing or empty. An automatic upload retry requires a matching `publication_key`, which identifies the requested source, revision, settings and named inputs. Lucid2 also compares the resolved batch size, startup plan, generation settings and both screening and selection KL limits with the journal. Lucid2 takes the normal resume path if the key is missing, the request changed or the inputs are local. A refinement pool, supplied principal adapter, archive destination, interactive selection or explicit trial also bypasses this shortcut. Use a fresh output directory when exporting again.
 
 ## Link the base model

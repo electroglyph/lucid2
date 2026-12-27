@@ -141,7 +141,8 @@ def _verify_members(bundle, stage=None, *, token=None):
     with ZipFile(bundle) as archive:
         checks = json.loads(archive.read("checksums.json"))
         if (
-            sorted(archive.namelist()) != sorted([*checks, "checksums.json"])
+            not isinstance(checks, dict)
+            or sorted(archive.namelist()) != sorted([*checks, "checksums.json"])
             or not {"s3.journal", "s3.json", "run.json"} <= checks.keys()
         ):
             raise ValueError("Unexpected archive contents")
@@ -162,8 +163,8 @@ def _verify_members(bundle, stage=None, *, token=None):
                 path.write_bytes(data)
 
 
-def publish(bundle, repo, *, token=None, api=None, private=False):
-    """One upload commit, independent of the model repository and visibility."""
+def verify_bundle(bundle, *, token=None):
+    """Check the content address and every member before reusing a study ZIP."""
     bundle = Path(bundle)
     if (
         not re.fullmatch(r"study-[0-9a-f]{64}\.zip", bundle.name)
@@ -171,6 +172,12 @@ def publish(bundle, repo, *, token=None, api=None, private=False):
     ):
         raise ValueError("Expected a verified Lucid2 archive")
     _verify_members(bundle, token=token)
+
+
+def publish(bundle, repo, *, token=None, api=None, private=False):
+    """One upload commit, independent of the model repository and visibility."""
+    bundle = Path(bundle)
+    verify_bundle(bundle, token=token)
     if api is None:
         from huggingface_hub import HfApi
 

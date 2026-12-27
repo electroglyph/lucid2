@@ -105,3 +105,43 @@ def test_archive_retry_checks_current_credentials(tmp_path):
     with pytest.raises(ValueError, match="credential"):
         publish(bundle, "org/run", api=api, token=secret)
     api.create_repo.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["filename", "deflate", "member", "extra", "checks", "types", None])
+def test_publication_retry_only_returns_restorable_study(tmp_path, damage):
+    import json
+    from lucid2.infra.reproduction import build, digest, unpack
+    from lucid2.search.completed import _archive
+
+    (tmp_path / "s3.journal").write_text("fixture")
+    row = {"trial": 1, "study": "test"}
+    bundle = build(tmp_path, row, {}, {})
+    if damage == "filename":
+        bundle = bundle.rename(tmp_path / "study-bad.zip")
+    elif damage == "deflate":
+        with ZipFile(bundle) as archive:
+            info = archive.getinfo("s3.json")
+        # Set the reserved DEFLATE block type in the first compressed byte.
+        data = bytearray(bundle.read_bytes())
+        data[info.header_offset + 30 + len(info.filename) + len(info.extra)] |= 6
+        bundle.write_bytes(data)
+        bundle = bundle.rename(tmp_path / f"study-{digest(data)}.zip")
+    elif damage in ("extra", "member", "checks"):
+        with ZipFile(bundle) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        if damage == "checks":
+            files["checksums.json"] = b"null"
+        else:
+            files["s3.journal" if damage == "member" else "extra"] = b"changed"
+        with ZipFile(bundle, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        bundle = bundle.rename(tmp_path / f"study-{digest(bundle.read_bytes())}.zip")
+    elif damage == "types":
+        row["trial"] = True
+    if damage:
+        assert _archive(tmp_path, row) is None
+    else:
+        assert _archive(tmp_path, row) == bundle
+        restored = unpack(bundle, tmp_path / "out")
+        assert json.loads((restored / "s3.json").read_bytes()) == row
