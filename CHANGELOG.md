@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.21
+
+- Check KL before generation for matched SPARROW gate reductions from the sampler and variant scheduler. Journal the accepted threshold and parent after backtracking.
+- Restore full-token sampler choices when boundary coverage runs out. Skip previously tried overlapping regression recipes when choosing a neighboring window.
+- Use a fresh directory for the corrected KL schedule. Continue older studies with their original release.
+
 ## 0.17.20
 
 - Defer ordinary full-token SPARROW windows when answer-boundary fits repeatedly win on matching sources and deployed writers. Opt-in diagnostics separate input collection and fitting time.

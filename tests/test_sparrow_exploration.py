@@ -325,3 +325,61 @@ def test_failed_gate_changes_next_ordinary_comparison():
     assert gate_pair(observations(trials), trials, .1, set())[0]["gate"] == 0.
     trials[0].user_attrs["gate_probes"] = [dict(gate=0., mean_kl=.2)]
     assert gate_pair(observations(trials), trials, .1, set())[0]["gate"] == .15
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_local_gate_relaxations_backtrack_like_early_comparisons(monkeypatch, boundary):
+    # A single location cannot trigger early gate_pair. The variant scheduler
+    # and two-pass sampler can independently relax this same leader's gate.
+    p = dict(window(0, 1), benign_null=.5, slide=1.)
+    if boundary:
+        p.update(passes=1, answer_boundary=True, writers=[[1, 0]], span=1)
+    study = history([(dict(p, strength=1.), .8, .02), (p, .8, .01)], "refinement")
+    if not boundary:
+        trial = study.ask()
+        trial.set_user_attr("sparrow_attempt", True)
+        study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+    readings = iter([.25, .03])
+    q, attrs = next_edit(monkeypatch, study, [p], probe_kl=lambda _: next(readings))
+    first = .15 if boundary else 0.
+    assert q == dict(p, gate=(first + p["gate"]) / 2)
+    assert attrs["phase_reason"] == "gate_pair" and attrs["sparrow_parent"] == 1
+    assert [r["mean_kl"] for r in attrs["gate_probes"]] == [.25, .03]
+    assert attrs["rejected"] == [dict(p, gate=first)]
+    assert attrs["digest"] == str(q)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_full_token_sampler_returns_when_boundary_coverage_exhausted(monkeypatch, fresh):
+    from lucid2.search import sampler
+
+    plan, rows = [], []
+    for i in range(2):
+        full = dict(window(2*i+1, i+6), gate=0.)
+        boundary = dict(full, location=2*i, passes=1, answer_boundary=True)
+        plan.extend([boundary, full])
+        rows.extend([(boundary, .8, .03), (full, .7, .01)])
+    if fresh:
+        plan.append(dict(window(4, 10), passes=1, answer_boundary=True))
+    # Force coverage collisions so the sampler must supply the next distinct edit.
+    def draw(choices, completed, seed, **kwargs):
+        assert any(not p.get("answer_boundary") for p in choices) == (not fresh)
+        assert len(completed) == (2 if fresh else 4)
+        yield dict(choices[0], strength=2.3)
+
+    monkeypatch.setattr(sampler, "proposals", draw)
+    q, _ = next_edit(monkeypatch, history(rows), plan,
+                     apply=lambda p: str(p) if p["strength"] == 2.3 else None)
+    assert q["strength"] == 2.3
+
+
+def test_sampler_gate_anchor_requires_a_matching_eligible_recipe():
+    from lucid2.search.sparrow_refine import gate_anchor
+
+    p = window(0, 1)
+    rows = [(p, .8, .04), (dict(p, gate=.2), .75, .08),
+            (dict(p, gate=.15), .9, .1), (dict(p, gate=.12, strength=2.), .9, .02)]
+    done = observations(history(rows).trials)
+    assert gate_anchor(dict(p, gate=.1), done, .1).number == 1
+    assert gate_anchor(dict(p, gate=.1, slide=1.), done, .1) is None
+    assert gate_anchor(dict(p, gate=.4), done, .1) is None

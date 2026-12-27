@@ -750,13 +750,15 @@ def regression_probe(done, plan, limit, tried):
         sites = set(map(tuple, p["writers"]))
         nearby = []
         for window in plan:
+            if borrowed:
+                break
             if window["fit"] != "regression" or "update_limit" not in window:
                 continue
             other = set(map(tuple, window["writers"]))
             if sites & other and sites != other:
                 nearby.append((len(sites ^ other), window["location"], window))
-        if nearby:
-            window = min(nearby)[2]
+        # A closer window may already have been screened or rejected.
+        for _, _, window in sorted(nearby):
             # Keep the discovered source, center and supported edge coordinates.
             q = dict(window)
             for name, value in p.items():
@@ -772,9 +774,12 @@ def regression_probe(done, plan, limit, tried):
 
     # A rejected or losing midpoint must not generate an endless bisection.
     explored = set()
+    borrowed = False
     for t in done:
         if t.user_attrs.get("regression_parent") == leader.number:
             q = t.user_attrs["parameters"]
+            if t.user_attrs.get("phase_reason") == "regression_neighbor":
+                borrowed = True
             if t.user_attrs.get("phase_reason") == "regression_limit":
                 explored.add(q["update_limit"] > p["update_limit"])
     for q, reason in moves():
@@ -1585,6 +1590,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             elif initial_branches(done, plan[cursor:], max_kld if adaptive else None):
                 reason = "coverage"
             planned = reason in ("coverage", "improving")
+        tried = {
+            signature(p)
+            for t in history
+            for p in (t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ()))
+            if p is not None
+        }
         options = plan[cursor:] if planned else []
         explore = token_phase and propose.sparrow_refinement == SPARROW_REFINEMENT
         preferred_count = len(options)
@@ -1592,7 +1603,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         if explore:
             from .sparrow_refine import boundary_preferred, coverage_order, full_token
 
-            prefer_boundary = boundary_preferred(done, max_kld)
+            # The delay expires on new boundary locations. Release it if no
+            # untried boundary location remains to advance that clock.
+            prefer_boundary = boundary_preferred(done, max_kld) and any(
+                p.get("answer_boundary") and p["location"] not in covered
+                and signature(p) not in tried for p in plan[cursor:]
+            )
             if options:
                 options, preferred_count = coverage_order(
                     options, done, max_kld, prefer_boundary=prefer_boundary
@@ -1685,7 +1701,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         unavailable = set()
         subsets = list(stock_subsets(done, max_kld))
 
+        sampled = None
+
         def draw():
+            nonlocal sampled
             active = [p for p in plan if not disabled or p["fit"] != "redirection"]
             if prefer_boundary:
                 active = [p for p in active if not full_token(p)] or active
@@ -1717,6 +1736,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 managed_strength=explore,
                 legacy=legacy,
             ):
+                sampled = candidate
                 yield candidate
 
         def refinements():
@@ -1729,12 +1749,6 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     yield from draw()
                     return
 
-        tried = {
-            signature(p)
-            for t in history
-            for p in (t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ()))
-            if p is not None
-        }
         # Compare single removals at fixed settings. Reserve alternating
         # opportunities for other fits, with a fallback if the GP stalls.
         pending = [p for p in subsets if signature(p) not in tried]
@@ -1845,6 +1859,17 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 duplicates += 1
                 continue
             direction_probe = p is current_rotation
+            gate_parent = None
+            if attempt < 0 and gate:
+                gate_parent = parents[gate[1]]
+            elif explore and variant and p is variant[0]:
+                anchor = parents[variant[1]]
+                if p["gate"] < anchor.user_attrs["parameters"]["gate"]:
+                    gate_parent = anchor
+            elif explore and p is sampled:
+                from .sparrow_refine import gate_anchor
+
+                gate_parent = gate_anchor(p, done, max_kld)
             try:
                 digest = session.apply(p)
                 if probe_kl is not None and max_kld is not None:
@@ -1858,11 +1883,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     readout = p.get("protect_read") or (
                         propose.sparrow_refinement and p["fit"] == "sparrow" and "parent" in p
                     )
-                    gate_probe = attempt < 0 and gate is not None
-                    if gate_probe:
+                    if gate_parent is not None:
                         from .sparrow_refine import gate_retries
 
-                        retries = gate_retries(p, parents[gate[1]].user_attrs["parameters"], probes, max_kld)
+                        retries = gate_retries(p, gate_parent.user_attrs["parameters"], probes, max_kld)
                     elif readout:
                         base = parents[p["parent"]].user_attrs.get("mean_kl")
                         if base is not None and base < max_kld:
@@ -1897,7 +1921,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                         cached = digest in misses
                         measured = misses[digest] if cached else probe_kl(digest)
                         reading = dict(mean_kl=measured, digest=digest)
-                        if gate_probe:
+                        if gate_parent is not None:
                             reading["gate"] = p["gate"]
                             gate_history.append(reading)
                         elif readout:
@@ -1962,11 +1986,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 if local_move and p is probe:
                     reason = local_move[2]
                     trial.set_user_attr("sparrow_parent", local_move[1])
-                if variant and p is variant[0]:
+                if variant and p is variant[0] and gate_parent is None:
                     reason = "matched_variant"
                     trial.set_user_attr("variant_parent", variant[1])
-                if attempt < 0 and gate:
-                    trial.set_user_attr("sparrow_parent", gate[1])
+                if gate_parent is not None:
+                    trial.set_user_attr("sparrow_parent", gate_parent.number)
                     reason = "gate_pair"
                 elif attempt < 0 and regression:
                     trial.set_user_attr("regression_parent", regression[1])
@@ -1978,7 +2002,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 trial.set_user_attr("phase", "startup" if startup_turn else "refinement")
                 trial.set_user_attr(
                     "phase_reason",
-                    "exhausted" if count and attempt >= count else reason,
+                    "exhausted" if count and attempt >= count and gate_parent is None else reason,
                 )
                 if direction_probe:
                     trial.set_user_attr("direction_probe", True)

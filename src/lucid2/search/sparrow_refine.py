@@ -150,6 +150,22 @@ def gate_pair(done, history, limit, tried):
     return None
 
 
+def gate_anchor(p, done, limit):
+    """Find the closest eligible gate for an otherwise identical sampled recipe."""
+    key = proposal_key(p)
+    closest = None
+    for t in done:
+        q = t.user_attrs["parameters"]
+        if (q["location"] != p["location"] or q["gate"] <= p["gate"]
+                or t.user_attrs["mean_kl"] >= limit or "parent" in q):
+            continue
+        if proposal_key(dict(q, gate=p["gate"])) != key:
+            continue
+        if closest is None or q["gate"] < closest.user_attrs["parameters"]["gate"]:
+            closest = t
+    return closest
+
+
 def gate_retries(p, parent, probes, limit):
     """Bisect toward the eligible threshold. Stop at a repeated gate mask."""
     yield p

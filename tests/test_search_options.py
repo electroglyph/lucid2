@@ -1621,3 +1621,18 @@ def test_regression_probe_respects_perfect_ties_spacing_and_eligibility():
     leader.values[0] = 30 / 32
     leader.user_attrs["matches"] = 30
     assert "regression_parent" not in ask(s, [leader])[1]
+
+
+def test_regression_neighbor_skips_previously_screened_overlap():
+    session = fixture(codec=NS(project_refinement=lambda *_: None),
+                      windows=[(1, [0, 1]), (2, [1, 2]), (3, [2, 3])])
+    left, middle, right = [p for p in schedule.locations(session) if p["fit"] == "regression"]
+    leader = record(1, middle, matches=31, writer_stats={"1.0": {"clipped": True}})
+    leader.values[0] = 31 / 32
+    rows = [record(0, left), leader]
+    for _ in range(2):
+        q, attrs = ask(session, rows)
+        assert attrs["phase_reason"] == "regression_limit"
+        leader.user_attrs.setdefault("rejected", []).append(q)
+    q, attrs = ask(session, rows)
+    assert q == right and attrs["phase_reason"] == "regression_neighbor"
