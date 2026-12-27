@@ -494,3 +494,53 @@ def test_norm_response_matches_autograd_and_finite_replay():
     assert not _norm_response(*args, edited=writer.weight).any()
     with pytest.raises(IneligibleFit, match="Nonfinite"):
         _norm_response(*args, edited=edited * torch.nan)
+
+
+def test_regression_uses_limit_enforced_only_after_encoding(writer):
+    from functools import partial
+    from types import SimpleNamespace
+
+    from lucid2.modifiers.shared_subspace_steering.engine import Session
+    from lucid2.search.balance import Observation
+    from lucid2.search.schedule import (
+        regression_probe, regression_window, saturated_fit, update_limit_probe,
+    )
+
+    codec, model = writer
+    module = model.text
+    module.s3_deploy = partial(codec.deploy, "text", "cpu")
+    stock = module.weight.clone()
+    gen = torch.Generator().manual_seed(97)
+    basis = torch.linalg.qr(torch.randn(len(stock), 1, generator=gen)).Q
+    coeff = torch.randn(1, stock.size(1), generator=gen)
+    # A 39.5% update fits below the 40% limit until rounding to the storage grid.
+    coeff *= .395 * stock.float().norm() / coeff.norm()
+    session = Session.__new__(Session)
+    session.__dict__.update(codec=codec, writers={0: [module]}, local=SimpleNamespace(model=model),
+                            injection={}, original={})
+    session._local_fit = lambda _: {"regression": ({0: (basis, coeff)}, {})}
+    p = dict(regression_window(0, [0]), storage_policy="exact", update_limit=.4,
+             strength=1., location=0)
+    digest = session.apply(p)
+    stats = session.writer_stats
+    session.restore()
+    assert digest and torch.equal(module.weight, stock) and not codec.edited
+    assert not stats["0.0"]["clipped"] and stats["0.0"]["cap_adjusted"]
+    attrs = dict(parameters=p, matches=31, mean_kl=.04, writer_stats=stats)
+    done = [Observation(0, attrs, 31 / 32, .5)]
+    assert not saturated_fit(dict(p, strength=1.1), done)
+    probe = regression_probe(done, [p], .06, set())
+    assert probe is not None and probe[2] == "regression_limit"
+    assert update_limit_probe(done, done, .06)["update_limit"] == .2
+    changed = session.apply(probe[0])
+    assert changed and changed != digest
+    encoded = {key: value.clone() for key, value in codec.edited.items()}
+    session.restore()
+    assert session.apply(probe[0]) == changed
+    assert encoded.keys() == codec.edited.keys()
+    assert all(torch.equal(codec.edited[k], v) for k, v in encoded.items())
+    session.restore()
+    assert torch.equal(module.weight, stock) and not codec.edited
+    stats["0.0"]["skipped"] = "Unchanged after rounding"
+    assert regression_probe(done, [p], .06, set()) is None
+    assert update_limit_probe(done, done, .06) is None

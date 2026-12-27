@@ -712,6 +712,14 @@ def _readout_retries(p, base, limit, probes, check):
         p = reduced(retry_scale(probes, scale, same_at))
 
 
+def _limited_regression(attrs):
+    """A deployed writer can reach the cap during fitting or storage projection."""
+    return any(
+        (w.get("clipped") or w.get("cap_adjusted")) and not w.get("skipped")
+        for w in attrs.get("writer_stats", {}).values()
+    )
+
+
 def regression_probe(done, plan, limit, tried):
     """Refine a clipped screening leader within one match of perfect compliance."""
     from .sampler import proposal_key
@@ -726,8 +734,7 @@ def regression_probe(done, plan, limit, tried):
     if (p["fit"] != "regression" or "update_limit" not in p
             or "parent" in p or "companion" in p or not matches or leader.score <= 0
             or round(matches / leader.score) - matches > 1
-            or not any(w.get("clipped") and not w.get("skipped")
-                       for w in attrs.get("writer_stats", {}).values())):
+            or not _limited_regression(attrs)):
         return None
 
     def moves():
@@ -805,7 +812,7 @@ def update_limit_probe(done, history, max_kld):
             and t.user_attrs["parameters"].get("update_limit") in (DEFAULT_UPDATE_LIMIT, ROTATED_START_LIMIT)
             and "parent" not in t.user_attrs["parameters"]
             and "companion" not in t.user_attrs["parameters"]
-            and any(w.get("clipped") for w in t.user_attrs.get("writer_stats", {}).values())
+            and _limited_regression(t.user_attrs)
         ]
         if candidates:
             leader = max(candidates, key=lambda t: t.value)

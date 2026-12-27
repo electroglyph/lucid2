@@ -317,3 +317,13 @@ def test_matched_slide_moves_follow_best_eligible_setting(perfect_kl, leader):
     q, n, reason = refine(rows, rows, .05)
     assert (n, reason) == (leader, "slide_step")
     assert q["slide"] != rows[n].user_attrs["parameters"]["slide"]
+
+
+def test_encoded_cap_policy_changes_only_kl_studies_with_regression_limits():
+    from lucid2.search.study import _search_plan
+
+    for kl in (False, True):
+        for enabled in (False, True):
+            protocol, _ = _search_plan(NS(), NS(update_limit=enabled), kl=kl,
+                                       applied=True, composition=False, paired=kl)
+            assert bool(protocol & (1 << 69)) == (kl and enabled)

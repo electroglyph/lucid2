@@ -353,6 +353,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(getattr(propose, "centered_regression", None), 55)
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
+    enable(kl and getattr(propose, "update_limit", False), 69)  # Caps enforced after encoding.
     enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:

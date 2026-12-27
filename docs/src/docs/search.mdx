@@ -33,6 +33,8 @@ Opt-in diagnostics show availability as `architecture.continuation_protection = 
 
 For single-stream regression with exact storage projection, the optimizer varies `update_limit` continuously from 0.2 to 0.6. When a window clips at its starting limit (0.45 for the centered rotated ternary proposal, otherwise 0.4), scores a match and meets the KL constraint, adaptive search can try both endpoints with the other settings held fixed. These trials count toward the base budget.
 
+A writer counts as limited if the fit clipped its strength or the storage projection reapplied the cap after rounding. Skipped writers do not count. Rounding can change the deployed update as strength varies, so an encoding adjustment alone does not suppress further strength proposals.
+
 When the best eligible base edit is a clipped regression window with at most one miss, Lucid2 prioritizes a local comparison on the next available base turn. Manual startup runs first. Ordinary turns separate these comparisons. The scheduler tries an intermediate update limit on either side of the leader, starting above it for one miss or below it for perfect compliance. It uses the nearest matched measurements or the search bounds, narrowing the upper interval with a quadratic KL estimate. The deployed result still has to meet the measured KL limit. It can also try the closest untried overlapping window and other preservation methods. Each leader gets at most one completed neighboring window comparison. Each completed comparison records its `regression_parent` and uses one base attempt.
 
 The centered proposal takes one startup slot. The remaining fits still compete on compliance and KL. Start a new study for this search order. Existing studies remain replayable.
@@ -387,7 +389,7 @@ Every challenger within one hit or two paired standard errors of the current lea
 
 For each comparison, subtract challenger matches from leader matches on each paired pass. The uncertainty estimate in total hits is twice the sample standard deviation of those differences times the square root of the pass count. At the last round, a perfect paired match rate always wins over any imperfect rate. Break perfect ties by lower KL. Below 100%, choose the lowest screening KL among the leader and challengers whose total deficit **plus** that uncertainty fits the tolerance times total draws. With one pass, use the highest match rate and break ties by KL. This is a selection heuristic on repeated draws, not a guarantee on unseen prompts.
 
-Version 0.17.21 changes KL study scheduling and gate probes. Use a fresh directory for these rules. Resume earlier studies with the original release. A changed tolerance gets a separate decision. Zero requires no measured deficit or uncertainty for a challenger to displace the leader.
+Version 0.17.21 changes KL study scheduling and gate probes. Version 0.17.22 also changes KL studies with adjustable regression limits. Use a fresh directory for these rules. Resume earlier studies with the original release. A changed tolerance gets a separate decision. Zero requires no measured deficit or uncertainty for a challenger to displace the leader.
 
 | Python argument | CLI and HF Jobs | Default |
 | --- | --- | ---: |

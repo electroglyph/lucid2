@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.17.22
+
+- Recognize regression writer limits enforced after encoding when choosing local and endpoint comparisons. Exclude skipped writers. An encoding adjustment alone does not prove that different strengths deploy identical weights.
+- Start a fresh KL study for plans with adjustable regression limits. Use the original release to resume those studies.
+
 ## 0.17.21
 
 - Check KL before generation for matched SPARROW gate reductions from the sampler and variant scheduler. Journal the accepted threshold and parent after backtracking.
