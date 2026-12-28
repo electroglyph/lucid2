@@ -894,6 +894,11 @@ def test_rotated_archive_cache_dispatch(archive, monkeypatch):
     monkeypatch.setenv("LUCID2_ROTATED_CACHE_GIB", "0")
     streaming, _ = ta.load(archive, "cuda")
     assert not hasattr(streaming, "_rotated_cache")
+    if any(m.backend for m in streaming.s3_codec.modules.values()):
+        expected = "rocm-triton-v2" if torch.version.hip else "cuda-triton-v3"
+    else:
+        expected = "rocm-torch-v2" if torch.version.hip else "cuda-torch-v2"
+    assert streaming.s3_codec.ternary_decode == expected
     monkeypatch.setenv("LUCID2_ROTATED_CACHE_GIB", "0.0625")
     model, _ = ta.load(archive, "cuda")
     x = torch.randn(2, 4, 512, dtype=torch.bfloat16, device="cuda")
@@ -1197,9 +1202,13 @@ def test_rotated_batch_tiles_align_within_workspace(width, monkeypatch):
         assert step % 128 == 0
         assert (step + 128) * width > 32 << 20
     assert tl._tile_rows(width, False) == (2 << 20) // width
+    monkeypatch.setattr(torch.version, "hip", "6.4.0")
+    assert tl._tile_rows(width, True) == (32 << 20) // width
 
 
-@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA required")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or bool(torch.version.hip), reason="CUDA required"
+)
 @pytest.mark.parametrize("bits", [0, 4, 8])
 def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
     pytest.importorskip("triton")
@@ -1223,3 +1232,44 @@ def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
     assert not out[:, [0, 8, 9]].count_nonzero()
     with pytest.raises(ValueError, match="destination"):
         layer.backend.store_product(part, bias, out, 4)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or bool(torch.version.hip), reason="CUDA required"
+)
+def test_rotated_aligned_cache_and_backward(monkeypatch):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    width = 6656
+    step = tl._tile_rows(width, True)
+    n = step + 7
+    layer = tl.RotatedLinear(
+        torch.nn.Linear(width, n, bias=False, device="meta"), _parts(n, width), "cuda"
+    )
+    layer.bias = torch.nn.Parameter(
+        torch.randn(n, device="cuda", dtype=torch.bfloat16), requires_grad=False
+    )
+    x = torch.randn(3, 5, width, device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        expected = layer(x)
+        layer.cache = tl.DecodedCache(x.device, 2 * width * n, 0)
+        assert torch.equal(layer(x), expected)
+        tiles = layer.cache.entries[layer][1]
+        assert [w.size(0) for _, w in tiles] == [step, 7]
+        reference = torch.cat(
+            [(tl._fp32_product(x, w.T) + layer.bias[rows]).bfloat16() for rows, w in tiles],
+            dim=-1,
+        )
+        assert torch.equal(expected, reference)
+
+    x.requires_grad_()
+    grad = torch.randn_like(expected)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        out = layer(x)
+        assert torch.equal(out, expected)
+        out.backward(grad)
+    dx = sum(tl._fp32_product(grad[..., rows], w) for rows, w in tiles)
+    assert torch.equal(x.grad, dx.bfloat16())
+    assert layer.cache.entries[layer][1] is tiles
