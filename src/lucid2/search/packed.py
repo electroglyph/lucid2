@@ -2,13 +2,13 @@
 """Journal-driven comparisons for the packed regression backend."""
 
 from collections import Counter, defaultdict
-from itertools import combinations
+from itertools import combinations, zip_longest
 from math import exp, isqrt, isclose, isfinite, sqrt
 from random import Random
 from statistics import median
 
 from ..modifiers.shared_subspace_steering import PACKED_LIMITS
-from .balance import confidence, screening_rank
+from .balance import confidence, deployed_sites, screening_rank
 from .sampler import proposal_key, window_projections
 
 
@@ -431,7 +431,72 @@ def compare_limit(done, limit):
             return dict(p, packed_limit=PACKED_LIMITS[(index + high) // 2]), [parent.number]
 
 
-def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=2, limits=False):
+def _writer_groups(active):
+    """Partition contiguous runs at successively finer scales, starting at the exit."""
+    layers = sorted({i for i, _ in active}, reverse=True)
+    width = isqrt(len(layers))
+    while width >= 2:
+        group = []
+        for i in layers:
+            if group and (group[-1] != i + 1 or len(group) == width):
+                if len(group) > 1:
+                    yield group
+                group = []
+            group.append(i)
+        if len(group) > 1:
+            yield group
+        width //= 2
+
+
+def compare_writers(done, limit, attention_sites=None, *, tried=()):
+    """Refine eligible singles in screening order, preserving the journal's site order."""
+    seen = _seen(done).union(tried)
+    windows = {}
+    parents = []
+    for t in done:
+        p = _params(t)
+        if (p["fit"] not in ("joint", "oblique", "regression")
+                or "companion" in p or "parent" in p):
+            continue
+        # A location is fit-local. Its original window precedes any omissions,
+        # including when a later strength or projection comparison inherits them.
+        key = p["fit"], p["location"], p.get("source")
+        original = windows.setdefault(key, list(map(tuple, p["writers"])))
+        if t.score and _kl(t) < limit:
+            parents.append((t, original))
+
+    for t, original in sorted(parents, key=lambda pair: screening_rank(pair[0]), reverse=True):
+        p = _params(t)
+        retained = set(map(tuple, p["writers"]))
+        active = deployed_sites(t.user_attrs)
+        if not active or not retained.issubset(original):
+            continue
+        omitted = [site for site in original if site not in retained]
+        # Reopen gaps from the boundary and also probe the adjacent retained sites.
+        def distance(site):
+            return min((abs(site[0] - i) for i, _ in omitted), default=0)
+
+        singles = sorted(active, key=lambda s: (distance(s), -s[0], -s[1]))
+        groups = (retained - {s for s in active if s[0] in layers}
+                  for layers in _writer_groups(active))
+        removals = (retained - {s} for s in singles)
+        restores = (retained | {s} for s in omitted)
+        moves = (restores, removals, groups) if omitted else (groups, removals)
+        for batch in zip_longest(*moves):
+            for sites in batch:
+                if not sites or not sites.intersection(active):
+                    continue
+                if "center" in p and not any(i == p["center"] for i, _ in sites):
+                    continue
+                if (p.get("projection") == "attention_redirect" and attention_sites is not None
+                        and not any(i in attention_sites for i, _ in sites)):
+                    continue
+                q = dict(p, writers=[list(s) for s in original if s in sites])
+                if proposal_key(q) not in seen:
+                    return q, [t.number]
+
+
+def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=2, limits=False, tried=()):
     """Compete with independent GP proposals using observed returns."""
     # Test whether a new leader transfers to a wider span before global
     # action history can bury it. Expansion itself cannot chain this bonus.
@@ -469,7 +534,7 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
             rewards[action].append(_value(t, limit))
     actions = ("optimizer", "expand", "tune", "combine", "projection")
     if limits:
-        actions = ("optimizer", "limit", *actions[1:])
+        actions = ("optimizer", "limit", "writers", *actions[1:])
     ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True
     )
@@ -477,6 +542,8 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
     for action in ordered[: ordered.index("optimizer")]:
         if action == "limit":
             result = compare_limit(done, limit)
+        elif action == "writers":
+            result = compare_writers(done, limit, attention_sites, tried=tried)
         elif action == "expand":
             result = expansion.propose(done, limit) if expansion else None
         elif action == "projection":

@@ -539,7 +539,12 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
         ]
         == 1
     )
+    row.update(packed_action="writers")
+    assert "Changed the writer set from trial 0 to 2 requested writers" in s3_card(row, [row])
+    assert payload(report)["techniques"]["Refinements"]["packed writer selection"] == 1
     row.update(packed_action="limit")
+    assert "Packed writer selection" not in s3_card(row, [row])
+    assert "packed writer selection" not in str(payload(report)["techniques"])
     row["parameters"]["packed_limit"] = .15
     assert "15.0%" in s3_card(row, [row])
     assert "Changed the ceiling from trial 0" in s3_card(row, [row])
@@ -630,6 +635,7 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path, limits):
     assert any(action == "projection" for _, action, *_ in result)
     assert any(action == "expand" for _, action, *_ in result)
     assert any(action == "limit" for _, action, *_ in result) == limits
+    assert any(action == "writers" for _, action, *_ in result) == limits
 
 
 @pytest.mark.parametrize("zero", [0, 0.0])
@@ -1093,3 +1099,85 @@ def test_packed_limit_gp_distinguishes_matched_observations(monkeypatch):
     assert propose(.1)["packed_limit"] in sampler.PACKED_LIMITS
     assert seen == [.1, .15]
     assert "packed_limit" not in propose(None)
+
+
+def writer_point(n, sites, score=.8, kl=.04, fit="joint", **kw):
+    row = trial(n, score, kl, packed_action="optimizer" if not n else "writers")
+    row.user_attrs["parameters"].update(fit=fit, writers=sites, **kw)
+    return row
+
+
+@pytest.mark.parametrize("fit", ["joint", "oblique", "regression"])
+def test_writer_comparison_keeps_only_measured_gains(fit):
+    from lucid2.search.packed import compare_writers, candidate
+    from lucid2.search.sampler import proposal_key
+
+    sites = [[i, 0] for i in range(16)]
+    start = writer_point(0, sites, fit=fit)
+    p, parents = compare_writers([start], .1)
+    assert p["writers"] == sites[:-4] and parents == [0]
+    assert start.user_attrs["parameters"]["writers"] == sites
+    assert candidate([start], ("a",), .1, limits=True) == (
+        p, dict(packed_action="writers", packed_parents=[0])
+    )
+    assert candidate([start], ("a",), .1)[1].get("packed_action") != "writers"
+    for score, kl in [(.7, .001), (1., .1), (.8, .04)]:
+        miss = writer_point(1, p["writers"], score, kl, fit)
+        q, parents = compare_writers([start, miss], .1)
+        assert parents == [0] and q["writers"] == sites[:-1]
+    gain = writer_point(1, p["writers"], .8, .03, fit)
+    q, parents = compare_writers([start, gain], .1)
+    assert parents == [1] and q["writers"] == sites[:-3]
+    r, _ = compare_writers([start, gain], .1, tried={proposal_key(q)})
+    assert r["writers"] == sites[:-5]
+    gain.user_attrs["rejected"] = [q]
+    assert compare_writers([start, gain], .1)[0] == r
+
+
+def test_writer_comparison_respects_sites_and_projection():
+    from lucid2.search.packed import compare_writers
+
+    sites = [[1, 0], [1, 1], [5, 1]]
+    a = writer_point(0, sites)
+    a.user_attrs["writer_stats"] = {"ignored": dict(site=[5, 1], skipped="unchanged")}
+    assert compare_writers([a], .1)[0]["writers"] == [[1, 0], [5, 1]]
+    b = writer_point(0, [[0, 0], [1, 0]], fit="regression", center=1,
+                     projection="attention_redirect")
+    assert compare_writers([b], .1, attention_sites={0}) is None
+    assert compare_writers([b], .1, attention_sites={1})[0]["writers"] == [[1, 0]]
+    for kw in [dict(score=0), dict(kl=.1), dict(fit="sparrow"), dict(parent=0),
+               dict(companion={"writers": [[9, 0]]})]:
+        assert compare_writers([writer_point(0, sites, **kw)], .1) is None
+    assert compare_writers([writer_point(0, sites[:1])], .1) is None
+
+
+def test_packed_writer_group_then_adjacent_branch_is_reachable():
+    from lucid2.search.packed import compare_writers
+    from lucid2.search.sampler import proposal_key
+
+    sites = [[i, j] for i in range(64) for j in range(2)]
+    parent = writer_point(0, sites, packed_limit=.15)
+    reduced = [s for s in sites if not 56 <= s[0] < 60]
+    child = writer_point(1, reduced, .95, packed_limit=.15)
+    for history, target in [([parent], reduced), ([parent, child], [s for s in reduced if s != [55, 1]])]:
+        tried = set()
+        for _ in range(32):
+            p, parents = compare_writers(history, .1, tried=tried)
+            assert parents == [history[-1].number]
+            assert p["packed_limit"] == .15
+            assert proposal_key(p) not in tried
+            if p["writers"] == target:
+                break
+            tried.add(proposal_key(p))
+        else:
+            pytest.fail("Expected writer selection was not proposed")
+
+
+def test_writer_protocol_only_changes_with_packed_kl():
+    from lucid2.search.study import _search_plan
+
+    for kl in (False, True):
+        for packed in (False, True):
+            session = NS(projections=("nearest",) if packed else (), packed_limits=(.1, .15))
+            protocol, _ = _search_plan(session, NS(), kl=kl, applied=True, composition=False, paired=False)
+            assert bool(protocol & (1 << 90)) == (packed and kl)

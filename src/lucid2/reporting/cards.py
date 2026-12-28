@@ -413,6 +413,11 @@ def _method_lines(row, title, modes):
         lines.append(f"- **Packed source comparison** Moved trial {row['packed_parents'][0]} to another source with the same requested strength and projection.")
     if row.get("packed_action") == "expand" and row.get("packed_parents"):
         lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
+    if row.get("packed_action") == "writers" and row.get("packed_parents"):
+        lines.append(
+            f"- **Packed writer selection** Changed the writer set from trial "
+            f"{row['packed_parents'][0]} to {len(params['writers'])} requested writers."
+        )
     if row.get("packed_action") == "limit" and row.get("packed_parents"):
         lines.append(f"- **Packed displacement comparison** Changed the ceiling from trial {row['packed_parents'][0]}.")
     if row.get("packed_action") == "projection" and row.get("packed_parents"):

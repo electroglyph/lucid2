@@ -282,6 +282,14 @@ The comparison changes only the ceiling. The first step tests 15%. A better elig
 
 The journal records matched comparisons as `packed_action="limit"` with the parent in `packed_parents`. Diagnostics count completed comparisons separately from rejected proposals. The deployed card reports explicit limits, including those inherited by later edits. See [resume compatibility](/export#resume-and-replay-compatibility).
 
+## Packed writer selection
+
+With KL controls, PTQ1_0 and TQ1_0 searches can refine a single regression, joint or oblique edit that matched at least one row and stayed below the KL limit. These comparisons compete with other actions inside the base budget. SPARROW uses its own refinement policy.
+
+Lucid2 starts with the highest screening score and breaks ties by lower KL. It tries omitting contiguous groups of layers and individual active writers. After an omission it can restore a writer or test nearby writers while keeping the other omissions. The fit settings stay fixed, but refitting can redistribute strength. A worse or over-limit trial leaves the previous leader available. The search skips previously attempted proposals and checks the deployed digest for duplicates.
+
+Completed comparisons record `packed_action="writers"` and the parent trial in `packed_parents`. Diagnostics count them under *packed writer selection*. A rejected proposal can appear in `rejected_packed_action` without a completed comparison. See [export and replay](/export#resume-and-replay-compatibility).
+
 ## Packed window expansion
 
 New packed studies print `Packed source comparisons | schedule 2` before screening. Resuming an earlier schedule prints a warning. New studies use recurring coverage during automatic refinement. The scheduler returns to planned windows as evidence accumulates. An explicit startup count still controls planned coverage. Repeated strength trials without a better result reduce the priority of that fit and projection at those settings.

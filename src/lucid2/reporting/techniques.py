@@ -248,7 +248,9 @@ def trial_techniques(trial):
         yield "Additional techniques", "token-local normalization"
     if p.get("fit") == "sparrow" and p.get("passes", 1) > 1:
         yield "Refinements", "second backfitting pass"
-    if trial.get("packed_action") == "limit":
+    if trial.get("packed_action") == "writers":
+        yield "Refinements", "packed writer selection"
+    elif trial.get("packed_action") == "limit":
         yield "Refinements", "packed displacement comparison"
     elif trial.get("packed_action") == "tune":
         yield "Refinements", "packed strength tuning"

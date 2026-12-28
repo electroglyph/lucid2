@@ -15,6 +15,7 @@ Check each release between your study’s version and the version you plan to in
 
 | Release | Studies affected by the protocol change |
 | --- | --- |
+| 0.21.6 | PTQ1_0 and TQ1_0 studies with KL controls due to packed writer selection. |
 | 0.21.5 | PTQ1_0 and TQ1_0 studies with KL controls due to packed displacement search. |
 | 0.21.1 | TQ1_0 studies due to corrected recurrent query and key normalization. Use trainer 0.7.1 or later for new TQ1_0 studies. |
 | 0.20.8 | Searches with a KL limit or eligible memory writers |
@@ -120,6 +121,8 @@ Keep the source checkpoint, journal, original inputs and compatible backend. Man
 Replay checks recorded calibration position digests and deployed weights. The logical capture digest includes the reference and target group boundary, ordered token IDs, row lengths and retained positions. The physical cache key also tracks padding, batch layout and auxiliary decoder inputs. Keep the original batch size for replay. It retains historical full-attention windows and the original selection of normalized writers. PTQ1_0 replay uses recorded packing decisions. The model card lists linear attention layers separately for anchor and donor. The [compact diagnostic summary](/publishing#reading-compact-diagnostics) omits capture digests. The replay manifest can include them.
 
 ## Packed projection comparisons
+
+Packed writer selection records the ordered writer set in `parameters.writers`. Replay uses this list directly. When the comparison wins, the card identifies the parent and requested writer count. The edited layers reflect actual changes after packing.
 
 Packed windows replay with their recorded `packed_limit` fraction, defaulting to 0.10 when omitted. Paired windows keep separate limits. Whole-edit addition uses the larger participating limit on shared writers and checks the combined change after rounding. KL eligibility still applies to the combined edit.
 
