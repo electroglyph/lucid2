@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.4
+
+- Require Bonsai trainer 0.7.1 or later in standard installs and Hugging Face Jobs so both support TQ1_0 GGUF files. Extend GPU checkpoint tests to verify packed edits and Q2_K embedding lookup.
+
 ## 0.21.3
 
 - Batch Q2_K embedding lookup on the GPU, fuse recurrent gating and feed-forward rotation, and select packed product tiles by workload and device capacity. The recurrent scan now handles key widths through 256.

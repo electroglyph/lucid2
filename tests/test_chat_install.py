@@ -86,5 +86,5 @@ def test_bundled_job_requirements_match_standard_install():
     assert required <= set(map(Requirement, jobs))
     trainer = next(r for r in required if r.name == "bonsai-ptq-trainer")
     assert not trainer.extras and trainer.marker is None
-    assert "0.6.0" in trainer.specifier
-    assert "0.1.0" not in trainer.specifier
+    assert "0.7.1" in trainer.specifier
+    assert "0.7.0" not in trainer.specifier

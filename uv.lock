@@ -225,9 +225,10 @@ wheels = [
 
 [[package]]
 name = "bonsai-ptq-trainer"
-version = "0.6.0"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "gguf" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "safetensors" },
@@ -237,9 +238,9 @@ dependencies = [
     { name = "transformers", version = "5.20.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "transformers", version = "5.27.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f4/8c/d84fa0fc8f2759f31d5109a045fef51a47290493ea267e38eba35b895ae4/bonsai_ptq_trainer-0.6.0.tar.gz", hash = "sha256:16f4ffe58dcbc9d3ff337a80463fb73019b4946cb2642fe2897aa568b21c51ea", size = 41135, upload-time = "2026-12-16T11:06:21.271Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/ef/b01de1b57158914710bee732ddbdf1b52dfcf95186f3ae1d76a3b7d1344d/bonsai_ptq_trainer-0.7.1.tar.gz", hash = "sha256:ecc7500d810d75418ab971efadb0706694885f9dc278ad2bd23441904acf20c4", size = 43354, upload-time = "2026-12-28T10:23:36.187Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/06/0a3a553e25551e2136775cc0e5d28308062acc698a21f1345a71c98258d4/bonsai_ptq_trainer-0.6.0-py3-none-any.whl", hash = "sha256:2acdee3e1c38e37c2fe1fcfb7ab9794bbf01eee32de84729445c33206823ecde", size = 39047, upload-time = "2026-12-16T11:06:19.948Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/4a/14302edf115952f5afee55b2d2b7f521808ca110da85630ae954bbb08890/bonsai_ptq_trainer-0.7.1-py3-none-any.whl", hash = "sha256:001669e5c890c4d92b8e4845d047a3466af62cea2d8f054e830f12ce35279e36", size = 40576, upload-time = "2026-12-28T10:23:34.481Z" },
 ]
 
 [[package]]
@@ -1132,7 +1133,7 @@ wheels = [
 
 [[package]]
 name = "lucid2-toolkit"
-version = "0.21.3"
+version = "0.21.4"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1177,7 +1178,7 @@ gguf = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", specifier = ">=0.34" },
-    { name = "bonsai-ptq-trainer", specifier = ">=0.6.0" },
+    { name = "bonsai-ptq-trainer", specifier = ">=0.7.1" },
     { name = "datasets", specifier = ">=3" },
     { name = "filelock", specifier = ">=3.12" },
     { name = "fla-core", marker = "extra == 'fla'", specifier = ">=0.6.2" },

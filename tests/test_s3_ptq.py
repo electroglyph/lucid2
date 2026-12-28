@@ -243,8 +243,6 @@ def test_ptq_file_roundtrip_and_failed_export(tmp_path, group):
     from bonsai_trainer import gguf
     from bonsai_trainer.gguf import GGUF
 
-    if group == 256 and not hasattr(gguf, "TQ1_0"):
-        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.7.0")
     kind = gguf.PTQ1_0 if group == 128 else gguf.TQ1_0
     from lucid2.edit.gguf_io import write_gguf
     from lucid2.modifiers.shared_subspace_steering.ptq import export, writer_names
@@ -387,8 +385,6 @@ def test_grouped_recurrent_cache_matches_trainer_scan(device, tq):
         ssm_out=Matrix(18, 8),
     )
     if tq:
-        if not hasattr(graph, "normalize_recurrent"):
-            pytest.skip("TQ1_0 recurrence requires bonsai-ptq-trainer 0.7.1")
         from lucid2.edit.gguf_blocks import GGMLType
 
         block.qkv.tensor = NS(kind=GGMLType.TQ1_0)
@@ -507,8 +503,6 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, gro
     from lucid2.search.schedule import locations
 
     rng = torch.Generator().manual_seed(74)
-    if group == 256 and not hasattr(pytest.importorskip("bonsai_trainer.gguf"), "TQ1_0"):
-        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.7.0")
     codes = torch.randint(-1, 2, (8, 2, group), generator=rng)
     scales = torch.full((8, 2), 0.125, dtype=torch.float16)
     blocks = codec.pack(codes, scales)
@@ -780,13 +774,23 @@ def test_ptq_checkpoint_kernels():
 
     path = os.getenv("LUCID2_PTQ_CHECKPOINT")
     if not path:
-        pytest.skip("Set LUCID2_PTQ_CHECKPOINT to a local PTQ1_0 GGUF")
+        pytest.skip("Set LUCID2_PTQ_CHECKPOINT to a local PTQ1_0 or TQ1_0 GGUF")
     pytest.importorskip("triton")
     from bonsai_trainer import BonsaiForCausalLM, codec, kernels
     from bonsai_trainer.weights import PackedWeight
-    from lucid2.modifiers.shared_subspace_steering import ptq_kernels
+    from lucid2.edit.gguf_blocks import GGMLType
+    from lucid2.modifiers.shared_subspace_steering import ptq_decode, ptq_kernels
 
     model = BonsaiForCausalLM(path, resident=True, precision="bfloat16").eval().cuda()
+    embedding = model.embed_tokens
+    if getattr(getattr(embedding, "tensor", None), "kind", None) == GGMLType.Q2_K:
+        ids = torch.linspace(0, embedding.rows - 1, 17, device="cuda").long()
+        for sequences in ([ids[:5], ids[4:]], ids[:, None].unbind()):
+            expected = torch.nn.utils.rnn.pad_sequence(
+                [embedding(row) for row in sequences], batch_first=True
+            )
+            assert torch.equal(ptq_decode.embed_rows(model, sequences), expected)
+
     generator = torch.Generator(device="cuda").manual_seed(277)
     seen = set()
     for matrix in model.modules():
@@ -798,6 +802,21 @@ def test_ptq_checkpoint_kernels():
             assert torch.equal(
                 ptq_kernels.unpack(tile), kernels.dequant(tile, torch.bfloat16)
             ), matrix.tensor.name
+
+        # Exercise changed and unchanged blocks without writing to checkpoint storage.
+        sample = blocks[::max(1, matrix.rows // 7)].clone()
+        raw = sample.cpu().numpy()
+        values, scales = codec.unpack(raw)
+        codes, weights = ptq_kernels.edit_unpack(sample)
+        assert torch.equal(codes.cpu(), torch.from_numpy(values))
+        assert torch.equal(weights.cpu(), torch.from_numpy(scales))
+        codes[::2].neg_()
+        changed = codes.char().cpu().numpy()
+        same = (changed == values).all(-1)
+        expected = codec.pack(changed, scales)
+        expected[..., :-2][same] = raw[..., :-2][same]
+        packed = ptq_kernels.edit_pack(sample, codes, weights.half(), torch.from_numpy(same).cuda())
+        assert torch.equal(packed.cpu(), torch.from_numpy(expected)), matrix.tensor.name
 
         shape = matrix.rows, matrix.width
         if matrix.embedding or shape in seen:
