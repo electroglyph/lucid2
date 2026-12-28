@@ -10,6 +10,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from lucid2.infra.ternary import projection_layout
+
 from . import ternary_codec as codec
 from .packed_linear import FrozenLinearFunction
 from .projection import tensor_stamp
@@ -54,14 +56,11 @@ def validate(parts, shape, bits):
         "q": ((n, k * bits // 8), torch.int8 if bits == 8 else torch.uint8),
     }
     if not bits:
-        expected.update(
-            {
-                "q": (((n * k + 4) // 5,), torch.uint8),
-                "g": ((n, k // 64), torch.uint8),
-                "s": ((n, k // 128), torch.uint8),
-                "r": ((n, 1), torch.float16),
-            }
-        )
+        types = {"U8": torch.uint8, "F16": torch.float16}
+        expected = {
+            key: (size, types[dtype])
+            for key, (size, dtype) in projection_layout(n, k).items()
+        }
     if k % 512 or not n or not k or parts.keys() != expected.keys():
         raise ValueError("Invalid rotated weight layout")
     for key, (size, dtype) in expected.items():

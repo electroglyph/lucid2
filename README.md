@@ -4,7 +4,7 @@
 
 Lucid2 edits a language model’s weights using two groups of example prompts. **Shared Subspace Steering (S³)** learns directions that distinguish the groups, then searches for weight changes that steer the model while limiting changes on separate control prompts.
 
-[Tensor formats and editing support](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#weight-formats-and-editing) covers INT4, INT8, MXFP4, NVFP4, FP8, MXFP8, ternary and GGUF layouts. It identifies which weights Lucid2 can edit, which stay frozen and which it can only verify.
+[Tensor formats and editing support](https://electroglyph.github.io/lucid2/docs/formats-and-baking/#weight-formats-and-editing) covers INT4, INT8, MXFP4, NVFP4, FP8, MXFP8, ternary and GGUF layouts. It identifies which weights Lucid2 can edit, which stay frozen and which it can only verify. Rotated ternary text archives are recognized by their packed tensor layout, including both Loyal-Puli 30B releases.
 
 ## Install
 

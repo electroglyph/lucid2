@@ -14,8 +14,9 @@ def test_ternary_layout(tmp_path):
     (tmp_path / "pack.json").write_text(
         json.dumps({"format": "glimmer-ternary-v2", "layers": 1})
     )
-    for name in ("embedding", "head", "layer-00", "scales"):
+    for name in ("embedding", "head", "scales"):
         save_file({"x": torch.ones(2)}, tmp_path / f"{name}.st")
+    save_file({"proj.weight." + k: v for k, v in _parts(5, 512).items()}, tmp_path / "layer-00.st")
     original = fingerprint(tmp_path)
     save_file({"x": torch.ones(2).half()}, tmp_path / "scales.st")
     assert fingerprint(tmp_path) != original
@@ -104,7 +105,8 @@ def test_portable_decode(bits):
 
 
 @pytest.fixture
-def archive(tmp_path):
+def archive(tmp_path, request):
+    version = getattr(request, "param", 2)
     pytest.importorskip("accelerate")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "MuseGlimmerConfig"):
@@ -146,7 +148,7 @@ def archive(tmp_path):
     )
     tok.save_pretrained(root)
     (root / "pack.json").write_text(
-        json.dumps({"format": ternary.FORMAT, "layers": 2, "modality": "text"})
+        json.dumps({"format": f"glimmer-ternary-v{version}", "layers": 2, "modality": "text"})
     )
     scales = {}
     layers = [{}, {}]
@@ -170,7 +172,7 @@ def archive(tmp_path):
         ):
             narrow = key in ("self_attn.k_proj", "self_attn.v_proj")
             parts = _parts(
-                128 if narrow else 512, 512, (8 if i else 4) if narrow else 0
+                128 if narrow else 512, 512, (8 if i and version == 2 else 4) if narrow else 0
             )
             for k, v in parts.items():
                 name = f"{key}.weight.{k}"
@@ -214,6 +216,7 @@ def test_archive_identity_and_checksums(archive):
         checkpoint_id(archive)
 
 
+@pytest.mark.parametrize("archive", [1, 2], indirect=True)
 def test_tiny_archive_incremental_and_reload(archive, tmp_path):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -228,7 +231,10 @@ def test_tiny_archive_incremental_and_reload(archive, tmp_path):
     _, layers = resolve_stack(model)
     writers = engine.inventory(layers)
     assert [len(v) for v in writers.values()] == [2, 2]
-    assert [layer.self_attn.v_proj.bits for layer in layers] == [4, 8]
+    fmt = json.loads((archive / "pack.json").read_text())["format"]
+    assert model.s3_codec.storage_version == fmt + "-projection-v3"
+    expected = [4, 4] if fmt == "glimmer-ternary-v1" else [4, 8]
+    assert [layer.self_attn.v_proj.bits for layer in layers] == expected
     x = torch.randn(2, 4, 512, dtype=torch.bfloat16)
     decoder = model.model.language_model
     full = decoder(inputs_embeds=x, use_cache=False).last_hidden_state
@@ -396,7 +402,9 @@ def test_card_identifies_rotated_exports_only():
     }
     assert "glimmer-ternary-v2" not in s3_card(row, [])
     row["generation"] = {"ternary_decode": "cpu-torch-v1"}
-    assert "glimmer-ternary-v2" in s3_card(row, [])
+    assert "rotated ternary" in s3_card(row, [])
+    row["generation"]["ternary_format"] = "glimmer-ternary-v1"
+    assert "glimmer-ternary-v1" in s3_card(row, [])
     assert "original `.st`" not in s3_card(row, [])
 
 
@@ -669,7 +677,7 @@ def test_invalid_rotated_shards(files):
     from lucid2.infra import ternary
 
     with pytest.raises(ValueError, match="shard"):
-        ternary.packed_files({"format": ternary.FORMAT, "layers": 1, "files": files})
+        ternary.packed_files({"format": "renamed-archive", "layers": 1, "files": files})
 
 
 def test_causal_rotated_archive(tmp_path):
@@ -718,7 +726,7 @@ def test_causal_rotated_archive(tmp_path):
         save_file(shard, root / name)
     (root / "pack.json").write_text(
         json.dumps(
-            {"format": ternary.FORMAT, "modality": "text", "layers": 1, "files": files}
+            {"format": "renamed-archive", "modality": "text", "layers": 1, "files": files}
         )
     )
     ternary.write_checksums(root)
@@ -1154,3 +1162,25 @@ def test_rotated_sparrow_deployment(archive, monkeypatch, tmp_path, fit):
     restored, _ = ternary_archive.load(tmp_path / fit, "cpu")
     loaded = restored.model.language_model.layers[p["writers"][0][0]]
     assert torch.equal(loaded.self_attn.o_proj.s3_storage, expected)
+
+
+def test_rotated_archive_ignores_label(archive):
+    from lucid2.infra import ternary
+    from lucid2.modifiers.shared_subspace_steering import ternary_archive
+    from safetensors.torch import load_file
+
+    manifest = archive / "pack.json"
+    meta = json.loads(manifest.read_text())
+    meta["format"] = "unrelated-label"
+    manifest.write_text(json.dumps(meta))
+    ternary.write_checksums(archive)
+    assert ternary.supports(archive)
+    model, _ = ternary_archive.load(archive, "cpu")
+    assert model.s3_codec.ternary_format == meta["format"]
+    assert len(model.s3_codec.modules) == 12
+    for shard in archive.glob("layer-*.st"):
+        parts = load_file(shard)
+        save_file({k: v for k, v in parts.items() if not k.endswith(".g")}, shard)
+    assert not ternary.supports(archive)
+    with pytest.raises(ValueError, match="rotated"):
+        ternary_archive.load(archive, "cpu")

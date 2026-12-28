@@ -124,7 +124,7 @@ def _stage(source, stage, diagnostics, adapter_repo=None, base_model=None):
         if pack.is_file() and not pack.is_symlink():
             meta = json.loads(pack.read_text())
             declared.update(ternary.packed_files(meta))
-            if meta.get("format") == ternary.FORMAT:
+            if ternary.supports(source):
                 code.update(source / n for n in ternary.assets(source) if (source / n).is_file())
                 files.update(code)
             declared.update(meta.get("lookup", {}).values())
@@ -224,11 +224,14 @@ def push_model_to_hub(
             shutil.copyfile(journal_path, journal)
         verify_staged(source, Path(tmp), source_model)
         pack = Path(tmp) / "pack.json"
-        if pack.is_file() and (
-            (Path(tmp) / "SHA256SUMS").is_file()
-            or json.loads(pack.read_bytes()).get("format") in (ternary.FORMAT, "pack-of-pups")
-        ):
-            packed_identity(Path(tmp))
+        if pack.is_file():
+            meta = json.loads(pack.read_bytes())
+            if (
+                (Path(tmp) / "SHA256SUMS").is_file()
+                or ternary.layer_archive(meta)
+                or meta.get("format") == "pack-of-pups"
+            ):
+                packed_identity(Path(tmp))
         if upload_lora:
             adapter = source / "lora"
             if adapter.is_symlink() or not adapter.is_dir():

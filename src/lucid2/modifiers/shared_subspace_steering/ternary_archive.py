@@ -25,14 +25,7 @@ def _weights(root, shards, prefix):
     weights, locations = {}, {}
     for shard in sorted(shards):
         for key, value in load_file(root / shard).items():
-            if prefix is None:
-                full = key
-            elif shard == "scales.st":
-                full = f"{prefix}.{key}"
-            elif shard.startswith("layer-"):
-                full = f"{prefix}.{int(shard[6:-3])}.{key}"
-            else:
-                full = key
+            full = ternary.component_name(shard, key, prefix)
             if full in weights:
                 raise ValueError(f"Duplicate rotated weight component {full}")
             weights[full] = value
@@ -42,9 +35,10 @@ def _weights(root, shards, prefix):
 
 class Archive:
     residual_fit = True
-    storage_version = "glimmer-ternary-v2-projection-v3"
 
-    def __init__(self, root, shards, locations):
+    def __init__(self, root, shards, locations, archive_format):
+        self.ternary_format = archive_format
+        self.storage_version = f"{archive_format}-projection-v3"
         self.source = root
         self.shards = shards
         self.locations = locations
@@ -195,7 +189,7 @@ def load(root, device=None):
 
     root = Path(root)
     meta = json.loads((root / "pack.json").read_bytes())
-    if meta.get("format") != ternary.FORMAT or meta.get("modality") != "text":
+    if not ternary.supports(root) or meta.get("modality") != "text":
         raise ValueError("Unsupported rotated archive format or modality")
     config = AutoConfig.from_pretrained(root, local_files_only=True)
     shards = ternary.packed_files(meta)
@@ -225,7 +219,7 @@ def load(root, device=None):
     if "files" not in meta:
         prefix = next(n for n, m in model.named_modules() if m is layers)
     weights, locations = _weights(root, shards, prefix)
-    codec = Archive(root, shards, locations)
+    codec = Archive(root, shards, locations, meta.get("format", "rotated-ternary"))
     _bind_weights(model, weights, codec, device)
     backend = "triton" if any(m.backend for m in codec.modules.values()) else "torch"
     platform = "rocm" if device.type == "cuda" and torch.version.hip else device.type

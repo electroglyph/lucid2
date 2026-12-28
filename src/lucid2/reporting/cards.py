@@ -834,8 +834,9 @@ def _run_summary(row, table, trials=()):
                 f"({', '.join(modes)}) alongside direct answers."
             )
     if row.get("generation", {}).get("ternary_decode"):
+        archive_format = row["generation"].get("ternary_format", "rotated ternary")
         lines.append(
-            "- **Weight format** Text-only `glimmer-ternary-v2`. Lucid2 scored the "
+            f"- **Weight format** Text-only `{archive_format}`. Lucid2 scored the "
             "packed edit and preserved the original shard layout."
         )
     if row.get("generation", {}).get("answer_prefix") == USER_RECIPIENT:

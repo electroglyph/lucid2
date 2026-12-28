@@ -113,7 +113,7 @@ def fingerprint(source):
         if "pack.json" in metadata:
             pack = metadata["pack.json"]
             declared = ternary.packed_files(pack)
-            if pack.get("format") == ternary.FORMAT and files != declared:
+            if ternary.layer_archive(pack) and files != declared:
                 raise ValueError("Invalid ternary shard set")
             files.update(declared)
             if "lookup_shape" in pack:
@@ -123,7 +123,7 @@ def fingerprint(source):
                         raise ValueError(f"Invalid lookup path: {name}")
                     if (root / name).stat().st_size != size:
                         raise ValueError(f"Invalid lookup shard size: {name}")
-    if any(name.endswith(".st") for name in files) and metadata.get("pack.json", {}).get("format") != ternary.FORMAT:
+    if any(name.endswith(".st") for name in files) and not ternary.supports(root):
         raise ValueError("Unrecognized .st checkpoint format")
     if not files or len({Path(f).suffix for f in files}) != 1:
         raise ValueError("Missing or mixed checkpoint weight formats")
@@ -194,8 +194,11 @@ def verify_staged(source, stage, original):
 
 def packed_identity(path):
     """Verify all checksummed files before loading or publishing a packed archive."""
-    if ternary.supports(path):
-        return ternary.verify(path)
+    if ternary.layer_archive(json.loads((path / "pack.json").read_bytes())):
+        digest = ternary.verify(path)
+        if not ternary.supports(path):
+            raise ValueError("Unsupported rotated archive layout")
+        return digest
 
     checks = (path / "SHA256SUMS").read_bytes()
     names = set()

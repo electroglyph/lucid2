@@ -6,7 +6,6 @@ import json
 import re
 from pathlib import Path
 
-FORMAT = "glimmer-ternary-v2"
 # Never copy arbitrary files from a checksum list into a public export.
 ASSETS = {
     "pack.json",
@@ -42,13 +41,74 @@ def assets(root):
     }
 
 
+def layer_archive(meta):
+    """Identify a candidate layer manifest separately from expert/lookup packs."""
+    return "layers" in meta and "experts" not in meta and "lookup" not in meta
+
+
+def component_name(shard, key, prefix):
+    if prefix is None:
+        return key
+    if shard == "scales.st":
+        return f"{prefix}.{key}"
+    if shard.startswith("layer-"):
+        return f"{prefix}.{int(shard[6:-3])}.{key}"
+    return key
+
+
+def projection_layout(rows, width):
+    """Five trits per byte, two-bit gains per 16 columns and scales per 128."""
+    return {
+        "q": (((rows * width + 4) // 5,), "U8"),
+        "g": ((rows, width // 64), "U8"),
+        "s": ((rows, width // 128), "U8"),
+        "r": ((rows, 1), "F16"),
+        "d": ((width,), "F16"),
+    }
+
+
 def supports(root):
-    path = Path(root) / "pack.json"
-    return path.is_file() and json.loads(path.read_bytes()).get("format") == FORMAT
+    """Require an actual rotated projection, independent of the archive label."""
+    from lucid2.edit.safetensors_io import read_safetensors_header
+
+    root = Path(root)
+    path = root / "pack.json"
+    if not path.is_file():
+        return False
+    meta = json.loads(path.read_bytes())
+    if not layer_archive(meta) or meta.get("modality", "text") != "text":
+        return False
+    prefix = None if "files" in meta else "layers"
+    parts = {}
+    for shard in packed_files(meta):
+        header, _ = read_safetensors_header(root / shard)
+        for key, spec in header.items():
+            if key == "__metadata__":
+                continue
+            full = component_name(shard, key, prefix)
+            name, _, part = full.rpartition(".")
+            if name.endswith(".weight") and part in ("q", "g", "s", "r", "d"):
+                group = parts.setdefault(name, {})
+                if part in group:
+                    raise ValueError(f"Duplicate rotated weight component {full}")
+                group[part] = tuple(spec["shape"]), spec["dtype"]
+    found = False
+    for group in parts.values():
+        if not ("g" in group or "r" in group):
+            continue  # Unsigned and signed tables are validated by the decoder.
+        shape = group.get("s", ((), None))[0]
+        if len(shape) != 2:
+            return False
+        rows, blocks = shape
+        width = blocks * 128
+        if not rows or not width or width % 512 or group != projection_layout(rows, width):
+            return False
+        found = True
+    return found
 
 
 def packed_files(meta):
-    if meta.get("format") != FORMAT:
+    if not layer_archive(meta):
         if "files" not in meta:
             raise ValueError("Unsupported packed archive manifest")
         return set(meta["files"])

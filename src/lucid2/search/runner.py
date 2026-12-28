@@ -808,6 +808,7 @@ def run_search(
         decode = getattr(getattr(session, "codec", None), "ternary_decode", None)
         if decode:
             identity["ternary_decode"] = kernel_info["ternary_decode"] = decode
+            kernel_info["ternary_format"] = session.codec.ternary_format
         nvfp4 = getattr(getattr(session, "codec", None), "backends", None)
         if nvfp4:
             identity["nvfp4_backends"] = nvfp4

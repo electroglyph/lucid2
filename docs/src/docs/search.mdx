@@ -242,6 +242,8 @@ Targeted LFM3-1.7B replay across six seeds on those same rows matched 96/96 draw
 
 ## Rotated ternary projection
 
+Lucid2 checks the shard headers for matching base-3 codes, gains, group scales, row scales and rotation vectors. It then validates each component against the decoder. Table widths come from the stored tensors. The manifest label is retained for reporting and replay. Archives with a different gain codebook, scale formula or rotation require a separate codec even if their shapes match.
+
 For eligible joint and oblique fits, startup tries residual ridge correction on the first wider calibrated window that retains the leading writers and their contrast source, falling back to the leading window when necessary. The optimizer can also try the original projection. Both use the same trial budget and compliance and KL objectives. Start a new study for searches offering this option. Use the original version to continue older studies.
 
 ## Packed window expansion
