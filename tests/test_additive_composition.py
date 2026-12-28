@@ -624,6 +624,7 @@ def test_ternary_displacement_backtracks_before_kl():
         )
 
     stock, edit = packed(1), packed(1.0625)
+    assert torch.equal(_combine_blocks(stock, edit, edit, 1., cap=.15), packed(1.125))
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
     from lucid2.modifiers.shared_subspace_steering.composition import GainTooLarge
 

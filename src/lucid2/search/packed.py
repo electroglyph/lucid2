@@ -7,7 +7,8 @@ from math import exp, isqrt, isclose, isfinite, sqrt
 from random import Random
 from statistics import median
 
-from .balance import confidence
+from ..modifiers.shared_subspace_steering import PACKED_LIMITS
+from .balance import confidence, screening_rank
 from .sampler import proposal_key, window_projections
 
 
@@ -397,7 +398,40 @@ def source_leader(done, limit):
                 and all(t.score < done[-1].score for t in done[:-1] if _kl(t) < limit))
 
 
-def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=2):
+def compare_limit(done, limit):
+    """Bracket the ceiling on a saturated single, holding the entire fit fixed."""
+    seen = _seen(done)
+    families = defaultdict(list)
+    for t in done:
+        p = _params(t)
+        if "companion" in p or p["fit"] not in ("regression", "joint", "oblique"):
+            continue
+        family = proposal_key(dict(p, packed_limit=PACKED_LIMITS[0]))
+        if t.score and _kl(t) < limit:
+            families[family].append(t)
+
+    leaders = (max(group, key=screening_rank) for group in families.values())
+    for parent in sorted(leaders, key=screening_rank, reverse=True):
+        p = _params(parent)
+        cap = p.get("packed_limit", PACKED_LIMITS[0])
+        if not any(
+            not w.get("skipped") and w.get("deployed_relative_norm", 0) >= .9 * cap
+            for w in parent.user_attrs.get("writer_stats", {}).values()
+        ):
+            continue
+        # Start halfway to the maximum. A worse, duplicate or over-KL
+        # probe leaves its parent in charge of the smaller interval.
+        index = PACKED_LIMITS.index(cap)
+        for high in range(index + 1, len(PACKED_LIMITS) + 1):
+            if high == len(PACKED_LIMITS) or proposal_key(
+                dict(p, packed_limit=PACKED_LIMITS[high])
+            ) in seen:
+                break
+        if high > index + 1:
+            return dict(p, packed_limit=PACKED_LIMITS[(index + high) // 2]), [parent.number]
+
+
+def candidate(done, methods, limit, attention_sites=None, expansion=None, *, seed=0, coverage=2, limits=False):
     """Compete with independent GP proposals using observed returns."""
     # Test whether a new leader transfers to a wider span before global
     # action history can bury it. Expansion itself cannot chain this bonus.
@@ -434,12 +468,16 @@ def candidate(done, methods, limit, attention_sites=None, expansion=None, *, see
         if action:
             rewards[action].append(_value(t, limit))
     actions = ("optimizer", "expand", "tune", "combine", "projection")
+    if limits:
+        actions = ("optimizer", "limit", *actions[1:])
     ordered = sorted(
         actions, key=lambda a: confidence(rewards[a], len(done)), reverse=True
     )
     # The regular optimizer wins ties and handles all lower priorities.
     for action in ordered[: ordered.index("optimizer")]:
-        if action == "expand":
+        if action == "limit":
+            result = compare_limit(done, limit)
+        elif action == "expand":
             result = expansion.propose(done, limit) if expansion else None
         elif action == "projection":
             result = compare_projection(

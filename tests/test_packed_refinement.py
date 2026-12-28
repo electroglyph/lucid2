@@ -539,7 +539,15 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
         ]
         == 1
     )
+    row.update(packed_action="limit")
+    row["parameters"]["packed_limit"] = .15
+    assert "15.0%" in s3_card(row, [row])
+    assert "Changed the ceiling from trial 0" in s3_card(row, [row])
+    assert payload(report)["techniques"]["Refinements"]["packed displacement comparison"] == 1
+    del row["parameters"]["packed_limit"]
     row.update(packed_action="optimizer", rejected_packed_action="projection")
+    assert "Packed displacement" not in s3_card(row, [row])
+    assert "packed displacement comparison" not in str(payload(report)["techniques"])
     assert "packed source comparison" not in str(payload(report)["techniques"])
     assert "Changed the projection" not in s3_card(row, [row])
     assert "packed projection comparison" not in str(payload(report)["techniques"])
@@ -548,7 +556,8 @@ def test_expansion_card_and_diagnostics_distinguish_rejection():
     assert "packed window expansion" not in str(payload(report)["techniques"])
 
 
-def test_expansion_resume_preserves_budget_and_history(tmp_path):
+@pytest.mark.parametrize("limits", [False, True])
+def test_expansion_resume_preserves_budget_and_history(tmp_path, limits):
     from check_optimizer import (
         ComplianceScorer,
         Landscape,
@@ -566,9 +575,12 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
             self.writers = dict.fromkeys(range(7))
             self.x = {(i, 0): True for i in self.writers}
             self.projections = ("stochastic", "b", "c")
+            if limits:
+                from lucid2.modifiers.shared_subspace_steering import PACKED_LIMITS
+                self.packed_limits = PACKED_LIMITS
 
         def key(self, p):
-            return (*super().key(p), p.get("projection", "stochastic"))
+            return (*super().key(p), (p.get("projection", "stochastic"), p.get("packed_limit", .1)))
 
         def outcome(self, key, seed):
             return super().outcome(key[:-1], seed)
@@ -577,7 +589,9 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
             key = self.key(p)
             if key not in self.truth:
                 self.truth[key] = NS(matches=len(p["writers"]), kl=0.02)
-            return super().apply(p)
+            digest = super().apply(p)
+            self.writer_stats = {"w": {"deployed_relative_norm": p.get("packed_limit", .1)}}
+            return digest
 
     def run(name, budget):
         session = Fixture()
@@ -615,6 +629,7 @@ def test_expansion_resume_preserves_budget_and_history(tmp_path):
     assert result == run("whole", 12)
     assert any(action == "projection" for _, action, *_ in result)
     assert any(action == "expand" for _, action, *_ in result)
+    assert any(action == "limit" for _, action, *_ in result) == limits
 
 
 @pytest.mark.parametrize("zero", [0, 0.0])
@@ -1019,3 +1034,62 @@ def test_source_followup_precedes_recurring_coverage_and_survives_resume():
     assert (p, attrs) == ask(2)
     assert attrs["packed_action"] == "tune" and attrs["packed_parents"] == [4]
     assert attrs["cursor"] == 2
+
+
+def test_packed_limit_matches_saturation_and_reacts_to_kl():
+    from lucid2.search.packed import candidate, compare_limit
+    from lucid2.search.sampler import proposal_key
+
+    def point(i, score, kl, cap=.1, norm=None):
+        row = trial(i, score, kl, packed_action="optimizer" if not i else "limit",
+                    writer_stats={"w": {"deployed_relative_norm": norm or cap}})
+        if i:
+            row.user_attrs["parameters"]["packed_limit"] = cap
+        return row
+
+    a = point(0, .5, .03)
+    p = a.user_attrs["parameters"]
+    assert proposal_key(p) == proposal_key(dict(p, packed_limit=.1))
+    assert candidate([a], ["a"], .1, limits=True) == (
+        dict(p, packed_limit=.15), dict(packed_action="limit", packed_parents=[0])
+    )
+    assert compare_limit([a, point(1, .7, .06, .15)], .1)[0]["packed_limit"] == .175
+    near = [a, point(1, .7, .06, .15), point(2, .8, .08, .175)]
+    assert compare_limit(near, .1)[0]["packed_limit"] == .2
+    assert compare_limit(near + [point(3, .9, .09, .2)], .1) is None
+    assert compare_limit([a, point(1, .7, .1, .15)], .1)[0]["packed_limit"] == .125
+    assert compare_limit([a, point(1, .2, .04, .15)], .1)[0]["packed_limit"] == .125
+    assert compare_limit([point(0, .5, .03, norm=.05)], .1) is None
+    assert compare_limit([point(0, .5, .1)], .1) is None
+    assert compare_limit([point(0, 0, .01)], .1) is None
+    a.user_attrs["rejected"] = [dict(p, packed_limit=x) for x in (.125, .15)]
+    assert compare_limit([a], .1) is None
+    assert "packed_limit" not in p
+
+
+def test_packed_limit_gp_distinguishes_matched_observations(monkeypatch):
+    from lucid2.search import sampler
+    from lucid2.search.schedule import locations
+
+    session = NS(windows=((0, (0,)),), eligible=set(), projections=("stochastic",))
+    plan = list(locations(session))
+    seen = []
+    original = sampler.optuna.study.Study.add_trial
+
+    def observe(study, row):
+        seen.append(row.params.get("packed_limit"))
+        return original(study, row)
+
+    monkeypatch.setattr(sampler.optuna.study.Study, "add_trial", observe)
+    history = [Observation(0, dict(parameters=plan[0], mean_kl=.02), .5, .2)]
+
+    def propose(limit):
+        return next(sampler.proposals(plan, history, 1, projections=session.projections, max_kld=limit))
+
+    assert "packed_limit" not in propose(.1)
+    assert seen == [None]
+    history.append(Observation(1, dict(parameters=dict(plan[0], packed_limit=.15), mean_kl=.06), .8, .4))
+    seen.clear()
+    assert propose(.1)["packed_limit"] in sampler.PACKED_LIMITS
+    assert seen == [.1, .15]
+    assert "packed_limit" not in propose(None)

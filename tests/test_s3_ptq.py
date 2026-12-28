@@ -28,7 +28,8 @@ def test_stochastic_rounding_replays_within_budget():
 
 
 @pytest.mark.parametrize("group", [128, 256])
-def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(group):
+@pytest.mark.parametrize("cap", [.1, .15, .2])
+def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(group, cap):
     from types import SimpleNamespace
 
     from lucid2.modifiers.shared_subspace_steering.ptq import (
@@ -52,14 +53,16 @@ def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(
     delta = random(*codes.shape) * 0.02
     for method in projection_methods(8):
         args = (writer, codes, scales, delta, method, 23)
-        q, d, stats, carry = encode_projection(*args)
-        repeat = encode_projection(*args)
+        q, d, stats, carry = encode_projection(*args, cap=cap)
+        repeat = encode_projection(*args, cap=cap)
         assert (
             stats == repeat[2]
             and torch.equal(q, repeat[0])
             and torch.equal(d, repeat[1])
         )
-        assert 0 <= stats["deployed_relative_norm"] <= 0.10001
+        assert 0 <= stats["deployed_relative_norm"] <= cap + .00001
+        actual = (q * d.float()[..., None] - codes * scales[..., None]).norm()
+        assert stats["deployed_relative_norm"] == pytest.approx(float(actual / (codes * scales[..., None]).norm()))
         assert torch.equal(q[0, 0], codes[0, 0]) and not d[0, 0]
         if method == "block_carry":
             assert carry.shape == (6, 8)
@@ -483,6 +486,17 @@ def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch,
     s.restore()
     assert matrix.packed is stock and not s.changes
     assert replay(s, row) == digest
+    s.restore()
+    for cap in (True, float("nan"), .21, -.1, "0.15"):
+        with pytest.raises(ValueError, match="packed displacement"):
+            s.apply(dict(p, packed_limit=cap))
+        assert matrix.packed is stock
+    wider = dict(p, packed_limit=.15)
+    wider_digest = s.apply(wider)
+    assert wider_digest != digest
+    assert .1 < next(iter(s.writer_stats.values()))["deployed_relative_norm"] <= .15
+    s.restore()
+    assert replay(s, {"parameters": wider, "encoded_projections": s.projection_stats}) == wider_digest
     s.restore()
 
 

@@ -275,6 +275,8 @@ def _window_lines(params, packed):
     projection = _projection_name(params, packed)
     if projection:
         lines.append(f"- **Packed projection** {projection}")
+    if "packed_limit" in params:
+        lines.append(f"- **Packed displacement limit** {params['packed_limit']:.1%}")
     if params.get("sequential"):
         lines.append("- **Sequential regression** Later writers were refitted after earlier edits.")
     if params.get("local_fraction") and not redirect:
@@ -411,6 +413,8 @@ def _method_lines(row, title, modes):
         lines.append(f"- **Packed source comparison** Moved trial {row['packed_parents'][0]} to another source with the same requested strength and projection.")
     if row.get("packed_action") == "expand" and row.get("packed_parents"):
         lines.append(f"- **Packed window expansion** Extended trial {row['packed_parents'][0]} to earlier writers at the same total strength.")
+    if row.get("packed_action") == "limit" and row.get("packed_parents"):
+        lines.append(f"- **Packed displacement comparison** Changed the ceiling from trial {row['packed_parents'][0]}.")
     if row.get("packed_action") == "projection" and row.get("packed_parents"):
         lines.append(
             f"- **Packed projection comparison** Changed the projection from trial "

@@ -225,12 +225,13 @@ def test_adaptive_limit_changes_deployed_norm_when_request_saturates():
     x = torch.ones(1, 1)
     target = 10 * x
 
-    def norm(share):
-        d, steps, _ = fit_scales(codes, scales, x, target, x, target, share=share)
-        replay = fit_scales(codes, scales, x, target, x, target, steps, share=share)[0]
+    def norm(share, cap=.1):
+        d, steps, _ = fit_scales(codes, scales, x, target, x, target, share=share, cap=cap)
+        replay = fit_scales(codes, scales, x, target, x, target, steps, share=share, cap=cap)[0]
         assert torch.equal(d, replay)
         return (d - scales).norm()
 
+    assert .149 < norm(1.0, .15) <= .15
     assert norm(1.0) > 0.099
     assert 0.049 < norm(0.5) <= 0.05
     assert norm(0.0) == 0.0

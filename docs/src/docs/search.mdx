@@ -274,6 +274,14 @@ Lucid2 checks the shard headers for matching base-3 codes, gains, group scales, 
 
 For eligible joint and oblique fits, startup tries residual ridge correction on the first wider calibrated window that retains the leading writers and their contrast source, falling back to the leading window when necessary. The optimizer can also try the original projection. Both use the same trial budget and compliance and KL objectives. Start a new study for searches offering this option. Use the original version to continue older studies.
 
+## Packed displacement
+
+For PTQ1_0 and TQ1_0, Lucid2 measures the norm of each decoded weight change relative to that writer’s stock norm. The starting ceiling is 10%. A single regression, joint or oblique edit can earn a matched comparison when it has a phrase match, stays strictly below the configured KL limit and reaches at least 90% of its ceiling on an active writer.
+
+The comparison changes only the ceiling. The first step tests 15%. A better eligible result can lead to 17.5% and then 20%. A weaker, rejected or over-limit 15% attempt leaves room for 12.5%. After a comparison the fit’s optimizer can explore all five ceilings. These moves compete with other proposals within the base trial budget. SPARROW retains its 10% ceiling. Without KL controls the search keeps the starting limit.
+
+The journal records matched comparisons as `packed_action="limit"` with the parent in `packed_parents`. Diagnostics count completed comparisons separately from rejected proposals. The deployed card reports explicit limits, including those inherited by later edits. See [resume compatibility](/export#resume-and-replay-compatibility).
+
 ## Packed window expansion
 
 New packed studies print `Packed source comparisons | schedule 2` before screening. Resuming an earlier schedule prints a warning. New studies use recurring coverage during automatic refinement. The scheduler returns to planned windows as evidence accumulates. An explicit startup count still controls planned coverage. Repeated strength trials without a better result reduce the priority of that fit and projection at those settings.

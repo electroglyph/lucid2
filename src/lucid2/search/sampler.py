@@ -18,7 +18,7 @@ from optuna.distributions import (
 from optuna.samplers import GPSampler
 
 from ..modifiers.shared_subspace_steering import (
-    DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
+    DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT, PACKED_LIMITS,
 )
 from .balance import (
     Observation, confidence, deployed_sites, fit_parameters, full_token, omission_evidence,
@@ -58,6 +58,7 @@ WINDOW_DEFAULTS = {
     "independent": False,
     "local_fraction": 0.0,
     "projection": "stochastic",
+    "packed_limit": PACKED_LIMITS[0],
 }
 
 
@@ -774,6 +775,11 @@ def proposals(
             projections=projections,
             guarded=guarded,
         )
+        # Once a matched comparison exists, distinguish its outcome from
+        # stock-cap observations in this fit's GP. Keep fresh fits at 10%.
+        if projections and max_kld is not None and fit in ("regression", "joint", "oblique"):
+            if any("packed_limit" in t.user_attrs["parameters"] for t in history[fit]):
+                space["packed_limit"] = CategoricalDistribution(PACKED_LIMITS)
         if fit == "sparrow" and sparrow_protocol < 5:
             space["gate"] = CategoricalDistribution([0., .15, .3, .45, .6])
         if fit == "regression" and "continuation_protection" in choices[0]:

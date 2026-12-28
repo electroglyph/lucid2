@@ -6,6 +6,8 @@ import math
 
 import torch
 
+from . import PACKED_LIMITS
+
 METHODS = (
     "iterative",
     "attention_redirect",
@@ -85,7 +87,7 @@ def conditional(good, bad, basis):
     )
 
 
-def fit_scales(codes, scales, x, goal, probe, expected, replay=None, *, share=1.0):
+def fit_scales(codes, scales, x, goal, probe, expected, replay=None, *, share=1.0, cap=PACKED_LIMITS[0]):
     """Steepest descent in decoded weight coordinates with FP16 feedback.
 
     Each block contributes its signed input sum times one scale. Freeze
@@ -109,7 +111,7 @@ def fit_scales(codes, scales, x, goal, probe, expected, replay=None, *, share=1.
     initial = error = expected.square().sum()
     if not 0 <= share <= 1:
         raise ValueError("Invalid packed distortion share")
-    radius = 0.1 * share * (mass * scales.square()).sum().sqrt()
+    radius = cap * share * (mass * scales.square()).sum().sqrt()
     steps = 0
     if replay is not None and not 0 <= replay <= len(x):
         raise ValueError("Invalid packed step count")
@@ -284,6 +286,7 @@ class AdaptiveWindow:
                 expected.to(device),
                 replay,
                 share=self.shares.get(i, 1.0),
+                cap=self.params.get("packed_limit", PACKED_LIMITS[0]),
             )
 
         candidates = {"base": goal}

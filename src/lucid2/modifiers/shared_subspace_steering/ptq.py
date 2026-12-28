@@ -12,7 +12,7 @@ from itertools import zip_longest
 import torch
 
 from lucid2.search.manifest import TEMPERATURE, TOP_P
-from . import adaptive_ptq, block_projection, packed_projection
+from . import PACKED_LIMITS, adaptive_ptq, block_projection, packed_projection
 from .engine import Prompt, Session
 from .geometry import balanced_amounts, shared_targets, window_amounts, writer_geometry
 from .targets import render_prefill_texts
@@ -428,10 +428,12 @@ def encode_projection(
     carry=None,
     *,
     selected=None,
+    cap=PACKED_LIMITS[0],
 ):
     """Fit the packed representation on calibration rows only."""
     base = codes * scales[..., None]
-    limit = base.norm() * 0.1
+    stock_norm = base.norm()
+    limit = stock_norm * cap
     if selected and method in packed_projection.selectors(RIDGES):
         # Replay the recorded candidate through the selector's own packing
         # path. Standalone stochastic uses a different displacement cap.
@@ -446,7 +448,7 @@ def encode_projection(
             None,
             selected,
             RIDGES,
-            0.1,
+            cap,
             seed,
         )
     elif method in block_projection.METHODS:
@@ -466,7 +468,7 @@ def encode_projection(
             None,
             method,
             RIDGES,
-            0.1,
+            cap,
             seed,
         )
     # Preserve invisible trits, including any noncanonical stock encoding.
@@ -474,7 +476,7 @@ def encode_projection(
     q = torch.where((d == 0)[..., None], codes, q)
     actual = q * d.float()[..., None] - base
     norm = actual.norm()
-    stats["deployed_relative_norm"] = float(norm / (limit * 10).clamp_min(1e-12))
+    stats["deployed_relative_norm"] = float(norm / stock_norm.clamp_min(1e-12))
     if not actual.isfinite().all() or norm > limit * (1 + 1e-5):
         raise ValueError("Invalid deployed PTQ displacement")
     if method == "block_carry":
@@ -502,7 +504,7 @@ def _mode_capture(local, writers, rows, *, trace, trace_split):
     return (result,)
 
 
-def _combine_blocks(stock, anchor, donor, gain):
+def _combine_blocks(stock, anchor, donor, gain, *, cap=PACKED_LIMITS[0]):
     """Add in rotated weight coordinates and refit the changed ternary blocks."""
     from bonsai_trainer.codec import pack, unpack
     from .composition import GainTooLarge
@@ -555,7 +557,7 @@ def _combine_blocks(stock, anchor, donor, gain):
         result[rows] = torch.where(
             (unchanged & (scales == scale))[..., None], anchor[rows], payload
         )
-    if displacement > norm * (0.1 * (1 + 1e-5)) ** 2:
+    if displacement > norm * (cap * (1 + 1e-5)) ** 2:
         if not target_changed:
             from .projection import IneligibleFit
 
@@ -565,6 +567,7 @@ def _combine_blocks(stock, anchor, donor, gain):
 
 
 class PackedSession(Session):
+    packed_limits = PACKED_LIMITS
     supports_composition = True
 
     def _changes_digest(self):
@@ -586,6 +589,10 @@ class PackedSession(Session):
             for (i, j), writer in self.local.branches.items()
         }
         donor = self.changes.copy()
+        donor_limits = {
+            name: self.writer_stats.get(name, {}).get("packed_limit", PACKED_LIMITS[0])
+            for name in donor
+        }
 
         def merge(gain):
             changed = False
@@ -604,7 +611,10 @@ class PackedSession(Session):
                     updated = payload
                 else:
                     updated = _combine_blocks(
-                        raw, raw if current is None else current, payload, gain
+                        raw, raw if current is None else current, payload, gain,
+                        cap=max(donor_limits[name], self.writer_stats.get(name, {}).get(
+                            "packed_limit", PACKED_LIMITS[0]
+                        ))
                     )
                 if torch.equal(updated, raw if current is None else current):
                     continue
@@ -738,6 +748,9 @@ class PackedSession(Session):
                 raise ValueError("Packed windows must be disjoint")
         # Both components must use stock inputs before either is deployed.
         for window in windows:
+            cap = window.get("packed_limit", PACKED_LIMITS[0])
+            if type(cap) not in (float, int) or cap not in PACKED_LIMITS:
+                raise ValueError("Invalid packed displacement limit")
             protection = window.get("continuation_protection", 0.)
             if type(protection) not in (int, float) or not 0 <= protection <= 1:
                 raise ValueError("Invalid packed continuation protection")
@@ -759,6 +772,7 @@ class PackedSession(Session):
     def _edit_window(self, p):
         from bonsai_trainer.codec import pack, unpack
 
+        cap = p.get("packed_limit", PACKED_LIMITS[0])
         method = p.get("projection", "stochastic")
         adaptive = None
         joint = p.get("fit") in ("joint", "oblique")
@@ -854,7 +868,7 @@ class PackedSession(Session):
                 relative = float(
                     norm / (codes * scale[..., None]).norm().clamp_min(1e-12)
                 )
-                if not torch.isfinite(updated).all() or relative > 0.100001:
+                if not torch.isfinite(updated).all() or relative > cap * (1 + 1e-5):
                     raise ValueError("Invalid adaptive PTQ displacement")
                 self.projection_stats[name] = {
                     "method": method,
@@ -944,6 +958,7 @@ class PackedSession(Session):
                     self.local.settings.seed + i,
                     carry,
                     selected=p.get("_encoded_projections", {}).get(name),
+                    cap=cap,
                 )
                 self.projection_stats[name] = stats["selected"]
                 self.writer_stats[name] = {
@@ -959,6 +974,7 @@ class PackedSession(Session):
                     drift.square().mean().sqrt()
                 )
                 del deployed
+            self.writer_stats[name]["packed_limit"] = cap
             self.writer_stats[name].update(metrics.get(i, {}))
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 self.writer_stats[name].update(skipped="Unchanged after rounding", site=[i, j])

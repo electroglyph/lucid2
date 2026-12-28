@@ -751,6 +751,8 @@ class Session:
             raise ValueError("Codec lacks exact storage projection")
         if "storage_policy" in p and (self.codec is None or p["storage_policy"] != "exact"):
             raise ValueError("Unsupported storage projection policy")
+        if "packed_limit" in p and not getattr(self, "packed_limits", None):
+            raise ValueError("Packed displacement requires a packed writer")
         limit = p.get("update_limit", DEFAULT_UPDATE_LIMIT)
         if "update_limit" in p and (
             fit != "regression" or "center" not in p or self.injection

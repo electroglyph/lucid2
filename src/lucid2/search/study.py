@@ -340,6 +340,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         composition or getattr(propose, "sparrow_refinement", 0) == SPARROW_REFINEMENT
     ), 86)  # Rebind matched windows and group pilot edits by deployed branches.
     enable(getattr(propose, "sparrow_trials", 0), 87)  # Strength plateaus and measured KL bounds.
+    enable(kl and packed and getattr(session, "packed_limits", ()), 89)  # Packed displacement search.
     enable(kl or memory, 88)  # Skip rejected KL and memory proposals across attempts.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
@@ -417,6 +418,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     if packed:
         if getattr(propose, "packed_coverage", False):
             bindings["packed_coverage"] = int(propose.packed_coverage)
+        if kl and getattr(session, "packed_limits", ()):
+            bindings["packed_limits"] = list(session.packed_limits)
         bindings["projections"] = list(session.projections)
         bindings["expansion_sites"] = getattr(propose, "expansion_sites", [])
         bindings["attention_sites"] = sorted(getattr(session, "writes", {}))

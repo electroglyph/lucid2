@@ -552,6 +552,7 @@ def payload(report):
         "sparrow_refinement",
         "local_first",
         "packed_coverage",
+        "packed_limits",
         "continuation_protection",
         "principal_plan",
         "principal",

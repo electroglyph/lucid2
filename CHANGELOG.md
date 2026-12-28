@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.5
+
+- Search decoded displacement limits from 10% to 20% for packed ternary regression, joint and oblique edits. Keep the configured KL cutoff and trial budget. Record the selected limit for replay.
+
 ## 0.21.4
 
 - Require Bonsai trainer 0.7.1 or later in standard installs and Hugging Face Jobs so both support TQ1_0 GGUF files. Extend GPU checkpoint tests to verify packed edits and Q2_K embedding lookup.

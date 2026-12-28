@@ -1803,6 +1803,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 special, details = packed_candidate(
                     done, session.projections, max_kld, getattr(session, "writes", None), expansion,
                     seed=seed, coverage=propose.packed_coverage,
+                    limits=bool(getattr(session, "packed_limits", ())),
                 )
             elif not token_phase or memory is None:
                 # Honor measured SPARROW memory returns before another strength proposal.
