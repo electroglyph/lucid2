@@ -11,6 +11,8 @@ Reselection requires a complete `s3.journal`, finished attempts covering the ori
 
 ## Resume and replay compatibility
 
+Version 0.20.7 changes the study protocol for searches with SPARROW trials, including those without a KL limit. Resume existing SPARROW journals with the version that created them. Use a fresh directory to start a search with the revised strength checks.
+
 Version 0.20.6 changes the study protocol for KL-guided SPARROW searches using refinement policy 6 or supporting additive refinement with paired finalists. Use a fresh directory when upgrading these studies. Resume existing journals with their original version. The additive protocol applies even when the initial additive budget is zero because that budget can increase on resume.
 
 Version 0.20.5 changes the study protocol for searches with SPARROW trials, including those without a KL limit. Version 0.20.4 changes the study protocol for SPARROW trials and for Principal proposals with a KL limit. Versions 0.20.2 and 0.20.3 each change the study protocol for Principal proposals or SPARROW trials, including searches without a KL limit. Start a fresh directory when upgrading an affected study. When upgrading from 0.20.0 to 0.20.1, start a fresh directory if the study has Principal proposals or KL-guided SPARROW refinement. When upgrading from before 0.20.0, use a fresh directory for KL or Principal searches. Resume affected studies with their original version. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.

@@ -339,6 +339,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(kl and getattr(propose, "sparrow_trials", 0) and (
         composition or getattr(propose, "sparrow_refinement", 0) == SPARROW_REFINEMENT
     ), 86)  # Rebind matched windows and group pilot edits by deployed branches.
+    enable(getattr(propose, "sparrow_trials", 0), 87)  # Strength plateaus and measured KL bounds.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.

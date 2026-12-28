@@ -312,7 +312,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         )
 
     assert identity(True)[0] ^ identity(False)[0] == sum(
-        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85)
+        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85, 87)
     )
     assert "sparrow_plan" in identity(True)[1]
 
@@ -2358,3 +2358,24 @@ def test_matched_attention_refinement_round_trip(monkeypatch, tmp_path, mode):
     assert replay(session, attrs) == digest
     assert all(torch.equal(v, saved[k]) for k, v in model.state_dict().items())
     session.restore()
+
+
+@pytest.mark.parametrize("subset_first", [False, True])
+def test_saturated_writer_matches_across_enclosures(monkeypatch, subset_first):
+    from lucid2.search.schedule import saturated_fit
+
+    s = fixture(monkeypatch, depth=3)
+    plan = [p for p in locations(s) if p["fit"] == "sparrow" and p["source"] == 1]
+    single = next(p for p in plan if len(p["writers"]) == 1)
+    full = next(p for p in plan if len(p["writers"]) > 1)
+    subset = dict(single, location=full["location"], span=full["span"], subset=full["writers"])
+    first, second = (subset, single) if subset_first else (single, subset)
+    digest = s.apply(first)
+    prior = NS(user_attrs=dict(parameters=first, writer_stats=s.writer_stats))
+    s.restore()
+    s.release_caches()
+    higher = dict(second, strength=2 * first["strength"])
+    assert digest and s.apply(higher) == digest
+    s.restore()
+    assert saturated_fit(higher, [prior])
+    assert not saturated_fit(dict(higher, gate=0.), [prior])

@@ -756,3 +756,19 @@ def test_additive_pilot_preserves_distinct_deployed_branches(slot, pruned):
     assert pilot_pool(rows, .05, 2) == [rows[0], rows[2]]
     assert pilot_pool(rows, .03, 2) == rows[:2]
     assert pilot_pool(rows, .05, 1) == rows[:1]
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_bracket_does_not_cross_failed_probe_in_another_enclosure(pruned):
+    low = window(8, [8, 7], 0)
+    larger = window(8, [8, 7, 6], 1)
+    high = dict(larger, writers=low["writers"], subset=larger["writers"], strength=2.)
+    rows = [trial(0, low, .9, .03), trial(1, high, 1., .08)]
+    failed = trial(2, window(7, [7], 2), .2, .01, rejected_strength_parent=0,
+                   strength_probes=[dict(strength=1.55, mean_kl=.06)])
+    done = observations(rows if pruned else [*rows, failed])
+    if pruned:
+        failed.user_attrs.pop("parameters")
+    assert schedule.bracket_step(done, set(), .06, attempts=[*rows, failed]) is None
+    failed.user_attrs["strength_probes"][0]["strength"] = 2.5
+    assert schedule.bracket_step(done, set(), .06, attempts=[*rows, failed]) is not None

@@ -189,7 +189,20 @@ def explore_window(session, plan, order, done, history, tried, limit):
     return discover() or compare()
 
 
-def stronger(leader, done, limit):
+def nearest_strength_miss(matched, attempts, low, limit):
+    """Include probes from pruned attempts and fallbacks under their original parent."""
+    upper = float("inf")
+    for t in attempts:
+        attrs = t.user_attrs
+        parent = attrs.get("strength_parent", attrs.get("rejected_strength_parent"))
+        if parent in matched:
+            for probe in attrs.get("strength_probes", ()):
+                if probe["mean_kl"] >= limit and probe["strength"] > low:
+                    upper = min(upper, probe["strength"])
+    return upper
+
+
+def stronger(leader, done, limit, *, attempts=None, double=False):
     """Try a stronger edit only while matched measurements support it."""
     if leader.score <= 0 or flat_gain(leader, done, limit):
         return None
@@ -197,7 +210,6 @@ def stronger(leader, done, limit):
     low = p["strength"]
     key = proposal_key(p)
     matched = set()
-    upper = float("inf")
     for t in done:
         attrs = t.user_attrs
         q = attrs["parameters"]
@@ -207,19 +219,13 @@ def stronger(leader, done, limit):
                 q["strength"] >= low or attrs["mean_kl"] < limit and t.score >= leader.score
             ):
                 return None
-        # A rejected step can yield a completely different fallback edit.
-        # Attribute its KL probes to the original parent in journal order.
-        parent = attrs.get("strength_parent", attrs.get("rejected_strength_parent"))
-        if parent in matched:
-            for probe in attrs.get("strength_probes", ()):
-                if probe["mean_kl"] >= limit and probe["strength"] > low:
-                    upper = min(upper, probe["strength"])
+    upper = nearest_strength_miss(matched, done if attempts is None else attempts, low, limit)
     # With quadratic KL, the fourth root targets the geometric midpoint
     # between observed KL and the ceiling. The ordinary KL probe still checks
     # the deployment and backtracks on overshoot.
     kl = leader.user_attrs["mean_kl"]
-    factor = exp(1 - leader.score)
-    if kl > 0:
+    factor = 2 if double else exp(1 - leader.score)
+    if not double and kl > 0:
         factor = min(factor, sqrt(sqrt(limit / kl)))
     step = min(low * factor, low + (upper - low) / 2)
     return step if low < step < upper else None

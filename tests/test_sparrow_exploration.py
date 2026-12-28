@@ -606,3 +606,98 @@ def test_rejected_retained_strength_does_not_block_variant(monkeypatch, pruned):
     assert result == dict(p, benign_null=.5)
     assert attrs["phase_reason"] == "matched_variant" and attrs["variant_parent"] == trial.number
     assert "rejected_strength_parent" not in attrs
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_strength_keeps_rounded_kl_bound_after_resume(monkeypatch, tmp_path, cached):
+    plan = [dict(window(i, i + 10), gate=0.) for i in range(4)]
+    path = str(tmp_path / "journal")
+
+    def storage():
+        return optuna.storages.JournalStorage(optuna.storages.journal.JournalFileBackend(path))
+
+    study = optuna.create_study(storage=storage(), directions=["maximize", "minimize"])
+    if cached:
+        old = study.ask()
+        old.set_user_attr("sparrow_attempt", False)
+        old.set_user_attr("strength_probes", [dict(strength=9., mean_kl=.12, digest="miss")])
+        study.tell(old, state=optuna.trial.TrialState.PRUNED)
+    study.add_trials(history([(plan[0], .375, .002), (plan[1], 0., .05)]).trials)
+    applied, measured = [], []
+
+    def apply(p):
+        applied.append(p)
+        return "miss" if len(applied) == 1 else "ok"
+
+    def probe(digest):
+        measured.append(digest)
+        return .12 if digest == "miss" else .003
+
+    monkeypatch.setattr(schedule, "locations", lambda *a, **kw: iter(plan))
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, apply=apply,
+                 restore=lambda: None, sparrow_stats={})
+    trial = study.ask()
+    p = schedule.scheduler(session, None, 888, max_kld=.1)(trial, probe_kl=probe)
+    assert measured == (["ok"] if cached else ["miss", "ok"])
+    upper = applied[0]["strength"]
+    assert plan[0]["strength"] < p["strength"] < upper
+    trial.set_user_attr("parameters", p)
+    trial.set_user_attr("mean_kl", .003)
+    study.tell(trial, [.65, .003])
+    study = optuna.load_study(study_name=study.study_name, storage=storage())
+    done = observations(study.get_trials(states=(optuna.trial.TrialState.COMPLETE,)))
+    step, parent = schedule.strength_step(done, .1, sparrow=True)
+    assert parent == trial.number
+    assert p["strength"] < step["strength"] <= (p["strength"] + upper) / 2
+
+
+@pytest.mark.parametrize("promotion", [None, "coverage", "boundary_transfer"])
+def test_pruned_strength_overshoot_limits_next_matched_gain(monkeypatch, promotion):
+    plan = [dict(window(i, i + 10), gate=0.) for i in range(4)]
+    if promotion == "boundary_transfer":
+        plan[0].update(answer_boundary=True, clip_feedback=True)
+    study = history([(plan[0], .375, .002), (plan[1], 0., .05)])
+    applied = []
+
+    def apply(p):
+        applied.append(p)
+        return "miss" if len(applied) == 1 else None
+
+    monkeypatch.setattr(schedule, "locations", lambda *a, **kw: iter(plan))
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, apply=apply,
+                 restore=lambda: None, sparrow_stats={})
+    failed = study.ask()
+    failed.set_user_attr("sparrow_attempt", True)
+    assert schedule.scheduler(session, None, 888, max_kld=.1)(failed, probe_kl=lambda _: .12) is None
+    upper = failed.user_attrs["strength_probes"][0]["strength"]
+    study.tell(failed, state=optuna.trial.TrialState.PRUNED)
+
+    # A later feasible observation improves the same fit within the bracket.
+    leader = dict(plan[0], strength=2.4)
+    trial = study.ask()
+    if promotion:
+        trial.set_user_attr("matches", 24)
+        trial.set_user_attr("phase_reason", promotion)
+    for k, v in dict(parameters=leader, phase="startup", digest=str(leader), mean_kl=.003).items():
+        trial.set_user_attr(k, v)
+    study.tell(trial, [.75, .003])
+    p, attrs = next_edit(monkeypatch, study, plan, probe_kl=lambda _: .006)
+    assert attrs["strength_parent"] == trial.number
+    assert dict(p, strength=2.4) == leader
+    assert leader["strength"] < p["strength"] <= (leader["strength"] + upper) / 2
+    assert failed.user_attrs["rejected_strength_parent"] == 0
+
+
+@pytest.mark.parametrize("kl", [0., .01])
+def test_doubled_boundary_probe_respects_prior_strength_miss(kl):
+    p = dict(window(0, 12), answer_boundary=True, clip_feedback=True, passes=1, strength=1.)
+    rows = observations(history([
+        (dict(p, strength=.8), .4, .005), (window(1, 8), .25, .005), (p, .9, kl)
+    ]).trials)
+    rows[1].user_attrs.update(rejected_strength_parent=0,
+                              strength_probes=[dict(strength=1.4, mean_kl=.05)])
+    rows[2].user_attrs.update(matches=9, phase_reason="boundary_feedback")
+    step, parent = schedule.leader_step(rows, .05, probe=True)
+    assert parent == 2 and step["strength"] == pytest.approx(1.2)
+    ordinary, parent = schedule.leader_step(rows, .05)
+    assert parent == 2 and ordinary["strength"] == pytest.approx(1.1)

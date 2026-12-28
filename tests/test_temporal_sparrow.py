@@ -257,3 +257,23 @@ def test_temporal_codec_rechecks_binding_before_edit(monkeypatch, tmp_path):
     with pytest.raises(IneligibleFit, match="native"):
         s.apply(p)
     assert not s.original and not s.codec.edited
+
+
+def test_temporal_feedback_prevents_false_strength_plateau(monkeypatch):
+    from types import SimpleNamespace
+    from lucid2.search.schedule import saturated_fit
+
+    session = loop_session(monkeypatch)
+    p = params(session)
+    # Temporal backfitting always feeds the stored update into the residual.
+    p.pop("clip_feedback")
+    first = session.apply(p)
+    stats = session.writer_stats
+    session.restore()
+    session.release_caches()
+    higher = dict(p, strength=2 * p["strength"])
+    assert session.apply(higher) != first
+    assert all(w["clipped"] for row in (stats, session.writer_stats) for w in row.values())
+    session.restore()
+    prior = SimpleNamespace(user_attrs=dict(parameters=p, writer_stats=stats))
+    assert not saturated_fit(higher, [prior])

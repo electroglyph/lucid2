@@ -747,7 +747,7 @@ def clear_leader(done, limit):
     return leader
 
 
-def leader_step(done, limit, *, probe=False):
+def leader_step(done, limit, *, probe=False, attempts=None):
     """Take a local gain step or bracket a new feedback solve with a KL probe."""
     leader = clear_leader(done, limit)
     if leader is None:
@@ -763,22 +763,23 @@ def leader_step(done, limit, *, probe=False):
         if all(w.get("clipped") or w.get("cap_adjusted") for w in active):
             return None
     gain = 2 - leader.score
-    if p["fit"] == "sparrow":
-        from .sparrow_refine import stronger
-
-        bound = stronger(leader, done, limit)
-        if bound is None:
-            return None
-        # A measured unit step provides a first bracket. Probe the doubled
-        # displacement before generation and bisect any KL overshoot.
-        if (probe and attrs.get("phase_reason") in ("boundary_transfer", "boundary_feedback")
-                and attrs["mean_kl"] * 2 < limit):
-            return dict(p, strength=2 * p["strength"]), leader.number
-        gain = min(gain, bound / p["strength"])
     kl = attrs["mean_kl"]
     if kl > 0:
         gain = min(gain, sqrt(limit / kl))
     strength = p["strength"] * gain
+    if p["fit"] == "sparrow":
+        from .sparrow_refine import stronger
+
+        # A new feedback solve can probe twice the displacement, subject
+        # to the same measured upper bound as an ordinary increase.
+        double = (probe and attrs.get("phase_reason") in ("boundary_transfer", "boundary_feedback")
+                  and attrs["mean_kl"] * 2 < limit)
+        bound = stronger(leader, done, limit, attempts=attempts, double=double)
+        if bound is None:
+            return None
+        if double:
+            return dict(p, strength=bound), leader.number
+        strength = min(strength, bound)
     if isfinite(strength) and strength > p["strength"]:
         return dict(p, strength=strength), leader.number
 
@@ -901,7 +902,8 @@ def update_limit_probe(done, history, max_kld):
 def saturated_fit(p, completed):
     """A strength change is redundant only if every writer stays capped."""
     # With feedback, a different strength changes every subsequent ridge target.
-    if "parent" in p or not p["writers"] or p.get("clip_feedback") or "window_limit" in p:
+    if ("parent" in p or not p["writers"] or p.get("clip_feedback")
+            or p.get("temporal") or "window_limit" in p):
         return False
     if p["fit"] != "sparrow" and not (p["fit"] == "regression" and len(p["writers"]) == 1):
         return False
@@ -909,7 +911,7 @@ def saturated_fit(p, completed):
         stats = trial.user_attrs.get("writer_stats", {})
         if len(stats) != len(p["writers"]):
             continue
-        if dict(trial.user_attrs["parameters"], strength=p["strength"]) != p:
+        if not _same_strength_fit(p, trial.user_attrs["parameters"]):
             continue
         if all(info.get("clipped") and p["strength"] >= info["applied"] for info in stats.values()):
             return True
@@ -968,7 +970,7 @@ def tied_boundary(done, used, limit):
     return None
 
 
-def bracket_step(done, used, limit):
+def bracket_step(done, used, limit, *, attempts=None):
     """Interpolate between measured deployments of exactly the same fit."""
 
     feasible = [t for t in done if t.user_attrs["mean_kl"] < limit]
@@ -1013,6 +1015,13 @@ def bracket_step(done, used, limit):
         if kl >= limit:
             continue
         start = low.user_attrs["parameters"]["strength"]
+        if p["fit"] == "sparrow":
+            from .sparrow_refine import nearest_strength_miss
+
+            matched = {t.number for t in below}
+            upper = nearest_strength_miss(matched, done if attempts is None else attempts, start, limit)
+            if upper < p["strength"]:
+                continue
         span = sqrt(high.user_attrs["mean_kl"]) - sqrt(kl)
         fraction = (sqrt(limit) - sqrt(kl)) / span if span else 0.5
         # Blend the estimated crossing with bisection to keep both ends moving.
@@ -1147,7 +1156,7 @@ def protection_step(done, limit):
     return None, None
 
 
-def strength_step(done, max_kld, *, sparrow=False):
+def strength_step(done, max_kld, *, sparrow=False, attempts=None):
     """Keep the true parent even if its proposed edit deploys as a duplicate."""
 
     if not done or not isinstance(done[0], Observation):
@@ -1159,7 +1168,7 @@ def strength_step(done, max_kld, *, sparrow=False):
         for field in ("strength_parent", "rejected_strength_parent")
     }
     if max_kld is not None:
-        step = bracket_step(done, used, max_kld)
+        step = bracket_step(done, used, max_kld, attempts=attempts)
         if step is not None:
             return step
         step = tied_boundary(done, used, max_kld)
@@ -1179,7 +1188,7 @@ def strength_step(done, max_kld, *, sparrow=False):
         if sparrow and not recover and leader.score < 1:
             from .sparrow_refine import stronger
 
-            strength = stronger(leader, done, max_kld)
+            strength = stronger(leader, done, max_kld, attempts=attempts)
             if strength is None:
                 return None, None
         else:
@@ -1788,8 +1797,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 )
             else:
                 if promote and memory is None:
-                    promoted = leader_step(done, max_kld, probe=probe_kl is not None)
-                step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore)
+                    promoted = leader_step(done, max_kld, probe=probe_kl is not None, attempts=history)
+                step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore, attempts=history)
         # A rejected strength step (including a pruned attempt) cannot
         # deploy again. Keep this turn available for another matched variant.
         if token_phase and step is not None and signature(step) in tried:
@@ -2057,7 +2066,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                                 readout_history.append(reading)
                         else:
                             reading["strength"] = p["strength"]
-                            if not cached:
+                            # A cached miss still bounds this fit at its own strength.
+                            if not cached or token_phase:
                                 strength_history.append(reading)
                         probes.append(reading)
                         if measured < max_kld:
@@ -2154,6 +2164,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             duplicates += 1
             session.restore()
         record_attempts(rejected)
+        if token_phase and strength_history:
+            trial.set_user_attr("rejected_strength_parent", strength_parent)
         trial.set_user_attr("cursor", cursor + count)
         reason = "No distinct SPARROW edit available" if token_phase else BASE_EXHAUSTED
         trial.set_user_attr("skip_reason", reason)

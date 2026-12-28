@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.7
+
+- Keep temporal SPARROW strength changes available when clipped writers can still change the fit. Skip redundant capped edits across equivalent direct and pruned windows.
+- Preserve SPARROW strength bounds from cached KL misses, pruned attempts and fallback trials. Apply them to leader promotions, doubled boundary probes and interpolation.
+- Use a fresh directory for searches with SPARROW trials. Resume affected journals with their original version.
+
 ## 0.20.6
 
 - Keep matched SPARROW source comparisons available when the same writers belong to a different branch or attention group at the new source. Record the destination window for replay.
