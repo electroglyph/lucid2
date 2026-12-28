@@ -224,7 +224,7 @@ def load(root, device=None):
     backend = "triton" if any(m.backend for m in codec.modules.values()) else "torch"
     platform = "rocm" if device.type == "cuda" and torch.version.hip else device.type
     revision = "v2" if device.type == "cuda" else "v1"
-    if platform == "cuda" and backend == "triton":
+    if backend == "triton":
         revision = "v3"
     codec.ternary_decode = f"{platform}-{backend}-{revision}"
     model.s3_codec = codec

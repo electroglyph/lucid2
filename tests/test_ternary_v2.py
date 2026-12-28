@@ -895,7 +895,7 @@ def test_rotated_archive_cache_dispatch(archive, monkeypatch):
     streaming, _ = ta.load(archive, "cuda")
     assert not hasattr(streaming, "_rotated_cache")
     if any(m.backend for m in streaming.s3_codec.modules.values()):
-        expected = "rocm-triton-v2" if torch.version.hip else "cuda-triton-v3"
+        expected = "rocm-triton-v3" if torch.version.hip else "cuda-triton-v3"
     else:
         expected = "rocm-torch-v2" if torch.version.hip else "cuda-torch-v2"
     assert streaming.s3_codec.ternary_decode == expected
@@ -1192,23 +1192,44 @@ def test_rotated_archive_ignores_label(archive):
 
 
 @pytest.mark.parametrize("width", [512, 3584, 6656, 19968, 512 * 1024])
-def test_rotated_batch_tiles_align_within_workspace(width, monkeypatch):
+def test_rotated_batch_tiles_align_within_workspace(width):
     from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
 
-    monkeypatch.setattr(torch.version, "hip", None)
     step = tl._tile_rows(width, True)
     assert 0 < step * width <= 32 << 20
     if step >= 128:
         assert step % 128 == 0
         assert (step + 128) * width > 32 << 20
     assert tl._tile_rows(width, False) == (2 << 20) // width
-    monkeypatch.setattr(torch.version, "hip", "6.4.0")
-    assert tl._tile_rows(width, True) == (32 << 20) // width
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or bool(torch.version.hip), reason="CUDA required"
-)
+def test_rotated_optional_backend_dispatch(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from lucid2.modifiers import shared_subspace_steering as s3
+    from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
+
+    backend = object()
+    triton = SimpleNamespace(has_triton=lambda: True)
+    monkeypatch.setitem(sys.modules, "torch.utils._triton", triton)
+    monkeypatch.setattr(s3, "ternary_kernel", backend, raising=False)
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    tl._accelerator.cache_clear()
+    try:
+        assert tl._backend("cpu") is None
+        assert tl._backend("cuda") is backend
+        monkeypatch.setenv("LUCID2_TRITON_DECODE", "0")
+        assert tl._backend("cuda") is None
+        monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+        triton.has_triton = lambda: False
+        tl._accelerator.cache_clear()
+        assert tl._backend("cuda") is None
+    finally:
+        tl._accelerator.cache_clear()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 @pytest.mark.parametrize("bits", [0, 4, 8])
 def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
     pytest.importorskip("triton")
@@ -1220,10 +1241,20 @@ def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
         torch.nn.Linear(512, 263, bias=False, device="meta"), _parts(263, 512, bits), "cuda"
     )
     blocks = list(layer.blocks(getattr(layer, "s3_storage", None)))
+    stores = []
+    store = layer.backend.store_product
+
+    def record(part, bias, output, start):
+        stores.append((start, part.size(-1)))
+        store(part, bias, output, start)
+
+    monkeypatch.setattr(layer.backend, "store_product", record)
     for rows in (0, 3, 7, 32, 33, 160, 177):
+        stores.clear()
         x = torch.randn(rows, 1, 1024, device="cuda", dtype=torch.bfloat16)[..., ::2]
         expected = torch.cat([tl._fp32_product(x, w.T).bfloat16() for _, w in blocks], -1)
         assert torch.equal(layer(x), expected)
+        assert stores == [(0, 128), (128, 128), (256, 7)]
     part = torch.randn(3, 7, device="cuda")
     bias = torch.randn(14, device="cuda")[::2]
     out = torch.zeros(3, 10, dtype=torch.bfloat16, device="cuda")
@@ -1234,9 +1265,7 @@ def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
         layer.backend.store_product(part, bias, out, 4)
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or bool(torch.version.hip), reason="CUDA required"
-)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
 def test_rotated_aligned_cache_and_backward(monkeypatch):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl

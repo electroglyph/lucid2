@@ -159,9 +159,9 @@ def enable_cache(model, device):
 
 
 def _tile_rows(width, accelerated):
-    """Keep complete CUDA GEMM tiles aligned for any input batch shape."""
+    """Keep complete accelerated GEMM tiles aligned for any input batch shape."""
     rows = max(1, (32 << 20 if accelerated else 2 << 20) // width)
-    if accelerated and not torch.version.hip and rows >= 128:
+    if accelerated and rows >= 128:
         return rows - rows % 128
     return rows
 
@@ -287,7 +287,6 @@ class RotatedLinear(nn.Linear):
                     part = _fp32_product(x, w.T)
                     if (
                         self.backend
-                        and not torch.version.hip
                         and w.size(0) != self.out_features
                         and not part.requires_grad
                         and (self.bias is None or not self.bias.requires_grad)

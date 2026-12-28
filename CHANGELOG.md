@@ -2,6 +2,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.18.1
+
+- Enable aligned tiles and direct BF16 output writes for rotated Triton projections on ROCm. Keep the one-warp ROCm decoder and the existing PyTorch fallback.
+- Start a fresh rotated ROCm Triton study for decoder revision 3. Use the original release to resume older studies.
+
 ## 0.17.27
 
 - Preserve full-token or answer-boundary fitting when probing shifted SPARROW writer sets. Use matching strength measurements across equivalent enclosing windows when searching near the KL limit.
