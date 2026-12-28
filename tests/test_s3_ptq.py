@@ -578,14 +578,15 @@ def test_ptq_fused_products_and_cache(groups, size):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
-def test_ptq_recurrent_scan():
+@pytest.mark.parametrize("key_width", [4, 63, 96, 128, 256])
+def test_ptq_recurrent_scan(key_width):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.ptq_kernels import scan
 
     torch.manual_seed(31)
-    q, k = [torch.nn.functional.normalize(torch.randn(3, 9, 4, 128, device="cuda"), dim=-1) for _ in range(2)]
+    q, k = [torch.nn.functional.normalize(torch.randn(3, 9, 4, key_width, device="cuda"), dim=-1) for _ in range(2)]
     v = torch.randn(3, 9, 4, 71, device="cuda")
-    state = torch.randn(3, 4, 71, 128, device="cuda")
+    state = torch.randn(3, 4, 71, key_width, device="cuda")
     beta, decay = [torch.rand(3, 9, 4, device="cuda") for _ in range(2)]
     lengths = torch.tensor([1, 5, 9], device="cuda")
     out, final = scan(state, q, k, v, beta, decay, lengths)
@@ -940,3 +941,192 @@ def test_ternary_edit_dispatch_without_gpu(monkeypatch):
 
     monkeypatch.setattr(ptq, "import_module", missing)
     assert ptq._edit_codec(blocks, cuda) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("group", [128, 256])
+def test_packed_fit_terms_match_reference(monkeypatch, group):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import (
+        block_projection, packed_projection, ptq_kernels as kernels,
+    )
+
+    torch.manual_seed(718)
+    q = torch.randint(-1, 2, (31, 7, group), device="cuda").float()
+    q[0] = -1
+    q[1] = 1
+    grad = torch.randint(-3, 4, q.shape, device=q.device).float()
+    up, a, down, b = kernels.exchange_extrema(q, grad)
+    hi, plus = grad.masked_fill(q >= 1, -torch.inf).max(-1)
+    lo, minus = grad.masked_fill(q <= -1, torch.inf).min(-1)
+    assert torch.equal(up, hi) and torch.equal(a, plus)
+    assert torch.equal(down, lo) and torch.equal(b, minus)
+    scales = torch.rand(q.shape[:2], device=q.device).half().float()
+    base = q.flip(0) * scales[..., None]
+    offset, mass = kernels.scale_terms(q, scales, base)
+    assert torch.equal(offset, q * scales[..., None] - base)
+    assert torch.equal(mass, q.square().sum(-1))
+    x = torch.randn(8, group * 7, device=q.device)
+    y = torch.randn(31, 8, device=q.device)
+    limit = base.norm() * .1
+    args = q, scales, base, None, x, y, .1, limit, "hybrid"
+    actual = packed_projection._fit(*args, validation=(x, y.T))
+    swapped, count = block_projection.exchange(q, scales, x, y, limit)
+    assert packed_projection._fit_kernels(q, grad) is kernels
+    assert packed_projection._fit_kernels(q, grad.transpose(0, 1)) is None
+    assert packed_projection._fit_kernels(q._neg_view(), grad) is None
+    monkeypatch.setattr(packed_projection, "_fit_kernels", lambda *_: None)
+    assert torch.equal(actual, packed_projection._fit(*args, validation=(x, y.T)))
+    expected, pairs = block_projection.exchange(q, scales, x, y, limit)
+    assert pairs == count and torch.equal(swapped, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@torch.no_grad()
+def test_q2_gpu_lookup_padding_repeats_and_reload(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    gguf = pytest.importorskip("gguf")
+    from lucid2.modifiers.shared_subspace_steering import ptq_decode, ptq_kernels
+
+    rng = np.random.default_rng(92)
+    raw = rng.integers(0, 256, (17, 3, 84), dtype=np.uint8)
+    raw[..., -4:] = rng.normal(size=(17, 3, 2)).astype("<f2").view(np.uint8)
+
+    class Renamed:
+        tensor = NS(kind=gguf.GGMLQuantizationType.Q2_K)
+        source = NS(blocks=lambda t: raw)
+        cache_head = True
+        rows, width = 17, 768
+
+        def __call__(self, ids):
+            blocks = self.source.blocks(self.tensor)[ids.cpu().numpy()].reshape(-1, 252)
+            return torch.from_numpy(gguf.dequantize(blocks, self.tensor.kind)).to(ids.device)
+
+    m = Renamed()
+    model = NS(embed_tokens=m, final_norm=torch.zeros(1, device="cuda"))
+    ids = torch.arange(320, device="cuda") % m.rows
+    for seq in ([ids[:7], ids[:2], ids[4:9]], ids[:, None].unbind()):
+        ref = torch.nn.utils.rnn.pad_sequence([m(row) for row in seq], batch_first=True)
+        assert torch.equal(ptq_decode.embed_rows(model, seq), ref)
+    table = ptq_decode._q2_table(m, ids.device)
+    assert table is ptq_decode._q2_table(m, ids.device)
+    assert torch.equal(ptq_kernels.q2_lookup(table, ids[::2]), m(ids[::2]))
+    m.source = NS(blocks=lambda t: raw[::-1].copy())
+    assert torch.equal(ptq_decode.embed_rows(model, seq)[:, 0], m(ids))
+    assert table is not ptq_decode._q2_table(m, ids.device)
+    with pytest.raises(ValueError, match="Invalid Q2_K"):
+        ptq_kernels.q2_lookup(table[..., :-1], ids)
+    m.source = NS(blocks=lambda t: raw)
+
+    def oom(*args, **kwargs):
+        raise torch.OutOfMemoryError
+
+    monkeypatch.setattr(torch, "tensor", oom)
+    assert torch.equal(ptq_decode.embed_rows(model, seq)[:, 0], m(ids))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("width", [64, 128, 192, 512])
+@torch.no_grad()
+def test_packed_gate_fusions(width):
+    from types import SimpleNamespace as NS
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering import ptq_decode, ptq_kernels as k
+
+    torch.manual_seed(254)
+    x = torch.randn(5, 13, width, device="cuda")
+    gate = torch.randn_like(x)
+    scale = 96**-0.5
+    w = torch.randn(width, device=x.device)
+    result = k.gated_response(x, gate, w, scale, 1e-6)
+    expected = ptq_decode.rms(x * scale, w, 1e-6) * torch.nn.functional.silu(gate)
+    torch.testing.assert_close(result, expected, rtol=1e-6, atol=1e-6)
+    assert k.gated_response(x, gate.half(), w, scale, 1e-6) is None
+    for post in (True, False):
+        matrix = NS(signs=w.sign(), post_signs=post, block_size=min(width, 64))
+        before = k.rotate(matrix, torch.nn.functional.silu(gate) * x)
+        after = k.rotate(matrix, gate, up=x)
+        torch.testing.assert_close(before, after, rtol=1e-6, atol=1e-6)
+        assert k.rotate(matrix, gate, up=x.transpose(0, 1)) is None
+        assert k.rotate(NS(), gate, up=x) is None
+
+
+def test_packed_sampling_retries_sort_without_splitting_random_draw(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    hf = pytest.importorskip("transformers")
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    scores = torch.arange(85, dtype=torch.float32).reshape(5, 17) / 19
+    local = ptq._Bonsai.__new__(ptq._Bonsai)
+    local.model = None
+    local.settings = NS(top_k=0)
+    local.tokenizer = NS(pad_token_id=0, eos_token_id=16)
+    decoder = NS(forward=lambda *a, **kw: scores.clone())
+    monkeypatch.setitem(sys.modules, ptq.__package__ + ".ptq_decode", NS(Decoder=lambda _: decoder))
+    batch = hf.BatchEncoding({"input_ids": torch.ones(5, 1, dtype=torch.long)})
+
+    def run():
+        torch.manual_seed(81)
+        result = local.generate(batch, max_new_tokens=3, do_sample=True, temperature=.7, top_p=.9)
+        return result[1], torch.get_rng_state()
+
+    before = run()
+    original = hf.TopPLogitsWarper.__call__
+    calls = []
+
+    def limited(self, ids, logits):
+        calls.append(len(logits))
+        if len(logits) > 2:
+            raise torch.OutOfMemoryError("sort workspace")
+        return original(self, ids, logits)
+
+    monkeypatch.setattr(hf.TopPLogitsWarper, "__call__", limited)
+    after = run()
+    assert all(torch.equal(a, b) for a, b in zip(before, after))
+    assert calls.count(5) == 1 and calls[-3:] == [2, 2, 1]
+
+
+def test_packed_fit_dispatch_without_accelerator(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering import packed_projection as p
+
+    assert p._fit_kernels(torch.empty(1, 1, 256)) is None
+    fake = NS(is_cuda=True, ndim=3, shape=(5, 2, 256), numel=lambda: 2560,
+              size=lambda i: 256, dtype=torch.float32, device=torch.device("cuda"),
+              is_neg=lambda: False, is_contiguous=lambda: True, requires_grad=False)
+    kernels = object()
+    monkeypatch.setattr(p, "import_module", lambda *_: kernels)
+    assert p._fit_kernels(fake, fake) is kernels
+    assert p._fit_kernels(fake, torch.empty(1)) is None
+
+    def missing(*args):
+        raise ImportError
+
+    monkeypatch.setattr(p, "import_module", missing)
+    assert p._fit_kernels(fake) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("size", [28, 54])
+def test_ternary_tile_choice_preserves_product(size, monkeypatch):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ptq_kernels as k
+
+    torch.manual_seed(45)
+    blocks = torch.randint(256, (2051, 5, size), device="cuda", dtype=torch.uint8)
+    blocks[..., -2:] = torch.rand(2051, 5, 1, device="cuda").half().view(torch.uint8)
+    x = torch.randn(64, 5 * k._GROUP[size], device="cuda").bfloat16()
+    assert k._product_tile(64, len(blocks), 48) == (64, 64)
+    assert k._product_tile(64, len(blocks), 16) == (64, 32)
+    original = k._product_tile
+    monkeypatch.setattr(k, "_product_tile", lambda b, r, _: original(b, r, 48))
+    wide = k.packed_mm(blocks, x)
+    monkeypatch.setattr(k, "_product_tile", lambda b, r, _: original(b, r, 16))
+    assert torch.equal(wide, k.packed_mm(blocks, x))

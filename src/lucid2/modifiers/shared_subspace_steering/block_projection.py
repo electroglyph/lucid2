@@ -42,9 +42,15 @@ def reachability(writer, ridge):
 
 def exchange(codes, scales, x, residual, limit):
     """Propose one balanced +/- trit pair per row, priced on all fit examples."""
+    from .packed_projection import _fit_kernels
+
     gradient = (residual @ x).view_as(codes)
-    up, a = gradient.masked_fill(codes >= 1, -torch.inf).max(-1)
-    down, b = gradient.masked_fill(codes <= -1, torch.inf).min(-1)
+    kernels = _fit_kernels(codes, gradient)
+    if kernels is None:
+        up, a = gradient.masked_fill(codes >= 1, -torch.inf).max(-1)
+        down, b = gradient.masked_fill(codes <= -1, torch.inf).min(-1)
+    else:
+        up, a, down, b = kernels.exchange_extrema(codes, gradient)
     merit = (up - down) * scales
     merit.masked_fill_((scales <= 0) | (a == b), -torch.inf)
     block = merit.argmax(1)

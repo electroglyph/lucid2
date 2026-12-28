@@ -697,6 +697,11 @@ def run_search(
                 "or choose a fresh study directory."
             )
         kernel_info = {}
+        if ptq:
+            key_width = getattr(getattr(loaded.model, "spec", None), "key_dim", 0)
+            if 0 < key_width <= 256 and key_width != 128:
+                # Previously these widths used the eager recurrence reduction.
+                kernel_info["packed_scan_width"] = key_width
         if backend == "tq1_0":
             if previous.get("study") and metadata.get("tq1_qk_norm") != 1:
                 raise ValueError("Incompatible TQ1_0 recurrence. Choose a fresh study directory.")

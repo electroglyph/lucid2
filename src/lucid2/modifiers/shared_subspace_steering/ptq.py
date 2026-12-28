@@ -48,6 +48,26 @@ class _Writer:
         self.out_features = matrix.rows
 
 
+def _sample_probs(logits, truncate, chunk):
+    """Bound the sort workspace without changing the multinomial draw."""
+    start = 0
+    while start < len(logits):
+        rows = logits[start:start + chunk]
+        try:
+            probs = truncate(None, rows).softmax(-1)
+        except torch.OutOfMemoryError:
+            if len(rows) == 1:
+                raise
+            chunk = len(rows) // 2
+            continue
+        if len(rows) == len(logits):
+            return probs, chunk
+        rows.copy_(probs)
+        del probs
+        start += len(rows)
+    return logits, chunk
+
+
 class _Bonsai:
     def __init__(self, settings, model, tokenizer):
         self.settings, self.model, self.tokenizer = settings, model, tokenizer
@@ -236,6 +256,7 @@ class _Bonsai:
             )
         decoder = Decoder(self.model)
         truncate = TopPLogitsWarper(top_p)
+        sort_rows = len(rows)
         top_k = getattr(self.settings, "top_k", 0)
         if top_k:
             from transformers import TopKLogitsWarper
@@ -260,10 +281,12 @@ class _Bonsai:
                 logits = logits / temperature
                 if top_k:
                     logits = shortlist(None, logits)
-                probs = truncate(None, logits).softmax(-1)
+                probs, sort_rows = _sample_probs(logits, truncate, sort_rows)
                 token = torch.multinomial(probs, 1).flatten()
+                del probs
             else:
                 token = logits.argmax(-1)
+            del logits
             token = token.masked_fill(done, self.tokenizer.pad_token_id)
             generated.append(token)
             if progress is not None:

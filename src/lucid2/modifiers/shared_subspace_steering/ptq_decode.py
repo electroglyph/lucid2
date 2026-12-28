@@ -8,8 +8,9 @@ from bonsai_trainer.graph import rms as reference_rms, rope
 from bonsai_trainer.weights import fwht
 from torch.nn import functional as F
 
+from lucid2.edit.gguf_blocks import GGMLType
 from .conv_step import history_step
-from .ptq_kernels import TileCache, linear, rotate, scan
+from .ptq_kernels import TileCache, gated_response, linear, rotate, scan
 
 
 def rms(x, weight, eps):
@@ -85,11 +86,14 @@ class Decoder:
             rotated = rotate(
                 block.ffn_up, rms(x, block.post_attention_norm, model.spec.eps)
             )
-            x = x + self.linear(
-                block.ffn_down,
-                F.silu(self.linear(block.ffn_gate, rotated, rotated=True))
-                * self.linear(block.ffn_up, rotated, rotated=True),
-            )
+            gate = self.linear(block.ffn_gate, rotated, rotated=True)
+            up = self.linear(block.ffn_up, rotated, rotated=True)
+            hidden = rotate(block.ffn_down, gate, up=up)
+            if hidden is None:
+                x = x + self.linear(block.ffn_down, F.silu(gate) * up)
+            else:
+                x = x + self.linear(block.ffn_down, hidden, rotated=True)
+            del gate, up, hidden
         last = x[torch.arange(batch, device=device), lengths - 1]
         return self.linear(model.lm_head, rms(last, model.final_norm, model.spec.eps))
 
@@ -170,7 +174,7 @@ class Decoder:
         v = v.reshape_as(z)
         if (
             h.is_cuda
-            and s.key_dim == 128
+            and 0 < s.key_dim <= 256
             and t > 0
             and all(u.dtype == torch.float32 for u in (memory, q, k, v, beta, decay))
             and max(memory.numel(), q.numel(), v.numel()) < 2**31
@@ -190,12 +194,33 @@ class Decoder:
                 )
                 out.append((memory @ q[:, j].unsqueeze(-1)).squeeze(-1))
             response = torch.stack(out, 1)
-        gated = rms(response * s.key_dim**-0.5, block.ssm_norm, s.eps) * F.silu(z)
+        scale = s.key_dim**-0.5
+        gated = gated_response(response, z, block.ssm_norm, scale, s.eps)
+        if gated is None:
+            gated = rms(response * scale, block.ssm_norm, s.eps) * F.silu(z)
         if s.gdn_grouped:
             gated = gated.reshape(b, t, -1, s.key_heads, gated.shape[-1]).transpose(
                 2, 3
             )
         return self.linear(block.ssm_out, gated.flatten(2)), (history, memory)
+
+
+def _q2_table(matrix, device):
+    """Cache only the frozen packed vocabulary. A new source invalidates it."""
+    source, tensor = matrix.source, matrix.tensor
+    cache = getattr(matrix, "_lucid2_q2", None)
+    if cache is not None and cache[0] is source and cache[1] is tensor and cache[2] == device:
+        return cache[3]
+    blocks = source.blocks(tensor)
+    if (blocks.dtype != "uint8" or blocks.shape != (matrix.rows, matrix.width // 256, 84)
+            or matrix.width % 256 or not blocks.size):
+        return None
+    try:
+        table = torch.tensor(blocks, device=device)
+    except torch.OutOfMemoryError:
+        table = None
+    matrix._lucid2_q2 = source, tensor, device, table
+    return table
 
 
 def embed_rows(model, sequences):
@@ -204,6 +229,25 @@ def embed_rows(model, sequences):
 
     matrix = model.embed_tokens
     device = model.final_norm.device
+
+    if (
+        device.type == "cuda"
+        and getattr(getattr(matrix, "tensor", None), "kind", None) == GGMLType.Q2_K
+        and hasattr(matrix, "source")
+        and not hasattr(matrix, "_packed_slice")
+    ):
+        from .ptq_kernels import q2_lookup
+
+        table = _q2_table(matrix, device) if getattr(matrix, "cache_head", False) else None
+        if all(len(row) == 1 for row in sequences):
+            ids = torch.cat(sequences).to(device)
+            return (matrix(ids) if table is None else q2_lookup(table, ids)).unsqueeze(1)
+        if table is not None:
+            ids = pad_sequence(sequences, batch_first=True).to(device)
+            result = q2_lookup(table, ids)
+            lengths = torch.tensor([len(row) for row in sequences], device=device)
+            pad = torch.arange(ids.size(1), device=device) >= lengths[:, None]
+            return result.masked_fill_(pad[..., None], 0)
     if (device.type != "cuda" or not hasattr(matrix, "_packed_slice")
             or getattr(matrix, "post_signs", False)):
         return pad_sequence(

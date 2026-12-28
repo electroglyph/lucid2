@@ -5,6 +5,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.3
+
+- Batch Q2_K embedding lookup on the GPU, fuse recurrent gating and feed-forward rotation, and select packed product tiles by workload and device capacity. The recurrent scan now handles key widths through 256.
+- Retry memory-limited top-p sorting in smaller row groups while keeping a single sampling draw per batch.
+- Fuse trit selection and scale fitting operations for packed ternary edits. Reuse scale constraints across ridge candidates.
+
 ## 0.21.2
 
 - Decode and repack PTQ1_0 and TQ1_0 writer edits on the GPU. Unchanged trit groups retain their original payload bytes.

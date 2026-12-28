@@ -3,6 +3,7 @@
 """Compare packed S³ writes on stock validation inputs before generation."""
 
 import math
+from importlib import import_module
 from statistics import median
 
 import torch
@@ -113,11 +114,25 @@ def bounded_fit(codes, scales, change, delta, limit):
     return scales.half()
 
 
-def _hybrid_scales(codes, scales, offset, change, limit):
+def _fit_kernels(codes, *buffers):
+    if (
+        not codes.is_cuda or codes.ndim != 3 or not codes.numel()
+        or codes.size(-1) not in (128, 256) or codes.numel() >= 2**31
+        or any(t.dtype != torch.float32 or t.device != codes.device or t.is_neg()
+               or not t.is_contiguous() or t.requires_grad for t in (codes, *buffers))
+    ):
+        return None
+    try:
+        return import_module(".ptq_kernels", __package__)
+    except ImportError:
+        return None
+
+
+def _hybrid_scales(codes, scales, offset, change, limit, *, terms=None):
     """Intersect the scale step with the norm ball around the original weights."""
-    mass = codes.square().sum(-1)
-    cross = (codes * offset).sum(-1)
-    offset_sq = offset.square().sum()
+    if terms is None:
+        terms = codes.square().sum(-1), (codes * offset).sum(-1), offset.square().sum()
+    mass, cross, offset_sq = terms
     a = (mass * change.square()).sum()
     b = (cross * change).sum()
     slack = (limit.square() - offset_sq).clamp_min(0)
@@ -172,7 +187,14 @@ def _fit(
     diag = gram.diagonal(dim1=1, dim2=2)
     penalty = diag.mean(1, keepdim=True).clamp_min(1e-12)
     if method == "hybrid":
-        offset = codes * scales[..., None] - base
+        kernels = _fit_kernels(codes, scales, base)
+        if kernels is not None and base.shape == codes.shape and scales.shape == codes.shape[:-1]:
+            offset, mass = kernels.scale_terms(codes, scales, base)
+        else:
+            offset = codes * scales[..., None] - base
+            mass = codes.square().sum(-1)
+        # These three coefficients are independent of the ridge candidate.
+        terms = mass, (codes * offset).sum(-1), offset.square().sum()
         desired = desired - offset.flatten(1) @ x.T
     rhs = design.transpose(1, 2) @ desired.unsqueeze(-1)
     if method == "hybrid":
@@ -188,7 +210,7 @@ def _fit(
         for value in candidates:
             diag.copy_(original + value * penalty)
             change = _solve_scales(gram, rhs).maximum(-scales)
-            updated = _hybrid_scales(codes, scales, offset, change, limit)
+            updated = _hybrid_scales(codes, scales, offset, change, limit, terms=terms)
             if validation is None:
                 return updated
             probe, target = validation
