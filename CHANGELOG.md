@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.3
+
+- Share SPARROW tuning evidence across windows that retain the same ordered writers, source and fitting options. Skip completed and rejected variants across those windows.
+- Match stock Principal strength comparisons across pruned and direct windows. Ignore gain settings that have no effect on the retained writers.
+- Use a fresh directory for studies with Principal proposals or SPARROW trials. Resume affected journals with the original release.
+
 ## 0.20.2
 
 - Keep SPARROW gate, feedback and local direction comparisons specific to the tested settings. Transfer backfit passes and clipping only between compatible multiwriter fits.

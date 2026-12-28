@@ -65,9 +65,33 @@ def full_token(p):
 
 
 def fit_parameters(p):
-    """Separate the SPARROW fit from the enclosing window used for replay."""
+    """Compare effective controls while retaining the original recipe for replay."""
+    if p.get("fit") == "principal" and p.get("basis") == "stock" and p.get("writers"):
+        from ..modifiers.shared_subspace_steering.principal import periodic_writer
+
+        fit = p.copy()
+        for key in ("location", "subset", "reused_writers"):
+            fit.pop(key, None)
+        if not fit.get("moves"):
+            fit.pop("moves", None)
+        for key in ("input_protection", "output_mix"):
+            if fit.get(key) == 0.:
+                del fit[key]
+        # Pruning can remove the last writer affected by a relative gain.
+        if fit.get("branch_gain") == 1. or not any(j for _, j in p["writers"]):
+            fit.pop("branch_gain", None)
+        if "period" in fit and (fit.get("modulation") == 1. or not any(
+                periodic_writer(p, j) for _, j in p["writers"])):
+            for key in ("period", "phase", "modulation", "periodic_branch"):
+                fit.pop(key, None)
+        elif fit.get("periodic_branch") == "attention":
+            del fit["periodic_branch"]
+        return fit
     if p.get("fit") == "sparrow" and "writers" in p:
-        return {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
+        fit = {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
+        if fit.get("projection") == "stochastic":
+            del fit["projection"]
+        return fit
     return p
 
 

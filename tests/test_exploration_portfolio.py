@@ -413,6 +413,7 @@ def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
     propose = NS(principal_plan="hash" if principal else None, sparrow_trials=tokens)
     protocol, _ = _search_plan(NS(), propose, kl=kl, paired=kl, applied=True, composition=False)
     assert bool(protocol & (1 << 82)) == bool(principal or tokens)
+    assert bool(protocol & (1 << 83)) == bool(principal or tokens)
 
 
 @pytest.mark.parametrize("fit", ["principal", "sparrow"])
@@ -478,3 +479,125 @@ def test_backfit_proposals_validate_across_window_sizes_and_skipped_writers(pass
                 assert bool(neighbor) == bool(overlap)
                 if neighbor:
                     sparrow.validate(session, neighbor)
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize("other_pass", [False, True])
+def test_token_variant_skips_equivalent_enclosures_only(rejected, other_pass):
+    leader = row(0, 1., writers=[[3, 0], [2, 0]], source=3, location=0, span=2, passes=1)
+    p = leader.user_attrs["parameters"]
+    variant = dict(p, location=1, span=3, subset=[*p["writers"], [1, 0]],
+                   passes=2 if other_pass else 1, benign_null=.5)
+    previous = dict(p, strength=2.) if rejected else variant
+    rows = [leader, row(1, .5, **previous)]
+    if rejected:
+        rows[1].user_attrs["rejected"] = [variant]
+    q, parent = schedule.token_variant(NS(), rows, rows, .05)
+    assert parent == 0
+    assert q == (dict(p, benign_null=.5) if other_pass else dict(p, slide=1.))
+
+
+@pytest.mark.parametrize("axis", ["strength", "reference_weight"])
+@pytest.mark.parametrize("enclosed_leader", [False, True])
+def test_sparrow_direction_uses_matching_enclosures(axis, enclosed_leader):
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(fit="sparrow", source=3, writers=[[3, 0], [2, 0]], span=2, location=0, passes=1, gate=0.,
+             strength=1., reference_weight=10.)
+    enclosed = dict(p, location=1, span=3, subset=[*p["writers"], [1, 0]])
+    lower, better = (p, enclosed) if enclosed_leader else (enclosed, p)
+    leader = row(1, 1., **dict(better, **{axis: p[axis]*2}))
+    plan = [leader.user_attrs["parameters"]]
+    for change in [dict(passes=2), dict(source=4), dict(gate=.2), dict(writers=[[3, 0]])]:
+        assert sparrow_choices(plan, [row(0, .5, **dict(lower, **change)), leader], .05)[0] is None
+    proposal, _ = sparrow_choices(plan, [row(0, .5, **lower), leader], .05)
+    assert proposal and proposal[axis] > p[axis]*2
+    assert dict(proposal, **{axis: p[axis]}) == better
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_stock_omissions_ignore_gains_only_on_absent_branches(slot):
+    from lucid2.search.sampler import proposal_key
+    from lucid2.modifiers.shared_subspace_steering.principal import writer_strength
+
+    p = dict(fit="principal", basis="stock", writers=[[3, 0], [3, 1]], location=0,
+             strength=1., branch_gain=2., period=2, phase=1, modulation=1.25)
+    parent = Observation(0, dict(parameters=p, mean_kl=.01), .75, .2)
+    retained = next(q for q in schedule.stock_subsets([parent], .05) if q["writers"] == [[3, slot]])
+    native = dict(fit="principal", basis="stock", writers=[[3, slot]], location=1, strength=1.)
+    if slot:
+        native["branch_gain"] = 2.
+    else:
+        native.update(period=2, phase=1, modulation=1.25)
+    assert writer_strength(native, 3, slot) == writer_strength(retained, 3, slot)
+    assert proposal_key(native) == proposal_key(retained)
+    altered = dict(native, **{"branch_gain" if slot else "modulation": 1.5})
+    assert proposal_key(native) != proposal_key(altered)
+
+
+def test_stock_kl_bracket_matches_pruned_and_direct_windows():
+    low = dict(fit="principal", basis="stock", location=0, strength=1., writers=[[1, 0]])
+    high = dict(low, subset=True, location=1, strength=2., moves=[], output_mix=0.,
+                input_protection=0., reused_writers=[[1, 0]])
+    rows = [Observation(0, dict(parameters=low, mean_kl=.01), .5, .2),
+            Observation(1, dict(parameters=high, mean_kl=.08), 1., .8)]
+    result = schedule.bracket_step(rows, set(), .05)
+    assert result is not None
+    step, parent = result
+    assert parent == 1 and 1. < step["strength"] < 2.
+    assert dict(step, strength=2.) == high
+    rows[0].user_attrs["rejected"] = [dict(low, strength=step["strength"])]
+    assert schedule.bracket_step(rows, set(), .05) is None
+    rows[0].user_attrs.clear()
+    rows[0].user_attrs.update(parameters=dict(low, output_mix=.25), mean_kl=.01)
+    assert schedule.bracket_step(rows, set(), .05) is None
+
+
+def test_sparrow_gp_shares_evidence_only_for_same_retained_fit(monkeypatch):
+    from lucid2.search import sampler
+
+    p = dict(location=0, source=3, writers=[[3, 0], [2, 0]], span=2, passes=1,
+             gate=0., reference_weight=10., ridge=.01)
+    retained = dict(p, location=1, span=3, subset=[*p["writers"], [1, 0]], gate=.3)
+    leader = row(0, 1., **p)
+    rows = [leader, row(1, .5, **retained)]
+    for change in [dict(passes=2), dict(source=4), dict(writers=[[3, 0]]),
+                   dict(clip_feedback=True), dict(rendering="think")]:
+        rows.append(row(len(rows), .25, **dict(retained, **change)))
+    evidence = []
+
+    def observe(params, anchor, space, count):
+        evidence.append((anchor, count))
+        return params
+
+    monkeypatch.setattr(sampler, "regularize", observe)
+    next(sampler.proposals([leader.user_attrs["parameters"]], rows, 18, max_kld=.05))
+    assert evidence == [(leader.user_attrs["parameters"], 2)]
+
+
+@pytest.mark.parametrize("method", ["stochastic", "other"])
+def test_sparrow_log_step_respects_matching_encoded_upper_bound(method):
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(source=3, writers=[[3, 0], [2, 0]], span=2, location=0, passes=1, gate=0.)
+    low = row(1, .25, reference_weight=10., **p)
+    high = row(0, .5, reference_weight=24., projection=method, **dict(
+        p, location=1, span=3, subset=[*p["writers"], [1, 0]]))
+    high.user_attrs["mean_kl"] = .08
+    leader = row(2, 1., reference_weight=20., **p)
+    plan = [leader.user_attrs["parameters"]]
+    proposal, _ = sparrow_choices(plan, [high, low, leader], .05)
+    expected = (20 * 24)**.5 if method == "stochastic" else 20 * 2**.5
+    assert proposal["reference_weight"] == pytest.approx(expected)
+    assert "projection" not in proposal
+
+
+def test_stock_neutral_modulation_is_equivalent_to_unmodulated():
+    from lucid2.search.sampler import proposal_key
+
+    base = dict(fit="principal", basis="stock", writers=[[0, 0], [1, 0]], strength=1.)
+    periodic = dict(base, period=2, phase=0, modulation=1.)
+    assert proposal_key(base) == proposal_key(periodic)
+    active = dict(periodic, modulation=1.2)
+    assert proposal_key(active) == proposal_key(dict(active, periodic_branch="attention"))
+    assert proposal_key(active) != proposal_key(base)

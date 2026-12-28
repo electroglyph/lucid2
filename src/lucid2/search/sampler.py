@@ -76,16 +76,6 @@ def proposal_key(p):
         }
 
     canonical = normalize(fit_parameters(p))
-    if p.get("fit") == "principal" and p.get("basis") == "stock" and p.get("writers"):
-        # A catalog window, a pruned subset and a direction probe can
-        # describe the same solve. Keep provenance in the journal only.
-        for key in ("location", "subset", "reused_writers"):
-            canonical.pop(key, None)
-        if not canonical.get("moves"):
-            canonical.pop("moves", None)
-        for key, default in (("branch_gain", 1.), ("output_mix", 0.)):
-            if canonical.get(key) == default:
-                del canonical[key]
     if "companion" in p:
         canonical["companion"] = normalize(p["companion"])
     return json.dumps(canonical, sort_keys=True)
@@ -434,33 +424,34 @@ def strength_range(history, limit):
     return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
-def _sparrow_direction(leader, rows, limit):
+def _sparrow_direction(leader, history, limit):
     """Advance half a measured log interval, changing only one coordinate."""
     from math import sqrt
 
     p = leader.user_attrs["parameters"]
     family = token_family(p)
-    rows = [t for t in rows if token_family(t.user_attrs["parameters"]) == family]
+    rows = [t for t in history if token_family(t.user_attrs["parameters"]) == family]
     if len(rows) > 2 and rows[-1] is not leader:
         return None  # Return stalled windows to the GP.
     space = space_for("sparrow", 1)
+    controls = fit_parameters(p)
     for other in reversed(rows):
         if other is leader or (
             screening_rank(other) >= screening_rank(leader)
             and (limit is None or other.user_attrs["mean_kl"] < limit)
         ):
             continue
-        q = other.user_attrs["parameters"]
+        q = fit_parameters(other.user_attrs["parameters"])
         for name in ("reference_weight", "strength"):
-            if name not in p or name not in q or p[name] == q[name] or dict(q, **{name: p[name]}) != p:
+            if name not in p or name not in q or p[name] == q[name] or dict(q, **{name: p[name]}) != controls:
                 continue
             x, y = p[name], q[name]
             bounds = adaptive_range(name, space[name], rows, limit)
             # A measured point beyond the leader brackets the optimum.
             beyond = [
                 r[name] for row in rows
-                if (r := row.user_attrs["parameters"]).get(name) is not None
-                and dict(r, **{name: x}) == p and (r[name] - x) * (x - y) > 0
+                if (r := fit_parameters(row.user_attrs["parameters"])).get(name) is not None
+                and dict(r, **{name: x}) == controls and (r[name] - x) * (x - y) > 0
             ]
             if beyond:
                 z = min(beyond, key=lambda v: abs(v - x))
@@ -474,11 +465,14 @@ def _sparrow_direction(leader, rows, limit):
 
 
 def token_family(p):
+    """Group tuning evidence by the retained solve, independent of its enclosure."""
     return (
+        p.get("source"), tuple(map(tuple, p.get("writers", ()))), p.get("branches"),
+        p.get("ridge"), p.get("storage_policy"), tuple(p.get("axis_modes", ())), p.get("aligned_modes"),
         p.get("passes"), p.get("layer_axes"), p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
         p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("answer_boundary"), "window_limit" in p,
         p.get("gain_aware"), p.get("post_norm"), "slide" in p, "benign_null" in p,
-        tuple(map(tuple, p["writers"])) if p.get("subset") else None,
+        "turn_weight" in p,
     )
 
 
@@ -565,7 +559,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             if proposal_key(alternative) not in tried:
                 matched = alternative
         if matched is None:
-            step = _sparrow_direction(leader, rows, limit)
+            step = _sparrow_direction(leader, history, limit)
             # Policy 4 routes matched increases through strength_step, where
             # plateaus, KL brackets and deployment retries are checked together.
             if (step is not None and proposal_key(step) not in tried
@@ -806,11 +800,8 @@ def proposals(
             )
             rows = history[fit]
             if fit == "sparrow":
-                rows = [
-                    t for t in rows
-                    if (p := t.user_attrs["parameters"])["location"] == base["location"]
-                    and token_family(p) == token_family(base)
-                ]
+                family = token_family(base)
+                rows = [t for t in rows if token_family(t.user_attrs["parameters"]) == family]
                 if "window_limit" in base:
                     active["window_limit"] = FloatDistribution(.01, MAX_UPDATE_LIMIT, log=True)
                     active["column_fraction"] = FloatDistribution(.01, 1., log=True)

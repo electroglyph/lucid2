@@ -1489,6 +1489,7 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
 
 def token_variant(session, done, history, limit):
     """Compare one change at a time against a successful unmodified or improved fit."""
+    from .sampler import proposal_key
     from lucid2.modifiers.shared_subspace_steering.sparrow import can_replay_norm, gains
     from lucid2.modifiers.shared_subspace_steering.local import Local
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit
@@ -1521,6 +1522,7 @@ def token_variant(session, done, history, limit):
     previous = [p for t in history for p in (
         t.user_attrs.get("parameters", {}), *t.user_attrs.get("rejected", ())
     ) if "parent" not in p]
+    tried = {proposal_key(p) for p in previous}
     if base.get("passes") == 1 and base.get("gate"):
         variants.append(dict(gate=relaxed_gate(base, done, limit)["gate"]))
     for change in variants:
@@ -1534,7 +1536,7 @@ def token_variant(session, done, history, limit):
         if count * count >= len(eligible):
             continue
         candidate = dict(base, **change)
-        if candidate not in previous:
+        if proposal_key(candidate) not in tried:
             return candidate, leader.number
     return None
 
