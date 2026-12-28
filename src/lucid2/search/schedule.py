@@ -567,7 +567,7 @@ def memory_refinement(done, n, tried, limit, protect_read):
     return None
 
 
-def memory_candidate(done, *, protect_read=False, max_kld=None):
+def memory_candidate(done, *, protect_read=False, max_kld=None, attempts=None):
     """Share uncertainty across parents that edit the same span."""
     parents = {}
     tried = {}
@@ -611,9 +611,10 @@ def memory_candidate(done, *, protect_read=False, max_kld=None):
         return tuple(sorted({i for i, _ in p["writers"]}))
 
     visits = Counter()
-    for n, attempts in tried.items():
-        visits[span(n)] += len(attempts)
-    for t in done:
+    for n, directions in tried.items():
+        visits[span(n)] += len(directions)
+    # A pruned attempt rules out directions without supplying a score.
+    for t in done if attempts is None else attempts:
         for p in t.user_attrs.get("rejected", ()):
             if p.get("parent") in parents:
                 n = p["parent"]
@@ -934,7 +935,26 @@ def _same_strength_fit(p, q):
     return dict(fit_parameters(q), strength=p["strength"]) == fit_parameters(p)
 
 
-def tied_boundary(done, used, limit):
+def _rejected_step(step, done, attempts):
+    """An unscored rejection rules out that recipe, not an entire strength interval."""
+    from .sampler import proposal_key
+
+    key = proposal_key(step)
+    return any(
+        q.get("strength") == step["strength"] and proposal_key(q) == key
+        for t in (done if attempts is None else attempts)
+        for q in t.user_attrs.get("rejected", ())
+    )
+
+
+def _already_weakened(p, done):
+    return any(
+        _same_strength_fit(p, q) and q["strength"] < p["strength"]
+        for q in (t.user_attrs["parameters"] for t in done)
+    )
+
+
+def tied_boundary(done, used, limit, *, attempts=None):
     """Test a tied near miss when the cutoff lies within measured KL uncertainty."""
 
     eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
@@ -960,13 +980,9 @@ def tied_boundary(done, used, limit):
         strength = p["strength"] * sqrt((anchor + limit) / (2 * kl))
         if strength >= p["strength"] or kl * (strength / p["strength"]) ** 2 >= limit:
             continue
-        if any(
-            _same_strength_fit(p, q) and q["strength"] < p["strength"]
-            for row in done
-            for q in (row.user_attrs["parameters"], *row.user_attrs.get("rejected", ()))
-        ):
-            continue
-        return dict(p, strength=strength), t.number
+        step = dict(p, strength=strength)
+        if not _already_weakened(p, done) and not _rejected_step(step, done, attempts):
+            return step, t.number
     return None
 
 
@@ -1007,8 +1023,9 @@ def bracket_step(done, used, limit, *, attempts=None):
             ):
                 scale = sqrt(limit / (high.user_attrs["mean_kl"] + limit))
                 strength = p["strength"] * scale
-                if strength < p["strength"]:
-                    return dict(p, strength=strength), high.number
+                step = dict(p, strength=strength)
+                if strength < p["strength"] and not _rejected_step(step, done, attempts):
+                    return step, high.number
             continue
         low = max(below, key=lambda t: t.user_attrs["parameters"]["strength"])
         kl = low.user_attrs["mean_kl"]
@@ -1027,10 +1044,7 @@ def bracket_step(done, used, limit, *, attempts=None):
         # Blend the estimated crossing with bisection to keep both ends moving.
         strength = start + (p["strength"] - start) * (fraction + 0.5) / 2
         step = dict(p, strength=strength)
-        controls = fit_parameters(step)
-        if start < strength < p["strength"] and not any(
-            fit_parameters(q) == controls for t in done for q in t.user_attrs.get("rejected", ())
-        ):
+        if start < strength < p["strength"] and not _rejected_step(step, done, attempts):
             return step, high.number
     return None
 
@@ -1171,7 +1185,7 @@ def strength_step(done, max_kld, *, sparrow=False, attempts=None):
         step = bracket_step(done, used, max_kld, attempts=attempts)
         if step is not None:
             return step
-        step = tied_boundary(done, used, max_kld)
+        step = tied_boundary(done, used, max_kld, attempts=attempts)
         if step is not None:
             return step
     p = leader.user_attrs["parameters"]
@@ -1224,10 +1238,10 @@ def strength_step(done, max_kld, *, sparrow=False, attempts=None):
         and child.user_attrs["mean_kl"] >= leader.user_attrs["mean_kl"]
     ):
         return None, None
-    return boundary_step(done, used, feasible, max_kld)
+    return boundary_step(done, used, feasible, max_kld, attempts=attempts)
 
 
-def boundary_step(done, used, feasible, limit):
+def boundary_step(done, used, feasible, limit, *, attempts=None):
     """Try an untested weaker deployment only if it can plausibly win."""
 
     frontier = max((t.score for t in feasible), default=0.0)
@@ -1254,13 +1268,11 @@ def boundary_step(done, used, feasible, limit):
         projected = Observation(t.number, t.user_attrs, t.score, loss)
         if projected.value <= best or kl * ratio >= limit:
             continue
-        if any(
-            _same_strength_fit(p, other) and other["strength"] < p["strength"]
-            for other in (o.user_attrs["parameters"] for o in done)
-        ):
+        step = dict(p, strength=strength)
+        if _already_weakened(p, done) or _rejected_step(step, done, attempts):
             continue
         best = projected.value
-        proposal = dict(p, strength=strength), t.number
+        proposal = step, t.number
     return proposal
 
 
@@ -1778,16 +1790,13 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 memory = memory_candidate(
                     done,
                     protect_read=bool(getattr(session, "readout_sites", None)),
-                    max_kld=max_kld,
+                    max_kld=max_kld, attempts=history,
                 )
             step, strength_parent = protection_step(done, max_kld)
             if step is not None:
                 recovery = "protection"
             elif memory is None and (endpoint := endpoint_step(done, max_kld)):
                 step, strength_parent, recovery = endpoint
-            elif token_phase and memory is not None:
-                # Honor measured memory returns before another strength proposal.
-                reason = "memory"
             elif packed:
                 from .packed import candidate as packed_candidate
 
@@ -1795,7 +1804,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     done, session.projections, max_kld, getattr(session, "writes", None), expansion,
                     seed=seed, coverage=propose.packed_coverage,
                 )
-            else:
+            elif not token_phase or memory is None:
+                # Honor measured SPARROW memory returns before another strength proposal.
                 if promote and memory is None:
                     promoted = leader_step(done, max_kld, probe=probe_kl is not None, attempts=history)
                 step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore, attempts=history)
@@ -2120,6 +2130,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     trial.set_user_attr(name, strength_parent)
                     if promoted and p is step:
                         reason = "leader_strength"
+                if token_phase and "parent" in p:
+                    reason = "memory"
                 if local_move and p is probe:
                     reason = local_move[2]
                     trial.set_user_attr("sparrow_parent", local_move[1])

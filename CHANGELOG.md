@@ -5,6 +5,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.8
+
+- Skip rejected memory adjustments and KL recovery proposals when choosing the next candidate, including after journal reload. Record a memory trial only when the deployed edit uses memory.
+- Let SPARROW try another fit on the same writers after a failed source comparison, or another overlapping writer family after a failed local feedback comparison.
+
 ## 0.20.7
 
 - Keep temporal SPARROW strength changes available when clipped writers can still change the fit. Skip redundant capped edits across equivalent direct and pruned windows.

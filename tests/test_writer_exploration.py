@@ -772,3 +772,105 @@ def test_bracket_does_not_cross_failed_probe_in_another_enclosure(pruned):
     assert schedule.bracket_step(done, set(), .06, attempts=[*rows, failed]) is None
     failed.user_attrs["strength_probes"][0]["strength"] = 2.5
     assert schedule.bracket_step(done, set(), .06, attempts=[*rows, failed]) is not None
+
+
+def test_source_comparison_can_use_another_fit_at_blocked_sites():
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import explore_window
+
+    s = decoder(8, 5)
+    plan = list(inventory(s))
+    parent = next(p for p in plan if p["writers"] == [[6, 0], [5, 0]] and p.get("answer_boundary"))
+    done = observations([trial(0, parent, .9, phase_reason="writer_explore"),
+                         trial(1, dict(parent, gate=.2), .8)])
+    order = list(range(8))
+    first, leader, reason = explore_window(s, plan, order, done, done, set(), .05)
+    assert (first["source"], leader, reason) == (7, 0, "source_compare")
+    tried = {proposal_key(first)}
+    done[1].user_attrs["rejected"] = [first]
+    second, leader, reason = explore_window(s, plan, order, done, done, tried, .05)
+    assert (second, leader, reason) == (dict(first, gate=.2), 1, "source_compare")
+    sparrow.validate(s, second)
+    # A scored destination still counts as covered for the entire writer set.
+    done.extend(observations([trial(2, second, .7)]))
+    assert explore_window(s, plan, order, done, done, tried, .05)[2] in ("writer_explore", "writer_neighbor")
+
+
+@pytest.mark.parametrize("score", [0., .9])
+def test_rejected_local_feedback_can_use_overlapping_family(score):
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    a = window(5, [5, 4], 0)
+    b = window(5, [5, 4], 1, slots=(0,))
+    b.pop("branches")
+    failed = feedback_window(a)
+    done = observations([trial(0, a, score, rejected=[failed])])
+    tried = {proposal_key(failed)}
+    assert boundary_probe([a, b], done, [], tried, .05) == (feedback_window(b), 0, "boundary_feedback")
+    done.extend(observations([trial(1, failed, 0.)]))
+    assert boundary_probe([a, b], done, [], tried, .05) is None
+
+
+@pytest.mark.parametrize("seed,protected", [(11, False), (91, True)])
+def test_mixed_retry_history_survives_scheduler_rebuild(monkeypatch, tmp_path, seed, protected):
+    """Exercise overlapping writer sets, memory, KL retries and collisions together."""
+    from random import Random
+
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.study import _open_study
+
+    monkeypatch.setattr(schedule, "locations", inventory)
+
+    def run(directory, resume):
+        directory.mkdir()
+        rng = Random(seed)
+        s = decoder(8, 4)
+        s.memory = {1: 1}
+        s.readout_sites = {1: 1} if protected else {}
+        s.sparrow_sites = (0, 1, 3, 4, 6, 7)
+        s.sparrow_ff_sites = [(i, j) for i in reversed(range(7)) for j in (1, 2) if (i+j) % 3]
+        study = _open_study(directory, directions=["maximize", "minimize"])
+        seen = set()
+        trace = []
+
+        def apply(p):
+            sparrow.validate(s, p)
+            return None if rng.random() < .2 else proposal_key(p)
+
+        s.apply = apply
+        for i in range(24):
+            if i == resume:
+                study = _open_study(directory)
+            if i in (0, resume):
+                propose = schedule.scheduler(s, None, seed, max_kld=.05, sparrow_trials=24)
+            t = study.ask()
+            t.set_user_attr("sparrow_attempt", True)
+            measured = {}
+
+            def probe(digest):
+                assert digest not in measured
+                measured[digest] = rng.choice([.01, .05, .09])
+                return measured[digest]
+
+            p = propose(t, probe_kl=probe)
+            key = proposal_key(p)
+            assert key not in seen and key == t.user_attrs["digest"]
+            seen.add(key)
+            reason = t.user_attrs["phase_reason"]
+            assert ("parent" in p) == (reason in ("memory", "memory_gain"))
+            score = rng.choice([0., .5, .875, 1.])
+            kl = measured.get(key, rng.choice([.01, .04, .05]))
+            for k, v in dict(parameters=p, matches=int(score * 32), mean_kl=kl).items():
+                t.set_user_attr(k, v)
+            study.tell(t, [score, kl])
+            trace.append(t.user_attrs)
+        assert any("rejected" in attrs for attrs in trace)
+        assert any("parent" in attrs["parameters"] for attrs in trace)
+        assert any(len(attrs.get(k, ())) > 1 for attrs in trace
+                   for k in ("readout_probes", "strength_probes", "gate_probes"))
+        return trace
+
+    assert run(tmp_path / "single", None) == run(tmp_path / "split", 12)

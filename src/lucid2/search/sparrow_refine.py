@@ -64,6 +64,15 @@ def _bind_window(p, window, writers):
     return q
 
 
+def _window_index(windows):
+    """Find overlapping windows without rescanning the catalog for each fit."""
+    by_site = {}
+    for index, w in enumerate(windows):
+        for site in w["writers"]:
+            by_site.setdefault(tuple(site), []).append(index)
+    return by_site
+
+
 def explore_window(session, plan, order, done, history, tried, limit):
     """Alternate independent writer discovery with matched contrast comparisons."""
     if not order or len(done) < 2:
@@ -98,16 +107,18 @@ def explore_window(session, plan, order, done, history, tried, limit):
 
         # Borrow a validated enclosing window, keeping the deployed subset
         # in backfit order. Never move temporal dependencies to another path.
-        by_sites = {}
+        # A rejection rules out one fit at a destination. Only a scored
+        # comparison covers that source for every fit on the same sites.
+        sources = sorted(plan, key=lambda w: (ranks[w["source"]], w["span"], len(w["writers"])))
+        by_site = _window_index(sources)
         for t in leaders:
             p = t.user_attrs["parameters"]
             sites = frozenset(deployed_sites(t.user_attrs))
-            if sites and not p.get("temporal") and len(sites) == len(p["writers"]):
-                by_sites.setdefault(sites, t)
-        sources = sorted(plan, key=lambda w: (ranks[w["source"]], w["span"], len(w["writers"])))
-        for sites, t in by_sites.items():
-            p = t.user_attrs["parameters"]
-            for w in sources:
+            if not sites or p.get("temporal") or len(sites) != len(p["writers"]):
+                continue
+            # Every enclosing window must contain the first retained writer.
+            for index in by_site.get(tuple(p["writers"][0]), ()):
+                w = sources[index]
                 if (sites, w["source"]) in seen or w.get("temporal"):
                     continue
                 if any(w.get(k) != p.get(k) for k in ("answer_boundary", "storage_policy")):
@@ -709,11 +720,7 @@ def boundary_probe(plan, done, other, tried, limit):
     if not windows:
         return None
 
-    # Index once so rejected donors do not each require a full catalog scan.
-    by_site = {}
-    for index, w in enumerate(windows):
-        for site in w["writers"]:
-            by_site.setdefault(tuple(site), []).append(index)
+    by_site = _window_index(windows)
     available = by_site.keys()
 
     def eligible(rows):
@@ -746,10 +753,15 @@ def boundary_probe(plan, done, other, tried, limit):
                 q.pop(key, None)
             yield q
 
+    completed = {proposal_key(t.user_attrs["parameters"]) for t in done}
+
     def seed(anchor, reason):
-        q = next(seeds(anchor), None)
-        if q and proposal_key(q) not in tried:
-            return q, anchor.number, reason
+        for q in seeds(anchor):
+            key = proposal_key(q)
+            if key not in tried:
+                return q, anchor.number, reason
+            if key in completed or reason == "boundary_transfer":
+                break
 
     if donor and (not local or screening_rank(donor) > screening_rank(local)):
         transfer = seed(donor, "boundary_transfer")
@@ -780,7 +792,6 @@ def boundary_probe(plan, done, other, tried, limit):
     if donor:
         # Rejections provide no screening evidence. Try another competitive
         # donor only if every representative of the previous one failed.
-        completed = {proposal_key(t.user_attrs["parameters"]) for t in done}
         seen = set()
         for anchor in donors:
             if anchor is not donor and local and screening_rank(anchor) <= screening_rank(local):

@@ -417,6 +417,9 @@ def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
     assert bool(protocol & (1 << 84)) == bool((principal and kl) or tokens)
     assert bool(protocol & (1 << 85)) == bool(tokens)
     assert bool(protocol & (1 << 87)) == bool(tokens)
+    assert bool(protocol & (1 << 88)) == kl
+    with_memory, _ = _search_plan(NS(memory={1: 1}), propose, kl=kl, paired=kl, applied=True, composition=False)
+    assert with_memory & (1 << 88)
 
 
 @pytest.mark.parametrize("kl,tokens,refinement,additive,changed", [
@@ -749,3 +752,51 @@ def test_neighbor_skips_rejected_subset_from_another_window():
     # A stalled gate comparison triggers an overlapping neighbor probe.
     rows = [leader, row(2, .5, **dict(nearest, location=0, source=3, gate=.3))]
     assert sparrow_choices([nearest, other], rows, .05, attempts=[leader, failed, rows[-1]])[0] == other
+
+
+@pytest.mark.parametrize("case", ["interpolate", "tie", "regression"])
+def test_pruned_kl_recovery_leaves_other_parent_available(case):
+    rows = []
+    for source in (7, 9):
+        p = dict(fit="regression" if case == "regression" else "sparrow",
+                 writers=[[source, 0], [source-1, 0]], source=source)
+        low = dict(p, strength=1.)
+        if case != "interpolate":
+            low["source"] -= 2
+        rows.append(Observation(len(rows), dict(parameters=low, mean_kl=.01), .75, .2))
+        high = dict(p, strength=2.)
+        attrs = dict(parameters=high, mean_kl=.055, kl_measurement=dict(prompt_se=.01))
+        rows.append(Observation(len(rows), attrs, .75 if case == "tie" else 1., .8))
+
+    first, parent = schedule.strength_step(rows, .05)
+    assert parent == 1
+    failed = NS(user_attrs=dict(rejected=[first]))
+    step, parent = schedule.strength_step(rows, .05, attempts=[*rows, failed])
+    assert parent == 3 and step["source"] == 9
+    assert step["strength"] == first["strength"]
+
+
+def test_rejected_boundary_recovery_does_not_hide_second_best_projection():
+    rows = [row(0, .125, source=2), row(1, .75, source=7), row(2, .875, source=9)]
+    for t, kl in zip(rows, (.01, .07, .08)):
+        t.user_attrs["mean_kl"] = kl
+    step, parent = schedule.boundary_step(rows, set(), rows[:1], .05)
+    assert parent == 2
+    rows[-1].user_attrs["rejected"] = [step]
+    assert schedule.boundary_step(rows, set(), rows[:1], .05)[1] == 1
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_rejected_unscored_strength_only_rules_out_that_recovery(tied):
+    rows = [row(0, .75 if tied else .125, source=2), row(1, .75, source=7)]
+    rows[1].user_attrs.update(mean_kl=.07, kl_measurement=dict(prompt_se=.03))
+
+    def recovery():
+        if tied:
+            return schedule.tied_boundary(rows, set(), .05)
+        return schedule.boundary_step(rows, set(), rows[:1], .05)
+
+    step, parent = recovery()
+    assert parent == 1
+    rows[-1].user_attrs["rejected"] = [dict(step, strength=step["strength"] * .5)]
+    assert recovery() == (step, parent)

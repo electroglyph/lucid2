@@ -701,3 +701,43 @@ def test_doubled_boundary_probe_respects_prior_strength_miss(kl):
     assert parent == 2 and step["strength"] == pytest.approx(1.2)
     ordinary, parent = schedule.leader_step(rows, .05)
     assert parent == 2 and ordinary["strength"] == pytest.approx(1.1)
+
+
+@pytest.mark.parametrize("token", [False, True])
+def test_pruned_memory_retry_uses_next_direction_after_reload(monkeypatch, tmp_path, token):
+    from lucid2.search.study import _open_study
+
+    p = window(0, 1) if token else next(schedule.locations(NS(windows=[(0, [0, 1])], eligible=set())))
+    study = _open_study(tmp_path, directions=["maximize", "minimize"])
+    study.add_trials(history([(p, .5, .01)]).trials)
+    monkeypatch.setattr(schedule, "locations", lambda *a, **kw: iter([p]))
+    monkeypatch.setattr("lucid2.search.sampler.proposals", lambda *a, **kw: iter(()))
+    s = NS(memory={1: 1}, sparrow_refinement=schedule.SPARROW_REFINEMENT,
+           apply=lambda _: str(p), restore=lambda: None, sparrow_stats={})
+
+    def propose(t):
+        return schedule.scheduler(s, 0, 888, max_kld=.1)(t)
+
+    failed = study.ask()
+    assert propose(failed) is None
+    assert failed.user_attrs["rejected"] == [dict(p, parent=0, read=1., write=0., balance=0.)]
+    study.tell(failed, state=optuna.trial.TrialState.PRUNED)
+    s.apply = str
+    fresh = _open_study(tmp_path).ask()
+    assert propose(fresh) == dict(p, parent=0, read=0., write=1., balance=0.)
+    assert fresh.user_attrs["duplicates"] == 0
+
+
+@pytest.mark.parametrize("collision", [True, False])
+def test_memory_reason_describes_actual_deployment(monkeypatch, collision):
+    p = window(0, 1)
+    fallback = dict(p, strength=1.3)
+    monkeypatch.setattr(schedule, "locations", lambda *a, **kw: iter([p]))
+    monkeypatch.setattr("lucid2.search.sampler.proposals", lambda *a, **kw: iter([fallback]))
+    s = NS(memory={1: 1}, sparrow_refinement=schedule.SPARROW_REFINEMENT,
+           apply=lambda q: str(p if collision and "parent" in q else q),
+           restore=lambda: None, sparrow_stats={})
+    t = history([(p, .7, .02)]).ask()
+    chosen = schedule.scheduler(s, None, 888, max_kld=.1)(t)
+    assert chosen == (fallback if collision else dict(p, parent=0, read=1., write=0., balance=0.))
+    assert (t.user_attrs["phase_reason"] == "memory") == ("parent" in chosen)
