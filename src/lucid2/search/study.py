@@ -361,6 +361,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(getattr(propose, "residual_fit", False), 52)
     enable(getattr(propose, "update_limit", False), 53)
     enable(kl and getattr(propose, "update_limit", False), 69)  # Caps enforced after encoding.
+    enable(kl and getattr(propose, "update_limit", False), 79)  # KL-bounded regression steps.
     enable(applied and not packed and not encoded, 50)  # Canonical native digest order.
     enable(packed, 11, 13, 41, 42, 47)
     if applied and kl:

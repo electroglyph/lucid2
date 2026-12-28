@@ -801,7 +801,7 @@ def regression_probe(done, plan, limit, tried):
 
     def moves():
         cap = p["update_limit"]
-        # Move halfway toward a bound or the closest measured matching cap.
+        # Prefer measured matching caps over the outer search bounds.
         bounds = [MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT]
         for t in done:
             q = t.user_attrs["parameters"]
@@ -810,15 +810,24 @@ def regression_probe(done, plan, limit, tried):
         lower = max((v for v in bounds if v < cap), default=cap)
         upper = min((v for v in bounds if v > cap), default=cap)
         kl = attrs["mean_kl"]
+        increase = (upper + cap) / 2
         if kl > 0:
-            upper = min(upper, cap * sqrt(limit / kl))
+            ceiling = cap * sqrt(limit / kl)
+            if ceiling < upper:
+                # A clear leader may get just one increase. Halve the search
+                # range until the step fits the predicted KL headroom.
+                step = (MAX_UPDATE_LIMIT - MIN_UPDATE_LIMIT) / 2
+                while cap + step > ceiling:
+                    step /= 2
+                increase = cap + step
+        decrease = (lower + cap) / 2
         if not extended:
-            if upper > cap:
-                yield dict(p, update_limit=(upper + cap) / 2), "regression_limit"
+            if increase > cap:
+                yield dict(p, update_limit=increase), "regression_limit"
             return
-        for bound in ((lower, upper) if leader.score == 1 else (upper, lower)):
-            if bound != cap:
-                yield dict(p, update_limit=(bound + cap) / 2), "regression_limit"
+        for target in ((decrease, increase) if leader.score == 1 else (increase, decrease)):
+            if target != cap:
+                yield dict(p, update_limit=target), "regression_limit"
 
         sites = set(map(tuple, p["writers"]))
         nearby = []

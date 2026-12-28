@@ -327,6 +327,7 @@ def test_encoded_cap_policy_changes_only_kl_studies_with_regression_limits():
             protocol, _ = _search_plan(NS(), NS(update_limit=enabled), kl=kl,
                                        applied=True, composition=False, paired=kl)
             assert bool(protocol & (1 << 69)) == (kl and enabled)
+            assert bool(protocol & (1 << 79)) == (kl and enabled)
 
 
 def test_matched_panel_protocol_is_scoped_to_paired_sparrow_refinement():
@@ -362,3 +363,23 @@ def test_shared_kl_protocol_only_affects_searches_with_additional_budgets():
                 protocol, _ = _search_plan(NS(), NS(sparrow_trials=tokens), kl=kl,
                                            applied=True, composition=composition, paired=kl)
                 assert bool(protocol & (1 << 78)) == bool(kl and (composition or tokens))
+
+
+@pytest.mark.parametrize("cap,kl,expected", [
+    (.45, .044679364328396066, .475),
+    (.32, .035, .37),
+    (.32, .049, .323125),
+    (.32, .01, .46),
+    (.32, 0., .46),
+])
+def test_clipped_leader_uses_largest_halved_step_inside_kl_headroom(cap, kl, expected):
+    from lucid2.search.schedule import regression_probe
+
+    leader = edit(0, 29 / 32, kl, [2, 3], fit="regression", update_limit=cap)
+    leader.user_attrs.update(matches=29, writer_stats={"2.0": {"clipped": True}})
+    rival = edit(1, .5, .01, [4])
+    done = observations([leader, rival])
+    q, parent, reason = regression_probe(done, [], .05, set())
+    assert (parent, reason) == (0, "regression_limit")
+    assert q == dict(leader.user_attrs["parameters"], update_limit=pytest.approx(expected))
+    assert kl * (q["update_limit"] / cap) ** 2 <= .05

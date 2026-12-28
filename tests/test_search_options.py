@@ -1652,7 +1652,7 @@ def test_promote_clear_clipped_leader_only_between_coverage_turns():
     assert ask(s, history, startup=3)[0] == unseen
     q, attrs = ask(s, history)
     assert attrs["regression_parent"] == 0 and attrs["cursor"] == 2
-    assert q == dict(p, update_limit=pytest.approx(.2 * (1 + (.1 / .084) ** .5)))
+    assert q == dict(p, update_limit=pytest.approx(.425))
     assert ask(s, history) == (q, attrs)
     child = record(2, q, **{k: v for k, v in attrs.items() if k != "digest"})
     history.extend([child, record(3, other, cursor=2)])
@@ -1752,3 +1752,24 @@ def test_interleaved_leader_comparison_preserves_budgets_and_resume(monkeypatch)
     assert used == 3 and not attrs["sparrow_attempt"]
     assert next_base(deepcopy(history)) == (q, attrs)
     assert attrs["regression_parent"] == 1 and q["update_limit"] > base["update_limit"]
+
+
+def test_rotated_leader_reaches_kl_bounded_cap_through_automatic_exploration():
+    writer = NS(decode_ternary=lambda: None)
+    session = fixture(
+        codec=NS(project_refinement=lambda *_: None),
+        writers={i: [writer] for i in range(10, 20)},
+        windows=[(14, [13, 14]), (16, [13, 14, 15, 16]), (17, [17])],
+    )
+    p, _ = ask(session, [], startup=None)
+    leader = record(0, p, matches=29, cursor=1, phase="startup",
+                    writer_stats={f"{i}.0": {"clipped": True} for i, _ in p["writers"]})
+    leader.values = [29 / 32, .08936]
+    leader.user_attrs["mean_kl"] = leader.values[1]
+    rival, _ = ask(session, [leader], startup=None)
+    rows = [leader, record(1, rival, matches=8, phase="startup", cursor=2)]
+    rows[1].values[0] = 8 / 32
+    q, attrs = ask(session, rows, startup=None)
+    assert q == dict(p, update_limit=pytest.approx(.475))
+    assert attrs["regression_parent"] == 0 and attrs["cursor"] == 2
+    assert ask(session, rows, startup=None) == (q, attrs)
