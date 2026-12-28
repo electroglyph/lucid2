@@ -7,7 +7,7 @@ from math import exp, isfinite, isqrt, sqrt
 
 from .balance import (
     deployed_sites, fit_parameters, full_token, limited_writer, observations, omission_evidence, prune_pairs,
-    relaxed_gate, screening_rank,
+    relaxed_gate, screening_rank, writer_branches,
 )
 from .finalists import Finalists, select
 from .sampler import proposal_key
@@ -50,6 +50,20 @@ def flat_gain(t, rows, limit):
     return False
 
 
+def _bind_window(p, window, writers):
+    """Keep the fit controls and record the destination catalog for replay."""
+    q = dict(p, source=window["source"], location=window["location"],
+             span=window["span"], writers=writers)
+    for key in ("branches", "attention_group", "subset"):
+        q.pop(key, None)
+    for key in ("branches", "attention_group"):
+        if key in window:
+            q[key] = window[key]
+    if writers != window["writers"]:
+        q["subset"] = window["writers"]
+    return q
+
+
 def explore_window(session, plan, order, done, history, tried, limit):
     """Alternate independent writer discovery with matched contrast comparisons."""
     if not order or len(done) < 2:
@@ -90,22 +104,17 @@ def explore_window(session, plan, order, done, history, tried, limit):
             sites = frozenset(deployed_sites(t.user_attrs))
             if sites and not p.get("temporal") and len(sites) == len(p["writers"]):
                 by_sites.setdefault(sites, t)
-        sources = sorted(plan, key=lambda w: (ranks[w["source"]], w["span"]))
+        sources = sorted(plan, key=lambda w: (ranks[w["source"]], w["span"], len(w["writers"])))
         for sites, t in by_sites.items():
             p = t.user_attrs["parameters"]
             for w in sources:
                 if (sites, w["source"]) in seen or w.get("temporal"):
                     continue
-                if any(w.get(k) != p.get(k) for k in (
-                    "branches", "attention_group", "answer_boundary", "storage_policy"
-                )):
+                if any(w.get(k) != p.get(k) for k in ("answer_boundary", "storage_policy")):
                     continue
                 if [s for s in w["writers"] if tuple(s) in sites] != p["writers"]:
                     continue
-                q = dict(p, source=w["source"], span=w["span"], location=w["location"])
-                q.pop("subset", None)
-                if w["writers"] != p["writers"]:
-                    q["subset"] = w["writers"]
+                q = _bind_window(p, w, p["writers"])
                 if proposal_key(q) in tried:
                     continue
                 try:
@@ -284,7 +293,7 @@ def gate_pair(done, history, limit, tried):
 
     def group(p):
         # A pruned mixed window can retain only one branch.
-        return p["source"], frozenset(bool(slot) for _, slot in p["writers"])
+        return p["source"], writer_branches(p["writers"])
 
     tested = set()
     opened = set()
@@ -507,7 +516,8 @@ def _boundary_moves(parent, plan):
     p = parent.user_attrs["parameters"]
     # A pruned window can have a downstream source. Keep that contrast
     # and the same layer omissions when adding the complementary branch.
-    if p.get("branches") != "mixed" and "attention_group" not in p:
+    branches = writer_branches(p["writers"])
+    if len(branches) == 1:
         layers = {i for i, _ in p["writers"]}
         for window in plan:
             if (window.get("branches") != "mixed" or "window_limit" not in window
@@ -516,16 +526,12 @@ def _boundary_moves(parent, plan):
                 continue
             # Slot zero is attention. Keep omitted feed-forward sites out
             # even if another output on their layer survived pruning.
-            add_attention = p.get("branches") == "feed_forward"
+            add_attention = "feed_forward" in branches
             writers = [w for w in window["writers"] if w[0] in layers
                        and (w in p["writers"] or (w[1] == 0) == add_attention)]
             if len(writers) <= len(p["writers"]) or [w for w in writers if w in p["writers"]] != p["writers"]:
                 continue
-            q = dict(p, branches="mixed", writers=writers, location=window["location"])
-            q.pop("subset", None)
-            if writers != window["writers"]:
-                q["subset"] = window["writers"]
-            yield "boundary_mixed", q
+            yield "boundary_mixed", _bind_window(p, window, writers)
             break
 
     newest = max(i for i, _ in p["writers"])
@@ -535,11 +541,8 @@ def _boundary_moves(parent, plan):
         for window in plan:
             if (window.get("source") == newest and window.get("writers") == p["writers"]
                     and "window_limit" in window and window.get("answer_boundary")
-                    and window.get("attention_group") == p.get("attention_group")
-                    and window.get("branches") == p.get("branches")):
-                q = dict(p, source=newest, span=window["span"], location=window["location"])
-                q.pop("subset", None)
-                yield "boundary_source", q
+                    and window.get("storage_policy") == p.get("storage_policy")):
+                yield "boundary_source", _bind_window(p, window, p["writers"])
                 break
 
     # In a capped solve, strength can leave the first deployed update

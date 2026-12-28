@@ -67,6 +67,11 @@ def full_token(p):
     return not (p.get("answer_boundary") or p.get("temporal") or p.get("rendering"))
 
 
+def writer_branches(sites):
+    """Classify the supplied writer slots independently of the catalog window."""
+    return frozenset("feed_forward" if slot else "attention" for _, slot in sites)
+
+
 def fit_parameters(p):
     """Compare effective controls while retaining the original recipe for replay."""
     if p.get("fit") == "principal" and p.get("basis") == "stock" and p.get("writers"):

@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.6
+
+- Keep matched SPARROW source comparisons available when the same writers belong to a different branch or attention group at the new source. Record the destination window for replay.
+- Allow capped comparisons with both branches after pruning a mixed window to one branch or selecting a homogeneous attention group.
+- Group tied SPARROW edits in the additive pilot by deployed branches, excluding skipped writers.
+- Start a fresh directory when upgrading KL-guided SPARROW studies with policy 6 or additive support. Resume affected journals with their original version.
+
 ## 0.20.5
 
 - Share SPARROW evidence and skip duplicate proposals when different branch or attention groups retain the same ordered writers and fit settings. Keep the original catalog information for replay.

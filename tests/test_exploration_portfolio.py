@@ -418,6 +418,21 @@ def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
     assert bool(protocol & (1 << 85)) == bool(tokens)
 
 
+@pytest.mark.parametrize("kl,tokens,refinement,additive,changed", [
+    (True, 4, schedule.SPARROW_REFINEMENT, False, True),
+    (True, 4, 2, True, True),
+    (True, 4, 2, False, False),
+    (True, 0, 0, True, False),
+    (False, 4, 0, False, False),
+])
+def test_retained_branch_protocol(kl, tokens, refinement, additive, changed):
+    from lucid2.search.study import _search_plan
+
+    propose = NS(sparrow_trials=tokens, sparrow_refinement=refinement)
+    protocol, _ = _search_plan(NS(), propose, kl=kl, paired=additive, applied=True, composition=additive)
+    assert bool(protocol & (1 << 86)) == changed
+
+
 @pytest.mark.parametrize("fit", ["principal", "sparrow"])
 def test_complementary_first_donor_only_scheduled_once_per_gain(fit):
     trials = []

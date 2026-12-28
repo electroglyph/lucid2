@@ -660,3 +660,99 @@ def test_gate_comparison_tracks_retained_branches(slot):
     rows = observations([trial(0, comparison, .7, phase_reason="gate_pair"),
                          trial(1, same, .95), trial(2, mixed, .8), trial(3, other, .5)])
     assert gate_pair(rows, rows, .05, set()) == (dict(mixed, gate=0.), 2)
+
+
+@pytest.mark.parametrize("boundary", [False, True])
+@pytest.mark.parametrize("catalog", ["mixed", "recurrent"])
+def test_source_comparison_rebinds_retained_writers_to_destination_catalog(boundary, catalog):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import explore_window
+
+    s = decoder(10, 4)
+    s.sparrow_protocol = 8
+    s.sparrow_recurrent = {0, 1, 2, 3, 4, 6, 8}
+    s.sparrow_ff_sites = [(5, 1)]
+    plan = [p for p in inventory(s) if bool(p.get("answer_boundary")) == boundary]
+    target = next(p for p in plan if p["source"] == 4 and p["writers"] == [[4, 0], [3, 0], [2, 0]])
+    base = next(p for p in plan if p["source"] == 5 and p["span"] == 4
+                and p.get("branches", p.get("attention_group")) == catalog)
+    retained = dict(base, gate=.17, strength=1.8)
+    if catalog == "mixed":
+        retained.update(writers=target["writers"], subset=base["writers"])
+    expected = dict(target, gate=.17, strength=1.8)
+    for p in (retained, expected):
+        sparrow.validate(s, p)
+    rows = observations([trial(0, retained, .9, phase_reason="writer_explore"), trial(1, plan[0], 0.)])
+    order = [4] + [i for i in s.g if i != 4]
+    tried = {proposal_key(t.user_attrs["parameters"]) for t in rows}
+    assert explore_window(s, plan, order, rows, rows, tried, .05) == (expected, 0, "source_compare")
+    tried.add(proposal_key(expected))
+    assert explore_window(s, plan, order, rows, rows, tried, .05)[0]["source"] != 4
+
+
+@pytest.mark.parametrize("catalog", ["mixed_attention", "mixed_ff", "recurrent"])
+@pytest.mark.parametrize("move", ["boundary_mixed", "boundary_source"])
+def test_capped_comparisons_depend_on_retained_writers(catalog, move):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sparrow_refine import refine
+
+    s = decoder(10, 4)
+    s.sparrow_protocol = 8
+    s.sparrow_recurrent = {0, 1, 2, 3, 4, 6, 8}
+    plan = [p for p in inventory(s) if "window_limit" in p]
+    mixed = next(p for p in plan if p["source"] == 5 and p["span"] == 4 and p.get("branches") == "mixed")
+    slot = int(catalog == "mixed_ff")
+    sites = [[i, slot] for i in (4, 3, 2)]
+    direct = next(p for p in plan if p["source"] == 4 and p["writers"] == sites)
+    if catalog == "recurrent":
+        base = next(p for p in plan if p["source"] == 5 and p["writers"] == sites)
+        assert base["attention_group"] == catalog
+    else:
+        base = dict(mixed, writers=sites, subset=mixed["writers"])
+    parent = dict(base, strength=2., gate=.2, layer_axes=True)
+    combined = dict(mixed, writers=mixed["writers"][2:], subset=mixed["writers"])
+    expected = dict(combined if move == "boundary_mixed" else direct, strength=2., gate=.2, layer_axes=True)
+    for p in (parent, expected):
+        sparrow.validate(s, p)
+    rows = observations([trial(0, parent, .9, sparrow_stats=dict(feedback_clipped=3))])
+    if move == "boundary_source":
+        rows[0].user_attrs["rejected"] = [dict(combined, strength=2., gate=.2, layer_axes=True)]
+    assert refine(rows, rows, .05, session=s, plan=plan) == (expected, 0, move)
+
+
+def test_capped_source_move_requires_matching_storage_policy():
+    from lucid2.search.sparrow_refine import refine
+
+    s = decoder(8, 4)
+    plan = [p for p in inventory(s) if "window_limit" in p]
+    orig = next(p for p in plan if p["writers"] == [[5, 0], [4, 0], [3, 0]])
+    dest = next(p for p in plan if p["writers"] == orig["writers"][1:])
+    p = dict(orig, subset=orig["writers"], writers=dest["writers"])
+    rows = observations([trial(0, p, .9, sparrow_stats=dict(feedback_clipped=2))])
+    incompatible = dict(dest, storage_policy="exact")
+    assert refine(rows, rows, .05, session=s, plan=[incompatible])[2] == "window_limit"
+    assert refine(rows, rows, .05, session=s, plan=[incompatible, dest]) == (dest, 0, "boundary_source")
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+@pytest.mark.parametrize("pruned", [True, False])
+def test_additive_pilot_preserves_distinct_deployed_branches(slot, pruned):
+    from lucid2.search.composition import pilot_pool
+
+    s = decoder(6, 3)
+    plan = list(inventory(s))
+    mixed = next(p for p in plan if p.get("branches") == "mixed" and p["span"] == 2 and p["source"] == 3)
+    retained = [site for site in mixed["writers"] if site[1] == slot]
+    direct = next(p for p in plan if p["writers"] == retained)
+    sibling = dict(mixed, strength=1.25)
+    stats = {}
+    if pruned:
+        sibling.update(writers=retained, subset=mixed["writers"])
+    else:
+        stats = {f"{i}.{j}": dict(skipped=True) for i, j in mixed["writers"] if j != slot}
+    rows = [trial(0, direct, 1., .01), trial(1, sibling, 1., .02, writer_stats=stats),
+            trial(2, mixed, 1., .03)]
+    assert pilot_pool(rows, .05, 2) == [rows[0], rows[2]]
+    assert pilot_pool(rows, .03, 2) == rows[:2]
+    assert pilot_pool(rows, .05, 1) == rows[:1]

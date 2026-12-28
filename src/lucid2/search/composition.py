@@ -7,7 +7,7 @@ from itertools import chain, takewhile, zip_longest
 from math import isfinite, sqrt
 from time import perf_counter
 
-from .balance import deployed_sites, observations
+from .balance import deployed_sites, observations, writer_branches
 from .finalists import Finalists, select, shortlist
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
@@ -99,7 +99,10 @@ def pilot_pool(base, limit, count):
     order = {}
     for trial in tied:
         p = trial.user_attrs["parameters"]
-        group = (p["fit"], p.get("branches"), p.get("basis"), "parent" in p)
+        branches = p.get("branches")
+        if p["fit"] == "sparrow":
+            branches = writer_branches(deployed_sites(trial.user_attrs))
+        group = (p["fit"], branches, p.get("basis"), "parent" in p)
         parent = p.get("parent", trial.number)
         # Keep KL order within each sweep. Siblings share the same donor.
         order[trial.number] = (parent in groups[group], len(groups[group]))

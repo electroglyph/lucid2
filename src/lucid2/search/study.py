@@ -20,7 +20,7 @@ from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select, valid_hits, validate_selection
 from .manifest import snapshot
-from .schedule import BASE_EXHAUSTED, sparrow_attempt, storage_policy
+from .schedule import BASE_EXHAUSTED, SPARROW_REFINEMENT, sparrow_attempt, storage_policy
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -336,6 +336,9 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(getattr(propose, "sparrow_trials", 0) or (kl and getattr(propose, "principal_plan", None)),
            84)  # Skip blocked comparisons and retain gate evidence from pruned attempts.
     enable(getattr(propose, "sparrow_trials", 0), 85)  # Retained branches and full-window retries.
+    enable(kl and getattr(propose, "sparrow_trials", 0) and (
+        composition or getattr(propose, "sparrow_refinement", 0) == SPARROW_REFINEMENT
+    ), 86)  # Rebind matched windows and group pilot edits by deployed branches.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.
