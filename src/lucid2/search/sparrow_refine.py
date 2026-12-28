@@ -14,16 +14,15 @@ from .sampler import proposal_key
 
 def _capped(t):
     p = t.user_attrs["parameters"]
-    if p.get("answer_boundary") and p.get("clip_feedback"):
-        stats = t.user_attrs.get("writer_stats", {})
-        if stats:
-            active = deployed_sites(t.user_attrs)
-            return bool(active) and all(
-                w.get("clipped") or w.get("cap_adjusted")
-                for i, j in active for w in (stats.get(f"{i}.{j}", {}),)
-            )
-    elif "window_limit" not in p:
+    if "window_limit" not in p and not (p.get("answer_boundary") and p.get("clip_feedback")):
         return False
+    stats = t.user_attrs.get("writer_stats", {})
+    if stats:
+        active = deployed_sites(t.user_attrs)
+        return bool(active) and all(
+            w.get("clipped") or w.get("cap_adjusted")
+            for i, j in active for w in (stats.get(f"{i}.{j}", {}),)
+        )
     return (bool(p["writers"])
             and (t.user_attrs.get("sparrow_stats") or {}).get("feedback_clipped") == len(p["writers"]))
 
@@ -42,6 +41,8 @@ def flat_gain(t, rows, limit):
         q = fit_parameters(q)
         for k in ("strength", "slide"):
             if k in q and k in p and q[k] != p[k] and dict(q, **{k: p[k]}) == p:
+                if deployed_sites(t.user_attrs) != deployed_sites(other.user_attrs):
+                    continue
                 higher, lower = (t, other) if p[k] > q[k] else (other, t)
                 if higher.user_attrs["mean_kl"] >= lower.user_attrs["mean_kl"]:
                     return True
@@ -633,41 +634,47 @@ def boundary_probe(plan, done, other, tried, limit):
     if not windows:
         return None
 
-    available = {tuple(site) for w in windows for site in w["writers"]}
+    # Index once so rejected donors do not each require a full catalog scan.
+    by_site = {}
+    for index, w in enumerate(windows):
+        for site in w["writers"]:
+            by_site.setdefault(tuple(site), []).append(index)
+    available = by_site.keys()
 
-    def leader(rows):
-        return max((t for t in rows if t.score > 0 and t.user_attrs["mean_kl"] < limit
-                    and "parent" not in t.user_attrs["parameters"]
-                    and not available.isdisjoint(deployed_sites(t.user_attrs))),
-                   key=screening_rank, default=None)
+    def eligible(rows):
+        return (t for t in rows if t.score > 0 and t.user_attrs["mean_kl"] < limit
+                and "parent" not in t.user_attrs["parameters"]
+                and not available.isdisjoint(deployed_sites(t.user_attrs)))
 
-    local = leader(done)
-    donor = leader(other)
+    local = max(eligible(done), key=screening_rank, default=None)
+    donors = sorted(eligible(other), key=screening_rank, reverse=True)
+    donor = donors[0] if donors else None
 
     # Use the receiving catalog for geometry. Never transplant another
     # fit's directions, clipping policy or unsupported writer combinations.
-    def seed(anchor, reason, *, alternatives=False):
+    def seeds(anchor):
         sites = deployed_sites(anchor.user_attrs)
 
-        def overlap(w):
-            target = set(map(tuple, w["writers"]))
-            return len(sites & target) / len(sites | target)
-
-        # One representative per writer family allows a mixed base edit
-        # to expose either branch separately without scanning every span.
+        # Keep catalog order for ties even when site iteration order changes.
+        overlaps = Counter(i for site in sites for i in by_site.get(site, ()))
         representatives = {}
-        for w in windows:
-            score = overlap(w)
+        for i in sorted(overlaps):
+            w = windows[i]
+            score = overlaps[i] / (len(sites) + len(w["writers"]) - overlaps[i])
             family = w.get("branches"), w.get("attention_group")
             if score > representatives.get(family, (0,))[0]:
-                representatives[family] = score, w
-        ranked = sorted(representatives.values(), key=lambda pair: -pair[0])
-        for _, w in (ranked if alternatives else ranked[:1]):
-            q = dict(w, reference_weight=1., ridge=.01, clip_feedback=True, strength=1.)
+                representatives[family] = score, i
+        ranked = sorted(representatives.values(), key=lambda pair: (-pair[0], pair[1]))
+        for _, index in ranked:
+            q = dict(windows[index], reference_weight=1., ridge=.01, clip_feedback=True, strength=1.)
             for key in ("window_limit", "column_fraction", "layer_axes"):
                 q.pop(key, None)
-            if proposal_key(q) not in tried:
-                return q, anchor.number, reason
+            yield q
+
+    def seed(anchor, reason):
+        q = next(seeds(anchor), None)
+        if q and proposal_key(q) not in tried:
+            return q, anchor.number, reason
 
     if donor and (not local or screening_rank(donor) > screening_rank(local)):
         transfer = seed(donor, "boundary_transfer")
@@ -696,7 +703,26 @@ def boundary_probe(plan, done, other, tried, limit):
         if feedback:
             return feedback
     if donor:
-        return seed(donor, "boundary_transfer", alternatives=True)
+        # Rejections provide no screening evidence. Try another competitive
+        # donor only if every representative of the previous one failed.
+        completed = {proposal_key(t.user_attrs["parameters"]) for t in done}
+        seen = set()
+        for anchor in donors:
+            if anchor is not donor and local and screening_rank(anchor) <= screening_rank(local):
+                break
+            sites = frozenset(deployed_sites(anchor.user_attrs))
+            if sites in seen:
+                continue
+            seen.add(sites)
+            measured = False
+            for q in seeds(anchor):
+                key = proposal_key(q)
+                if key not in tried:
+                    return q, anchor.number, "boundary_transfer"
+                measured |= key in completed
+            if measured:
+                break
+        return None
     # A SPARROW-only run can have no signal until the first unmasked solve.
     # Give flat histories one comparison on a measured, feasible sparse window.
     if not any(p.get("answer_boundary") and p.get("clip_feedback")

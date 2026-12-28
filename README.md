@@ -49,7 +49,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 | `mean_kl` | Lower means less change on separate control prompts. By default, Lucid2 averages KL divergence over up to 16 continuation tokens per control. |
 | `eligible` | An edit must fall strictly below the KL limit, which defaults to 0.1 nats. |
 
-With a KL limit, a clear screening leader can earn a matched follow-up during refinement. Planned coverage keeps its turn and each budget stays fixed. See [technique allocation](https://electroglyph.github.io/lucid2/docs/search/#technique-allocation). Version 0.19.0 changed the SPARROW and paired study protocols. Start a fresh directory for answer-boundary SPARROW searches in 0.19.1. Resume older affected studies with their original release.
+With a KL limit, a clear screening leader can earn a matched follow-up during refinement. Planned coverage keeps its turn and each budget stays fixed. See [technique allocation](https://electroglyph.github.io/lucid2/docs/search/#technique-allocation). Version 0.19.0 changed the SPARROW and paired study protocols. Versions 0.19.1 and 0.19.2 each changed the answer-boundary SPARROW plan. Start a fresh directory for these searches when upgrading. Resume older affected studies with their original release.
 
 The screening ranking puts eligible edits first, then higher match rates and lower KL. The optimizer uses `balance` to guide proposals. [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close. A perfect paired match rate always beats a lower one.
 

@@ -503,3 +503,59 @@ def test_zero_score_feedback_preserves_independent_discovery_and_resume(monkeypa
     assert rows == simulate(20, 14, 11, 48, resume=first, flat=True, baseline=0.)
     assert len({r[-1] for r in rows}) == 48
     assert len({r[1]["source"] for r in rows}) == 20
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+def test_plateau_requires_same_deployed_writers(feedback):
+    from lucid2.search.sparrow_refine import flat_gain
+
+    p = window(5, [5, 4], 0, slots=(0,))
+    if feedback:
+        p = feedback_window(p)
+    stats = {"5.0": dict(cap_adjusted=True), "4.0": dict(skipped="unchanged")}
+    rows = observations([trial(i, dict(p, strength=x), .75, writer_stats=stats,
+                               sparrow_stats=dict(feedback_clipped=1))
+                         for i, x in enumerate((1., 1.5))])
+    assert flat_gain(rows[1], rows, .05)
+    rows[1].user_attrs["writer_stats"] = {"5.0": dict(skipped="unchanged"), "4.0": dict(clipped=True)}
+    assert not flat_gain(rows[1], rows, .05)
+
+
+def test_rejected_transfer_falls_back_to_distinct_competitive_donor():
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    a, b = [window(i, [i, i-1], i) for i in (3, 7)]
+    other = observations([trial(i, dict(w, fit="regression"), score)
+                          for i, (w, score) in enumerate(((a, .95), (a, .9), (b, .85)))])
+    tried = {proposal_key(feedback_window(a))}
+    assert boundary_probe([a, b], [], other, tried, .05) == (feedback_window(b), 2, "boundary_transfer")
+    done = observations([trial(3, feedback_window(a), .6)])
+    assert boundary_probe([a, b], done, other, tried, .05) is None
+    tried.add(proposal_key(feedback_window(b)))
+    assert boundary_probe([a, b], [], other, tried, .05) is None
+
+
+def test_rejected_transfer_preserves_stronger_local_and_catalog_ties():
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    a, b = [window(i, [i, i-1], i) for i in (3, 7)]
+    other = observations([trial(0, dict(a, fit="joint", writers=a["writers"] + b["writers"]), .95),
+                          trial(1, dict(b, fit="joint"), .8)])
+    for plan in ([a, b], [b, a]):
+        assert boundary_probe(plan, [], other, set(), .05)[0] == feedback_window(plan[0])
+    local = observations([trial(2, a, .9)])
+    tried = {proposal_key(feedback_window(a))}
+    assert boundary_probe([a, b], local, other, tried, .05) is None
+
+
+def test_overlap_tie_uses_representative_order_across_families():
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    wide = window(5, [5, 4], 0)
+    ff = dict(window(5, [5, 4], 1, slots=(1,)), branches="feed_forward")
+    mixed = window(5, [5], 2)
+    other = observations([trial(0, dict(fit="regression", writers=[[5, 1]]), .9)])
+    for first, second in ((ff, mixed), (mixed, ff)):
+        assert boundary_probe([wide, first, second], [], other, set(), .05)[0] == feedback_window(first)
