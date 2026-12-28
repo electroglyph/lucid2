@@ -338,8 +338,9 @@ def test_calibration_only_adds_packed_projections():
 @pytest.mark.parametrize(
     "device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
 )
+@pytest.mark.parametrize("tq", [False, True])
 @torch.no_grad()
-def test_grouped_recurrent_cache_matches_trainer_scan(device):
+def test_grouped_recurrent_cache_matches_trainer_scan(device, tq):
     from inspect import signature
     from types import SimpleNamespace as NS
 
@@ -385,6 +386,13 @@ def test_grouped_recurrent_cache_matches_trainer_scan(device):
         ssm_norm=rand(3),
         ssm_out=Matrix(18, 8),
     )
+    if tq:
+        if not hasattr(graph, "normalize_recurrent"):
+            pytest.skip("TQ1_0 recurrence requires bonsai-ptq-trainer 0.7.1")
+        from lucid2.edit.gguf_blocks import GGMLType
+
+        block.qkv.tensor = NS(kind=GGMLType.TQ1_0)
+        spec.eps = 0.003
     h = rand(2, 32, 8)
     decoder = Decoder(None)
     lengths = torch.tensor([2, 9], device=device)
@@ -843,3 +851,18 @@ def test_single_token_teacher_skips_empty_decode(monkeypatch):
     monkeypatch.setattr(ptq_decode, "Decoder", lambda model: NS(forward=forward))
     assert local.teacher_logits(None, torch.tensor([3])).shape == (1, 8)
     assert calls == [2]
+
+
+def test_tq_requires_correct_recurrence_before_loading(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    gguf = pytest.importorskip("bonsai_trainer.gguf")
+    graph = pytest.importorskip("bonsai_trainer.graph")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.delattr(graph, "normalize_recurrent", raising=False)
+    monkeypatch.setattr(gguf, "TQ1_0", 34, raising=False)
+    source = NS(meta={"general.architecture": "qwen35"}, tensors={"projection": NS(kind=34)})
+    monkeypatch.setattr(gguf, "GGUF", lambda _: source)
+    with pytest.raises(ImportError, match="0.7.1"):
+        ptq.load("renamed.gguf", None)

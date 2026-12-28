@@ -632,7 +632,7 @@ def run_search(
         from importlib.util import find_spec
 
         if find_spec("bonsai_trainer") is None:
-            raise ImportError("Ternary GGUF requires bonsai-ptq-trainer (>=0.7.0 for TQ1_0)")
+            raise ImportError("Ternary GGUF requires bonsai-ptq-trainer (>=0.7.1 for TQ1_0)")
     print("[lucid2] Checking checkpoint and loading study inputs", flush=True)
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))
@@ -697,6 +697,10 @@ def run_search(
                 "or choose a fresh study directory."
             )
         kernel_info = {}
+        if backend == "tq1_0":
+            if previous.get("study") and metadata.get("tq1_qk_norm") != 1:
+                raise ValueError("Incompatible TQ1_0 recurrence. Choose a fresh study directory.")
+            kernel_info["tq1_qk_norm"] = 1
         if isinstance(kernels, bool):
             kernel_info["hub_kernels"] = kernels
         if native:

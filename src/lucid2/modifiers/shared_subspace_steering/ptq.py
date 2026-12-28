@@ -942,7 +942,7 @@ class PackedSession(Session):
 
 
 def load(path, settings):
-    from bonsai_trainer import BonsaiForCausalLM, gguf
+    from bonsai_trainer import BonsaiForCausalLM, gguf, graph
     from bonsai_trainer.gguf import GGUF
 
     if not torch.cuda.is_available():
@@ -951,10 +951,14 @@ def load(path, settings):
         source = GGUF(path)
     except ValueError as exc:
         if not hasattr(gguf, "TQ1_0"):
-            raise ValueError(f"{exc}. For TQ1_0 install bonsai-ptq-trainer >= 0.7.0") from exc
+            raise ValueError(f"{exc}. For TQ1_0 install bonsai-ptq-trainer >= 0.7.1") from exc
         raise
     if source.meta.get("general.architecture") != "qwen35":
         raise ValueError("Unsupported GGUF architecture")
+    if hasattr(gguf, "TQ1_0") and not hasattr(graph, "normalize_recurrent") and any(
+        t.kind == gguf.TQ1_0 for t in source.tensors.values()
+    ):
+        raise ImportError("TQ1_0 requires bonsai-ptq-trainer >= 0.7.1")
     model, tok = BonsaiForCausalLM.from_ptq1_gguf(
         source, device="cuda", precision="bfloat16"
     )

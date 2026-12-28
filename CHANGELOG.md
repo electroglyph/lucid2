@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.1
+
+- Match the TQ1_0 reference runtime’s recurrent query and key normalization during calibration and cached decoding. TQ1_0 requires `bonsai-ptq-trainer>=0.7.1` and a fresh study. PTQ1_0 studies are unchanged.
+
 ## 0.21.0
 
 - Support Prism-rotated TQ1_0 GGUF projections with 256 trits per scale and explicit-post Hadamard signs. Requires `bonsai-ptq-trainer>=0.7.0`. Q2_K embeddings and Q3_K output heads stay frozen.

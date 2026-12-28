@@ -3,6 +3,7 @@
 """Incremental ternary GGUF generation with independent attention and recurrence caches."""
 
 import torch
+from bonsai_trainer import graph
 from bonsai_trainer.graph import rms as reference_rms, rope
 from bonsai_trainer.weights import fwht
 from torch.nn import functional as F
@@ -158,9 +159,12 @@ class Decoder:
         )
 
         def normalize(x):
-            return F.normalize(
-                x.reshape(b, t, s.key_heads, s.key_dim), dim=-1, eps=s.eps
-            ).repeat(1, 1, s.value_heads // s.key_heads, 1)
+            x = x.reshape(b, t, s.key_heads, s.key_dim)
+            if hasattr(graph, "normalize_recurrent"):
+                x = graph.normalize_recurrent(block, x)
+            else:
+                x = F.normalize(x, dim=-1, eps=s.eps)
+            return x.repeat(1, 1, s.value_heads // s.key_heads, 1)
 
         q, k = normalize(q), normalize(k)
         v = v.reshape_as(z)
