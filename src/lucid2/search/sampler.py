@@ -20,7 +20,10 @@ from optuna.samplers import GPSampler
 from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
-from .balance import Observation, confidence, deployed_sites, fit_parameters, omission_evidence, relaxed_gate, screening_rank
+from .balance import (
+    Observation, confidence, deployed_sites, fit_parameters, full_token, omission_evidence,
+    relaxed_gate, screening_rank,
+)
 
 
 class S3Sampler(GPSampler):
@@ -73,6 +76,9 @@ def proposal_key(p):
         }
 
     canonical = normalize(fit_parameters(p))
+    if p.get("fit") == "principal" and p.get("basis") == "stock" and p.get("writers"):
+        # A catalog endpoint and a direction probe can reach the same fit.
+        canonical.pop("location", None)
     if "companion" in p:
         canonical["companion"] = normalize(p["companion"])
     return json.dumps(canonical, sort_keys=True)
@@ -600,7 +606,13 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             if "window_limit" in neighbor and "window_limit" in anchor:
                 keys += ("window_limit", "column_fraction", "layer_axes")
             matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
-            if anchor.get("passes") == 2 and not anchor.get("clip_feedback"):
+            # Carry a measured one-pass solve to compatible multiwriter
+            # neighbors only. Single writers default to one pass anyway.
+            one_pass = (anchor.get("passes") == 1 and len(anchor["writers"]) > 1
+                        and len(neighbor["writers"]) > 1 and full_token(anchor) and full_token(neighbor))
+            if one_pass:
+                matched["passes"] = 1
+            if (one_pass or anchor.get("passes") == 2) and not anchor.get("clip_feedback"):
                 matched.pop("clip_feedback", None)
 
     # Retry different windows on collisions, including previously unseen targets.

@@ -2,6 +2,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.1
+
+- Keep unrelated or tied writer omissions from delaying SPARROW pass comparisons. Preserve a winning one-pass fit and its clipping rule on compatible neighboring windows.
+- Skip duplicate stock Principal direction probes when the catalog already tested the same edit at another location.
+- Use a fresh directory for studies with Principal proposals or KL-guided SPARROW refinement. Resume affected journals with their original version.
+
 ## 0.20.0
 
 - Adjust adaptive fit allocation using competitive screening scores. Compare stock Principal direction and input protection earlier.

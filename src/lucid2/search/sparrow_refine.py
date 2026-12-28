@@ -6,7 +6,7 @@ from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
 from .balance import (
-    deployed_sites, fit_parameters, limited_writer, observations, omission_evidence, prune_pairs,
+    deployed_sites, fit_parameters, full_token, limited_writer, observations, omission_evidence, prune_pairs,
     relaxed_gate, screening_rank,
 )
 from .finalists import Finalists, select
@@ -240,10 +240,6 @@ def boundary_preferred(done, limit):
     losses = sum((pair[True] > pair[False]) - (pair[True] < pair[False])
                  for pair in best.values() if len(pair) == 2)
     return losses >= 2 and since_full < losses
-
-
-def full_token(p):
-    return not (p.get("answer_boundary") or p.get("temporal") or p.get("rendering"))
 
 
 def coverage_order(options, done, limit, *, prefer_boundary=None):
@@ -597,13 +593,17 @@ def _recover_pruning(done, limit, tried):
                 return q, child.number, "prune_" + axis
 
 
-def _ordered_subsets(t, session, votes):
+def _ordered_subsets(t, session, votes, *, require_evidence=False):
     active = deployed_sites(t.user_attrs)
     options = []
+    informed = False
     for q in _subsets(t, session):
         removed = frozenset(active.difference(map(tuple, q["writers"])))
+        informed |= votes[removed] != 0
         if votes[removed] > -2:
             options.append((votes[removed], q))
+    if require_evidence and not informed:
+        return
     for _, q in sorted(options, key=lambda pair: -pair[0]):
         yield q
 
@@ -659,12 +659,19 @@ def refine(done, history, limit, *, session=None, plan=()):
                 groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
                 if full_token(p) and p.get("passes") in (1, 2) and len(deployed_sites(t.user_attrs)) > 1:
                     groups["pass_compare"].append((t, (dict(p, passes=3 - p["passes"]),)))
-    # Apply accumulated omission evidence to a fresh leader before testing
-    # its pass count. Its next visit returns to the ordinary rotation.
-    if votes and groups["writer_prune"] and not visits[groups["writer_prune"][0][0].number]:
-        counts["writer_prune"] = min(counts["writer_prune"], counts["pass_compare"])
-    for kind in sorted(groups, key=counts.__getitem__):
-        for t, moves in groups[kind]:
+
+    # Only a fresh leader with relevant omission evidence gets an early
+    # pruning turn. If it has no viable subset, keep the normal rotation.
+    order = [(kind, groups[kind]) for kind in sorted(groups, key=counts.__getitem__)]
+    if (votes and groups["writer_prune"] and groups["pass_compare"]
+            and counts["writer_prune"] > counts["pass_compare"]):
+        leader = groups["writer_prune"][0][0]
+        if not visits[leader.number]:
+            moves = _ordered_subsets(leader, session, votes, require_evidence=True)
+            index = next(i for i, (kind, _) in enumerate(order) if kind == "pass_compare")
+            order.insert(index, ("writer_prune", [(leader, moves)]))
+    for kind, parents in order:
+        for t, moves in parents:
             for q in moves:
                 if proposal_key(q) in tried:
                     continue

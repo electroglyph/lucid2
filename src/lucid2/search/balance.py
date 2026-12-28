@@ -60,6 +60,10 @@ def relaxed_gate(p, rows, limit):
     return dict(p, gate=p["gate"] / 2 if cautious else 0.)
 
 
+def full_token(p):
+    return not (p.get("answer_boundary") or p.get("temporal") or p.get("rendering"))
+
+
 def fit_parameters(p):
     """Separate the SPARROW fit from the enclosing window used for replay."""
     if p.get("fit") == "sparrow" and "writers" in p:

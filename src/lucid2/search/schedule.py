@@ -12,7 +12,7 @@ from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
 from .balance import (
-    Observation, confidence, deployed_sites, fit_parameters, limited_writer, observations, relaxed_gate,
+    Observation, confidence, deployed_sites, fit_parameters, full_token, limited_writer, observations, relaxed_gate,
     screening_rank, uncertainty,
 )
 from .kld import MIN_GAIN, deployment_history, retry_scale, same_deployment
@@ -1703,7 +1703,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         preferred_count = len(options)
         prefer_boundary = False
         if explore:
-            from .sparrow_refine import boundary_preferred, coverage_order, full_token
+            from .sparrow_refine import boundary_preferred, coverage_order
 
             # The delay expires on new boundary locations. Release it if no
             # untried boundary location remains to advance that clock.
