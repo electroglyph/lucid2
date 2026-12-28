@@ -11,6 +11,10 @@ Reselection requires a complete `s3.journal`, finished attempts covering the ori
 
 ## Resume and replay compatibility
 
+Use a fresh directory for KL or Principal searches when upgrading to 0.20.0. Resume older affected studies with their original version. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.
+
+When continuation validation is enabled, the model card reports the maximum first-token KL and the average of individual control means for each finalist. The later-token control mean excludes controls with only one token. Opt-in diagnostics expose these aggregate values under `continuation_kl` by trial number as `first_max`, `control_mean` and `later_control_mean`. They supplement the pooled token mean and leave the selection decision unchanged.
+
 From 0.17.28, Transformers chat templates that call `strftime_now` use one UTC timestamp across calibration, reasoning modes, screening, finalists and export verification. Lucid2 includes `template_clock` in the study identity, journal metadata, diagnostic architecture and exported generation settings. The exported tokenizer keeps its original template for normal inference.
 
 For older date-only templates, Lucid2 uses the first trial’s UTC date from the original journal. A progress report alone cannot supply a missing date. An inferred date cannot reproduce a time of day or repair trials recorded with different dates. Capture and weight checks still reject inconsistent replay.

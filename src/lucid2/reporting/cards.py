@@ -689,6 +689,14 @@ def _kl_lines(row, trials):
             label = f"**{name} (export)**" if str(name) == str(row["trial"]) else name
             values = [_number(metrics.get(k)) for k in ("first_mean", "later_mean", "mean", "p95", "maximum")]
             lines.append(f"| {label} | {metrics['tokens']} | " + " | ".join(values) + " |")
+        if "control_mean" in drift["stock_repeat"]:
+            lines.extend(["", "Equal control weighting gives each control one vote. Later means exclude "
+                          "controls with no later tokens.", "",
+                          "| Trial | Maximum first KLD | Later control mean | All control mean |",
+                          "| --- | ---: | ---: | ---: |"])
+            for name, metrics in [("Stock repeat", drift["stock_repeat"]), *drift["trials"].items()]:
+                values = [_number(metrics.get(k)) for k in ("first_max", "later_control_mean", "control_mean")]
+                lines.append(f"| {name} | " + " | ".join(values) + " |")
     elif checks.get("drift_skipped"):
         lines.extend(["", "The post-selection continuation check was skipped."])
     scores = [t for t in trials if t.get("mean_kl") is not None]

@@ -2,6 +2,18 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.0
+
+- Adjust adaptive fit allocation using competitive screening scores. Compare stock Principal direction and input protection earlier.
+- Explore individual and alternating attention writers and compare full-token SPARROW pass counts.
+- Compare additive donors covering missed screening draws and gated with ungated SPARROW edits.
+- Report control-weighted continuation KL and maximum first-token KL for finalists.
+- Start a fresh directory for KL studies or studies with Principal proposals. Use the original version for older affected journals.
+
+## 0.19 series
+
+Version 0.19.0 changed the SPARROW and paired study protocols. Versions 0.19.1 through 0.19.3 each changed the answer-boundary SPARROW plan. Versions 0.19.3 and 0.19.4 each changed paired SPARROW refinement. Version 0.19.5 shares rejected KL probes across search budgets. Start a fresh directory when upgrading KL studies with SPARROW trials or paired composition support. Version 0.19.6 changes upward steps for clipped regression. Start a fresh directory for KL studies with regression update limits when upgrading to 0.19.6. Resume older affected studies with their original release.
+
 ## 0.18.1
 
 - Enable aligned tiles and direct BF16 output writes for rotated Triton projections on ROCm. Keep the one-warp ROCm decoder and the existing PyTorch fallback.

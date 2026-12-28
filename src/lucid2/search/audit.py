@@ -533,6 +533,12 @@ def payload(report):
             data[key] = report[key]
     if report.get("selection"):
         data["selection"] = _selection(report["selection"])
+    if drift := (report.get("validation") or {}).get("drift"):
+        data["continuation_kl"] = {
+            trial: {key: stats[key] for key in ("tokens", "first_mean", "first_max", "control_mean",
+                                                "later_control_mean", "mean") if key in stats}
+            for trial, stats in drift["trials"].items()
+        }
     if checks := (report.get("validation") or {}).get("reasoning_modes"):
         data["reasoning_modes"] = checks
     meta = report.get("metadata", {})

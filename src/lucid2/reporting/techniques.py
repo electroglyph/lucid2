@@ -216,6 +216,8 @@ def trial_techniques(trial):
     ):
         if trial.get(key) is not None:
             yield "Refinements", label
+    if trial.get("phase_reason") == "pass_compare":
+        yield "Refinements", "matched SPARROW pass comparison"
     if trial.get("direction_probe"):
         yield "Refinements", "principal direction probe"
     if trial.get("composition_probes"):
@@ -268,6 +270,10 @@ def trial_techniques(trial):
         yield "Additional techniques", "additive composition"
         if "requested_gain" in p["composition"]:
             yield "Refinements", "SPARROW additive refinement"
+            donor = p["composition"]["donor"]
+            if (p["fit"] == donor["fit"] == "sparrow" and "gate" in p and "gate" in donor
+                    and bool(p["gate"]) != bool(donor["gate"])):
+                yield "Refinements", "gated and ungated SPARROW composition"
             if "anchor_gain" in p["composition"]:
                 yield "Refinements", "KL-guided SPARROW pairing"
             if p["composition"].get("partial_overlap"):

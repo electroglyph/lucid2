@@ -2317,3 +2317,44 @@ def test_unmasked_boundary_feedback_replay_export(monkeypatch, tmp_path):
     assert all(torch.equal(loaded[k], v) for k, v in s.local.model.state_dict().items())
     s.restore()
     assert all(torch.equal(stock[k], v) for k, v in s.local.model.state_dict().items())
+
+
+@pytest.mark.parametrize("mode", ["pass_compare", "alternating", "single"])
+def test_matched_attention_refinement_round_trip(monkeypatch, tmp_path, mode):
+    from lucid2.search.balance import Observation
+    from lucid2.search.replay import replay
+    from lucid2.search.sparrow_refine import refine
+
+    session = fixture(monkeypatch, depth=4)
+    p = next(q for q in locations(session) if q["fit"] == "sparrow" and len(q["writers"]) == 4)
+    parent = Observation(0, dict(parameters=p, mean_kl=.01), .75, .1)
+    history = [parent]
+    if mode == "pass_compare":
+        history.append(NS(user_attrs=dict(phase_reason="writer_prune")))
+    else:
+        parent.user_attrs["rejected"] = [
+            dict(p, writers=kept, subset=p["writers"]) for kept in (p["writers"][2:], p["writers"][:2])
+        ]
+        if mode == "single":
+            parent.user_attrs["rejected"].extend(
+                dict(p, writers=p["writers"][offset::2], subset=p["writers"]) for offset in range(2)
+            )
+    q, _, kind = refine([parent], history, .05, session=session)
+    if mode == "pass_compare":
+        assert kind == mode and q == dict(p, passes=1)
+    else:
+        assert kind == "writer_prune"
+        assert q["writers"] == (p["writers"][::2] if mode == "alternating" else p["writers"][:1])
+    model = session.local.model
+    stock = {k: v.clone() for k, v in model.state_dict().items()}
+    digest = session.apply(q)
+    assert digest
+    attrs = dict(parameters=q, sparrow_stats=session.sparrow_stats)
+    session.save(tmp_path)
+    saved = torch.load(tmp_path / "state", weights_only=True)
+    session.restore()
+    assert all(torch.equal(v, stock[k]) for k, v in model.state_dict().items())
+    session.release_caches()
+    assert replay(session, attrs) == digest
+    assert all(torch.equal(v, saved[k]) for k, v in model.state_dict().items())
+    session.restore()

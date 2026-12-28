@@ -416,6 +416,14 @@ def _subsets(t, session=None):
         for start in range(0, len(layers), width):
             omit = layers[start:start + width]
             yield subset([w for w in writers if w[0] not in omit])
+        if width == len(layers) // 2:
+            # Keep original order for backfitting, including on noncontiguous blocks.
+            if p.get("branches", "attention") == "attention" and len(writers) > 2:
+                if len(writers) >= 4:
+                    yield subset(writers[::2])
+                    yield subset(writers[1::2])
+                for site in writers:
+                    yield subset([site])
         width //= 2
     for site in writers:
         yield subset([w for w in writers if w != site])
@@ -623,7 +631,7 @@ def refine(done, history, limit, *, session=None, plan=()):
         for kind, candidate in _boundary_moves(parent, plan):
             groups.setdefault(kind, []).append((parent, (candidate,)))
 
-    groups.update(memory_gain=[], slide_step=[], writer_prune=[])
+    groups.update(memory_gain=[], slide_step=[], writer_prune=[], pass_compare=[])
 
     def priority(t):
         # Discount repeatedly visited parents without forcing a sweep of weak fits.
@@ -649,12 +657,18 @@ def refine(done, history, limit, *, session=None, plan=()):
                     groups["slide_step"].append((anchor, _slide(anchor, peers, limit)))
             if t.score > 0:
                 groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
+                if full_token(p) and p.get("passes") in (1, 2) and len(deployed_sites(t.user_attrs)) > 1:
+                    groups["pass_compare"].append((t, (dict(p, passes=3 - p["passes"]),)))
+    # Apply accumulated omission evidence to a fresh leader before testing
+    # its pass count. Its next visit returns to the ordinary rotation.
+    if votes and groups["writer_prune"] and not visits[groups["writer_prune"][0][0].number]:
+        counts["writer_prune"] = min(counts["writer_prune"], counts["pass_compare"])
     for kind in sorted(groups, key=counts.__getitem__):
         for t, moves in groups[kind]:
             for q in moves:
                 if proposal_key(q) in tried:
                     continue
-                if session is not None and kind == "writer_prune":
+                if session is not None and kind in ("writer_prune", "pass_compare"):
                     from lucid2.modifiers.shared_subspace_steering import sparrow
 
                     try:

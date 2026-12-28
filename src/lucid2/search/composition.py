@@ -457,6 +457,29 @@ def candidates(study, trials, session, scorer, seed, limit, config):
                     remember(study.get_trials(deepcopy=False)[-1])
 
 
+def _alternatives(anchor, donors):
+    """Reserve a comparison for missed screening draws and opposite gating."""
+    attrs = anchor.user_attrs
+    hits = set(attrs.get("hit_indices", ()))
+    gate = attrs["parameters"].get("gate") if attrs["parameters"]["fit"] == "sparrow" else None
+
+    def priority(d):
+        extra = set(d.user_attrs.get("hit_indices", ())) - hits if hits else set()
+        return len(extra), d.values[0], -d.values[1], -d.number
+
+    if donors:
+        best = max(donors, key=priority)
+        if priority(best)[0]:
+            yield best
+    if gate is not None:
+        opposite = [d for d in donors if d.values[0] > 0
+                    and d.user_attrs["parameters"]["fit"] == "sparrow"
+                    and (value := d.user_attrs["parameters"].get("gate")) is not None
+                    and bool(value) != bool(gate)]
+        if opposite:
+            yield max(opposite, key=priority)
+
+
 def _complementary_donors(base, pool, anchor, first, results, limit):
     """Try independent and partially overlapping sums before expanding coverage."""
     scores = {t.number: t.value for t in observations(base)}
@@ -464,6 +487,9 @@ def _complementary_donors(base, pool, anchor, first, results, limit):
     evidence = [r for r in results if r["trial"] == anchor.number]
     donors = [d for _, d in pairs(pool, evidence, limit)]
     active = {d.number: deployed_sites(d.user_attrs) for d in donors}
+
+    for donor in _alternatives(anchor, [d for d in donors if active[d.number]]):
+        yield donor, .25
 
     def coverage(donor):
         return len(active[donor.number] - sites)
@@ -574,8 +600,21 @@ def _additive(base, results, limit):
 
     def ordinary():
         pool = [t for t in base if fits[t.number] != "sparrow"]
-        for a, d in pairs(pool, group_anchors(pool), limit):
+        anchors = group_anchors(pool)
+        early = set()
+        for a, d in pairs(pool, anchors, limit):
+            if (a.number, d.number) in early:
+                continue
             yield proposal(a, d, 1.0, False)
+            if not early:
+                early.add((a.number, d.number))
+                evidence = [r for r in anchors if r["trial"] == a.number]
+                donors = [t for _, t in pairs(pool, evidence, limit)
+                          if t.user_attrs["digest"] != a.user_attrs["digest"]]
+                for other in _alternatives(a, donors):
+                    if other.number != d.number:
+                        early.add((a.number, other.number))
+                        yield proposal(a, other, 1.0, False)
 
     def token_pairs(group):
         methods = (set(fits.values()) - {"joint"}) if group == "other" else {"sparrow", group}
@@ -603,6 +642,16 @@ def _additive(base, results, limit):
                     continue
                 if (a.number, d.number, gain) not in probed:
                     yield proposal(a, d, gain, True)
+                if group != "sparrow" and not probed:
+                    probed.add((a.number, d.number, gain))
+                    evidence = [r for r in anchors if r["trial"] == a.number]
+                    donors = [t for _, t in pairs(pool, evidence, limit)
+                              if (fits[t.number] == "sparrow") != (anchor["fit"] == "sparrow")
+                              and deployed_sites(t.user_attrs)]
+                    for other in _alternatives(a, donors):
+                        if other.number != d.number:
+                            probed.add((a.number, other.number, gain))
+                            yield proposal(a, other, gain, True)
                 if group == "sparrow" and not probed:
                     probed.add((a.number, d.number, gain))
                     for donor, start in _complementary_donors(base, pool, a, d, anchors, limit):

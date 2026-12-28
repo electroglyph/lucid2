@@ -153,14 +153,18 @@ def stock_directions(session, source):
     from .sampler import gain_coordinates
     from .stock_windows import writer_shape
 
-    # Compare relative gains at fixed settings before changing factor directions.
+    # Test residual direction and protection on the same writer set before
+    # the potentially long sweep of relative gains and factor coordinates.
+    for mix in (0.25, 1.0):
+        if source.get("output_mix", 0.) != mix:
+            yield dict(source, output_mix=mix)
+    protection = source.get("input_protection", 0.)
+    yield dict(source, input_protection=0. if protection else .5)
     for scale in (0.75, 4 / 3):
         for name in gain_coordinates(source):
             value = source[name] * scale
             if (1.0 if name == "modulation" else 0.25) <= value <= 4.0:
                 yield dict(source, **{name: value})
-    for mix in (0.25, 1.0):
-        yield dict(source, output_mix=mix)
     sites = [
         (i, j, writer_shape(session.writers[i][j]))
         for i, j in source["writers"]

@@ -59,10 +59,15 @@ def divergences(stock, current):
 def summarize(values):
     first = torch.stack([v[0] for v in values])
     later = torch.cat([v[1:] for v in values])
+    controls = torch.stack([v.mean() for v in values])
+    tails = [v[1:].mean() for v in values if len(v) > 1]
     values = torch.cat(values)
     return {
         "tokens": len(values),
         "first_mean": first.mean().item(),
+        "first_max": first.max().item(),
+        "control_mean": controls.mean().item(),
+        "later_control_mean": torch.stack(tails).mean().item() if tails else None,
         "later_mean": later.mean().item() if later.numel() else None,
         "mean": values.mean().item(),
         "p95": values.quantile(0.95).item(),

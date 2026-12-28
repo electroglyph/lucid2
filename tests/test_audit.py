@@ -464,6 +464,7 @@ def test_recipient_header_in_diagnostics_and_card():
 
 @pytest.mark.parametrize("reason,parent", [
     ("source_compare", "sparrow_parent"),
+    ("pass_compare", "sparrow_parent"),
     ("boundary_shift", "sparrow_parent"),
     ("boundary_feedback", "sparrow_parent"),
     ("boundary_transfer", "window_source"),

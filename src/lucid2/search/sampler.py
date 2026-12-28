@@ -631,6 +631,9 @@ def fit_priority(fit, history, limit, total, rejected):
 
     rivals = [t for name, group in history.items() if name != fit
               for t in group if cost(t) < limit]
+    # Share only a screening benchmark across fits. One match below the
+    # eligible peak still counts as competitive on a noisy screening panel.
+    peak = max((t.score for group in history.values() for t in group if cost(t) < limit), default=0)
     rewards = []
     dominated = feasible = 0
     for t in rows:
@@ -638,7 +641,15 @@ def fit_priority(fit, history, limit, total, rejected):
             rewards.append(0.)
         else:
             feasible += 1
-            rewards.append(t.value)
+            matches = t.user_attrs.get("matches")
+            reward = t.value
+            if matches and t.score > 0:
+                draws = round(matches / t.score)
+                competitive = matches + 1 >= round(peak * draws)
+                reward = (reward + (t.score if competitive else 0.)) / 2
+            elif matches == 0:
+                reward /= 2
+            rewards.append(reward)
             if any(r.score >= t.score and cost(r) <= cost(t)
                    and (r.score > t.score or cost(r) < cost(t)) for r in rivals):
                 dominated += 1

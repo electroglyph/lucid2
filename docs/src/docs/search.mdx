@@ -9,6 +9,12 @@ Version 0.17.0 uses a [verified user recipient](/getting-started#skipping-reason
 
 ## Technique allocation
 
+With KL screening, the adaptive base sampler averages each eligible observation’s balance with its match rate when it is within one match of the best eligible rate. The second term is zero for other eligible observations. Ineligible trials earn zero. Unseen fits still get priority and sparsely sampled fits retain their uncertainty bonus. Fixed base, SPARROW and additive budgets stay separate. These rewards only order proposals.
+
+On a successful stock Principal window the scheduler compares writer omissions and tests output blends and input protection before sweeping relative gains. Attention SPARROW can retain single writers or alternating sites in the original backfit order. The scheduler can also compare one and two passes at identical settings on a multiwriter full-token fit. Boundary, temporal and separately rendered fits skip this comparison. Completed comparisons record `pass_compare` and the parent trial.
+
+Additive search gives early comparisons to eligible donors covering screening draws missed by the anchor. SPARROW pairs can also combine gated and ungated fits. The combined weights must pass the measured KL cutoff. Complementary screening hits alone cannot establish that a sum will improve the result.
+
 New studies from 0.15.5 retire the gradient-guided ridge fit (`redirection`) and the `depth` basis of `oblique` projection. Packed regression’s `attention_redirect` option remains available. These changes apply to both planned trials and adaptive proposals.
 
 - Joint and oblique coverage starts with `local`. Within each fit, the optimizer explores `shared` and `agreement` when local observations outnumber all alternatives combined. Joint `depth` also needs fewer observations than each of those alternatives. A suggested basis with better KL-eligible balance than local can continue regardless of those counts.
