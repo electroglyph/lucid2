@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.4
+
+- Keep the next SPARROW comparison available when a local step is reserved for strength checks or a neighboring window would repeat a tested recipe.
+- Use gate measurements from pruned SPARROW attempts when choosing the next threshold, including after resume.
+- Skip equivalent strength comparisons across retained SPARROW and stock Principal windows. Continue to another Principal parent when its predecessor’s protected fit has already been tried.
+- Start a fresh study for SPARROW trials or KL-guided Principal proposals. Resume affected journals with their original version.
+
 ## 0.20.3
 
 - Share SPARROW tuning evidence across windows that retain the same ordered writers, source and fitting options. Skip completed and rejected variants across those windows.

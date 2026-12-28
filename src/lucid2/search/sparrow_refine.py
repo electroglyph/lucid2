@@ -310,7 +310,7 @@ def gate_pair(done, history, limit, tried):
         p = t.user_attrs["parameters"]
         if (p["source"], p.get("branches")) in tested:
             continue
-        candidate = relaxed_gate(p, done, limit)
+        candidate = relaxed_gate(p, done, limit, attempts=history)
         if proposal_key(candidate) not in tried:
             return candidate, t.number
     return None

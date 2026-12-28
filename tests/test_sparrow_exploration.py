@@ -567,3 +567,42 @@ def test_kl_miss_survives_budget_switch_and_resume(monkeypatch, tmp_path, token,
     assert p == (sparrow if token else base)[1]
     assert restored and t.user_attrs["duplicates"] == 1
     assert t.user_attrs["digest"] == "new" and len(study.trials) == 2
+
+
+def test_pruned_gate_overshoot_changes_next_scheduler_probe(monkeypatch):
+    plan = [window(i, i + 10) for i in range(5)]
+    study = history([(plan[0], .8, .02), (plan[1], .2, .04)])
+    trial = study.ask()
+    trial.set_user_attr("sparrow_attempt", True)
+    failed = dict(plan[1], gate=0.)
+    trial.set_user_attr("rejected", [failed])
+    trial.set_user_attr("gate_probes", [dict(gate=0., mean_kl=.1, digest=str(failed))])
+    study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+    result, attrs = next_edit(monkeypatch, study, plan, probe_kl=lambda _: .03)
+    assert result == dict(plan[0], gate=.15)
+    assert attrs["sparrow_parent"] == 0 and attrs["phase_reason"] == "gate_pair"
+    assert attrs["gate_probes"] == [dict(gate=.15, mean_kl=.03, digest=str(result))]
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_rejected_retained_strength_does_not_block_variant(monkeypatch, pruned):
+    from math import exp
+
+    p = dict(window(0, 1), gate=0.)
+    study = history([], "refinement")
+    rejected = dict(p, strength=p["strength"] * exp(-.5), location=1, span=3,
+                    subset=[*p["writers"], [2, 0]])
+    trial = study.ask()
+    trial.set_user_attr("rejected", [rejected])
+    if pruned:
+        trial.set_user_attr("sparrow_attempt", True)
+        study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+        trial = study.ask()
+    for k, v in dict(parameters=p, mean_kl=.01, digest=str(p), phase="refinement").items():
+        trial.set_user_attr(k, v)
+    study.tell(trial, [1., .01])
+    monkeypatch.setattr("lucid2.search.sparrow_refine.refine", lambda *args, **kwargs: None)
+    result, attrs = next_edit(monkeypatch, study, [p])
+    assert result == dict(p, benign_null=.5)
+    assert attrs["phase_reason"] == "matched_variant" and attrs["variant_parent"] == trial.number
+    assert "rejected_strength_parent" not in attrs

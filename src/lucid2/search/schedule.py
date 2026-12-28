@@ -1138,9 +1138,10 @@ def protection_step(done, limit):
         if alpha >= 1:
             continue
         candidate = dict(base, input_protection=(1 + alpha) / 2)
+        controls = fit_parameters(candidate)
         if not any(
-            candidate in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
-            for t in done
+            fit_parameters(q) == controls for t in done
+            for q in (t.user_attrs["parameters"], *t.user_attrs.get("rejected", ()))
         ):
             return candidate, parent.number
     return None, None
@@ -1193,7 +1194,8 @@ def strength_step(done, max_kld, *, sparrow=False):
         if not isfinite(strength) or strength <= 0:
             return None, None
         step = dict(p, strength=strength)
-        if not any(t.user_attrs["parameters"] == step for t in done):
+        controls = fit_parameters(step)
+        if not any(fit_parameters(t.user_attrs["parameters"]) == controls for t in done):
             return step, leader.number
 
     if max_kld is None:
@@ -1524,7 +1526,7 @@ def token_variant(session, done, history, limit):
     ) if "parent" not in p]
     tried = {proposal_key(p) for p in previous}
     if base.get("passes") == 1 and base.get("gate"):
-        variants.append(dict(gate=relaxed_gate(base, done, limit)["gate"]))
+        variants.append(dict(gate=relaxed_gate(base, done, limit, attempts=history)["gate"]))
     for change in variants:
         key = next(iter(change))
         if key in base and key != "gate":
@@ -1788,6 +1790,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 if promote and memory is None:
                     promoted = leader_step(done, max_kld, probe=probe_kl is not None)
                 step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore)
+        # A rejected strength step (including a pruned attempt) cannot
+        # deploy again. Keep this turn available for another matched variant.
+        if token_phase and step is not None and signature(step) in tried:
+            step = None
         variant = None
         if (token_phase and not planned and probe is None and step is None and memory is None
                 and history and history[-1].state.name == "COMPLETE"

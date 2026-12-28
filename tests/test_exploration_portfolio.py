@@ -414,6 +414,7 @@ def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
     protocol, _ = _search_plan(NS(), propose, kl=kl, paired=kl, applied=True, composition=False)
     assert bool(protocol & (1 << 82)) == bool(principal or tokens)
     assert bool(protocol & (1 << 83)) == bool(principal or tokens)
+    assert bool(protocol & (1 << 84)) == bool((principal and kl) or tokens)
 
 
 @pytest.mark.parametrize("fit", ["principal", "sparrow"])
@@ -601,3 +602,133 @@ def test_stock_neutral_modulation_is_equivalent_to_unmodulated():
     active = dict(periodic, modulation=1.2)
     assert proposal_key(active) == proposal_key(dict(active, periodic_branch="attention"))
     assert proposal_key(active) != proposal_key(base)
+
+
+@pytest.mark.parametrize("blocked", ["managed", "rejected", "neither", "both"])
+def test_local_step_keeps_other_measured_axis_available(blocked):
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(source=5, location=0, gate=0., passes=1, reference_weight=20., strength=2.)
+    leader = row(2, 1., **p)
+    rows = [row(0, .4, **dict(p, reference_weight=10.)), row(1, .5, **dict(p, strength=1.)), leader]
+    anchor = leader.user_attrs["parameters"]
+    strength = dict(anchor, strength=2 * 2**.5)
+    reference = dict(anchor, reference_weight=20 * 2**.5)
+    if blocked in ("rejected", "both"):
+        leader.user_attrs["rejected"] = [strength, reference] if blocked == "both" else [strength]
+    result, _ = sparrow_choices([anchor], rows, .05, managed_strength=blocked == "managed")
+    assert result == {"neither": strength, "both": None}.get(blocked, reference)
+
+
+@pytest.mark.parametrize("alternative", [False, True])
+def test_neighbor_skips_duplicate_after_transferring_controls(alternative):
+    from lucid2.search.sampler import sparrow_choices
+
+    leader = row(0, 1., source=3, writers=[[3, 0], [2, 0]], location=2, span=3,
+                 subset=[[3, 0], [2, 0], [1, 0]], passes=1, gate=0.)
+    direct = dict(leader.user_attrs["parameters"], span=2, location=0, passes=2, clip_feedback=True)
+    direct.pop("subset")
+    other = dict(direct, location=1, source=2, writers=[[2, 0], [1, 0]])
+    plan = [direct, other] if alternative else [direct]
+    result, _ = sparrow_choices(plan, [leader], .05)
+    expected = dict(other, passes=1)
+    expected.pop("clip_feedback")
+    assert result == (expected if alternative else None)
+    assert all(p["clip_feedback"] and p["passes"] == 2 for p in plan)
+    # A different solve over the same sites is still eligible.
+    distinct = dict(direct, ridge=.02)
+    assert sparrow_choices([distinct, other], [leader], .05)[0]["ridge"] == .02
+
+
+@pytest.mark.parametrize("measured,expected", [(None, 0.), (.049, 0.), (.05, .2)])
+def test_pruned_gate_evidence_survives_journal_reload(tmp_path, measured, expected):
+    import optuna
+    from lucid2.search.balance import observations
+    from lucid2.search.sampler import sparrow_choices
+
+    def reopen():
+        storage = optuna.storages.JournalStorage(
+            optuna.storages.journal.JournalFileBackend(str(tmp_path / "gate.journal"))
+        )
+        return optuna.create_study(storage=storage, study_name="gate", load_if_exists=True,
+                                   directions=["maximize", "minimize"])
+
+    study = reopen()
+    for t in (row(0, .5, source=6, location=1), row(1, .5, source=5, location=0, strength=.9),
+              row(2, 1., source=5, location=0, slide=1., benign_null=.5)):
+        trial = study.ask()
+        for key, value in t.user_attrs.items():
+            trial.set_user_attr(key, value)
+        study.tell(trial, [t.score, .01])
+    trial = study.ask()
+    trial.set_user_attr("sparrow_attempt", True)
+    if measured is not None:
+        trial.set_user_attr("gate_probes", [dict(mean_kl=measured, gate=0.)])
+    study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+    for history in (study.trials, reopen().trials):
+        done = observations(history[:-1])
+        anchor = done[-1].user_attrs["parameters"]
+        assert sparrow_choices([anchor], done, .05, attempts=history)[0]["gate"] == expected
+        assert sparrow_refine.gate_pair(done, history, .05, set())[0]["gate"] == expected
+        anchor["passes"] = 1
+        assert schedule.token_variant(NS(), done, history, .05)[0]["gate"] == expected
+
+
+def _measurement(n, score, p, kl):
+    return Observation(n, dict(parameters=p, mean_kl=kl), score, .2)
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_protection_step_moves_past_equivalent_stock_parent(rejected):
+    p = dict(fit="principal", basis="stock", location=0, writers=[[3, 0]], strength=1.)
+    first = _measurement(0, 1., p, .09)
+    second = _measurement(1, 1., dict(p, strength=2.), .09)
+    protected = dict(p, location=1, subset=[[3, 0], [2, 0]], input_protection=.5)
+    child = _measurement(2, .5, dict(p, strength=.5), .01)
+    child.user_attrs["rejected_strength_parent"] = second.number
+    last = _measurement(3, .5, dict(p, strength=.3) if rejected else protected, .01)
+    last.user_attrs["rejected_strength_parent"] = first.number
+    if rejected:
+        last.user_attrs["rejected"] = [protected]
+    assert schedule.protection_step([first, second, child, last], .05) == (
+        dict(second.user_attrs["parameters"], input_protection=.5), second.number)
+
+
+@pytest.mark.parametrize("fit", ["sparrow", "principal"])
+def test_strength_step_skips_equivalent_retained_fit(fit):
+    p = dict(fit=fit, writers=[[3, 0]], location=0, strength=1.)
+    if fit == "principal":
+        p["basis"] = "stock"
+    kl = .08 if fit == "principal" else .01
+    leader = _measurement(1, 1., p, kl)
+    candidate, parent = schedule.strength_step([leader], .05)
+    assert parent == 1 and 0 < candidate["strength"] < 1
+    earlier = _measurement(0, .25, dict(candidate, location=1, subset=[[3, 0], [2, 0]]), kl)
+    assert schedule.strength_step([earlier, leader], .05) == (None, None)
+
+
+def test_local_step_uses_strength_when_latest_reference_step_was_rejected():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(source=5, location=0, gate=0., passes=1, reference_weight=20., strength=2.)
+    leader = row(2, 1., **p)
+    anchor = leader.user_attrs["parameters"]
+    rows = [row(0, .4, **dict(p, strength=1.)), row(1, .5, **dict(p, reference_weight=10.)), leader]
+    rejected = dict(anchor, reference_weight=20 * 2**.5, span=7, location=1,
+                    subset=[*anchor["writers"], [6, 0]])
+    attempts = rows + [NS(number=3, user_attrs=dict(rejected=[rejected]))]
+    assert sparrow_choices([anchor], rows, .05, attempts=attempts)[0] == dict(anchor, strength=2 * 2**.5)
+    assert sparrow_choices([anchor], rows, .05, attempts=attempts, managed_strength=True)[0] is None
+
+
+def test_neighbor_skips_rejected_subset_from_another_window():
+    from lucid2.search.sampler import sparrow_choices
+
+    leader = row(0, 1., source=3, writers=[[3, 0], [2, 0]], location=0, span=2, passes=1, gate=0.)
+    nearest = dict(leader.user_attrs["parameters"], location=1, source=4)
+    other = dict(nearest, location=2, source=5)
+    rejected = dict(nearest, location=3, span=3, subset=[*nearest["writers"], [1, 0]])
+    failed = NS(number=1, user_attrs=dict(rejected=[rejected]))
+    # A stalled gate comparison triggers an overlapping neighbor probe.
+    rows = [leader, row(2, .5, **dict(nearest, location=0, source=3, gate=.3))]
+    assert sparrow_choices([nearest, other], rows, .05, attempts=[leader, failed, rows[-1]])[0] == other

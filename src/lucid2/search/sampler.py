@@ -424,7 +424,7 @@ def strength_range(history, limit):
     return adaptive_range("strength", space_for("joint", 1)["strength"], history, limit)
 
 
-def _sparrow_direction(leader, history, limit):
+def _sparrow_directions(leader, history, limit):
     """Advance half a measured log interval, changing only one coordinate."""
     from math import sqrt
 
@@ -432,9 +432,12 @@ def _sparrow_direction(leader, history, limit):
     family = token_family(p)
     rows = [t for t in history if token_family(t.user_attrs["parameters"]) == family]
     if len(rows) > 2 and rows[-1] is not leader:
-        return None  # Return stalled windows to the GP.
+        return  # Return stalled windows to the GP.
     space = space_for("sparrow", 1)
     controls = fit_parameters(p)
+    # Use only the latest matched interval per coordinate. A blocked move
+    # must not hide evidence for the other coordinate.
+    measured = set()
     for other in reversed(rows):
         if other is leader or (
             screening_rank(other) >= screening_rank(leader)
@@ -443,8 +446,10 @@ def _sparrow_direction(leader, history, limit):
             continue
         q = fit_parameters(other.user_attrs["parameters"])
         for name in ("reference_weight", "strength"):
-            if name not in p or name not in q or p[name] == q[name] or dict(q, **{name: p[name]}) != controls:
+            if (name in measured or name not in p or name not in q or p[name] == q[name]
+                    or dict(q, **{name: p[name]}) != controls):
                 continue
+            measured.add(name)
             x, y = p[name], q[name]
             bounds = adaptive_range(name, space[name], rows, limit)
             # A measured point beyond the leader brackets the optimum.
@@ -460,8 +465,7 @@ def _sparrow_direction(leader, history, limit):
                 value = x * sqrt(x / y)
             value = min(bounds.high, max(bounds.low, value))
             if value != x:
-                return dict(p, **{name: value})
-    return None
+                yield dict(p, **{name: value})
 
 
 def token_family(p):
@@ -547,7 +551,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         # Compare exact recipes across locations. Another pass count or
         # retained subset at this location cannot answer the same question.
         if len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2 and p.get("gate"):
-            opened = relaxed_gate(p, history, limit)
+            opened = relaxed_gate(p, history, limit, attempts=attempts)
             if proposal_key(opened) not in tried:
                 matched = opened
         # A post-normalization solve can change the deployed edit even
@@ -559,12 +563,13 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             if proposal_key(alternative) not in tried:
                 matched = alternative
         if matched is None:
-            step = _sparrow_direction(leader, history, limit)
-            # Policy 4 routes matched increases through strength_step, where
-            # plateaus, KL brackets and deployment retries are checked together.
-            if (step is not None and proposal_key(step) not in tried
-                    and not (managed_strength and step["strength"] > p["strength"])):
-                matched = step
+            for step in _sparrow_directions(leader, history, limit):
+                # Managed increases must go through the plateau and KL checks in strength_step.
+                if managed_strength and step["strength"] > p["strength"]:
+                    continue
+                if proposal_key(step) not in tried:
+                    matched = step
+                    break
         # Let regular coverage explore new depths. Probe a neighbor when
         # the leader stalls, or when too few distinct windows have evidence.
         stalled = rows[-1] is history[-1] and stalls[loc] >= isqrt(attempted[loc])
@@ -594,27 +599,32 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
                     -sum(support[w] / (exposure[w] + 1) for w in sorted(writers)) / len(writers),
                     abs(p["source"] - anchor["source"]), p["location"])
 
-        neighbor = min(
-            (p for p in choices if window_key(p) not in full_attempts and center & sites(p)),
-            key=distance, default=None,
-        )
-        if neighbor is not None and neighbor["location"] == anchor["location"] and (
-                ("window_limit" in neighbor) != ("window_limit" in anchor)):
-            # An unmasked seed leaves the original sparse recipe untested.
-            matched = neighbor.copy()
-        elif neighbor is not None:
+        def transfer(neighbor):
+            if neighbor["location"] == anchor["location"] and (
+                    ("window_limit" in neighbor) != ("window_limit" in anchor)):
+                # An unmasked seed leaves the original sparse recipe untested.
+                return neighbor.copy()
             keys = ("strength", "gate", "reference_weight", "projection", "slide", "benign_null")
             if "window_limit" in neighbor and "window_limit" in anchor:
                 keys += ("window_limit", "column_fraction", "layer_axes")
-            matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
+            candidate = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
             # Single deployed writers provide no evidence about backfit
             # passes or clipping between writers.
             if (anchor.get("passes") in (1, 2) and len(center) > 1 and len(neighbor["writers"]) > 1
                     and full_token(anchor) and full_token(neighbor)):
-                matched["passes"] = anchor["passes"]
+                candidate["passes"] = anchor["passes"]
                 if not anchor.get("clip_feedback"):
-                    matched.pop("clip_feedback", None)
-                    matched.pop("post_norm", None)
+                    candidate.pop("clip_feedback", None)
+                    candidate.pop("post_norm", None)
+            return candidate
+
+        # Copying controls can recreate an earlier subset at a new location.
+        neighbors = (p for p in choices if window_key(p) not in full_attempts and center & sites(p))
+        for neighbor in sorted(neighbors, key=distance):
+            candidate = transfer(neighbor)
+            if proposal_key(candidate) not in tried:
+                matched = candidate
+                break
 
     # Retry different windows on collisions, including previously unseen targets.
     by_location = {p["location"]: p for p in choices}
