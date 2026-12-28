@@ -50,8 +50,29 @@ def packed_lookup_bytes(rows, width):
     return (rows * width + 4) // 5 + 2 * rows
 
 
+def checkpoint_path(source):
+    """Select a standalone GGUF without resolving its name to a Hub blob ID."""
+    path = Path(source).expanduser()
+    if path.suffix.lower() == ".gguf" and path.is_file():
+        return path.parent.resolve() / path.name
+    path = path.resolve()
+    if not path.is_dir():
+        return path
+    candidates = []
+    for entry in path.iterdir():
+        if entry.name == "pack.json" or entry.name.endswith(INDEXES) or (
+            entry.suffix in WEIGHTS and entry.suffix != ".gguf"
+        ):
+            return path
+        if entry.suffix.lower() == ".gguf" and entry.is_file():
+            candidates.append(entry)
+    if len(candidates) > 1:
+        raise ValueError("Multiple GGUF files found. Specify a single supported local .gguf file.")
+    return candidates[0] if candidates else path
+
+
 def _layout(path):
-    if path.suffix == ".gguf":
+    if path.suffix.lower() == ".gguf":
         from lucid2.edit.gguf_io import read_gguf_header
 
         header = read_gguf_header(path, require_sizes=True)
@@ -132,11 +153,11 @@ def fingerprint(source):
         if (
             Path(name).is_absolute()
             or ".." in Path(name).parts
-            or not name.endswith(WEIGHTS)
+            or not (name.endswith(WEIGHTS) or name.lower().endswith(".gguf"))
         ):
             raise ValueError(f"Invalid weight shard: {name}")
         # A standalone GGUF is conventionally renamed model.gguf on export.
-        key = "model.gguf" if len(files) == 1 and name.endswith(".gguf") else name
+        key = "model.gguf" if len(files) == 1 and name.lower().endswith(".gguf") else name
         layouts[key] = _layout(root / name)
     for index, mapping in metadata.items():
         if index.endswith(INDEXES):
@@ -176,7 +197,7 @@ def verify_staged(source, stage, original):
     ):
         expected = json.loads(manifest.read_text()).get("source_weight_format")
     if original is not None:
-        fmt = fingerprint(original)
+        fmt = fingerprint(checkpoint_path(original))
         if expected and fmt != expected:
             raise ValueError(
                 "Supplied source weight format differs from the recorded original"

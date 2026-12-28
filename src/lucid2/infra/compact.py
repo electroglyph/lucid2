@@ -186,7 +186,7 @@ def reconstruct(archive, src, dst, entry):
     if digest(src) != entry["original"]:
         raise ValueError("Compact edit source hash mismatch")
     old, start = segments(src)
-    if bool(start) != (entry["header"] is not None) or src.suffix != dst.suffix:
+    if bool(start) != (entry["header"] is not None) or src.suffix.lower() != dst.suffix:
         raise ValueError("Incompatible compact edit header")
     with src.open("rb") as inp, dst.open("wb") as out:
         if entry["header"] is not None:
@@ -235,12 +235,14 @@ def apply_compact_edit(source, artifact, output):
     """Rebuild an export in a new folder, verifying the stock and edited shards."""
     from lucid2.search.runner import checkpoint_id
 
+    from .weight_format import checkpoint_path
     from .hub import _model_file
     from .model_code import checkpoint_sources
 
     source, artifact, output = map(Path, (source, artifact, output))
     if output.exists() or output.resolve().is_relative_to(source.resolve()):
         raise FileExistsError(output)
+    source = checkpoint_path(source)
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(artifact) as archive, TemporaryDirectory(dir=output.parent) as tmp:
         record = json.loads(archive.read("manifest.json"))

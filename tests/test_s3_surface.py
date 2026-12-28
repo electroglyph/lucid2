@@ -76,7 +76,7 @@ def test_gui_rejects_fractional_or_boolean_counts(key, value, remote):
 
 
 def test_unsupported_input_and_sampler_fail_before_model_loading(tmp_path):
-    with pytest.raises(ValueError, match="dense Transformers"):
+    with pytest.raises(ValueError, match="supported GGUF file"):
         lucid2.realign(tmp_path / "missing.gguf")
     with pytest.raises(TypeError, match="sampler"):
         lucid2.realign(tmp_path, sampler="tpe")

@@ -424,7 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "run", aliases=["search"], help="Search or replay Shared Subspace Steering (S³)"
     )
-    sp.add_argument("model")
+    sp.add_argument("model", help="Hub repo ID, local checkpoint directory or supported GGUF file")
     sp.add_argument("-o", "--out", help="Directory for the edited model")
     sp.add_argument("--work-dir", default="lucid2_work")
     sp.add_argument("--budget", choices=sorted(BUDGET_PRESETS), default="balanced")

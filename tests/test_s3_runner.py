@@ -720,3 +720,41 @@ def test_manual_replay_recovers_sparrow_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "_load", load)
     with pytest.raises(ReachedLoad):
         runner.run_search(source, work_dir=tmp_path, trial=0, n_trials=0)
+
+
+def test_gguf_snapshot_dispatch(tmp_path, monkeypatch):
+    from lucid2 import auto
+
+    snapshot = tmp_path / "models--org--renamed" / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    blob = tmp_path / "blob"
+    blob.touch()
+    file = snapshot / "arbitrary.gguf"
+    file.symlink_to(blob)
+    monkeypatch.setattr(auto, "resolve_hf_model_snapshot", lambda *a, **kw: snapshot)
+    work = tmp_path / "work"
+    for model in ("org/renamed", snapshot, file):
+        with pytest.raises(ValueError, match="Missing trial journal"):
+            realign(model, trial=0, work_dir=work)
+    with pytest.raises(ValueError, match="outside the model"):
+        realign(snapshot, trial=0, work_dir=snapshot / "work")
+    with pytest.raises(ValueError, match="outside the source"):
+        realign(snapshot, trial=0, work_dir=work, output=snapshot / "out")
+    (snapshot / "second.gguf").touch()
+    with pytest.raises(ValueError, match="Multiple GGUF"):
+        realign(snapshot, trial=0, work_dir=work)
+
+
+def test_checkpoint_path_preserves_directory_backends(tmp_path):
+    from lucid2.infra.weight_format import checkpoint_path
+
+    assert checkpoint_path(tmp_path) == tmp_path
+    (tmp_path / "config.json").write_text("{}")
+    file = tmp_path / "renamed.GGUF"
+    file.touch()
+    assert checkpoint_path(tmp_path) == file
+    for marker in ("pack.json", "consolidated.safetensors.index.json", "model.safetensors", "pytorch_model.bin"):
+        (tmp_path / marker).touch()
+        assert checkpoint_path(tmp_path) == tmp_path
+        assert checkpoint_path(file) == file
+        (tmp_path / marker).unlink()

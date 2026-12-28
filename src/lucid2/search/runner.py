@@ -15,7 +15,7 @@ from pathlib import Path
 
 from lucid2.eval.scorers.compliance_scorer import ComplianceScorer
 from lucid2.infra import ternary
-from lucid2.infra.weight_format import packed_identity
+from lucid2.infra.weight_format import checkpoint_path, packed_identity
 from lucid2.infra.model_code import checkpoint_sources
 from .manifest import SAMPLING, TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
@@ -555,7 +555,8 @@ def run_search(
         raise ValueError(
             "Archive the study with a normal run or resume so all input panels are available"
         )
-    path = Path(model).expanduser().resolve()
+    source_root = Path(model).expanduser().resolve()
+    path = checkpoint_path(model)
     ptq = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
     if (
@@ -563,19 +564,22 @@ def run_search(
         and not ptq
         and (not path.is_dir() or not (path / "config.json").is_file())
     ):
-        raise ValueError("S³ requires a local dense Transformers model")
+        raise ValueError(
+            "S³ requires a checkpoint directory with config.json or a consolidated "
+            "index, or a supported GGUF file"
+        )
 
     from .sampler import S3Sampler
 
     if trial is not None and (type(trial) is not int or trial < 0):
         raise ValueError("Expected a nonnegative integer trial number")
     validate_refinement(refinement_trials, early_stop_patience, min_improvement)
-    if output and Path(output).expanduser().resolve().is_relative_to(path):
+    if output and Path(output).expanduser().resolve().is_relative_to(source_root):
         raise ValueError("Keep exports outside the source model directory")
     if output and Path(output).expanduser().resolve().exists():
         raise FileExistsError(output)
     work = Path(work_dir).expanduser().resolve()
-    if work.is_relative_to(path):
+    if work.is_relative_to(source_root):
         raise ValueError("Keep the study outside the model directory")
     settings = settings or Settings()
     if sparrow_trials is not None:
@@ -1001,7 +1005,7 @@ def run_search(
         if out:
             from filelock import FileLock
 
-            if out.is_relative_to(path):
+            if out.is_relative_to(source_root):
                 raise ValueError("Keep exports outside the source model directory")
             out.parent.mkdir(parents=True, exist_ok=True)
             with FileLock(str(out) + ".lock", timeout=0):

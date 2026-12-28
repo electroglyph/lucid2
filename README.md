@@ -18,7 +18,7 @@ uv pip install --torch-backend=auto .
 
 To install from PyPI, run `uv pip install --torch-backend=auto lucid2-toolkit`. To upgrade an existing checkout and its dependencies, run `uv pip install -U --torch-backend=auto .`.
 
-Supported PTQ1_0 and TQ1_0 GGUF models require a CUDA or ROCm GPU and Triton. KL-guided searches can [refine the writer set](https://electroglyph.github.io/lucid2/docs/search/#packed-writer-selection) and tune the [packed displacement limit](https://electroglyph.github.io/lucid2/docs/search/#packed-displacement) automatically. The standard install includes `bonsai-ptq-trainer>=0.7.1` for both formats. See [installation and GPU checks](https://electroglyph.github.io/lucid2/docs/getting-started/) for existing environments and optional backends.
+For GGUF, pass a file or a directory containing one top-level GGUF as its only weights. Hub repo IDs work with the same layout in `realign` and `lucid2 run`. Supported PTQ1_0 and TQ1_0 GGUF models require a CUDA or ROCm GPU and Triton. KL-guided searches can [refine the writer set](https://electroglyph.github.io/lucid2/docs/search/#packed-writer-selection) and tune the [packed displacement limit](https://electroglyph.github.io/lucid2/docs/search/#packed-displacement) automatically. The standard install includes `bonsai-ptq-trainer>=0.7.1` for both formats. See [installation and GPU checks](https://electroglyph.github.io/lucid2/docs/getting-started/) for existing environments and optional backends.
 
 ## Chat with a local model
 

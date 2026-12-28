@@ -4,7 +4,6 @@
 import shutil
 import sys
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
 
@@ -12,6 +11,7 @@ import torch
 from jinja2 import TemplateError
 from transformers import BatchEncoding
 
+from lucid2.infra.weight_format import checkpoint_path
 from lucid2.chat_stream import ReplyStream
 from lucid2.chat_terminal import DEFAULT_MAX_TOKENS
 from lucid2.modifiers.shared_subspace_steering import joint
@@ -292,7 +292,7 @@ def _loop(local, thinking, show_thinking=True):
 
 
 def chat(model, *, thinking="auto", max_tokens=DEFAULT_MAX_TOKENS, show_thinking=True):
-    path = Path(model).expanduser().resolve()
+    path = checkpoint_path(model)
     packed = path.is_file() and path.suffix.lower() == ".gguf"
     native = (path / "consolidated.safetensors.index.json").is_file()
     if not (packed or native or (path / "config.json").is_file()):

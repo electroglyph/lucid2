@@ -37,7 +37,7 @@ def resolve_hf_model_snapshot(
     token: Optional[str] = None,
     revision: Optional[str] = None,
 ) -> Path:
-    """Download or resolve a Hugging Face model repo to a local safetensors snapshot directory."""
+    """Download or resolve a Hugging Face model repo to a local snapshot directory."""
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:

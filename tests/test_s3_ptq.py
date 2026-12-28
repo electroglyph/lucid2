@@ -271,6 +271,20 @@ def test_ptq_file_roundtrip_and_failed_export(tmp_path, group):
     assert saved.blocks(saved.tensors[other]).tobytes() == stock.tobytes()
     assert original.blocks(original.tensors[key]).tobytes() == stock.tobytes()
     assert saved.blocks(saved.tensors[key]).tobytes() == edited.numpy().tobytes()
+    from lucid2.infra import compact
+    from lucid2.infra.weight_format import checkpoint_path, verify_staged
+
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "renamed.GGUF").symlink_to(source)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "model.gguf").write_bytes(target.read_bytes())
+    verify_staged(stage, stage, snapshot)
+    compact.build(checkpoint_path(snapshot), stage, {"checkpoint": original.digest()}, None)
+    restored = compact.apply_compact_edit(snapshot, stage / compact.NAME, tmp_path / "restored")
+    assert (restored / "model.gguf").read_bytes() == target.read_bytes()
+
     broken = tmp_path / "broken.gguf"
     with pytest.raises(ValueError, match="payload"):
         export(original, {key: edited, other: edited[:1]}, broken)
