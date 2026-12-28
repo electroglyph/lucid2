@@ -69,7 +69,7 @@ For [answer refinement](https://electroglyph.github.io/lucid2/docs/search/#compl
 
 ## Resume and export
 
-Keep the original release, checkpoint, inputs, kernels and settings for replay. Use a fresh directory when changing the study protocol. The following command raises the first study’s base budget to 24 trials and exports the winner to a fresh directory.
+For Transformers templates using `strftime_now`, Lucid2 records one UTC clock value per study and reuses it through export verification. Keep the original release, checkpoint, inputs, kernels and settings for replay. Use a fresh directory when changing the study protocol. The following command raises the first study’s base budget to 24 trials and exports the winner to a fresh directory.
 
 ```sh
 lucid2 run ./model --work-dir study --trials 24 --out best

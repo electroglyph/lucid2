@@ -19,6 +19,7 @@ from lucid2.infra.weight_format import packed_identity
 from lucid2.infra.model_code import checkpoint_sources
 from .manifest import SAMPLING, TEMPERATURE, TOP_P, export_manifest
 from .replay import replay
+from .template_clock import freeze, study_clock
 from . import audit, kld
 
 from lucid2.progress import report as report_progress, warn_option
@@ -441,7 +442,7 @@ def stage_export(session, source, stage, row, checks=None):
         session.restore()
 
 
-def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=None):
+def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=None, *, clock=None):
     import torch
 
     # Packed loaders check driver-visible free memory before allocating weights.
@@ -457,6 +458,7 @@ def verify_export(stage, settings, ptq, native, scorer, row, generate, checks=No
         )
         from lucid2.modifiers.shared_subspace_steering.thinking import configure
 
+        stack.enter_context(freeze(loaded.tokenizer, row["generation"].get("template_clock", clock)))
         configure(loaded, row["generation"].get("answer_prefix", ""))
         if checks is not None:
             checks["reload"] = audit.observe(audit.compare_reload, loaded, checks["replay"])
@@ -663,6 +665,11 @@ def run_search(
     gc.collect()
     with ExitStack() as stack:
         loaded = _load(path, settings, stack, ptq, native)
+        clock = study_clock(loaded.tokenizer, saved, work)
+        stack.enter_context(freeze(loaded.tokenizer, clock))
+        # Date-only values are inferred for journals predating the clock field.
+        # Their original study digest must still match exactly.
+        clock_info = {"template_clock": clock} if clock and len(clock) > 10 else {}
         trim_heap()
         if settings.batch_size is None:
             size = metadata.get("settings", {}).get("batch_size")
@@ -705,6 +712,7 @@ def run_search(
                 loaded.sparrow_protocol = bindings.get("sparrow_schedule", 5)
             session = MODIFIERS.get("shared_subspace_steering")(loaded, g, b)
         identity = {
+            **clock_info,
             **kernel_info,
             "version": 4 if getattr(session, "retention", None) is not None else 3,
             "checkpoint": loaded.model.source.digest() if ptq else checkpoint,
@@ -882,6 +890,7 @@ def run_search(
             ram_limit_gib=ram_limit_gib,
             min_improvement=min_improvement,
             metadata={
+                **clock_info,
                 **kernel_info,
                 **principal_info,
                 **({"base_model": base_model} if base_model else {}),
@@ -998,7 +1007,7 @@ def run_search(
                     generate = type(session).generate_loaded
                     del propose, session, loaded
                     gc.collect()
-                    verify_export(stage, settings, ptq, native, scorer, row, generate, checks)
+                    verify_export(stage, settings, ptq, native, scorer, row, generate, checks, clock=clock)
                     if checks is not None:
                         checks.update(trial=row["trial"], generation=row["verification"])
                         data = audit.payload(report)

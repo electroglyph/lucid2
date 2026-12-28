@@ -537,7 +537,7 @@ def payload(report):
         data["reasoning_modes"] = checks
     meta = report.get("metadata", {})
     data["architecture"] = {
-        k: meta[k] for k in ("checkpoint", "plan_counts", "sites", "draws", "fold_version") if k in meta
+        k: meta[k] for k in ("checkpoint", "plan_counts", "sites", "draws", "fold_version", "template_clock") if k in meta
     }
     bindings = report.get("projection_bindings", {})
     for key in (

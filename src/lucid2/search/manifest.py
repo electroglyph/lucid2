@@ -15,7 +15,7 @@ def snapshot(record):
 
 def generation_settings(metadata):
     return {
-        **{k: metadata[k] for k in ("hub_kernels", "native_decode", "ternary_decode") if k in metadata},
+        **{k: metadata[k] for k in ("hub_kernels", "native_decode", "ternary_decode", "template_clock") if k in metadata},
         **{k: metadata.get("settings", {}).get(k, v) for k, v in SAMPLING.items()
            if k != "top_k" or metadata.get("settings", {}).get(k)},
         "enable_thinking": False,
