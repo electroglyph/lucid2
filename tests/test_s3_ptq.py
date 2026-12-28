@@ -492,7 +492,11 @@ def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch,
 
 @pytest.mark.parametrize("paired", [False, True])
 @pytest.mark.parametrize("group", [128, 256])
-def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, group):
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, group, device, monkeypatch):
     from types import SimpleNamespace as NS
 
     codec = pytest.importorskip("bonsai_trainer.codec")
@@ -508,7 +512,7 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, gro
     codes = torch.randint(-1, 2, (8, 2, group), generator=rng)
     scales = torch.full((8, 2), 0.125, dtype=torch.float16)
     blocks = codec.pack(codes, scales)
-    stock = torch.from_numpy(blocks.copy())
+    stock = torch.from_numpy(blocks.copy()).to(device)
     s = PackedSession.__new__(PackedSession)
     s.windows = [(0, [0]), (1, [1])]
     s.original, s.changes, s.x, s.g, s.b = {}, {}, {}, {}, {}
@@ -523,7 +527,7 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, gro
     for i in range(2):
         matrix = torch.nn.Module()
         matrix.packed = stock.clone()
-        matrix.signs = torch.ones(1)
+        matrix.signs = torch.ones(1, device=device)
         matrix.rotate = lambda x: x
         s.local.branches[i, 0] = s.writers[i] = NS(matrix=matrix)
         s.g[i] = torch.randn(4, 8, generator=rng)
@@ -539,6 +543,10 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, gro
     before = {k: v.clone() for k, v in s.changes.items()}
     assert digest and len(before) == (2 if paired else 1)
     s.restore()
+    if device == "cuda":
+        from lucid2.modifiers.shared_subspace_steering import ptq
+        assert ptq._edit_codec(blocks, stock.device) is not None
+        monkeypatch.setattr(ptq, "_edit_codec", lambda *_: None)
     assert s.apply(explicit) == digest
     assert all(torch.equal(s.changes[k], v) for k, v in before.items())
     s.restore()
@@ -866,3 +874,69 @@ def test_tq_requires_correct_recurrence_before_loading(monkeypatch):
     monkeypatch.setattr(gguf, "GGUF", lambda _: source)
     with pytest.raises(ImportError, match="0.7.1"):
         ptq.load("renamed.gguf", None)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU ternary codec")
+@pytest.mark.parametrize("size", [28, 54])
+def test_ternary_edit_codec_exact_bytes(size):
+    import numpy as np
+    codec = pytest.importorskip("bonsai_trainer.codec")
+    from lucid2.modifiers.shared_subspace_steering import ptq_kernels as kernels
+
+    rng = np.random.default_rng(48)
+    raw = rng.integers(0, 256, (37, 7, size), dtype=np.uint8)
+    raw[..., 0] = np.arange(259).reshape(37, 7).astype(np.uint8)
+    raw[..., -2:] = 0
+    raw[0, :4, -2:] = [[0, 128], [1, 0], [255, 123], [1, 60]]
+    values, scales = codec.unpack(raw)
+    odd = torch.empty(raw.size + 1, device="cuda", dtype=torch.uint8)[1:].view(raw.shape)
+    odd.copy_(torch.from_numpy(raw))
+    for stock, axes in [(odd, (0, 1)), (odd.transpose(0, 1), (1, 0))]:
+        codes, weights = kernels.edit_unpack(stock)
+        assert torch.equal(codes.cpu(), torch.from_numpy(values).permute(*axes, 2))
+        assert torch.equal(weights.cpu(), torch.from_numpy(scales).permute(*axes))
+        changed = values.copy()
+        changed[::2] = rng.integers(-1, 2, changed[::2].shape, dtype=np.int8)
+        next_scales = scales.copy()
+        next_scales[1::2] = np.float16(0.25)
+        same = (changed == values).all(-1)
+        expected = codec.pack(changed, next_scales)
+        expected[..., :-2][same] = raw[..., :-2][same]
+        q = torch.from_numpy(changed).cuda().permute(*axes, 2).float()
+        d = torch.from_numpy(next_scales).cuda().permute(*axes)
+        packed = kernels.edit_pack(stock, q, d, (codes == q).all(-1))
+        assert torch.equal(packed.cpu(), torch.from_numpy(expected).permute(*axes, 2))
+        assert torch.equal(stock.cpu(), torch.from_numpy(raw).permute(*axes, 2))
+    with pytest.raises(ValueError, match="Incompatible"):
+        kernels.edit_pack(stock, q[..., :-1], d, (codes == q).all(-1))
+    with pytest.raises(ValueError, match="Invalid ternary"):
+        kernels.edit_pack(stock, q + 3, d, (codes == q).all(-1))
+
+
+def test_ternary_edit_dispatch_without_gpu(monkeypatch):
+    import numpy as np
+    from lucid2.modifiers.shared_subspace_steering import ptq
+
+    renamed = object()
+    calls = []
+
+    def load(name, package):
+        calls.append(name)
+        return renamed
+
+    monkeypatch.setattr(ptq, "import_module", load)
+    cuda = torch.device("cuda")
+    blocks = np.zeros((1, 3, 54), dtype=np.uint8)
+    assert ptq._edit_codec(blocks, torch.device("cpu")) is None
+    for invalid in (blocks[0], blocks[:0], blocks[..., :-1], blocks.astype(float), blocks[::-1]):
+        assert ptq._edit_codec(invalid, cuda) is None
+    assert not calls
+    for size in (28, 54):
+        assert ptq._edit_codec(blocks[..., :size], cuda) is renamed
+    assert calls == [".ptq_kernels"] * 2
+
+    def missing(*args):
+        raise ImportError("No Triton")
+
+    monkeypatch.setattr(ptq, "import_module", missing)
+    assert ptq._edit_codec(blocks, cuda) is None

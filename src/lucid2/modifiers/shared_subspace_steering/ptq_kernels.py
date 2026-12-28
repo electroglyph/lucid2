@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Packed ternary generation kernels and bounded per-generation tile storage."""
+"""Packed ternary edit and generation kernels and bounded per-generation tile storage."""
 
 import torch
 import triton
@@ -11,13 +11,12 @@ _MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype")
 
 
 @triton.jit
-def _values(src, row, count, group: tl.constexpr):
+def _trits(src, row, count, group: tl.constexpr):
     # Two five-trit sections and a four-trit tail, followed by a binary16 scale.
     lanes: tl.constexpr = group // 8
     payload: tl.constexpr = 13 * lanes // 8
     col = tl.arange(0, group)
     block = src + row.to(tl.int64) * (payload + 2)
-    scale = tl.load((block + payload).to(tl.pointer_type(tl.float16)), row < count, 0.0)
     lane = tl.where(
         col < 5 * lanes, col % lanes,
         tl.where(col < 15 * lanes // 2, lanes + col % (lanes // 2),
@@ -35,15 +34,27 @@ def _values(src, row, count, group: tl.constexpr):
     )
     byte = tl.load(block[:, None] + lane[None, :], row[:, None] < count, 0).to(tl.int32)
     trit = (((byte * factor[None, :]) & 255) * 3 >> 8) - 1
+    return trit
+
+
+@triton.jit
+def _values(src, row, count, group: tl.constexpr):
+    payload: tl.constexpr = 13 * group // 64
+    block = src + row.to(tl.int64) * (payload + 2)
+    scale = tl.load((block + payload).to(tl.pointer_type(tl.float16)), row < count, 0.0)
+    trit = _trits(src, row, count, group)
     values = trit.to(tl.float32) * scale[:, None].to(tl.float32)
     return values.to(tl.bfloat16)
 
 
 @triton.jit
-def _unpack(src, dst, count, groups: tl.constexpr, group: tl.constexpr):
+def _unpack(src, dst, count, groups: tl.constexpr, group: tl.constexpr, raw: tl.constexpr = False):
     row = tl.program_id(0) * groups + tl.arange(0, groups)
     col = tl.arange(0, group)
-    values = _values(src, row, count, group)
+    if raw:
+        values = _trits(src, row, count, group)
+    else:
+        values = _values(src, row, count, group)
     tl.store(
         dst + row[:, None].to(tl.int64) * group + col[None, :],
         values,
@@ -77,6 +88,64 @@ def unpack(blocks):
     with torch.cuda.device(blocks.device):
         _unpack[(triton.cdiv(count, 16),)](blocks, out, count, 16, group, num_warps=2)
     return out
+
+
+def edit_unpack(blocks):
+    """Keep raw trits and binary16 scales separate, even for zero-scale groups."""
+    blocks = _packed(blocks)
+    rows, columns, size = blocks.shape
+    group = _GROUP[size]
+    codes = torch.empty((rows, columns, group), device=blocks.device, dtype=torch.float32)
+    count = rows * columns
+    with torch.cuda.device(blocks.device):
+        _unpack[(triton.cdiv(count, 16),)](blocks, codes, count, 16, group, True, num_warps=2)
+    return codes, blocks.view(torch.float16)[..., -1].float().contiguous()
+
+
+@triton.jit
+def _pack_edit(codes, stock, same, dst, count, group: tl.constexpr, tile: tl.constexpr):
+    # One thread per payload byte. The last section has four trits and a
+    # trailing base-three zero. Unmodified groups retain their original bits.
+    lanes: tl.constexpr = group // 8
+    payload: tl.constexpr = 13 * lanes // 8
+    idx = tl.program_id(0).to(tl.int64) * tile + tl.arange(0, tile)
+    row = idx // payload
+    lane = (idx % payload).to(tl.int32)
+    tail = lane >= 3 * lanes // 2
+    stride = tl.where(lane < lanes, lanes, tl.where(tail, lanes // 8, lanes // 2))
+    start = tl.where(lane < lanes, lane,
+                     tl.where(tail, 6 * lanes + lane, 4 * lanes + lane))
+    value = tl.full((tile,), 0, tl.int32)
+    for k in tl.static_range(5):
+        valid = (row < count) & ((k < 4) | ~tail)
+        digit = tl.load(codes + row * group + start + k * stride, valid, -1).to(tl.int32) + 1
+        value = value * 3 + digit
+    byte = (value * 256 + 242) // 243
+    offset = idx + 2 * row
+    keep = tl.load(same + row, row < count, False)
+    original = tl.load(stock + offset, row < count, 0)
+    tl.store(dst + offset, tl.where(keep, original, byte), row < count)
+
+
+def edit_pack(stock, codes, scales, same):
+    """Encode projected trits, preserving the exact scale bits."""
+    stock = _packed(stock)
+    shape = stock.shape[:2]
+    group = _GROUP[stock.shape[-1]]
+    if (codes.shape != (*shape, group) or scales.shape != shape or same.shape != shape
+            or scales.dtype != torch.float16 or same.dtype != torch.bool
+            or any(t.device != stock.device for t in (codes, scales, same))):
+        raise ValueError("Incompatible ternary edit buffers")
+    if not ((codes == -1) | (codes == 0) | (codes == 1)).all():
+        raise ValueError("Invalid ternary codes")
+    codes = codes.to(torch.int8).contiguous()
+    dst = torch.empty_like(stock)
+    count = scales.numel()
+    with torch.cuda.device(stock.device):
+        grid = (triton.cdiv(count * (stock.size(-1) - 2), 256),)
+        _pack_edit[grid](codes, stock, same.contiguous(), dst, count, group, 256)
+        dst.view(torch.int16)[..., -1].copy_(scales.contiguous().view(torch.int16))
+    return dst
 
 
 def linear(matrix, x, *, rotated=False, cache=None):

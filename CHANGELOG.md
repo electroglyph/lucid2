@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.2
+
+- Decode and repack PTQ1_0 and TQ1_0 writer edits on the GPU. Unchanged trit groups retain their original payload bytes.
+
 ## 0.21.1
 
 - Match the TQ1_0 reference runtime’s recurrent query and key normalization during calibration and cached decoding. TQ1_0 requires `bonsai-ptq-trainer>=0.7.1` and a fresh study. PTQ1_0 studies are unchanged.

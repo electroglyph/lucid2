@@ -6,6 +6,7 @@ import hashlib
 import shutil
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from importlib import import_module
 from itertools import zip_longest
 
 import torch
@@ -15,6 +16,22 @@ from . import adaptive_ptq, block_projection, packed_projection
 from .engine import Prompt, Session
 from .geometry import balanced_amounts, shared_targets, window_amounts, writer_geometry
 from .targets import render_prefill_texts
+
+
+def _edit_codec(blocks, device):
+    if (
+        device.type != "cuda"
+        or blocks.ndim != 3
+        or blocks.shape[-1] not in (28, 54)
+        or not blocks.size
+        or blocks.dtype != "uint8"
+        or min(blocks.strides) < 0
+    ):
+        return None
+    try:
+        return import_module(".ptq_kernels", __package__)
+    except ImportError:
+        return None
 
 
 def writer_names(index, interval):
@@ -748,11 +765,17 @@ class PackedSession(Session):
             matrix = (self.local.branches[i, j] if joint else self.writers[i]).matrix
             name = writer_names(i, source.meta["qwen35.full_attention_interval"])[j]
             blocks = source.blocks(source.tensors[name])
-            codes, scales = unpack(blocks)
             device = matrix.signs.device
+            kernels = _edit_codec(blocks, device)
+            if kernels is not None:
+                # Always decode stock, even when a resident buffer is available.
+                stock = torch.tensor(blocks, device=device)
+                codes, scale = kernels.edit_unpack(stock)
+                return matrix, name, stock, device, codes, scale, kernels
+            codes, scales = unpack(blocks)
             codes = torch.from_numpy(codes).to(device).float()
             scale = torch.from_numpy(scales.copy()).to(device).float()
-            return matrix, name, blocks, device, codes, scale
+            return matrix, name, blocks, device, codes, scale, None
 
         sites = sorted(p["writers"]) if adaptive else p["writers"]
         metrics = {}
@@ -775,7 +798,7 @@ class PackedSession(Session):
                     adaptive.basis if adaptive else basis,
                     p,
                 )
-                _, _, _, _, codes, scales = decode(i)
+                _, _, _, _, codes, scales, _ = decode(i)
                 norm = (codes * scales[..., None]).norm().cpu()
                 return writer_geometry(axes, coeff, norm, x[len(fit.good) :], fit.b[i])
 
@@ -784,7 +807,7 @@ class PackedSession(Session):
         if method == "adaptive_budget" and not adaptive.recorded:
 
             def pilot(i):
-                _, name, _, _, codes, scale = decode(i)
+                _, name, _, _, codes, scale, _ = decode(i)
                 return adaptive.project(self, i, name, codes, scale, amounts[i])[2]
 
             gains = {i: pilot(i) for i, j in sites}
@@ -796,7 +819,7 @@ class PackedSession(Session):
                 i: gain / peak if peak else 0.0 for i, gain in gains.items()
             }
         for i, j in sites:
-            matrix, name, blocks, device, codes, scale = decode(i, j)
+            matrix, name, blocks, device, codes, scale, kernels = decode(i, j)
             if adaptive:
                 if adaptive.recorded:
                     amounts[i] = adaptive.recorded[name]["amount"]
@@ -917,14 +940,19 @@ class PackedSession(Session):
             if torch.equal(codes, rounded) and torch.equal(updated, scale):
                 self.writer_stats[name].update(skipped="Unchanged after rounding", site=[i, j])
                 continue
-            trits = rounded.cpu().to(torch.int8).numpy()
-            payload = pack(trits, updated.cpu().numpy())
-            # Copy original bytes for all groups whose code did not change.
-            same = (rounded == codes).all(-1).cpu().numpy()
-            payload[..., :-2][same] = blocks[..., :-2][same]
-            packed = torch.from_numpy(payload)
+            same = (rounded == codes).all(-1)
+            if kernels is not None:
+                deployed = kernels.edit_pack(blocks, rounded, updated, same)
+                packed = deployed.cpu()
+            else:
+                trits = rounded.cpu().to(torch.int8).numpy()
+                payload = pack(trits, updated.cpu().numpy())
+                mask = same.cpu().numpy()
+                payload[..., :-2][mask] = blocks[..., :-2][mask]
+                packed = torch.from_numpy(payload)
+                deployed = packed.to(device)
             self.original[matrix] = matrix.packed
-            matrix.packed = packed.to(device)
+            matrix.packed = deployed
             self.changes[name] = packed
 
     def restore(self):
