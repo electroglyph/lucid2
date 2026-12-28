@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Incremental PTQ1_0 generation with independent attention and recurrence caches."""
+"""Incremental ternary GGUF generation with independent attention and recurrence caches."""
 
 import torch
 from bonsai_trainer.graph import rms as reference_rms, rope
@@ -195,12 +195,13 @@ class Decoder:
 
 
 def embed_rows(model, sequences):
-    """Gather frozen PTQ1_0 embedding rows on CUDA and apply their inverse rotation."""
+    """Gather vocabulary rows and undo any embedding rotation."""
     from torch.nn.utils.rnn import pad_sequence
 
     matrix = model.embed_tokens
     device = model.final_norm.device
-    if device.type != "cuda":
+    if (device.type != "cuda" or not hasattr(matrix, "_packed_slice")
+            or getattr(matrix, "post_signs", False)):
         return pad_sequence(
             [matrix(ids.to(device)) for ids in sequences], batch_first=True
         )

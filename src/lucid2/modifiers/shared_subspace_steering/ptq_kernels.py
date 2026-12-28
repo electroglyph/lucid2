@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Packed PTQ1_0 generation kernels and bounded per-generation tile storage."""
+"""Packed ternary generation kernels and bounded per-generation tile storage."""
 
 import torch
 import triton
@@ -11,17 +11,22 @@ _MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype")
 
 
 @triton.jit
-def _values(src, row, count):
-    # Each row is a complete 28-byte block. Load its binary16 scale once,
-    # broadcasting it across all 128 columns rather than gathering two bytes
-    # for every output element.
-    col = tl.arange(0, 128)
-    block = src + row.to(tl.int64) * 28
-    scale = tl.load((block + 26).to(tl.pointer_type(tl.float16)), row < count, 0.0)
-    # The three sections store 5x16, 5x8 and 4x2 parallel ternary digits.
-    lane = tl.where(col < 80, col % 16, tl.where(col < 120, 16 + col % 8, 24 + col % 2))
+def _values(src, row, count, group: tl.constexpr):
+    # Two five-trit sections and a four-trit tail, followed by a binary16 scale.
+    lanes: tl.constexpr = group // 8
+    payload: tl.constexpr = 13 * lanes // 8
+    col = tl.arange(0, group)
+    block = src + row.to(tl.int64) * (payload + 2)
+    scale = tl.load((block + payload).to(tl.pointer_type(tl.float16)), row < count, 0.0)
+    lane = tl.where(
+        col < 5 * lanes, col % lanes,
+        tl.where(col < 15 * lanes // 2, lanes + col % (lanes // 2),
+                 3 * lanes // 2 + col % (lanes // 8)),
+    )
     plane = tl.where(
-        col < 80, col // 16, tl.where(col < 120, (col - 80) // 8, (col - 120) // 2)
+        col < 5 * lanes, col // lanes,
+        tl.where(col < 15 * lanes // 2, (col - 5 * lanes) // (lanes // 2),
+                 (col - 15 * lanes // 2) // (lanes // 8)),
     )
     factor = tl.where(
         plane == 0,
@@ -35,15 +40,18 @@ def _values(src, row, count):
 
 
 @triton.jit
-def _unpack(src, dst, count, groups: tl.constexpr):
+def _unpack(src, dst, count, groups: tl.constexpr, group: tl.constexpr):
     row = tl.program_id(0) * groups + tl.arange(0, groups)
-    col = tl.arange(0, 128)
-    values = _values(src, row, count)
+    col = tl.arange(0, group)
+    values = _values(src, row, count, group)
     tl.store(
-        dst + row[:, None].to(tl.int64) * 128 + col[None, :],
+        dst + row[:, None].to(tl.int64) * group + col[None, :],
         values,
         row[:, None] < count,
     )
+
+
+_GROUP = {28: 128, 54: 256}
 
 
 def _packed(blocks):
@@ -51,10 +59,10 @@ def _packed(blocks):
         not blocks.is_cuda
         or blocks.dtype != torch.uint8
         or blocks.ndim != 3
-        or blocks.shape[-1] != 28
+        or blocks.shape[-1] not in _GROUP
         or not blocks.numel()
     ):
-        raise ValueError("Expected nonempty PTQ1_0 GPU blocks")
+        raise ValueError("Expected nonempty PTQ1_0 or TQ1_0 GPU blocks")
     blocks = blocks.resolve_neg().contiguous()
     # Each block ends with a two-byte FP16 load.
     return blocks.clone() if blocks.data_ptr() % 2 else blocks
@@ -62,11 +70,12 @@ def _packed(blocks):
 
 def unpack(blocks):
     blocks = _packed(blocks)
-    rows, columns, _ = blocks.shape
-    out = torch.empty((rows, columns * 128), device=blocks.device, dtype=torch.bfloat16)
+    rows, columns, size = blocks.shape
+    group = _GROUP[size]
+    out = torch.empty((rows, columns * group), device=blocks.device, dtype=torch.bfloat16)
     count = rows * columns
     with torch.cuda.device(blocks.device):
-        _unpack[(triton.cdiv(count, 16),)](blocks, out, count, 16, num_warps=2)
+        _unpack[(triton.cdiv(count, 16),)](blocks, out, count, 16, group, num_warps=2)
     return out
 
 
@@ -90,8 +99,10 @@ def linear(matrix, x, *, rotated=False, cache=None):
         or blocks.dtype != torch.uint8
         or not blocks.is_contiguous()
         or blocks.data_ptr() % 2
-        or matrix.width % 128
-        or blocks.shape != (matrix.rows, matrix.width // 128, 28)
+        or blocks.ndim != 3
+        or blocks.size(0) != matrix.rows
+        or blocks.size(2) not in _GROUP
+        or matrix.width != blocks.size(1) * _GROUP[blocks.size(2)]
         or matrix.compute_dtype != torch.bfloat16
         or matrix.shadows is not None
         or matrix.scales is not None
@@ -128,14 +139,19 @@ def linear(matrix, x, *, rotated=False, cache=None):
 
 
 @triton.jit
-def _rotate(src, signs, dst, width: tl.constexpr, size: tl.constexpr):
+def _rotate(src, signs, dst, width: tl.constexpr, size: tl.constexpr, post: tl.constexpr):
     col = tl.program_id(0).to(tl.int64) * size + tl.arange(0, size)
-    values = tl.load(src + col).to(tl.float32) * tl.load(signs + col % width)
+    values = tl.load(src + col).to(tl.float32)
+    sign = tl.load(signs + col % width)
+    if not post:
+        values *= sign
     # Preserve the trainer's FP32 butterfly order, including the final scale.
     for i in tl.static_range(0, tl.constexpr(size.bit_length() - 1)):
         pairs = tl.reshape(values, (size // (2 << i), 2, 1 << i))
         a, b = tl.split(tl.permute(pairs, (0, 2, 1)))
         values = tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 2, 1)), (size,))
+    if post:
+        values *= sign
     tl.store(dst + col, values * (size**-0.5))
 
 
@@ -158,22 +174,23 @@ def rotate(matrix, x):
     out = torch.empty_like(x, dtype=torch.float32)
     with torch.cuda.device(x.device):
         _rotate[(x.numel() // size,)](
-            x.resolve_neg(), matrix.signs.resolve_neg(), out, width, size, num_warps=1
+            x.resolve_neg(), matrix.signs.resolve_neg(), out, width, size,
+            getattr(matrix, "post_signs", False), num_warps=1
         )
     return out
 
 
 @triton.jit
 def _product(
-    P, X, Y, rows, batch, width: tl.constexpr, M: tl.constexpr, N: tl.constexpr
+    P, X, Y, rows, batch, width: tl.constexpr, group: tl.constexpr, M: tl.constexpr, N: tl.constexpr
 ):
     m = tl.program_id(1) * M + tl.arange(0, M)
     n = tl.program_id(0) * N + tl.arange(0, N)
     acc = tl.full((M, N), 0, tl.float32)
-    for j in range(width // 128):
-        w = _values(P, n * (width // 128) + j, rows * (width // 128))
+    for j in range(width // group):
+        w = _values(P, n * (width // group) + j, rows * (width // group), group)
         x = tl.load(
-            X + m[:, None] * width + j * 128 + tl.arange(0, 128)[None, :],
+            X + m[:, None] * width + j * group + tl.arange(0, group)[None, :],
             m[:, None] < batch,
             0.0,
         )
@@ -192,7 +209,7 @@ def packed_mm(blocks, inputs):
         max(blocks.numel(), inputs.numel(), batch * blocks.size(0)) >= 2**31
         or inputs.device != blocks.device
         or inputs.dtype != torch.bfloat16
-        or width != blocks.size(1) * 128
+        or width != blocks.size(1) * _GROUP[blocks.size(2)]
         or not batch
     ):
         raise ValueError("Incompatible PTQ1_0 product inputs")
@@ -207,6 +224,7 @@ def packed_mm(blocks, inputs):
             rows,
             batch,
             width,
+            _GROUP[blocks.size(2)],
             m,
             n,
             num_warps=4,
@@ -222,7 +240,9 @@ class TileCache:
         self.entries = {}
 
     def get(self, blocks):
-        size = blocks.numel() // 28 * 256
+        if blocks.ndim != 3 or blocks.size(2) not in _GROUP:
+            raise ValueError("Expected PTQ1_0 or TQ1_0 blocks")
+        size = blocks.size(0) * blocks.size(1) * _GROUP[blocks.size(2)] * 2
         if not self.entries and size > self.remaining:
             return None
         key = blocks.data_ptr()

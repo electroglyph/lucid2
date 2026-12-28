@@ -632,7 +632,7 @@ def run_search(
         from importlib.util import find_spec
 
         if find_spec("bonsai_trainer") is None:
-            raise ImportError("PTQ1_0 requires bonsai-ptq-trainer, included with Lucid2 0.16.1 and later")
+            raise ImportError("Ternary GGUF requires bonsai-ptq-trainer (>=0.6.1 for TQ1_0)")
     print("[lucid2] Checking checkpoint and loading study inputs", flush=True)
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))
@@ -665,6 +665,13 @@ def run_search(
     gc.collect()
     with ExitStack() as stack:
         loaded = _load(path, settings, stack, ptq, native)
+        backend = "consolidated" if native else "hf_torch"
+        if ptq:
+            from lucid2.edit.gguf_blocks import GGMLType
+
+            backend = "tq1_0" if any(
+                t.kind == GGMLType.TQ1_0 for t in loaded.model.source.tensors.values()
+            ) else "ptq1_0"
         clock = study_clock(loaded.tokenizer, saved, work)
         stack.enter_context(freeze(loaded.tokenizer, clock))
         # Date-only values are inferred for journals predating the clock field.
@@ -1083,5 +1090,5 @@ def run_search(
             out,
             archive_url=archive_url,
             archive_path=bundle,
-            backend="ptq1_0" if ptq else "consolidated" if native else "hf_torch",
+            backend=backend,
         )

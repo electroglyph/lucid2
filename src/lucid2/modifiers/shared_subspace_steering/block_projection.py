@@ -16,8 +16,8 @@ def reachability(writer, ridge):
     # Sample output rows uniformly without retaining a dense writer.
     packed = m._packed_slice(0, m.rows, device)
     sample = packed[:: max(1, m.rows // 64)].contiguous()
-    base = dequant(sample, torch.float32).view(len(sample), -1, 128)
-    scales = sample[..., 26:].contiguous().view(torch.float16).squeeze(-1).float()
+    base = dequant(sample, torch.float32).view(len(sample), sample.size(1), -1)
+    scales = sample[..., -2:].contiguous().view(torch.float16).squeeze(-1).float()
     x = m.rotate(writer.examples.to(device))
     probe = m.rotate(writer.probes.to(device))
     codes = base.sign()
@@ -52,7 +52,7 @@ def exchange(codes, scales, x, residual, limit):
     # Condition the second move on the first. The cross term rewards
     # near-cancellation on reference inputs even for correlated columns.
     plus = a[rows, block]
-    features = x.T.reshape(-1, 128, len(x))
+    features = x.T.reshape(-1, codes.size(-1), len(x))
     gram = features @ features.transpose(1, 2)
     diag = gram.diagonal(dim1=1, dim2=2)
     distance = diag[block] + diag[block, plus, None] - 2 * gram[block, plus]
@@ -61,7 +61,7 @@ def exchange(codes, scales, x, residual, limit):
     price[rows, plus] = torch.inf
     minimum, minus = price.min(1)
     size = scales[rows, block]
-    effect = (x[:, block * 128 + plus] - x[:, block * 128 + minus]).T * size[:, None]
+    effect = (x[:, block * codes.size(-1) + plus] - x[:, block * codes.size(-1) + minus]).T * size[:, None]
     gain = (effect * (2 * residual - effect)).sum(1)
     cost = 2 * size.square()
     gain = gain.masked_fill(

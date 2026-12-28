@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 electroglyph
-"""Bonsai trainer adapter for frozen PTQ1_0 output projections."""
+"""Bonsai trainer adapter for frozen ternary output projections."""
 
 import hashlib
 import shutil
@@ -111,8 +111,8 @@ class _Bonsai:
 
             decoder = Decoder(self.model)
             outputs = [decoder.forward([ids])]
-            for token in tokens[:-1].to(ids).split(1):
-                outputs.append(decoder.forward([token]))
+            for token in tokens[:-1].to(ids).unbind():
+                outputs.append(decoder.forward([token.view(1)]))
             return torch.cat(outputs)
         ids = torch.cat([ids, tokens[:-1].to(ids)])
         hidden = self.model._backbone(ids, torch.arange(len(ids), device=ids.device))
@@ -314,7 +314,8 @@ def export(source, changes, path):
 
 
 def _write_gguf(source, changes, path):
-    from bonsai_trainer.gguf import GGUF, PTQ1_0
+    from lucid2.edit.gguf_blocks import GGMLType
+    from bonsai_trainer.gguf import GGUF
     from bonsai_trainer.persistence import _check_immutable
 
     meta = source.meta
@@ -331,11 +332,11 @@ def _write_gguf(source, changes, path):
         for name, data in changes.items():
             tensor = source.tensors[name]
             if (
-                tensor.kind != PTQ1_0
+                tensor.kind not in (GGMLType.PTQ1_0, GGMLType.TQ1_0)
                 or data.shape != source.blocks(tensor).shape
-                or data.element_size() != 1
+                or data.dtype != torch.uint8
             ):
-                raise ValueError(f"Invalid PTQ1_0 payload for {name}")
+                raise ValueError(f"Invalid ternary payload for {name}")
             stream.seek(tensor.offset)
             stream.write(data.contiguous().numpy())
             spans.append((tensor.offset, tensor.offset + tensor.nbytes))
@@ -462,7 +463,7 @@ def _mode_capture(local, writers, rows, *, trace, trace_split):
 
 
 def _combine_blocks(stock, anchor, donor, gain):
-    """Add in rotated weight coordinates and refit the changed PTQ1_0 blocks."""
+    """Add in rotated weight coordinates and refit the changed ternary blocks."""
     from bonsai_trainer.codec import pack, unpack
     from .composition import GainTooLarge
 
@@ -508,8 +509,8 @@ def _combine_blocks(stock, anchor, donor, gain):
             pack(codes.to(torch.int8).numpy(), scales.half().numpy())
         )
         unchanged = (codes == a).all(-1)
-        payload[..., :26] = torch.where(
-            unchanged[..., None], anchor[rows][..., :26], payload[..., :26]
+        payload[..., :-2] = torch.where(
+            unchanged[..., None], anchor[rows][..., :-2], payload[..., :-2]
         )
         result[rows] = torch.where(
             (unchanged & (scales == scale))[..., None], anchor[rows], payload
@@ -920,7 +921,7 @@ class PackedSession(Session):
             payload = pack(trits, updated.cpu().numpy())
             # Copy original bytes for all groups whose code did not change.
             same = (rounded == codes).all(-1).cpu().numpy()
-            payload[..., :26][same] = blocks[..., :26][same]
+            payload[..., :-2][same] = blocks[..., :-2][same]
             packed = torch.from_numpy(payload)
             self.original[matrix] = matrix.packed
             matrix.packed = packed.to(device)
@@ -941,12 +942,17 @@ class PackedSession(Session):
 
 
 def load(path, settings):
-    from bonsai_trainer import BonsaiForCausalLM
+    from bonsai_trainer import BonsaiForCausalLM, gguf
     from bonsai_trainer.gguf import GGUF
 
     if not torch.cuda.is_available():
         raise ValueError("Bonsai requires CUDA")
-    source = GGUF(path)
+    try:
+        source = GGUF(path)
+    except ValueError as exc:
+        if not hasattr(gguf, "TQ1_0"):
+            raise ValueError(f"{exc}. For TQ1_0 install bonsai-ptq-trainer >= 0.6.1") from exc
+        raise
     if source.meta.get("general.architecture") != "qwen35":
         raise ValueError("Unsupported GGUF architecture")
     model, tok = BonsaiForCausalLM.from_ptq1_gguf(

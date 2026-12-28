@@ -13,7 +13,8 @@ Lucid2 checks each decoder block for output projections that write into the resi
 | Sliding-window and full attention | Discovers output projections per block while the model handles local windows, grouped key/value heads and full-context layers. | Inkling-2-Mini |
 | Hybrid convolution and attention | Measures each branch separately. Tests eligible suppression and convolution edits when depthwise filters reintroduce a direction. Ridge redirection is [retired for new searches](/search#technique-allocation). | LFM3-1.7B, Inkling-2-Mini |
 | Looped decoders and shared layers | Captures repeated visits in execution order, fits across visits and edits each physical weight once. | Inkling-2-Mini |
-| Alternating full attention and state-space layers | Targets the appropriate output projection for each layer and supports incremental decoding in the PTQ1_0 backend. | Ternary-Bonsai-2.5-27B |
+| Alternating full attention and state-space layers | Targets the appropriate output projection for each layer and supports incremental decoding in the ternary GGUF backend. | Loyal 6GB | Prism explicit-post TQ1_0 GGUF | CUDA smoke test covered all 400 ternary matrices, one search trial, resume, replay, export and reload on all 32 evaluation rows with a three-token limit. |
+| Ternary-Bonsai-2.5-27B |
 | Recurrent linear attention | Recognizes separate value and gate projections, fused QKV with grouped gated delta updates, and native recurrent value writers. Eligible fits can refine memory readout or value projections. | Qwen4, NemoChonk |
 | Sparse and compressed attention | Supports compatible top-k key selection and attention masks in Transformers. The consolidated decoder also handles indexed sparse attention alongside recurrent layers. | NemoChonk uses the consolidated path |
 | Parallel residual streams | Measures injection through long, short and routed hyper-connections. Uses the measured stream weights when distributing edits. | Pack-of-Pups, consolidated hybrid decoders |
@@ -42,7 +43,7 @@ The tables below describe storage support. A projection also needs independent s
 | Block-scaled FP8 (MXFP8) | Consolidated hybrid decoder with BF16 weights and `qscale_weight` tensors | Uses the configured block width and E4M3 rounding. Keeps scales when the edit fits and updates affected scales when needed. Exports the edited weights and corresponding scales. |
 | Grouped 8-bit shared weights | `pack-of-pups` version 2 archive | Decodes unsigned codes centered at 127. Requantizes changed groups and writes the shared codes and scales back to the archive. |
 | Rotated ternary | Text-only archives with five trits per byte, two-bit gains and 512-column rotations | Compares encoded edits to each eligible projection, including changes to base-3 digits, group scales and two-bit gains. Keeps the original bytes on ties. |
-| PTQ1_0 | GGUF with the [Bonsai backend](#optional-backends) | Fits ternary values, scales or both in rotated groups of 128. Scores the packed edit and patches only selected blocks. |
+| PTQ1_0 and TQ1_0 | GGUF with the [Bonsai backend](#optional-backends) | Fits ternary values, scales or both in rotated groups of 128 or 256, respectively. Scores the packed edit and patches only selected blocks. |
 
 ### Frozen and auxiliary tensors
 
@@ -82,6 +83,7 @@ Each run checked search, resume, replay, export and loading the edited model. Th
 | Loyal-Puli-1.5-30B | Text-only `glimmer-ternary-v1` | CUDA loaded 52 layers and found 104 candidate writers. A controlled projection edit replayed and reloaded exactly. The other 54 weight files stayed byte-identical. Sampled CPU weights matched the reference decoder bit for bit. A one-trial CUDA SPARROW run resumed and passed export reload verification. On ROCm, [projection checks](/kernels#rotated-weight-cache) covered all 417 linear projections with checkpoint weights and synthetic inputs. Synthetic tests cover incremental decoding and compact reconstruction. Full search performance remains unverified. |
 | Loyal-Puli-30B | Text-only `glimmer-ternary-v2` | Verified 55 weight files, 52 layers and 104 candidate writers. A controlled scale change survived CPU export and reload. CUDA checks covered real projections and individual joint and oblique edits with residual ridge correction on the full default panel. Synthetic tests cover cached decoding, regression, composition, replay and compact reconstruction. ROCm checks covered all 52 layers with synthetic inputs, plus a packed edit through replay, export and reload. Full search performance remains unverified. |
 | Pack-of-Pups | Version 2 archive with ternary experts | Resumed from 4 to 9 trials across four residual streams. Only `shared.safetensors` changed in the checksum manifest. |
+| Loyal 6GB | Prism explicit-post TQ1_0 GGUF | CUDA smoke test covered all 400 ternary matrices, one search trial, resume, replay, export and reload on all 32 evaluation rows with a three-token limit. |
 | Ternary-Bonsai-2.5-27B | `PTQ1_0` GGUF, MTP variant | Resumed from 2 to 5 trials. Verified unchanged bytes outside edited blocks and incremental decoding after reload. |
 
 For offline runs, cache the checkpoint and all evaluation and calibration inputs first. With `HF_HUB_OFFLINE=1`, Lucid2 disables optional Hub kernels on Transformers loaders that support this switch. Lucid2 records the model’s reported Hub kernel setting and requires it to match on resume and replay.
@@ -142,7 +144,7 @@ For mixed NVFP4 and MXFP8 expert banks, install a Transformers release that incl
 - **Rotated archive layout.** The loader builds a causal decoder or a text branch inside an image-text model and checks the actual layer count against `pack.json`. The original layout uses `embedding.st`, `head.st`, `scales.st` and one `layer-XX.st` per layer. Alternatively, a `files` array can list distinct top-level shards, all `.st` or all `.safetensors`. In this layout every tensor uses its full decoder path, such as `model.layers.0.self_attn.o_proj.weight.q`. Components can span shards. A synthetic Llama decoder exercises this layout with plain embeddings and biased linear layers. Both layouts require the same rotated encoding.
 
 - **Rotated ternary archives.** For each compatible writer, Lucid2 rotates the desired change into the stored coordinates and compares encodings of each 128-weight group. Five base-3 digits share a byte. Each group has a logarithmic scale and eight two-bit gains. The projector compares the starting weights, a scale-only correction and the combined proposal after BF16 decoding for each 512-column rotation block. It keeps the starting bytes on ties and freezes row factors and rotation vectors. Version 0.12.44 changes tiled gradient accumulation for rotated writers. Start a fresh rotated study and use the original Lucid2 version to replay earlier studies. The Loyal-Puli-30B checkpoint uses three-bit embeddings. See [table encodings](#frozen-and-auxiliary-tensors) for the supported alternatives. The decoder runs directly from the packed files without a dense conversion.
-- **Ternary GGUF.** Bonsai stores weights as −1, 0 or +1 with a scale per group of 128. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. The tested file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Other GGUF formats need separate support.
+- **Ternary GGUF.** PTQ1_0 stores 128 trits per scale and TQ1_0 stores 256. The rotation manifest selects signs before or after the normalized Hadamard transform. S³ rotates the edit into the model’s weight layout, tries changes to the ternary values, scales or both, and scores the packed model. Q2_K embeddings, Q3_K output heads and any draft tensors stay byte-identical. Resident inference caches the decoded Q3_K head in BF16.
 - **Ternary experts.** Pack-of-Pups packs five ternary values per byte. Lucid2 reads the experts for inference and edits the shared projections. It requantizes changed groups of 8-bit shared weights and copies the frozen expert files unchanged.
 - **MXFP4 routed experts.** The consolidated decoder reads two 4-bit values per byte with one scale per 32 weights. Lucid2 checks each expert’s dimensions and dtype against the rest of its bank before stacking. Eligible inference calls use Triton. Calls that require input gradients use PyTorch. Export updates edited projections and any affected scale tensors while preserving packed expert data.
 
@@ -152,7 +154,7 @@ If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the chan
 
 ### GGUF format checks
 
-**Only `PTQ1_0` supports direct S³ editing in GGUF.** The upload verifier also reads tensor offsets, shapes, block sizes and alignment for the following built-in types. For example, recognizing an MXFP4 block in a GGUF file does not enable the consolidated decoder’s expert backend.
+**Direct S³ editing requires a supported hybrid decoder and a complete Prism rotation manifest for its PTQ1_0 or TQ1_0 matrices.** The upload verifier also reads tensor offsets, shapes, block sizes and alignment for the following built-in types. For example, recognizing an MXFP4 block in a GGUF file does not enable the consolidated decoder’s expert backend.
 
 | Layout family | Additional GGUF types recognized for verification |
 | --- | --- |
@@ -161,7 +163,7 @@ If the rounded ternary changes exceed the writer limit, Lucid2 shuffles the chan
 | Quantized blocks | `Q1_0`, `Q2_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1` |
 | K-quants | `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K` |
 | IQ blocks | `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_NL`, `IQ4_XS` |
-| Ternary blocks | `TQ1_0`, `TQ2_0` |
+| Ternary blocks | `TQ2_0` |
 | Four-bit floating point | `MXFP4`, `NVFP4` |
 
 If installed, the optional `gguf` package can supply additional block sizes for layout checks. This does not extend editing support.
@@ -210,7 +212,7 @@ Lucid2 currently runs a study on one device.
 
 ## Optional backends
 
-- **Bonsai** uses `bonsai-ptq-trainer>=0.6.0`, included in the default install since 0.16.1. PTQ1_0 inference and editing require a CUDA or ROCm GPU and a compatible Triton build. Use the [standard installation](/getting-started) so uv can select the PyTorch backend. Pass the PTQ1_0 file directly to `lucid2 chat` or `lucid2 run`. A study export contains `model.gguf`.
+- **Bonsai** uses `bonsai-ptq-trainer>=0.6.0`, included in the default install since 0.16.1. For TQ1_0, install trainer version 0.6.1 or later. With a local trainer checkout, run `uv pip install -e ./ternary_trainer` in the same environment. Both formats require a CUDA or ROCm GPU and a compatible Triton build. Use the [standard installation](/getting-started) so uv can select the PyTorch backend. Pass the GGUF file directly to `lucid2 chat` or `lucid2 run`. A study export contains `model.gguf`.
 - **Consolidated hybrid decoders** require a GPU with CUDA or ROCm, Triton, Safetensors and `mistral-common` for Tekken tokenization. The default install includes `mistral-common` on Python 3.11 through 3.15. The loader reads the consolidated index, architecture parameters and tokenizer from one directory.
 - **Rotated ternary text archives** require a Transformers build supporting the archive’s decoder, Accelerate and Safetensors. Preserve the complete archive, including `SHA256SUMS`. Lucid2 checks inference files and weights and ignores the replaceable README entry. The bundled Python files are copied without execution. The original 30B archive needs about 6.49 GiB for packed weights alone. Allow additional memory for decoding, calibration and editing. The CPU reference path is slower than the optional [Triton kernels](/kernels#backend-and-packed-weight-kernels).
 - **Pack-of-Pups** uses the archive metadata and checksums. Keep the original shard layout. On compatible CUDA and ROCm devices, Lucid2 automatically uses Triton for grouped BF16 expert inference. It fuses ternary decoding, Hadamard rotation and projection, then combines routes in expert order. Floating-point rounding can change generated tokens. To resume a ROCm study started before 0.12.35, set `LUCID2_TRITON_EXPERTS=0` before loading. New studies record the accelerated layers and distinguish the CUDA and ROCm kernels.

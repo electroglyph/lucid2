@@ -27,7 +27,8 @@ def test_stochastic_rounding_replays_within_budget():
     assert torch.equal(codes, torch.zeros_like(codes))
 
 
-def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups():
+@pytest.mark.parametrize("group", [128, 256])
+def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(group):
     from types import SimpleNamespace
 
     from lucid2.modifiers.shared_subspace_steering.ptq import (
@@ -42,10 +43,10 @@ def test_every_packed_search_projection_replays_and_preserves_zero_scale_groups(
 
     writer = SimpleNamespace(
         matrix=SimpleNamespace(rotate=lambda x: x),
-        examples=random(8, 256),
-        probes=random(4, 256),
+        examples=random(8, 2 * group),
+        probes=random(4, 2 * group),
     )
-    codes = random(6, 2, 128).round().clamp(-1, 1)
+    codes = random(6, 2, group).round().clamp(-1, 1)
     scales = random(6, 2).abs().half().float()
     scales[0, 0] = 0
     delta = random(*codes.shape) * 0.02
@@ -107,7 +108,8 @@ def test_decode_unpack_matches_codec_and_fp64_linear(monkeypatch, legacy):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("width,block", [(5120, 1024), (17408, 1024), (6144, 512)])
-def test_ptq_rotation_matches_original_butterflies(width, block):
+@pytest.mark.parametrize("post", [False, True])
+def test_ptq_rotation_matches_original_butterflies(width, block, post):
     from types import SimpleNamespace
 
     pytest.importorskip("triton")
@@ -117,8 +119,10 @@ def test_ptq_rotation_matches_original_butterflies(width, block):
     rng = torch.Generator(device="cuda").manual_seed(888)
     x = torch.randn((8, 1, width), device="cuda", generator=rng)
     signs = torch.randn(width, device="cuda", generator=rng).sign()
-    original = lambda t: weights.fwht(t.float() * signs, block)
-    matrix = SimpleNamespace(signs=signs, block_size=block, rotate=original)
+    def original(t):
+        return weights.fwht(t, block) * signs if post else weights.fwht(t.float() * signs, block)
+
+    matrix = SimpleNamespace(signs=signs, block_size=block, rotate=original, post_signs=post)
     assert torch.equal(rotate(matrix, x), original(x))
     view = x.expand(8, 2, width)
     assert torch.equal(rotate(matrix, view), original(view))
@@ -233,14 +237,20 @@ def test_hybrid_cache_matches_independent_full_prefixes():
         torch.testing.assert_close(actual, expected)
 
 
-def test_ptq_file_roundtrip_and_failed_export(tmp_path):
+@pytest.mark.parametrize("group", [128, 256])
+def test_ptq_file_roundtrip_and_failed_export(tmp_path, group):
     codec = pytest.importorskip("bonsai_trainer.codec")
-    from bonsai_trainer.gguf import GGUF, PTQ1_0
+    from bonsai_trainer import gguf
+    from bonsai_trainer.gguf import GGUF
+
+    if group == 256 and not hasattr(gguf, "TQ1_0"):
+        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.6.1")
+    kind = gguf.PTQ1_0 if group == 128 else gguf.TQ1_0
     from lucid2.edit.gguf_io import write_gguf
     from lucid2.modifiers.shared_subspace_steering.ptq import export, writer_names
 
     key, other = writer_names(0, 1)
-    codes = torch.arange(512).reshape(2, 2, 128) % 3 - 1
+    codes = torch.arange(4 * group).reshape(2, 2, group) % 3 - 1
     scales = torch.tensor([[0.25, 0.5], [1.0, 2.0]], dtype=torch.float16)
     stock = codec.pack(codes, scales)
     edited = torch.from_numpy(codec.pack(-codes, scales))
@@ -251,7 +261,7 @@ def test_ptq_file_roundtrip_and_failed_export(tmp_path):
     }
     source = tmp_path / "original.gguf"
     write_gguf(
-        source, meta, {k: (PTQ1_0, [256, 2], stock.tobytes()) for k in (key, other)}
+        source, meta, {k: (kind, [2 * group, 2], stock.tobytes()) for k in (key, other)}
     )
     original = GGUF(source)
     target = tmp_path / "edited.gguf"
@@ -473,7 +483,8 @@ def test_packed_oblique_uses_rotated_reference_examples_and_replays(monkeypatch,
 
 
 @pytest.mark.parametrize("paired", [False, True])
-def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
+@pytest.mark.parametrize("group", [128, 256])
+def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, group):
     from types import SimpleNamespace as NS
 
     codec = pytest.importorskip("bonsai_trainer.codec")
@@ -484,7 +495,9 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
     from lucid2.search.schedule import locations
 
     rng = torch.Generator().manual_seed(74)
-    codes = torch.randint(-1, 2, (8, 2, 128), generator=rng)
+    if group == 256 and not hasattr(pytest.importorskip("bonsai_trainer.gguf"), "TQ1_0"):
+        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.6.1")
+    codes = torch.randint(-1, 2, (8, 2, group), generator=rng)
     scales = torch.full((8, 2), 0.125, dtype=torch.float16)
     blocks = codec.pack(codes, scales)
     stock = torch.from_numpy(blocks.copy())
@@ -507,7 +520,7 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
         s.local.branches[i, 0] = s.writers[i] = NS(matrix=matrix)
         s.g[i] = torch.randn(4, 8, generator=rng)
         s.b[i] = s.g[i] + torch.eye(8)[i]
-        s.x[i, 0] = torch.randn(8, 256, generator=rng)
+        s.x[i, 0] = torch.randn(8, 2 * group, generator=rng)
     left, right = locations(s)
     implicit = dict(left, companion=right) if paired else left
     explicit = dict(left, **WINDOW_DEFAULTS)
@@ -525,13 +538,14 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
-def test_ptq_fused_products_and_cache():
+@pytest.mark.parametrize("groups, size", [(40, 28), (20, 54)])
+def test_ptq_fused_products_and_cache(groups, size):
     pytest.importorskip("triton")
     from lucid2.modifiers.shared_subspace_steering.ptq_kernels import TileCache, packed_mm, unpack
 
     torch.manual_seed(31)
-    b = torch.randint(256, (67, 40, 28), device="cuda", dtype=torch.uint8)
-    b[..., 26:] = torch.rand(67, 40, 1, device="cuda").half().view(torch.uint8)
+    b = torch.randint(256, (67, groups, size), device="cuda", dtype=torch.uint8)
+    b[..., -2:] = torch.rand(67, groups, 1, device="cuda").half().view(torch.uint8)
     w = unpack(b)
     for count in (1, 16, 40, 80):
         x = torch.randn(count, 5120, device="cuda").bfloat16()
@@ -807,3 +821,25 @@ def test_ptq_cache_distinguishes_views_of_same_storage(layout):
     assert torch.equal(cache.get(view), unpack(view))
     assert torch.equal(cache.get(blocks), unpack(blocks))
     assert cache.remaining == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+def test_single_token_teacher_skips_empty_decode(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    pytest.importorskip("triton")
+    pytest.importorskip("bonsai_trainer.graph")
+    from lucid2.modifiers.shared_subspace_steering import ptq, ptq_decode
+
+    local = ptq._Bonsai.__new__(ptq._Bonsai)
+    local.model = None
+    local.sequences = lambda rows: [torch.tensor([1, 2], device="cuda")]
+    calls = []
+
+    def forward(rows):
+        calls.append(rows[0].numel())
+        return torch.zeros(1, 8)
+
+    monkeypatch.setattr(ptq_decode, "Decoder", lambda model: NS(forward=forward))
+    assert local.teacher_logits(None, torch.tensor([3])).shape == (1, 8)
+    assert calls == [2]

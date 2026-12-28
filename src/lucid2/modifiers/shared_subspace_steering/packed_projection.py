@@ -166,7 +166,7 @@ def _fit(
     stats=None,
 ):
     """Regress the remaining output error after any trit changes."""
-    design = torch.bmm(codes.transpose(0, 1), x.view(len(x), -1, 128).permute(1, 2, 0))
+    design = torch.bmm(codes.transpose(0, 1), x.reshape(len(x), -1, codes.size(-1)).permute(1, 2, 0))
     design = design.permute(1, 2, 0).contiguous()
     gram = design.transpose(1, 2) @ design
     diag = gram.diagonal(dim1=1, dim2=2)
