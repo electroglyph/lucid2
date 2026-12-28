@@ -1,52 +1,48 @@
 # Lucid2 changelog
 
+> [!WARNING]
+> Upgrading Lucid2 can change the study protocol, even in a patch release. Check [resume compatibility](https://electroglyph.github.io/lucid2/docs/export/#resume-and-replay-compatibility) before upgrading. If your study is affected, use its original version to resume or replay it. Start a new study in a separate work directory to use the updated protocol.
+
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
 ## 0.20.7
 
 - Keep temporal SPARROW strength changes available when clipped writers can still change the fit. Skip redundant capped edits across equivalent direct and pruned windows.
 - Preserve SPARROW strength bounds from cached KL misses, pruned attempts and fallback trials. Apply them to leader promotions, doubled boundary probes and interpolation.
-- Use a fresh directory for searches with SPARROW trials. Resume affected journals with their original version.
 
 ## 0.20.6
 
 - Keep matched SPARROW source comparisons available when the same writers belong to a different branch or attention group at the new source. Record the destination window for replay.
 - Allow capped comparisons with both branches after pruning a mixed window to one branch or selecting a homogeneous attention group.
 - Group tied SPARROW edits in the additive pilot by deployed branches, excluding skipped writers.
-- Start a fresh directory when upgrading KL-guided SPARROW studies with policy 6 or additive support. Resume affected journals with their original version.
 
 ## 0.20.5
 
 - Share SPARROW evidence and skip duplicate proposals when different branch or attention groups retain the same ordered writers and fit settings. Keep the original catalog information for replay.
 - Use the retained branches for gate comparisons. A mixed window reduced to attention writers can now try alternating and individual attention sites.
 - Keep an untested full window available immediately after its subset leader in sampler retries.
-- Start a fresh study for searches with SPARROW trials. Resume affected journals with their original version.
 
 ## 0.20.4
 
 - Keep the next SPARROW comparison available when a local step is reserved for strength checks or a neighboring window would repeat a tested recipe.
 - Use gate measurements from pruned SPARROW attempts when choosing the next threshold, including after resume.
 - Skip equivalent strength comparisons across retained SPARROW and stock Principal windows. Continue to another Principal parent when its predecessor’s protected fit has already been tried.
-- Start a fresh study for SPARROW trials or KL-guided Principal proposals. Resume affected journals with their original version.
 
 ## 0.20.3
 
 - Share SPARROW tuning evidence across windows that retain the same ordered writers, source and fitting options. Skip completed and rejected variants across those windows.
 - Match stock Principal strength comparisons across pruned and direct windows. Ignore gain settings that have no effect on the retained writers.
-- Use a fresh directory for studies with Principal proposals or SPARROW trials. Resume affected journals with the original release.
 
 ## 0.20.2
 
 - Keep SPARROW gate, feedback and local direction comparisons specific to the tested settings. Transfer backfit passes and clipping only between compatible multiwriter fits.
 - Keep the pass comparison turn when a favored writer omission was already attempted or is unavailable.
 - Skip equivalent stock Principal fits reached by pruning or catalog exploration.
-- Use a fresh directory for studies with Principal proposals or SPARROW trials. Resume affected journals with the original release.
 
 ## 0.20.1
 
 - Keep unrelated or tied writer omissions from delaying SPARROW pass comparisons. Preserve a winning one-pass fit and its clipping rule on compatible neighboring windows.
 - Skip duplicate stock Principal direction probes when the catalog already tested the same edit at another location.
-- Use a fresh directory for studies with Principal proposals or KL-guided SPARROW refinement. Resume affected journals with their original version.
 
 ## 0.20.0
 
@@ -54,79 +50,70 @@ This history starts with 0.15.0. For current settings, see the [search guide](ht
 - Explore individual and alternating attention writers and compare full-token SPARROW pass counts.
 - Compare additive donors covering missed screening draws and gated with ungated SPARROW edits.
 - Report control-weighted continuation KL and maximum first-token KL for finalists.
-- Start a fresh directory for KL studies or studies with Principal proposals. Use the original version for older affected journals.
 
 ## 0.19 series
 
-Version 0.19.0 changed the SPARROW and paired study protocols. Versions 0.19.1 through 0.19.3 each changed the answer-boundary SPARROW plan. Versions 0.19.3 and 0.19.4 each changed paired SPARROW refinement. Version 0.19.5 shares rejected KL probes across search budgets. Start a fresh directory when upgrading KL studies with SPARROW trials or paired composition support. Version 0.19.6 changes upward steps for clipped regression. Start a fresh directory for KL studies with regression update limits when upgrading to 0.19.6. Resume older affected studies with their original release.
+- 0.19.0 changed the SPARROW and paired study protocols.
+- 0.19.1 through 0.19.3 revised the answer-boundary SPARROW plan.
+- 0.19.3 and 0.19.4 changed paired SPARROW refinement.
+- 0.19.5 shares rejected KL probes across search budgets.
+- 0.19.6 changes upward steps for clipped regression.
 
 ## 0.18.1
 
 - Enable aligned tiles and direct BF16 output writes for rotated Triton projections on ROCm. Keep the one-warp ROCm decoder and the existing PyTorch fallback.
-- Start a fresh rotated ROCm Triton study for decoder revision 3. Use the original release to resume older studies.
 
 ## 0.17.27
 
 - Preserve full-token or answer-boundary fitting when probing shifted SPARROW writer sets. Use matching strength measurements across equivalent enclosing windows when searching near the KL limit.
-- Start a fresh SPARROW study. Resume older studies with their original release.
 
 ## 0.17.26
 
 - Preserve SPARROW fit settings when tuning retained writers at a different source. Separate sampler observations by pass count.
 - Keep full windows available after partial probes. Skip repeated subset proposals that change only the enclosing window.
-- Start a fresh SPARROW study. Resume older studies with their original release.
 
 ## 0.17.25
 
 - Balance distant SPARROW probes across writer families, token modes and window widths. Repeated tuning of the same writer set counts once per family and mode.
-- Start a fresh study for SPARROW with a KL limit. Resume earlier studies with the original release.
 
 ## 0.17.24
 
 - Explore SPARROW writer windows independently of contrast sources within the existing screening budget. Compare sources on the same writers and pause local gain increases after a fully capped comparison shows no improvement.
-- Start a fresh SPARROW study. Use the original release to resume earlier SPARROW journals.
 
 ## 0.17.23
 
 - Try half gain earlier for the first SPARROW pair when the two edits share active writers and each adds distinct writers. The trial budget, KL checks and ranking are unchanged.
-- Start a fresh study for composition-capable SPARROW plans. Continue existing studies with their original release.
 
 ## 0.17.22
 
 - Recognize regression writer limits enforced after encoding when choosing local and endpoint comparisons. Exclude skipped writers. An encoding adjustment alone does not prove that different strengths deploy identical weights.
-- Start a fresh KL study for plans with adjustable regression limits. Use the original release to resume those studies.
 
 ## 0.17.21
 
 - Check KL before generation for matched SPARROW gate reductions from the sampler and variant scheduler. Journal the accepted threshold and parent after backtracking.
 - Restore full-token sampler choices when boundary coverage runs out. Skip previously tried overlapping regression recipes when choosing a neighboring window.
-- Use a fresh directory for the corrected KL schedule. Continue older studies with their original release.
 
 ## 0.17.20
 
 - Defer ordinary full-token SPARROW windows when answer-boundary fits repeatedly win on matching sources and deployed writers. Opt-in diagnostics separate input collection and fitting time.
 - Try intermediate gate thresholds for answer-boundary comparisons and backtrack after a measured KL miss within the same screening attempt.
 - Give clipped exact-storage regression leaders with at most one miss local comparisons of the norm limit, writer window and preservation method.
-- Start a fresh directory for the revised KL search protocol. Use the original release to continue an existing study.
 
 ## 0.17.19
 
 - Preserve tuned SPARROW norm limits, column fractions and residual direction settings between compatible answer boundary windows. Refine slide settings from the highest eligible match rate, with lower KL breaking ties.
 - Include rejected windows from pruned attempts when scheduling later proposals. Keep over-limit observations in the Gaussian process without pulling suggestions toward an ineligible edit.
-- Start a fresh study for the revised scheduler. Use the original version for older journals.
 
 ## 0.17.18
 
 - Keep the highest eligible compliance at each SPARROW location when reusing writers. Use the same order for cross-method window transfers, matched directions and continuous tuning anchors. Lower KL breaks ties.
 - During early stopping, count a KL improvement only at the leading compliance rate at that point in the trial history.
-- Start a fresh KL study for the revised proposal and patience rules. Continue older studies with their original release.
 
 ## 0.17.17
 
 - Rank eligible screening results by compliance, then KL. Protect perfect paired compliance even with nonzero tolerance. Report compliance and Pareto progress separately.
 - Use matched SPARROW omissions to guide subsets and neighboring windows. Probe strength and window limits separately after a successful omission raises KL.
 - Shift adaptive base proposals away from repeatedly dominated fits while retaining exploration and the configured attempt budgets.
-- Start a fresh KL study for the new search protocol. Use the original release to continue earlier studies.
 
 ## 0.17.16
 
@@ -195,7 +182,7 @@ Version 0.19.0 changed the SPARROW and paired study protocols. Versions 0.19.1 t
 
 ## 0.15.22
 
-- Fixed temporal SPARROW discovery for independent BF16 projections stored alongside frozen packed experts. Lucid2 reports when a requested SPARROW allocation has no eligible windows. Start a fresh study to use the expanded plan.
+- Fixed temporal SPARROW discovery for independent BF16 projections stored alongside frozen packed experts. Lucid2 reports when a requested SPARROW allocation has no eligible windows. New studies use the expanded plan.
 
 ## 0.15.19
 
@@ -211,7 +198,7 @@ Version 0.19.0 changed the SPARROW and paired study protocols. Versions 0.19.1 t
 
 - Answer folds now preserve requested router protection and skip writers whose factors were replaced by memory refinement.
 - Included auxiliary decoder inputs in capture keys and rejected nonfinite projections during slide fitting.
-- Use a fresh study directory when upgrading a study with a refinement pool. Fold protocol 3 cannot resume or replay earlier folds.
+- Studies with a refinement pool now use fold protocol 3, which cannot resume or replay earlier folds.
 
 ## 0.15.16
 

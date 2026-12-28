@@ -11,11 +11,30 @@ Reselection requires a complete `s3.journal`, finished attempts covering the ori
 
 ## Resume and replay compatibility
 
-Version 0.20.7 changes the study protocol for searches with SPARROW trials, including those without a KL limit. Resume existing SPARROW journals with the version that created them. Use a fresh directory to start a search with the revised strength checks.
+Check each release between your study’s version and the version you plan to install. If any row applies, use the original release to resume, reselect or replay the study. Use a separate work directory for a new search with the updated protocol.
 
-Version 0.20.6 changes the study protocol for KL-guided SPARROW searches using refinement policy 6 or supporting additive refinement with paired finalists. Use a fresh directory when upgrading these studies. Resume existing journals with their original version. The additive protocol applies even when the initial additive budget is zero because that budget can increase on resume.
+| Release | Studies affected by the protocol change |
+| --- | --- |
+| 0.20.7, 0.20.5 | All searches with SPARROW trials, including those without a KL limit |
+| 0.20.6 | KL-guided SPARROW with policy 6 or support for additive refinement with paired finalists |
+| 0.20.4 | SPARROW trials or KL-guided Principal proposals |
+| 0.20.2, 0.20.3 | Principal proposals or SPARROW trials |
+| 0.20.1 | Principal proposals or KL-guided SPARROW refinement |
+| 0.20.0 | KL studies or Principal proposals |
+| 0.19.6 | KL studies with regression update limits |
+| 0.19.5 | KL studies with SPARROW trials or paired composition support |
+| 0.19.3, 0.19.4 | Paired SPARROW refinement |
+| 0.19.1–0.19.3 | Answer-boundary SPARROW |
+| 0.19.0 | SPARROW or paired studies |
+| 0.18.1 | Rotated ROCm Triton studies from before decoder revision 3 |
+| 0.17.27, 0.17.26, 0.17.24 | All SPARROW studies |
+| 0.17.25 | SPARROW with a KL limit |
+| 0.17.23 | SPARROW plans supporting composition |
+| 0.17.22 | KL studies with adjustable regression limits |
+| 0.17.19 | All studies |
+| 0.17.20–0.17.21, 0.17.17–0.17.18 | KL studies |
 
-Version 0.20.5 changes the study protocol for searches with SPARROW trials, including those without a KL limit. Version 0.20.4 changes the study protocol for SPARROW trials and for Principal proposals with a KL limit. Versions 0.20.2 and 0.20.3 each change the study protocol for Principal proposals or SPARROW trials, including searches without a KL limit. Start a fresh directory when upgrading an affected study. When upgrading from 0.20.0 to 0.20.1, start a fresh directory if the study has Principal proposals or KL-guided SPARROW refinement. When upgrading from before 0.20.0, use a fresh directory for KL or Principal searches. Resume affected studies with their original version. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.
+Additive support counts even when the initial additive budget is zero because that budget can increase on resume. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.
 
 When continuation validation is enabled, the model card reports the maximum first-token KL and the average of individual control means for each finalist. The later-token control mean excludes controls with only one token. Opt-in diagnostics expose these aggregate values under `continuation_kl` by trial number as `first_max`, `control_mean` and `later_control_mean`. They supplement the pooled token mean and leave the selection decision unchanged.
 
@@ -23,7 +42,7 @@ From 0.17.28, Transformers chat templates that call `strftime_now` use one UTC t
 
 For older date-only templates, Lucid2 uses the first trial’s UTC date from the original journal. A progress report alone cannot supply a missing date. An inferred date cannot reproduce a time of day or repair trials recorded with different dates. Capture and weight checks still reject inconsistent replay.
 
-Start a fresh directory for searches with 0.17.19. Use the original version to resume, reselect or replay an older study. Eligible screening results rank by compliance first. The exported edit follows the recorded finalist decision, which protects perfect paired compliance even with a positive tolerance.
+Eligible screening results rank by compliance first. The exported edit follows the recorded finalist decision, which protects perfect paired compliance even with a positive tolerance.
 
 Packed studies created from 0.16.8 record the source comparison schedule in `packed_coverage` in the journal bindings and diagnostic architecture. Schedule 1 requires an exact width match. Schedule 2, introduced in 0.16.9, also tests earlier sources with fewer available writers and can refine a new leader’s strength. Older studies keep their original proposal schedule on resume. Start a fresh work directory for the new schedule. A deployed source comparison records the actual source and writers in the selected parameters.
 
@@ -53,9 +72,9 @@ When the selected edit has `parameters.answer_boundary=true`, replay uses the re
 
 The optional `sparrow_stats.normalized_residual_ratio` measures the rounded edit on fixed writer inputs. Replay uses the original fit settings. The estimate does not change the weight digest or ranking.
 
-For SPARROW studies from 0.17.24, writer probes, neighbor probes and fixed-writer source comparisons on the card count completed screenings. Replay uses the selected trial’s `source` and ordered `writers`. A `subset` can record the enclosing window for a source comparison. Continue older studies with their original release.
+For SPARROW studies from 0.17.24, writer probes, neighbor probes and fixed-writer source comparisons on the card count completed screenings. Replay uses the selected trial’s `source` and ordered `writers`. A `subset` can record the enclosing window for a source comparison.
 
-The model card counts completed mixed branch, source, norm budget, column fraction, gate and local regression comparisons. Replay applies the selected threshold, writer window, preservation method and update limit from the recorded recipe. Rejected KL probes stay in the journal. Use a fresh directory for KL searches with 0.17.21 and the original release to resume earlier runs. Check `parameters.branches` and `parameters.writers` on the selected edit to see which writers were retained. Use the original release to resume or replay journals from policies 3 through 5. Replay uses the selected trial’s recorded gate and strength, including any reduction after a KL check. A completed gate comparison on the model card describes search history. Check `parameters.gate` on the selected SPARROW edit to see which setting was exported.
+The model card counts completed mixed branch, source, norm budget, column fraction, gate and local regression comparisons. Replay applies the selected threshold, writer window, preservation method and update limit from the recorded recipe. Rejected KL probes stay in the journal. Check `parameters.branches` and `parameters.writers` on the selected edit to see which writers were retained. Use the original release to resume or replay journals from policies 3 through 5. Replay uses the selected trial’s recorded gate and strength, including any reduction after a KL check. A completed gate comparison on the model card describes search history. Check `parameters.gate` on the selected SPARROW edit to see which setting was exported.
 
 From schedule 8, the journal records the attention subset and the ordered writer sites. A protected trial rebuilds the projected directions from stock router weights. Replay checks their capture digest and the deployed edit. The router itself stays unchanged. A protected fit can still change routing during generation.
 
@@ -105,7 +124,7 @@ Lucid2 hashes and exports the logical values of edited writers, including lazily
 
 For expanded PTQ1_0 windows, replay uses the recorded source, writer list and packing choices. The parent trial identifies the comparison and its weights are never added during expansion. Lucid2 uses a fixed-order cutoff for ternary changes and checks the displacement after binary16 scale rounding. Lucid2 hashes changed tensors in layer and writer order so identical weights from expansion and composition share one digest. Replay requires these packing rules in the journal.
 
-For regression windows with exact storage projection, replay uses the recorded `update_limit` before rounding. Fractional Q4 also checks the decoded change against that limit. Start a fresh directory for KL studies with adjustable regression limits in 0.17.22. Older windows without this field retain the 40% cap.
+For regression windows with exact storage projection, replay uses the recorded `update_limit` before rounding. Fractional Q4 also checks the decoded change against that limit. Older windows without this field retain the 40% cap.
 
 For joint and oblique fits, `residual_fit` records whether replay should fit the remaining activation change before packing. The model card identifies this correction when selected. For rotated ternary text archives, including `glimmer-ternary-v1` and `glimmer-ternary-v2`, Lucid2 patches only the selected code, gain and scale tensors at their original byte offsets. It verifies the edited data against the deployed storage, preserves the shard layout and regenerates `SHA256SUMS`. Both per-layer archives and explicit shard lists retain their original tensor locations. Bundled MLX entry points matching `*_mlx.py` are copied only when declared in the archive checksums. The generated model card is outside the checksum set. Full exports and compact edits retain the original encoding. These packed edits do not support PEFT export.
 
