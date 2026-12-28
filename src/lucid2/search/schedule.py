@@ -1438,7 +1438,7 @@ def coverage_due(done, candidate, limit):
 
 def shared_window(plan, done, other, limit, *, coverage, tried=()):
     """Borrow a feasible leader's writer sites, using the receiving fit's recipe."""
-    from .sampler import proposal_key
+    from .sampler import proposal_key, unmasked_boundary, window_key
 
     if not plan or not done or not other or "window_source" in done[-1].user_attrs:
         return None
@@ -1465,12 +1465,12 @@ def shared_window(plan, done, other, limit, *, coverage, tried=()):
         # A stream probe can change source without matching a planned
         # window. Its score is valid, but it covers no plan index.
         if "location" in p and not (p["fit"] == "sparrow" and "subset" in p):
-            screened.add((p["fit"], p["location"]))
+            screened.add((p["fit"], window_key(p)))
         if t.user_attrs.get("window_source") == leader.number:
-            borrowed.add(p["fit"])
+            borrowed.add((p["fit"], unmasked_boundary(p)))
     best, overlap = None, 0
     for p in plan:
-        if (p["fit"] in borrowed or (p["fit"], p["location"]) in screened
+        if ((p["fit"], unmasked_boundary(p)) in borrowed or (p["fit"], window_key(p)) in screened
                 or coverage and p["fit"] != plan[0]["fit"]):
             continue
         writers = frozenset(map(tuple, p.get("writers", ())))
@@ -1914,8 +1914,12 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             exploration = explore_window(session, token_plan, source_order, done, history, tried, max_kld)
             recent = history[-isqrt(len(done)):]
             comparisons = {"boundary_transfer", "boundary_feedback", "boundary_shift"}
+            # Without base evidence, preserve the first independent discovery.
+            replace_discovery = exploration and exploration[2] == "writer_explore" and (
+                other or any(t.user_attrs.get("phase_reason") == "writer_explore" for t in done)
+            )
             if (sparse_locations and done and not local_move and not promoted
-                    and (not exploration or exploration[2] == "writer_explore")
+                    and (not exploration or replace_discovery)
                     and not any(t.user_attrs.get("phase_reason") in comparisons for t in recent)):
                 exploration = boundary_probe(token_plan, done, other, tried, max_kld) or exploration
         ahead = gate or regression or exploration or transfer
@@ -2187,7 +2191,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         if source_order:
             windows.append(dict(source_order=source_order, writer_exploration=2))
         if any(p.get("answer_boundary") for p in windows):
-            windows.append(dict(answer_boundary_protocol=2))
+            windows.append(dict(answer_boundary_protocol=3))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})

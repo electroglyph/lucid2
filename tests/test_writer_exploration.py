@@ -70,7 +70,7 @@ def inventory(session, **kw):
         yield dict(p, location=i)
 
 
-def simulate(depth, peak, seed, budget, resume=None, distant=False, flat=False):
+def simulate(depth, peak, seed, budget, resume=None, distant=False, flat=False, baseline=.5):
     from lucid2.modifiers.shared_subspace_steering import sparrow
     from lucid2.search.sampler import proposal_key
 
@@ -91,7 +91,7 @@ def simulate(depth, peak, seed, budget, resume=None, distant=False, flat=False):
         t.set_user_attr("sparrow_attempt", True)
         p = propose(t)
         sites = {layer for layer, _ in p["writers"]}
-        score = 1. if distant and max(sites) == depth - 1 else .5
+        score = 1. if distant and max(sites) == depth - 1 else baseline
         if not (flat or distant) and p.get("branches") == "mixed" and p.get("answer_boundary"):
             if sites == {peak - 1, peak - 2}:
                 score = .9
@@ -219,6 +219,7 @@ def test_long_search_preserves_broad_coverage_and_local_tuning(monkeypatch):
 def test_flat_results_cover_both_token_modes_and_writer_families(monkeypatch):
     monkeypatch.setattr(schedule, "locations", inventory)
     rows = simulate(40, 30, 888, 100, flat=True)
+    assert sum(reason == "boundary_feedback" for reason, *_ in rows) == 1
     probes = [p for reason, p, *_ in rows if reason == "writer_explore"]
     assert len({max(i for i, _ in p["writers"]) for p in probes}) >= 20
     for family in ("mixed", "feed_forward", "attention"):
@@ -424,3 +425,81 @@ def test_feedback_search_from_overlapping_base_writers(monkeypatch, peak, seed):
     assert any(r[0] == "coverage" for r in trace[12:])
     assert any(r[0] == "writer_explore" for r in trace)
     assert any(r[3] == .96875 for r in trace), [r[:4] for r in trace]
+
+
+def feedback_window(p):
+    return dict({k: v for k, v in p.items() if k not in ("window_limit", "column_fraction")},
+                clip_feedback=True, strength=1., reference_weight=1., ridge=.01)
+
+
+@pytest.mark.parametrize("score", [0., .5])
+def test_flat_boundary_search_compares_feedback_once(score):
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    plan = [window(i, [i, i-1], i) for i in (3, 7)]
+    done = observations([trial(i, p, score) for i, p in enumerate(plan)])
+    q, parent, reason = boundary_probe(plan, done, [], set(), .05)
+    assert (q, parent, reason) == (feedback_window(plan[0]), 0, "boundary_feedback")
+    assert boundary_probe(plan, done, [], {proposal_key(q)}, .05) is None
+    for t in done:
+        t.user_attrs["mean_kl"] = .05
+    assert boundary_probe(plan, done, [], set(), .05) is None
+
+
+def test_transfer_uses_best_compatible_deployed_donor():
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    p = window(5, [5, 4], 0)
+    other = observations([trial(3, dict(p, fit="joint", writers=[[8, 0]]), 1.),
+                          trial(4, dict(p, fit="regression"), .9)])
+    assert boundary_probe([p], [], other, set(), .05) == (feedback_window(p), 4, "boundary_transfer")
+
+
+def test_unmasked_borrow_does_not_consume_sparse_comparison():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = window(5, [5, 4], 0)
+    q = feedback_window(p)
+    other = observations([trial(3, dict(p, fit="regression"), .9)])
+    rows = observations([trial(4, q, .8, window_source=3, phase_reason="boundary_transfer"),
+                         trial(5, dict(q, strength=1.1), .7)])
+    assert schedule.shared_window([p], rows, other, .06, coverage=False) == (p, 3)
+    matched, _ = sparrow_choices([p], rows[:1], .06)
+    assert matched == p
+
+
+def test_mixed_mode_tuning_preserves_both_leaders():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = window(5, [5, 4], 0)
+    q = feedback_window(p)
+    rows = observations([trial(0, p, .75), trial(1, q, .9)])
+    _, windows = sparrow_choices([p], rows, .06)
+    assert [next(windows), next(windows)] == [q, p]
+
+
+def test_feedback_plateau_counts_only_deployed_writers():
+    from lucid2.search.sparrow_refine import flat_gain
+
+    q = feedback_window(window(5, [5, 4], 0))
+    stats = {"5.0": dict(clipped=True), "5.1": dict(cap_adjusted=True),
+             "4.0": dict(skipped="unchanged"), "4.1": dict(skipped="unchanged")}
+    rows = observations([trial(i, dict(q, slide=x), .75, writer_stats=stats)
+                         for i, x in enumerate((.75, 1.))])
+    assert flat_gain(rows[-1], rows, .05)
+    assert schedule.strength_step(rows, .05, sparrow=True) == (None, None)
+    stats["5.1"]["cap_adjusted"] = False
+    assert not flat_gain(rows[-1], rows, .05)
+
+
+def test_zero_score_feedback_preserves_independent_discovery_and_resume(monkeypatch):
+    monkeypatch.setattr(schedule, "locations", inventory)
+    rows = simulate(20, 14, 11, 48, flat=True, baseline=0.)
+    reasons = [r[0] for r in rows]
+    assert reasons.count("boundary_feedback") == 1
+    first = reasons.index("boundary_feedback")
+    assert reasons.index("writer_explore") < first
+    assert rows == simulate(20, 14, 11, 48, resume=first, flat=True, baseline=0.)
+    assert len({r[-1] for r in rows}) == 48
+    assert len({r[1]["source"] for r in rows}) == 20

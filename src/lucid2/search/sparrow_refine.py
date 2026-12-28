@@ -14,7 +14,17 @@ from .sampler import proposal_key
 
 def _capped(t):
     p = t.user_attrs["parameters"]
-    return ("window_limit" in p and bool(p["writers"])
+    if p.get("answer_boundary") and p.get("clip_feedback"):
+        stats = t.user_attrs.get("writer_stats", {})
+        if stats:
+            active = deployed_sites(t.user_attrs)
+            return bool(active) and all(
+                w.get("clipped") or w.get("cap_adjusted")
+                for i, j in active for w in (stats.get(f"{i}.{j}", {}),)
+            )
+    elif "window_limit" not in p:
+        return False
+    return (bool(p["writers"])
             and (t.user_attrs.get("sparrow_stats") or {}).get("feedback_clipped") == len(p["writers"]))
 
 
@@ -623,9 +633,12 @@ def boundary_probe(plan, done, other, tried, limit):
     if not windows:
         return None
 
+    available = {tuple(site) for w in windows for site in w["writers"]}
+
     def leader(rows):
         return max((t for t in rows if t.score > 0 and t.user_attrs["mean_kl"] < limit
-                    and "parent" not in t.user_attrs["parameters"] and deployed_sites(t.user_attrs)),
+                    and "parent" not in t.user_attrs["parameters"]
+                    and not available.isdisjoint(deployed_sites(t.user_attrs))),
                    key=screening_rank, default=None)
 
     local = leader(done)
@@ -682,4 +695,15 @@ def boundary_probe(plan, done, other, tried, limit):
         feedback = seed(local, "boundary_feedback")
         if feedback:
             return feedback
-    return seed(donor, "boundary_transfer", alternatives=True) if donor else None
+    if donor:
+        return seed(donor, "boundary_transfer", alternatives=True)
+    # A SPARROW-only run can have no signal until the first unmasked solve.
+    # Give flat histories one comparison on a measured, feasible sparse window.
+    if not any(p.get("answer_boundary") and p.get("clip_feedback")
+               for t in done for p in (t.user_attrs["parameters"],)):
+        for t in done:
+            p = t.user_attrs["parameters"]
+            if ("window_limit" in p and "parent" not in p and t.user_attrs["mean_kl"] < limit
+                    and not available.isdisjoint(deployed_sites(t.user_attrs))):
+                return seed(t, "boundary_feedback")
+    return None

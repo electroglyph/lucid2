@@ -467,6 +467,17 @@ def token_family(p):
     )
 
 
+def unmasked_boundary(p):
+    """Single-writer catalog entries have no competing sparse solve."""
+    return bool(p.get("answer_boundary") and "window_limit" not in p
+                and len(p.get("subset", p["writers"])) > 1)
+
+
+def window_key(p):
+    """Keep both boundary modes independent at a shared catalog location."""
+    return p["location"], unmasked_boundary(p)
+
+
 def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=False):
     """Compare neighboring writer sets at matched settings, then tune locally."""
 
@@ -483,7 +494,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         for rejected in entry.user_attrs.get("rejected", ()):
             if rejected["fit"] == "sparrow" and "parent" not in rejected:
                 failed.add(proposal_key(rejected))
-                loc = rejected["location"]
+                loc = window_key(rejected)
                 if "subset" not in rejected:
                     full_attempts.add(loc)
                 attempted[loc] += 1
@@ -492,7 +503,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         if trial is None:
             continue
         attrs = trial.user_attrs
-        loc = attrs["parameters"]["location"]
+        loc = window_key(attrs["parameters"])
         if "subset" not in attrs["parameters"]:
             full_attempts.add(loc)
         attempted[loc] += 1
@@ -521,7 +532,7 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     matched = None
     if leaders:
         loc = leaders[0]
-        rows = [t for t in history if t.user_attrs["parameters"]["location"] == loc]
+        rows = [t for t in history if window_key(t.user_attrs["parameters"]) == loc]
         leader = best[loc]
         p = leader.user_attrs["parameters"]
         # Rejected matches have no score. Skip them before deciding whether
@@ -557,7 +568,11 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         # One vote per location. Repeated tuning of one window should
         # not outweigh a writer that performs well at several sources.
         support, exposure = Counter(), Counter()
+        counted = set()
         for loc in leaders:
+            if loc[0] in counted:
+                continue
+            counted.add(loc[0])
             for site in deployed_sites(best[loc].user_attrs):
                 support[site] += screening_rank(best[loc])[0]
                 exposure[site] += 1
@@ -573,10 +588,14 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
                     abs(p["source"] - anchor["source"]), p["location"])
 
         neighbor = min(
-            (p for p in choices if p["location"] not in full_attempts and center & sites(p)),
+            (p for p in choices if window_key(p) not in full_attempts and center & sites(p)),
             key=distance, default=None,
         )
-        if neighbor is not None:
+        if neighbor is not None and neighbor["location"] == anchor["location"] and (
+                ("window_limit" in neighbor) != ("window_limit" in anchor)):
+            # An unmasked seed leaves the original sparse recipe untested.
+            matched = neighbor.copy()
+        elif neighbor is not None:
             keys = ("strength", "gate", "reference_weight", "projection", "slide", "benign_null")
             if "window_limit" in neighbor and "window_limit" in anchor:
                 keys += ("window_limit", "column_fraction", "layer_axes")
@@ -588,15 +607,15 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     by_location = {p["location"]: p for p in choices}
     ordered = []
     for k in leaders:
-        if k not in by_location:
+        if k[0] not in by_location:
             continue
         # A retained window can move to a location with different defaults
         # (e.g. two passes or a capped solve on one remaining writer).
         # Start from the validated leader and resample only active controls.
         ordered.append(best[k].user_attrs["parameters"].copy())
     ordered.extend(sorted(
-        (p for p in choices if p["location"] not in best),
-        key=lambda p: attempted[p["location"]],
+        (p for p in choices if window_key(p) not in best),
+        key=lambda p: attempted[window_key(p)],
     ))
     return matched, (ordered[i % len(ordered)] for i in range(16))
 
