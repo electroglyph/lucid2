@@ -11,7 +11,7 @@ Reselection requires a complete `s3.journal`, finished attempts covering the ori
 
 ## Resume and replay compatibility
 
-When upgrading from 0.20.0 to 0.20.1, start a fresh directory if the study has Principal proposals or KL-guided SPARROW refinement. When upgrading from before 0.20.0, use a fresh directory for KL or Principal searches. Resume affected studies with their original version. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.
+For 0.20.2, start a fresh directory for studies with Principal proposals or SPARROW trials, including searches without a KL limit. When upgrading from 0.20.0 to 0.20.1, start a fresh directory if the study has Principal proposals or KL-guided SPARROW refinement. When upgrading from before 0.20.0, use a fresh directory for KL or Principal searches. Resume affected studies with their original version. Replay uses the recorded trial and digest, including any retained writer subset or additive donor.
 
 When continuation validation is enabled, the model card reports the maximum first-token KL and the average of individual control means for each finalist. The later-token control mean excludes controls with only one token. Opt-in diagnostics expose these aggregate values under `continuation_kl` by trial number as `first_max`, `control_mean` and `later_control_mean`. They supplement the pooled token mean and leave the selection decision unchanged.
 

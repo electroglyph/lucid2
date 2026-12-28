@@ -121,6 +121,9 @@ def test_reporting_is_aggregate_and_optional():
     assert expand(json.loads(encode(data)))["continuation_kl"]["0"]["first_max"] == stats["first_max"]
     lines = _kl_lines(dict(trial=0, validation=report["validation"]), [])
     assert any("Maximum first KLD" in line for line in lines)
+    drift["stock_repeat"] = {k: v for k, v in stats.items() if k != "control_mean"}
+    partial = _kl_lines(dict(trial=0, validation=report["validation"]), [])
+    assert not any("Maximum first KLD" in line for line in partial)
     assert not any("Maximum first KLD" in line for line in _kl_lines({}, []))
     t = row(0).user_attrs
     label = ("Refinements", "matched SPARROW pass comparison")
@@ -161,8 +164,10 @@ def test_stock_protection_can_be_removed():
         dict(p, output_mix=.25), dict(p, input_protection=0.)]
 
 
-@pytest.mark.parametrize("case", ["singleton", "unrelated", "tie", "exhausted"])
-def test_pruning_evidence_cannot_starve_pass_comparisons(case):
+@pytest.mark.parametrize("case", [
+    "singleton", "unrelated", "tie", "exhausted", "rejected", "completed", "invalid", "visited",
+])
+def test_pruning_evidence_cannot_starve_pass_comparisons(case, monkeypatch):
     # One completed omission. The next pass comparison has yet to get a turn.
     original = row(0, .5, writers=[[2, 0], [1, 0]], source=2)
     pruned = row(1, .5 if case == "tie" else .625, writers=[[1, 0]], source=2,
@@ -177,7 +182,25 @@ def test_pruning_evidence_cannot_starve_pass_comparisons(case):
     elif case == "exhausted":
         fallback.user_attrs["rejected"] = list(sparrow_refine._subsets(leader))
     rows = [original, pruned, leader, fallback]
-    q, n, kind = sparrow_refine.refine(rows, rows, .05)
+    favored = next(sparrow_refine._subsets(leader), None)
+    session = None
+    if case == "rejected":
+        fallback.user_attrs["rejected"] = [favored]
+    elif case == "completed":
+        rows.append(row(4, .25, **favored))
+    elif case == "visited":
+        rows[3] = row(3, .25, **fallback.user_attrs["parameters"])
+        rows[3].user_attrs.update(sparrow_parent=leader.number)
+    elif case == "invalid":
+        from lucid2.modifiers.shared_subspace_steering import sparrow
+
+        def validate(session, candidate):
+            if candidate == favored:
+                raise ValueError("unsupported subset")
+
+        session = NS()
+        monkeypatch.setattr(sparrow, "validate", validate)
+    q, n, kind = sparrow_refine.refine(rows, rows, .05, session=session)
     assert (n, kind) == (3 if case == "singleton" else 2, "pass_compare")
     assert q == dict(rows[n].user_attrs["parameters"], passes=1)
 
@@ -208,23 +231,28 @@ def test_stock_direction_deduplicates_catalog_residual_at_a_different_location()
     assert len({proposal_key(p) for p in (base, blend, alignment, protection)}) == 4
 
 
-@pytest.mark.parametrize("axis", ["temporal", "answer_boundary", "rendering", "singleton"])
-def test_one_pass_neighbor_requires_compatible_multiwriter_windows(axis):
+@pytest.mark.parametrize("passes", [1, 2])
+@pytest.mark.parametrize("axis", ["temporal", "answer_boundary", "rendering", "singleton", "skipped"])
+def test_neighbor_requires_compatible_multiwriter_windows(axis, passes):
     from lucid2.search.sampler import sparrow_choices
 
-    p = dict(source=3, location=0, writers=[[3, 0], [2, 0]], passes=1)
+    p = dict(source=3, location=0, writers=[[3, 0], [2, 0]], passes=passes)
     other = dict(p, source=2, location=1, writers=[[2, 0], [1, 0]], passes=2, clip_feedback=True)
     if axis == "singleton":
         p["writers"] = [[2, 0]]
     elif axis == "temporal":
         other["temporal"] = 1
-    else:
+    elif axis != "skipped":
         p[axis] = "think" if axis == "rendering" else True
-    proposal, _ = sparrow_choices([other], [row(0, **p)], .05)
+    leader = row(0, **p)
+    if axis == "skipped":
+        leader.user_attrs["writer_stats"] = {"3.0": {"skipped": True}}
+    proposal, _ = sparrow_choices([other], [leader], .05)
     assert proposal["passes"] == 2 and proposal["clip_feedback"]
 
 
-def test_pass_comparison_after_journal_reload(monkeypatch, tmp_path):
+@pytest.mark.parametrize("collision", [False, True])
+def test_pass_comparison_after_journal_reload(monkeypatch, tmp_path, collision):
     import optuna
 
     def reopen():
@@ -251,21 +279,39 @@ def test_pass_comparison_after_journal_reload(monkeypatch, tmp_path):
         study.tell(trial, [score, .01])
 
     monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
+    compared = dict(leader, passes=1)
+    events = []
+
+    def apply(p):
+        events.append(p)
+        return str(first if collision and p == compared else p)
+
     session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, g=dict.fromkeys(range(4)),
-                 sparrow_sites=tuple(range(4)), apply=str, restore=lambda: None, sparrow_stats={})
+                 sparrow_sites=tuple(range(4)), apply=apply, restore=lambda: events.append("restore"),
+                 sparrow_stats={})
     propose = schedule.scheduler(session, None, 888, max_kld=.05, sparrow_trials=4)
     study = reopen()
     trial = study.ask()
     candidate = propose(trial)
-    assert candidate == dict(leader, passes=1)
+    assert (candidate == compared) != collision
     trial.set_user_attr("parameters", candidate)
     trial.set_user_attr("mean_kl", .01)
     study.tell(trial, [1., .01])
     saved = reopen().trials
     assert len(saved) == 4
-    assert saved[3].user_attrs["phase_reason"] == "pass_compare"
-    assert saved[3].user_attrs["sparrow_parent"] == 2
-    assert saved[3].user_attrs["digest"] == str(candidate)
+    attrs = saved[3].user_attrs
+    assert attrs["digest"] == str(candidate)
+    if collision:
+        assert events[:2] == [compared, "restore"]
+        assert attrs["phase_reason"] != "pass_compare"
+        assert "sparrow_parent" not in attrs
+        assert compared in attrs["rejected"]
+        events.clear()
+        propose(reopen().ask())
+        assert compared not in events
+    else:
+        assert attrs["phase_reason"] == "pass_compare"
+        assert attrs["sparrow_parent"] == 2
 
 
 @pytest.mark.parametrize("kl,principal,refine", [
@@ -276,3 +322,159 @@ def test_comparison_protocol_only_changes_affected_plans(kl, principal, refine):
     propose = NS(principal_plan="hash" if principal else None, sparrow_refinement=refine)
     protocol, _ = _search_plan(NS(), propose, kl=kl, paired=kl, applied=True, composition=False)
     assert bool(protocol & (1 << 81)) == bool(principal or refine)
+
+
+@pytest.mark.parametrize("axis", ["gate", "clip_feedback"])
+@pytest.mark.parametrize("prior", ["passes", "subset", "strength", "completed", "rejected"])
+def test_matched_comparisons_use_actual_recipe(axis, prior):
+    from lucid2.search.sampler import sparrow_choices
+
+    leader = row(2, .875, location=0, source=5)
+    p = leader.user_attrs["parameters"]
+    if axis == "gate":
+        target = dict(p, gate=0.)
+    else:
+        p.update(gate=0., passes=1, clip_feedback=True)
+        leader.user_attrs["sparrow_stats"] = {"feedback_clipped": 1}
+        target = {k: v for k, v in p.items() if k != axis}
+    previous = target.copy()
+    if prior == "passes":
+        previous.update(passes=3 - p["passes"])
+    elif prior == "subset":
+        previous.update(writers=p["writers"][:1], subset=p["writers"])
+    elif prior == "strength":
+        previous.update(strength=.75)
+    else:
+        previous.update(location=1)
+    history = [row(0, .5, **previous), leader]
+    if prior in ("completed", "rejected"):
+        history.insert(1, row(1, .25, **dict(p, strength=.75)))
+        if prior == "rejected":
+            history.pop(0)
+            leader.user_attrs["rejected"] = [previous]
+    proposal, _ = sparrow_choices([p], history, .05)
+    if prior in ("completed", "rejected"):
+        assert proposal != target
+    else:
+        assert proposal == target
+
+
+def test_other_pass_does_not_stall_matched_direction():
+    from lucid2.search.sampler import sparrow_choices
+
+    p = dict(location=0, source=5, gate=0., passes=1)
+    lower = row(0, .5, reference_weight=10., **p)
+    leader = row(1, .875, reference_weight=20., **p)
+    other = row(2, .25, reference_weight=10., **dict(p, passes=2))
+    proposal, _ = sparrow_choices([leader.user_attrs["parameters"]], [lower, leader, other], .05)
+    assert proposal and proposal["passes"] == 1 and proposal["reference_weight"] > 20.
+
+
+def test_stock_pruning_matches_native_recipe_after_last_move_is_removed():
+    from lucid2.search.sampler import proposal_key
+
+    native = dict(fit="principal", basis="stock", location=1, writers=[[0, 0]], strength=1.,
+                  output_mix=0., input_protection=0.)
+    full = dict(native, location=0, writers=[[1, 0], [0, 0]], reused_writers=[[1, 0]],
+                moves=[[1, 0, "input", 0, 1, .5]])
+    parent = Observation(0, dict(parameters=full, mean_kl=.01), .75, .2)
+    reduced, moved = schedule.stock_subsets([parent], .05)
+    assert proposal_key(reduced) == proposal_key(native)
+    assert proposal_key(moved) != proposal_key(dict(moved, moves=[]))
+    assert proposal_key(reduced) != proposal_key(dict(native, output_mix=.25))
+
+
+@pytest.mark.parametrize("passes", [1, 2])
+def test_direct_neighbor_also_drops_dependent_norm_feedback(passes):
+    from lucid2.search.sampler import sparrow_choices
+
+    leader = row(0, source=3, location=0, writers=[[3, 0], [2, 0]], passes=passes)
+    neighbor = dict(leader.user_attrs["parameters"], writers=[[2, 0], [1, 0]], source=2,
+                    location=1, passes=2, clip_feedback=True, post_norm=True)
+    proposal, _ = sparrow_choices([neighbor], [leader], .05)
+    assert proposal["passes"] == passes
+    assert "clip_feedback" not in proposal and "post_norm" not in proposal
+    assert neighbor["post_norm"] and neighbor["clip_feedback"]
+
+
+def test_stock_history_metadata_does_not_split_equivalent_proposals():
+    from lucid2.search.sampler import proposal_key
+
+    native = dict(fit="principal", basis="stock", writers=[[1, 1]], strength=1.)
+    retained = dict(native, branch_gain=1., reused_writers=[[1, 1]])
+    assert proposal_key(retained) == proposal_key(native)
+    assert proposal_key(dict(retained, branch_gain=1.1)) != proposal_key(native)
+
+
+@pytest.mark.parametrize("principal,tokens", [(False, 0), (True, 0), (False, 4), (True, 4)])
+@pytest.mark.parametrize("kl", [True, False])
+def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
+    from lucid2.search.study import _search_plan
+    propose = NS(principal_plan="hash" if principal else None, sparrow_trials=tokens)
+    protocol, _ = _search_plan(NS(), propose, kl=kl, paired=kl, applied=True, composition=False)
+    assert bool(protocol & (1 << 82)) == bool(principal or tokens)
+
+
+@pytest.mark.parametrize("fit", ["principal", "sparrow"])
+def test_complementary_first_donor_only_scheduled_once_per_gain(fit):
+    trials = []
+    for n, hits in enumerate(([0, 1, 2], [2, 3], [1])):
+        attrs = row(n, fit=fit if n == 0 else "joint", writers=[[n, 0]]).user_attrs
+        attrs.update(hit_indices=hits, matches=len(hits))
+        trials.append(NS(number=n, values=[len(hits)/8, .01], user_attrs=attrs))
+    specs = list(composition._additive(trials, [dict(trial=0, matches=3)], .05))
+    keys = [composition._identity(p["composition"]) for p in specs]
+    assert len(keys) == len(set(keys))
+    assert specs[0]["composition"]["donor_trial"] == 1
+    assert {p["composition"]["donor_trial"] for p in specs if p["composition"]["anchor_trial"] == 0} == {1, 2}
+
+
+@pytest.mark.parametrize("passes", [1, 2])
+@pytest.mark.parametrize("feedback", [False, True])
+def test_backfit_proposals_validate_across_window_sizes_and_skipped_writers(passes, feedback):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import sparrow_choices
+
+    sites = tuple(range(12))
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, g=dict.fromkeys(sites),
+                 sparrow_sites=sites, sparrow_norms={(0, 0): True})
+
+    def window(span, count, clipped):
+        p = dict(fit="sparrow", source=sites[-1], location=span, span=span, passes=count,
+                 writers=sparrow.window(sites, sites[-1], span), gate=.3, strength=1.,
+                 reference_weight=10., ridge=.01)
+        if clipped and span > 1:
+            p["clip_feedback"] = True
+            if span == len(sites):
+                p["post_norm"] = True
+        sparrow.validate(session, p)
+        return p
+
+    catalog = [window(n, 2 if n > 1 else 1, True) for n in range(1, len(sites) + 1)]
+    for span in range(2, len(sites) + 1):
+        leader = row(0, **window(span, passes, feedback))
+        p = leader.user_attrs["parameters"]
+        for skipped in range(span + 1):
+            leader.user_attrs["writer_stats"] = {
+                f"{i}.{j}": {"skipped": True} for i, j in p["writers"][:skipped]
+            }
+            for subset in sparrow_refine._subsets(leader, session):
+                sparrow.validate(session, subset)
+                assert 0 < len(subset["writers"]) < span - skipped
+            history = [leader, NS(user_attrs=dict(phase_reason="writer_prune"))]
+            move = sparrow_refine.refine([leader], history, .05, session=session)
+            if span - skipped >= 2:
+                assert move == (dict(p, passes=3-passes), 0, "pass_compare")
+                history[-1].user_attrs["rejected"] = [move[0]]
+                fallback = sparrow_refine.refine([leader], history, .05, session=session)
+                assert fallback and fallback[2] == "writer_prune"
+            else:
+                assert move is None
+            for other in catalog:
+                if other["span"] == span:
+                    continue
+                neighbor, _ = sparrow_choices([other], [leader], .05)
+                overlap = set(map(tuple, p["writers"][skipped:])) & set(map(tuple, other["writers"]))
+                assert bool(neighbor) == bool(overlap)
+                if neighbor:
+                    sparrow.validate(session, neighbor)

@@ -596,16 +596,17 @@ def _recover_pruning(done, limit, tried):
 def _ordered_subsets(t, session, votes, *, require_evidence=False):
     active = deployed_sites(t.user_attrs)
     options = []
-    informed = False
+    has_loss = False
     for q in _subsets(t, session):
         removed = frozenset(active.difference(map(tuple, q["writers"])))
-        informed |= votes[removed] != 0
+        has_loss |= votes[removed] < 0
         if votes[removed] > -2:
             options.append((votes[removed], q))
-    if require_evidence and not informed:
-        return
-    for _, q in sorted(options, key=lambda pair: -pair[0]):
-        yield q
+    for score, q in sorted(options, key=lambda pair: -pair[0]):
+        # A spent or invalid winning omission cannot promote the next
+        # arbitrary subset. A neutral move can still avoid a measured loss.
+        if not require_evidence or score > 0 or (score == 0 and has_loss):
+            yield q
 
 
 def refine(done, history, limit, *, session=None, plan=()):

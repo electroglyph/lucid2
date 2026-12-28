@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.2
+
+- Keep SPARROW gate, feedback and local direction comparisons specific to the tested settings. Transfer backfit passes and clipping only between compatible multiwriter fits.
+- Keep the pass comparison turn when a favored writer omission was already attempted or is unavailable.
+- Skip equivalent stock Principal fits reached by pruning or catalog exploration.
+- Use a fresh directory for studies with Principal proposals or SPARROW trials. Resume affected journals with the original release.
+
 ## 0.20.1
 
 - Keep unrelated or tied writer omissions from delaying SPARROW pass comparisons. Preserve a winning one-pass fit and its clipping rule on compatible neighboring windows.

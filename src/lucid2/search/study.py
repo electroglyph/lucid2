@@ -329,6 +329,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(kl or getattr(propose, "principal_plan", None), 80)  # Allocation and Principal comparisons.
     enable(getattr(propose, "principal_plan", None) or getattr(propose, "sparrow_refinement", 0),
            81)  # Stock direction identity and matched SPARROW comparisons.
+    enable(getattr(propose, "principal_plan", None) or getattr(propose, "sparrow_trials", 0),
+           82)  # Recipe identity, omission rotation and neighbor feedback.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.

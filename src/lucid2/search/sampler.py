@@ -77,8 +77,15 @@ def proposal_key(p):
 
     canonical = normalize(fit_parameters(p))
     if p.get("fit") == "principal" and p.get("basis") == "stock" and p.get("writers"):
-        # A catalog endpoint and a direction probe can reach the same fit.
-        canonical.pop("location", None)
+        # A catalog window, a pruned subset and a direction probe can
+        # describe the same solve. Keep provenance in the journal only.
+        for key in ("location", "subset", "reused_writers"):
+            canonical.pop(key, None)
+        if not canonical.get("moves"):
+            canonical.pop("moves", None)
+        for key, default in (("branch_gain", 1.), ("output_mix", 0.)):
+            if canonical.get(key) == default:
+                del canonical[key]
     if "companion" in p:
         canonical["companion"] = normalize(p["companion"])
     return json.dumps(canonical, sort_keys=True)
@@ -432,6 +439,8 @@ def _sparrow_direction(leader, rows, limit):
     from math import sqrt
 
     p = leader.user_attrs["parameters"]
+    family = token_family(p)
+    rows = [t for t in rows if token_family(t.user_attrs["parameters"]) == family]
     if len(rows) > 2 and rows[-1] is not leader:
         return None  # Return stalled windows to the GP.
     space = space_for("sparrow", 1)
@@ -492,14 +501,14 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
     attempted = Counter()
     full_attempts = set()
     totals = Counter()
-    failed = set()
+    tried = {proposal_key(t.user_attrs["parameters"]) for t in history}
     # Only completed observations have normalized rewards. Replay rejections
     # in journal order so a later improvement can clear earlier stalls.
     completed = {t.number: t for t in history} if attempts is not None else None
     for entry in history if attempts is None else attempts:
         for rejected in entry.user_attrs.get("rejected", ()):
             if rejected["fit"] == "sparrow" and "parent" not in rejected:
-                failed.add(proposal_key(rejected))
+                tried.add(proposal_key(rejected))
                 loc = window_key(rejected)
                 if "subset" not in rejected:
                     full_attempts.add(loc)
@@ -541,27 +550,25 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         rows = [t for t in history if window_key(t.user_attrs["parameters"]) == loc]
         leader = best[loc]
         p = leader.user_attrs["parameters"]
-        # Rejected matches have no score. Skip them before deciding whether
-        # to compare clipping, follow a direction or explore a neighbor.
-        if (len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2
-                and p.get("gate") and not any(t.user_attrs["parameters"]["gate"] == 0 for t in rows)):
+        # Compare exact recipes across locations. Another pass count or
+        # retained subset at this location cannot answer the same question.
+        if len(rows) > 1 and rows[-1] is leader and p.get("passes") == 2 and p.get("gate"):
             opened = relaxed_gate(p, history, limit)
-            if proposal_key(opened) not in failed:
+            if proposal_key(opened) not in tried:
                 matched = opened
         # A post-normalization solve can change the deployed edit even
         # when it avoids every cap. Keep the direct solve in competition.
         feedback = leader.user_attrs.get("sparrow_stats") or {}
         if (matched is None and not p.get("temporal") and p.get("clip_feedback")
-                and (feedback.get("feedback_clipped") or feedback.get("post_norm_writers"))
-                and all(t.user_attrs["parameters"].get("clip_feedback") for t in rows)):
+                and (feedback.get("feedback_clipped") or feedback.get("post_norm_writers"))):
             alternative = {k: v for k, v in p.items() if k not in ("clip_feedback", "post_norm")}
-            if proposal_key(alternative) not in failed:
+            if proposal_key(alternative) not in tried:
                 matched = alternative
         if matched is None:
             step = _sparrow_direction(leader, rows, limit)
             # Policy 4 routes matched increases through strength_step, where
             # plateaus, KL brackets and deployment retries are checked together.
-            if (step is not None and proposal_key(step) not in failed
+            if (step is not None and proposal_key(step) not in tried
                     and not (managed_strength and step["strength"] > p["strength"])):
                 matched = step
         # Let regular coverage explore new depths. Probe a neighbor when
@@ -606,14 +613,14 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
             if "window_limit" in neighbor and "window_limit" in anchor:
                 keys += ("window_limit", "column_fraction", "layer_axes")
             matched = {**neighbor, **{k: anchor[k] for k in keys if k in anchor}}
-            # Carry a measured one-pass solve to compatible multiwriter
-            # neighbors only. Single writers default to one pass anyway.
-            one_pass = (anchor.get("passes") == 1 and len(anchor["writers"]) > 1
-                        and len(neighbor["writers"]) > 1 and full_token(anchor) and full_token(neighbor))
-            if one_pass:
-                matched["passes"] = 1
-            if (one_pass or anchor.get("passes") == 2) and not anchor.get("clip_feedback"):
-                matched.pop("clip_feedback", None)
+            # Single deployed writers provide no evidence about backfit
+            # passes or clipping between writers.
+            if (anchor.get("passes") in (1, 2) and len(center) > 1 and len(neighbor["writers"]) > 1
+                    and full_token(anchor) and full_token(neighbor)):
+                matched["passes"] = anchor["passes"]
+                if not anchor.get("clip_feedback"):
+                    matched.pop("clip_feedback", None)
+                    matched.pop("post_norm", None)
 
     # Retry different windows on collisions, including previously unseen targets.
     by_location = {p["location"]: p for p in choices}
