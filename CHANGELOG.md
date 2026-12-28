@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.8
+
+- Resumed studies can lower base and additive refinement totals to the attempts already used in each phase. Interrupted attempts retain their original allocation. Paired finalist selection is unchanged.
+
 ## 0.21.7
 
 - Search now recognizes single-GGUF Hub snapshots and preserves filenames on cache symlinks. Local search, chat and compact edit restoration also accept directories containing a standalone GGUF.

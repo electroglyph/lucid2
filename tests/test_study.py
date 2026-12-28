@@ -48,7 +48,7 @@ def test_resume_extension_and_tie(tmp_path):
     assert m.edit is None
     with pytest.raises(ValueError, match="Incompatible"):
         run(tmp_path, m, 3, "b")
-    with pytest.raises(ValueError, match="increase"):
+    with pytest.raises(ValueError, match="3 base attempts"):
         run(tmp_path, m, 2)
     with FileLock(str(tmp_path / "s3.journal.runner")), pytest.raises(Timeout):
         run(tmp_path, m, 3)
@@ -531,8 +531,8 @@ def test_audit_replay_and_pruning_boundaries(tmp_path):
         assert study.ranking(path)["states"] == {0: "PRUNED"}
         with pytest.raises(ValueError, match="screened"):
             study.ranking(path, screened=1)
-        with pytest.raises(ValueError, match="increase"):
-            audit_study(path, budget=1)
+        assert audit_study(path, budget=1, applied=applied) is None
+        assert study.ranking(path)["budget"] == 1
 
 
 def test_legacy_and_uninitialized_multiobjective_journals(tmp_path):
@@ -937,7 +937,7 @@ def test_progress_for_an_applied_edit_with_no_optional_labels(tmp_path, phase):
     assert model.edit is None
 
 
-@pytest.mark.parametrize("invalid", ["budget", "refinement", "panel"])
+@pytest.mark.parametrize("invalid", ["budget", "panel"])
 def test_invalid_resume_cannot_attach_new_metadata_or_holdout(tmp_path, invalid):
     panel = ComplianceScorer([{"text": "synthetic", "keywords": ["yes"]}])
     existing = {"budget": 2, "refinement_trials": 4}
@@ -953,9 +953,7 @@ def test_invalid_resume_cannot_attach_new_metadata_or_holdout(tmp_path, invalid)
     )
     if invalid == "budget":
         request["budget"] = 1
-    elif invalid == "refinement":
-        request["refinement_trials"] = 3
-    with pytest.raises(ValueError, match="increase|held-out"):
+    with pytest.raises(ValueError, match="2 base attempts|held-out"):
         audit_study(tmp_path, **request)
     assert journal.read_bytes() == before
 
@@ -1194,3 +1192,65 @@ def test_boundary_and_finalist_protocol_scope(paired, sparrow):
     protocol, _ = _search_plan(SimpleNamespace(), proposal, kl=True, applied=False,
                                composition=False, paired=paired)
     assert bool(protocol & (1 << 75)) == (paired or sparrow)
+
+
+def test_shorten_base_after_interruption_keeps_sparrow_allocation(tmp_path):
+    from lucid2.search.study import _open_study, ranking
+
+    seen = []
+
+    def propose(t):
+        seen.append(t.user_attrs["sparrow_attempt"])
+        if t.number == 1:
+            raise KeyboardInterrupt
+        return {"n": t.number}
+
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 3
+    with pytest.raises(KeyboardInterrupt):
+        audit_study(tmp_path, propose=propose, budget=6)
+    # Before the crash the next slot was base. At a 2:3 ratio it would be SPARROW.
+    _open_study(tmp_path).ask()
+    journal = tmp_path / "s3.journal"
+    before = journal.read_bytes()
+    with pytest.raises(ValueError, match="2 base attempts"):
+        audit_study(tmp_path, propose=propose, budget=1)
+    assert journal.read_bytes() == before
+    audit_study(tmp_path, propose=propose, budget=2)
+    report = ranking(tmp_path)
+    assert seen == [True, False, True, True]
+    assert report["budget"] == report["attempts"] == 5
+    assert report["states"][2] == "FAIL"
+    assert report["sparrow_trials"] == 3
+
+
+def test_shorten_unused_refinement_budget(tmp_path):
+    from lucid2.search.study import ranking
+
+    audit_study(tmp_path, refinement_trials=4)
+    audit_study(tmp_path, refinement_trials=0)
+    assert ranking(tmp_path)["refinement_trials"] == 0
+
+
+def test_shortened_base_continues_only_remaining_attempts(tmp_path):
+    from lucid2.search.study import ranking
+
+    seen = []
+
+    def propose(t):
+        seen.append(t.number)
+        if t.number == 2:
+            raise KeyboardInterrupt
+        return {"n": t.number}
+
+    with pytest.raises(KeyboardInterrupt):
+        audit_study(tmp_path, budget=10, propose=propose)
+    before = ranking(tmp_path)
+    audit_study(tmp_path, budget=4, propose=propose)
+    after = ranking(tmp_path)
+    assert seen == [0, 1, 2, 3]
+    assert after["budget"] == after["attempts"] == 4
+    assert before["study"] == after["study"]
+    assert [r for r in after["trials"] if r["trial"] < 3] == before["trials"]
+    audit_study(tmp_path, budget=5, propose=propose)
+    assert seen == [0, 1, 2, 3, 4]

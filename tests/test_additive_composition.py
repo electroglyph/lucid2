@@ -237,7 +237,7 @@ def test_independent_budget_and_backtracking(tmp_path, monkeypatch, crossover):
     assert report["refinement_attempts"] == 2
     assert report["budget"] == 3 and report["refinement_trials"] == 2
     assert session.edit is None
-    with pytest.raises(ValueError, match="increase"):
+    with pytest.raises(ValueError, match="2 refinement attempts"):
         run(3, 1)
     with pytest.raises(ValueError, match="nonnegative"):
         run(3, -1)
@@ -2157,3 +2157,28 @@ def test_composition_reuses_screening_kl_miss_on_resume(tmp_path, monkeypatch):
     assert probes[0] == dict(gain=1., digest="rounded", mean_kl=.15, reused=True)
     assert probes[1]["gain"] == .5 and not probes[1].get("reused")
     assert session.edit is None
+
+
+def test_shortened_search_still_runs_paired_finalists(tmp_path, monkeypatch):
+    from lucid2.search.study import _open_study, ranking
+
+    session, run = _composition_run(tmp_path, monkeypatch, False)
+    run(2, 0)
+    saved = ranking(tmp_path)
+    study = _open_study(tmp_path)
+    study.set_user_attr("budget", 8)
+    study.set_user_attr("refinement_trials", 6)
+    study.set_user_attr("refinement_trial", 2)
+    study.ask()
+    journal = tmp_path / "s3.journal"
+    before = journal.read_bytes()
+    with pytest.raises(ValueError, match="1 refinement attempt"):
+        run(2, 0)
+    assert journal.read_bytes() == before
+    winner = run(2, 2)
+    report = ranking(tmp_path)
+    assert report["states"][2] == "FAIL"
+    assert report["refinement_attempts"] == 2
+    assert report["selection"]["winner"] == winner.number
+    assert report["finalist_config"] == saved["finalist_config"]
+    assert report["trials"][0]["final"]["draws"] == 2

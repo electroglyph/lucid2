@@ -52,6 +52,53 @@ def _next_sparrow(total, token_budget, started, token_used, base_stopped):
     )
 
 
+def _resume_attempts(history, attrs, base_budget, token_budget, refinement_budget):
+    """Charge opened attempts to their original phases before changing the journal."""
+    from optuna.trial import TrialState
+
+    base = tokens = refined = completed_base = 0
+    interrupted = []
+    for trial in history:
+        if trial.state == TrialState.WAITING:
+            continue
+        data = trial.user_attrs
+        composition = data.get("phase") == "composition"
+        token = token_budget > 0 and sparrow_attempt(trial)
+        if trial.state == TrialState.RUNNING:
+            # Optuna may have opened a trial just before the process stopped.
+            marker = None
+            if "phase" not in data:
+                if trial.number == attrs.get("refinement_trial"):
+                    composition = True
+                    marker = ("phase", "composition")
+                elif token_budget and "sparrow_attempt" not in data:
+                    stopped = attrs.get("early_stop", {}).get("completed") == completed_base
+                    token = _next_sparrow(
+                        attrs.get("budget", base_budget + token_budget), token_budget,
+                        base + tokens, tokens,
+                        stopped or _base_exhausted(history[:trial.number]),
+                    )
+                    marker = ("sparrow_attempt", token)
+            interrupted.append((trial, marker))
+        if composition:
+            refined += 1
+        elif token:
+            tokens += 1
+        else:
+            base += 1
+            completed_base += trial.state == TrialState.COMPLETE
+
+    for name, limit, spent in (
+        ("base", base_budget, base),
+        ("refinement", refinement_budget, refined),
+    ):
+        if limit < spent:
+            raise ValueError(
+                f"Already used {spent} {name} attempts. Increase the {name} budget to at least {spent}."
+            )
+    return interrupted
+
+
 def validate_trial_count(value, *, sparrow=False):
     if type(value) is not int or value < 0:
         raise ValueError("Base trial budget (n_trials) must be a nonnegative integer")
@@ -727,10 +774,11 @@ def run_study(
         # Validate the complete resume request before writing any attributes.
         if attrs.get("recovered_budget", budget) != budget:
             raise ValueError("Recovered progress cannot extend base screening")
-        if requested_refinements < attrs.get("refinement_trials", 0):
-            raise ValueError("A resumed refinement budget can only increase")
-        if budget < attrs.get("budget", 0):
-            raise ValueError("A resumed budget can only increase")
+        previous_budget = attrs.get("budget", budget)
+        interrupted = _resume_attempts(
+            study.get_trials(deepcopy=False), attrs, budget - token_budget,
+            token_budget, requested_refinements,
+        )
         if finalists is not None:
             finalists.check_resume(attrs.get("paired_v1"))
         panel_id = holdout.fingerprint(held_out) if held_out is not None else None
@@ -777,29 +825,9 @@ def run_study(
             study = _open_study(directory, sampler=sampler)
             attrs = study.user_attrs
         study._lucid2_journal = path
-        # A process can die between Optuna opening a trial and objective
-        # entry. Recover its allocation before an extension changes the ratio.
-        previous_budget = attrs.get("budget", budget)
-        for trial in study.get_trials(states=(TrialState.RUNNING,)):
-            if trial.number == attrs.get("refinement_trial") and "phase" not in trial.user_attrs:
-                optuna.trial.Trial(study, trial._trial_id).set_user_attr("phase", "composition")
-            elif token_budget and "sparrow_attempt" not in trial.user_attrs and "phase" not in trial.user_attrs:
-                prior = [
-                    t for t in study.get_trials(deepcopy=False)
-                    if t.number < trial.number and t.state.is_finished()
-                    and t.user_attrs.get("phase") != "composition"
-                ]
-                used = sum(map(sparrow_attempt, prior))
-                if used < token_budget:
-                    stopped_at = attrs.get("early_stop", {}).get("completed")
-                    completed_base = sum(
-                        t.state == TrialState.COMPLETE and not sparrow_attempt(t) for t in prior
-                    )
-                    token = _next_sparrow(
-                        previous_budget, token_budget, len(prior), used,
-                        _base_exhausted(prior) or stopped_at == completed_base,
-                    )
-                    optuna.trial.Trial(study, trial._trial_id).set_user_attr("sparrow_attempt", token)
+        for trial, marker in interrupted:
+            if marker:
+                optuna.trial.Trial(study, trial._trial_id).set_user_attr(*marker)
             study.tell(trial.number, state=TrialState.FAIL)
         study.set_user_attr("budget", budget)
         if recovery is not None and diagnostics is not None:
@@ -821,7 +849,7 @@ def run_study(
             for t in attempts_so_far
         )
         token_used = sum(map(sparrow_attempt, attempts_so_far))
-        exhausted = budget == previous_budget and _base_exhausted(attempts_so_far)
+        exhausted = budget <= previous_budget and _base_exhausted(attempts_so_far)
         del attempts_so_far
         measure_kl = None
         if applied:

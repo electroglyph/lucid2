@@ -112,7 +112,7 @@ Base search, SPARROW and additive refinement share rejected KL measurements for 
 
 Each search can probe an unscreened window that overlaps the other search’s best KL-eligible writer set. Similarity is the number of shared layer and slot pairs divided by the number of distinct pairs across both windows. Coverage probes preserve the planned fit. Between coverage turns, a stalled search can probe another fit when no local step is pending. Each receiving fit borrows at most once per leader trial. The receiving fit supplies all parameters. A previously rejected recipe is skipped before choosing the closest window, so the next overlap remains available. A probe leaves the coverage cursor in place.
 
-On resume, repeat the SPARROW count. Interrupted screening attempts count toward their original method. If base search exhausted distinct edits, resuming the same budget finishes any remaining SPARROW attempts. Increasing the base budget allows another base search attempt. The base and additive budgets are cumulative and can increase independently. Use a fresh directory for a different SPARROW count, changed mode or writer plan, or a study from the previous scheduler. For manual replay, see [export and recovery](/export#replay-a-sparrow-edit).
+On resume, repeat the SPARROW count. Interrupted screening attempts count toward their original method. If base search exhausted distinct edits, resuming the same budget finishes any remaining SPARROW attempts. Increasing the base budget allows another base search attempt. You can raise or lower the base and additive totals independently. Each total must cover all attempts already opened in that phase, including pruned, failed and interrupted trials. Setting the base total to the number already used leaves the remaining SPARROW attempts, additive refinement and paired finalists in place. Use a fresh directory for a different SPARROW count, changed mode or writer plan, or a study from the previous scheduler. For manual replay, see [export and recovery](/export#replay-a-sparrow-edit).
 
 ### Window selection
 
@@ -343,7 +343,7 @@ For example, suppose a parent matches 15 rows at KL 0.06. A fold with 15 matches
 
 ## Additive refinement
 
-Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **20** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, the base and additive budgets include previous attempts and can increase independently. Keep the SPARROW allocation fixed.
+Use `lucid2 run ./model --trials 45 --refinement-trials 20` or `realign("./model", n_trials=45, refinement_trials=20)` for 45 base trials and up to 20 additional attempts. The extra budget defaults to **20** with every preset. HF Jobs accepts the same flag. In the GUI use **Additional refinement trials**. Zero disables this phase. On resume, each total must cover the previous attempts in its own phase. Keep the SPARROW allocation fixed.
 
 With a pool, Lucid2 rotates through answer folding, principal moves and whole-edit addition, skipping unavailable families. Without a pool, principal moves and whole-edit addition alternate, starting with principal moves. Each attempt uses the same KL limit and scoring objective.
 

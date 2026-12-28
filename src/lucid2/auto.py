@@ -101,6 +101,8 @@ def realign(
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
     resume_only requires an existing journal. Upload retries must match the original request.
+    On resume, n_trials and refinement_trials can be reduced to the attempts
+    already used in each phase. Keep sparrow_trials unchanged.
     n_trials is the base budget. n_startup_trials overrides settings.startup within it.
     SPARROW interleaves with base search when enabled, with 100 attempts by default. sparrow_trials
     overrides settings.sparrow_trials and the switch. Zero disables SPARROW.
