@@ -324,6 +324,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         if active:
             bits.update(positions)
 
+    enable(paired and getattr(propose, "sparrow_refinement", False), 76)  # Matched pilot panels.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.

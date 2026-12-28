@@ -6,7 +6,8 @@ from dataclasses import replace
 from math import exp, isfinite, isqrt, sqrt
 
 from .balance import (
-    deployed_sites, fit_parameters, observations, omission_evidence, prune_pairs, relaxed_gate, screening_rank,
+    deployed_sites, fit_parameters, limited_writer, observations, omission_evidence, prune_pairs,
+    relaxed_gate, screening_rank,
 )
 from .finalists import Finalists, select
 from .sampler import proposal_key
@@ -527,8 +528,12 @@ def _boundary_parent(rows, measured, limit):
     # Give the strongest repeatable edit a matched comparison, independently
     # of the balance ranking used for ordinary optimizer turns.
     best = min(paired or eligible, key=lambda t: (-t.score, t.user_attrs["mean_kl"], t.number))
-    if ("window_limit" in best.user_attrs["parameters"]
-            and (best.user_attrs.get("sparrow_stats") or {}).get("feedback_clipped")):
+    attrs = best.user_attrs
+    if "window_limit" not in attrs["parameters"]:
+        return None
+    if attrs.get("writer_stats"):
+        return best if limited_writer(attrs) else None
+    if (attrs.get("sparrow_stats") or {}).get("feedback_clipped"):
         return best
     return None
 
@@ -575,6 +580,7 @@ def refine(done, history, limit, *, session=None, plan=()):
                 for r in t.user_attrs.get("sparrow_pilot", ())}
     rows = [replace(t, score=measured.get(t.number, t.score)) for t in done]
     by_id = {t.number: t for t in rows}
+    screening = {t.number: t for t in done}
     tried = {proposal_key(p) for t in history for p in (
         t.user_attrs.get("parameters"), *t.user_attrs.get("rejected", ())) if p}
     if recovery := _recover_pruning(done, limit, tried):
@@ -595,21 +601,40 @@ def refine(done, history, limit, *, session=None, plan=()):
         # Discount repeatedly visited parents without forcing a sweep of weak fits.
         return -t.value / sqrt(1 + visits[t.number] / sqrt(len(rows))), t.number
 
-    slide_sources = {t.user_attrs["parameters"].get("source") for t in rows
-                     if "slide" in t.user_attrs["parameters"]}
+    # Priority can use individual pilot results. A matched comparison needs
+    # a common panel for every observation, including strength plateau checks.
+    slide_groups = {}
+    for t in rows:
+        p = t.user_attrs["parameters"]
+        if "parent" not in p:
+            key = proposal_key({k: v for k, v in p.items() if k not in ("slide", "strength")})
+            slide_groups.setdefault(key, []).append(t)
+    panels = {}
+    for group in slide_groups.values():
+        if not any("slide" in r.user_attrs["parameters"] for r in group):
+            continue
+        if not all(r.number in measured for r in group):
+            group = [screening[r.number] for r in group]
+        for r in group:
+            panels[r.number] = r, group
+
     for t in sorted(rows, key=priority):
         p = t.user_attrs["parameters"]
-        if t.score <= 0 or p["fit"] != "sparrow":
+        if p["fit"] != "sparrow":
             continue
         if "parent" in p:
-            parent = by_id.get(p["parent"])
-            if (parent and parent.user_attrs["mean_kl"] < limit and t.score >= parent.score
-                    and (session is None or getattr(session, "memory", None))):
-                groups["memory_gain"].append((t, _memory(t, parent, limit)))
+            panel = by_id if t.number in measured and p["parent"] in measured else screening
+            child, parent = panel[t.number], panel.get(p["parent"])
+            if (parent and parent.user_attrs["mean_kl"] < limit and child.score > 0
+                    and child.score >= parent.score and (session is None or getattr(session, "memory", None))):
+                groups["memory_gain"].append((child, _memory(child, parent, limit)))
         elif t.user_attrs["mean_kl"] < limit:
-            if p.get("source") in slide_sources:
-                groups["slide_step"].append((t, _slide(t, rows, limit)))
-            groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
+            if t.number in panels:
+                anchor, peers = panels[t.number]
+                if anchor.score > 0:
+                    groups["slide_step"].append((anchor, _slide(anchor, peers, limit)))
+            if t.score > 0:
+                groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))
     for kind in sorted(groups, key=counts.__getitem__):
         for t, moves in groups[kind]:
             for q in moves:

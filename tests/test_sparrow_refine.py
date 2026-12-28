@@ -153,3 +153,57 @@ def test_boundary_mixed_move_from_feed_forward_keeps_discovered_order():
     assert kind == "boundary_mixed" and q == dict(mixed, subset=full)
     row.user_attrs["parameters"] = mixed
     assert refine([row], [row], .01, plan=[mixed])[2] == "window_limit"
+
+
+def test_slide_moves_compare_like_panels_even_after_partial_pilot():
+    from lucid2.search.sparrow_refine import refine
+
+    a, b = obs(0, .9, slide=.5), obs(1, .8, slide=1.)
+    rows = [a, b]
+    evidence = [dict(trial=0, matches=60, draws=100)]
+    b.user_attrs["sparrow_pilot"] = evidence
+    assert refine(rows, rows, .01)[1:] == (0, "slide_step")
+    evidence.append(dict(trial=1, matches=70, draws=100))
+    assert refine(rows, rows, .01)[1:] == (1, "slide_step")
+
+
+def test_partial_pilot_cannot_create_a_capped_plateau():
+    from lucid2.search.sparrow_refine import refine
+
+    rows = [capped(0, .8, .2, slide=.5), capped(1, .9, .2, slide=1.)]
+    rows[1].user_attrs["sparrow_pilot"] = [dict(trial=1, matches=80, draws=100)]
+    assert refine(rows, rows, .01)[1:] == (1, "slide_step")
+
+
+def test_memory_gain_needs_comparable_evidence():
+    from lucid2.search.sparrow_refine import refine
+
+    rows = [obs(0, .9), obs(1, .8, parent=0, read=.6, write=.2, balance=0.)]
+    evidence = [dict(trial=0, matches=60, draws=100)]
+    rows[1].user_attrs["sparrow_pilot"] = evidence
+    assert refine(rows, rows, .01)[2] == "writer_prune"
+    evidence.append(dict(trial=1, matches=70, draws=100))
+    assert refine(rows, rows, .01)[2] == "memory_gain"
+
+
+def test_sparse_cap_move_requires_a_deployed_limit():
+    from lucid2.search.sparrow_refine import refine
+
+    row = capped(0, .9, .2)
+    p = row.user_attrs["parameters"]
+    row.user_attrs["sparrow_stats"]["feedback_clipped"] = 0
+    row.user_attrs["writer_stats"] = {"4.0": dict(cap_adjusted=True), "3.0": dict(clipped=False)}
+    assert refine([row], [row], .01, plan=[p])[2] == "window_limit"
+    row.user_attrs["writer_stats"]["4.0"]["skipped"] = "unchanged"
+    row.user_attrs["sparrow_stats"]["feedback_clipped"] = 1
+    assert refine([row], [row], .01, plan=[p]) is None
+
+
+def test_unrelated_screening_rows_do_not_suppress_paired_slide_evidence():
+    from lucid2.search.sparrow_refine import refine
+
+    rows = [obs(0, .9, slide=.5), obs(1, .8, slide=1.), obs(2, .7, slide=.5, gate=.2)]
+    rows[-1].user_attrs["sparrow_pilot"] = [
+        dict(trial=0, matches=60, draws=100), dict(trial=1, matches=70, draws=100)]
+    assert refine(rows, rows, .01)[1:] == (1, "slide_step")
+    assert [r.score for r in rows] == [.9, .8, .7]

@@ -67,6 +67,14 @@ def fit_parameters(p):
     return p
 
 
+def limited_writer(attrs):
+    """A deployed writer can reach the cap during fitting or storage projection."""
+    return any(
+        (w.get("clipped") or w.get("cap_adjusted")) and not w.get("skipped")
+        for w in attrs.get("writer_stats", {}).values()
+    )
+
+
 def deployed_sites(attrs):
     """Residual sites contributing to a screened edit, before composition."""
     p = attrs["parameters"]

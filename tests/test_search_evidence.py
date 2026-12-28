@@ -327,3 +327,13 @@ def test_encoded_cap_policy_changes_only_kl_studies_with_regression_limits():
             protocol, _ = _search_plan(NS(), NS(update_limit=enabled), kl=kl,
                                        applied=True, composition=False, paired=kl)
             assert bool(protocol & (1 << 69)) == (kl and enabled)
+
+
+def test_matched_panel_protocol_is_scoped_to_paired_sparrow_refinement():
+    from lucid2.search.study import _search_plan
+
+    for paired in (False, True):
+        for enabled in (False, True):
+            protocol, _ = _search_plan(NS(), NS(sparrow_refinement=enabled), kl=True,
+                                       applied=True, composition=False, paired=paired)
+            assert bool(protocol & (1 << 76)) == (paired and enabled)

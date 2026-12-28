@@ -12,7 +12,8 @@ from ..modifiers.shared_subspace_steering import (
     DEFAULT_UPDATE_LIMIT, MAX_UPDATE_LIMIT, MIN_UPDATE_LIMIT,
 )
 from .balance import (
-    Observation, confidence, deployed_sites, fit_parameters, observations, relaxed_gate, screening_rank, uncertainty,
+    Observation, confidence, deployed_sites, fit_parameters, limited_writer, observations, relaxed_gate,
+    screening_rank, uncertainty,
 )
 from .kld import MIN_GAIN, retry_scale, same_deployment
 
@@ -714,14 +715,6 @@ def _readout_retries(p, base, limit, probes, check):
         p = reduced(retry_scale(probes, scale, same_at))
 
 
-def _limited_writer(attrs):
-    """A deployed writer can reach the cap during fitting or storage projection."""
-    return any(
-        (w.get("clipped") or w.get("cap_adjusted")) and not w.get("skipped")
-        for w in attrs.get("writer_stats", {}).values()
-    )
-
-
 def clear_leader(done, limit):
     """Give each competing fit one vote, even when sampled very unevenly."""
     eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
@@ -759,7 +752,7 @@ def leader_step(done, limit, *, probe=False):
     p = attrs["parameters"]
     if "strength" not in p:
         return None
-    if _limited_writer(attrs):
+    if limited_writer(attrs):
         if p["fit"] != "sparrow":
             return None
         active = [w for w in attrs["writer_stats"].values() if not w.get("skipped")]
@@ -799,7 +792,7 @@ def regression_probe(done, plan, limit, tried):
     matches = attrs.get("matches", 0)
     if (p["fit"] != "regression" or "update_limit" not in p
             or "parent" in p or "companion" in p or not matches or leader.score <= 0
-            or not _limited_writer(attrs)):
+            or not limited_writer(attrs)):
         return None
 
     extended = round(matches / leader.score) - matches <= 1
@@ -885,7 +878,7 @@ def update_limit_probe(done, history, max_kld):
             and t.user_attrs["parameters"].get("update_limit") in (DEFAULT_UPDATE_LIMIT, ROTATED_START_LIMIT)
             and "parent" not in t.user_attrs["parameters"]
             and "companion" not in t.user_attrs["parameters"]
-            and _limited_writer(t.user_attrs)
+            and limited_writer(t.user_attrs)
         ]
         if candidates:
             leader = max(candidates, key=lambda t: t.value)
@@ -2191,7 +2184,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         if source_order:
             windows.append(dict(source_order=source_order, writer_exploration=2))
         if any(p.get("answer_boundary") for p in windows):
-            windows.append(dict(answer_boundary_protocol=4))
+            windows.append(dict(answer_boundary_protocol=5))
         propose.sparrow_plan = hashlib.sha256(json.dumps(windows, sort_keys=True).encode()).hexdigest()
     if expansion:
         propose.expansion_sites = sorted({i for sites in expansion.sites.values() for i in sites})
