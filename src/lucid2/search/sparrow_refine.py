@@ -281,6 +281,11 @@ def gate_pair(done, history, limit, tried):
     """Relax the gate once per source and branch on a matched feasible edit."""
     if not done or history[-1].user_attrs.get("phase_reason") == "gate_pair":
         return None
+
+    def group(p):
+        # A pruned mixed window can retain only one branch.
+        return p["source"], frozenset(bool(slot) for _, slot in p["writers"])
+
     tested = set()
     opened = set()
     windows = set()
@@ -291,7 +296,7 @@ def gate_pair(done, history, limit, tried):
             continue
         windows.add(p["location"])
         if t.user_attrs.get("phase_reason") == "gate_pair":
-            tested.add((p["source"], p.get("branches")))
+            tested.add(group(p))
         if not p["gate"]:
             opened.add(proposal_key(p))
         elif t.user_attrs["mean_kl"] < limit:
@@ -302,13 +307,13 @@ def gate_pair(done, history, limit, tried):
         for t in candidates:
             p = t.user_attrs["parameters"]
             if proposal_key(dict(p, gate=0.)) in opened:
-                tested.add((p["source"], p.get("branches")))
+                tested.add(group(p))
     # Reserve ordinary turns for coverage, other variants and local tuning.
     if len(windows) < 2 or len(tested) >= isqrt(len(windows)):
         return None
     for t in sorted(candidates, key=lambda t: (t.score == 0, -t.value, t.number)):
         p = t.user_attrs["parameters"]
-        if (p["source"], p.get("branches")) in tested:
+        if group(p) in tested:
             continue
         candidate = relaxed_gate(p, done, limit, attempts=history)
         if proposal_key(candidate) not in tried:
@@ -414,7 +419,7 @@ def _subsets(t, session=None):
             yield subset([w for w in writers if w[0] not in omit])
         if width == len(layers) // 2:
             # Keep original order for backfitting, including on noncontiguous blocks.
-            if p.get("branches", "attention") == "attention" and len(writers) > 2:
+            if len(writers) > 2 and all(slot == 0 for _, slot in writers):
                 if len(writers) >= 4:
                     yield subset(writers[::2])
                     yield subset(writers[1::2])

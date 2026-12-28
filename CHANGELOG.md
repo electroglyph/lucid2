@@ -2,6 +2,13 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.20.5
+
+- Share SPARROW evidence and skip duplicate proposals when different branch or attention groups retain the same ordered writers and fit settings. Keep the original catalog information for replay.
+- Use the retained branches for gate comparisons. A mixed window reduced to attention writers can now try alternating and individual attention sites.
+- Keep an untested full window available immediately after its subset leader in sampler retries.
+- Start a fresh study for searches with SPARROW trials. Resume affected journals with their original version.
+
 ## 0.20.4
 
 - Keep the next SPARROW comparison available when a local step is reserved for strength checks or a neighboring window would repeat a tested recipe.

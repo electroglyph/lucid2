@@ -335,6 +335,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
            83)  # Match retained fits across catalog windows.
     enable(getattr(propose, "sparrow_trials", 0) or (kl and getattr(propose, "principal_plan", None)),
            84)  # Skip blocked comparisons and retain gate evidence from pruned attempts.
+    enable(getattr(propose, "sparrow_trials", 0), 85)  # Retained branches and full-window retries.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.

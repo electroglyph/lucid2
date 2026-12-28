@@ -415,6 +415,7 @@ def test_recipe_protocol_includes_sampler_without_kl(principal, tokens, kl):
     assert bool(protocol & (1 << 82)) == bool(principal or tokens)
     assert bool(protocol & (1 << 83)) == bool(principal or tokens)
     assert bool(protocol & (1 << 84)) == bool((principal and kl) or tokens)
+    assert bool(protocol & (1 << 85)) == bool(tokens)
 
 
 @pytest.mark.parametrize("fit", ["principal", "sparrow"])

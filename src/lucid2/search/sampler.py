@@ -471,9 +471,9 @@ def _sparrow_directions(leader, history, limit):
 def token_family(p):
     """Group tuning evidence by the retained solve, independent of its enclosure."""
     return (
-        p.get("source"), tuple(map(tuple, p.get("writers", ()))), p.get("branches"),
+        p.get("source"), tuple(map(tuple, p.get("writers", ()))),
         p.get("ridge"), p.get("storage_policy"), tuple(p.get("axis_modes", ())), p.get("aligned_modes"),
-        p.get("passes"), p.get("layer_axes"), p.get("protect_router"), p.get("attention_group"), p.get("stream_probe"),
+        p.get("passes"), p.get("layer_axes"), p.get("protect_router"), p.get("stream_probe"),
         p.get("temporal"), p.get("clip_feedback"), p.get("rendering"), p.get("answer_boundary"), "window_limit" in p,
         p.get("gain_aware"), p.get("post_norm"), "slide" in p, "benign_null" in p,
         "turn_weight" in p,
@@ -636,6 +636,11 @@ def sparrow_choices(choices, history, limit, *, attempts=None, managed_strength=
         # (e.g. two passes or a capped solve on one remaining writer).
         # Start from the validated leader and resample only active controls.
         ordered.append(best[k].user_attrs["parameters"].copy())
+        # Keep the untested full window next to its subset leader. Appending
+        # it after every leader can put it beyond the sampler's retry budget.
+        full = by_location[k[0]]
+        if k not in full_attempts and window_key(full) == k:
+            ordered.append(full)
     ordered.extend(sorted(
         (p for p in choices if window_key(p) not in best),
         key=lambda p: attempted[window_key(p)],

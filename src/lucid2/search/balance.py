@@ -91,7 +91,10 @@ def fit_parameters(p):
             del fit["periodic_branch"]
         return fit
     if p.get("fit") == "sparrow" and "writers" in p:
-        fit = {k: v for k, v in p.items() if k not in ("location", "span", "subset")}
+        # Branch and attention-group labels reconstruct the catalog window.
+        # The actual solve uses the retained writer slots in backfit order.
+        catalog = {"location", "span", "subset", "branches", "attention_group"}
+        fit = {k: v for k, v in p.items() if k not in catalog}
         if fit.get("projection") == "stochastic":
             del fit["projection"]
         return fit

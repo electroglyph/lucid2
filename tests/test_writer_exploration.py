@@ -559,3 +559,104 @@ def test_overlap_tie_uses_representative_order_across_families():
     other = observations([trial(0, dict(fit="regression", writers=[[5, 1]]), .9)])
     for first, second in ((ff, mixed), (mixed, ff)):
         assert boundary_probe([wide, first, second], [], other, set(), .05)[0] == feedback_window(first)
+
+
+@pytest.mark.parametrize("branch", ["attention", "feed_forward", "recurrent", "other"])
+def test_retained_solve_matches_across_writer_catalogs(branch):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key, token_family
+    from lucid2.search.sparrow_refine import gate_anchor, refine
+
+    s = decoder(12, 8)
+    s.sparrow_protocol = 8
+    s.sparrow_recurrent = set(range(0, 12, 2))
+    plan = [p for p in inventory(s) if not p.get("answer_boundary") and p["source"] == 8]
+    direct = next(p for p in plan if p["span"] >= 4 and
+                  p.get("attention_group", p.get("branches", "attention")) == branch)
+    enclosing = next(p for p in plan if p["span"] == direct["span"] and
+                     p.get("branches") == ("mixed" if "attention_group" not in direct else None)
+                     and "attention_group" not in p)
+    retained = dict(enclosing, writers=direct["writers"], subset=enclosing["writers"])
+    for p in (direct, retained):
+        sparrow.validate(s, p)
+    assert retained != direct
+    # Compare actual ordered ridge solves on fixed synthetic activations.
+    torch = pytest.importorskip("torch")
+    gen = torch.Generator().manual_seed(71)
+    inputs = {sparrow.writer_key(i, j): (torch.randn(8, 3, generator=gen),
+              torch.randn(8, 2, generator=gen), torch.ones(8, 1)) for i, j in direct["writers"]}
+    shift = torch.randn(8, generator=gen)
+    reference = torch.arange(8) < 4
+    left, right = [sparrow.backfit(shift, reference, inputs.__getitem__, p) for p in (direct, retained)]
+    torch.testing.assert_close(left, right, rtol=0, atol=0)
+    assert proposal_key(retained) == proposal_key(direct)
+    assert token_family(retained) == token_family(direct)
+    assert proposal_key(retained) != proposal_key(enclosing)
+    assert proposal_key(retained) != proposal_key(dict(direct, writers=direct["writers"][::-1]))
+    assert proposal_key(retained) != proposal_key(dict(direct, passes=1))
+    assert token_family(retained) != token_family(dict(direct, passes=1))
+    rows = observations([trial(0, direct, .8)])
+    assert gate_anchor(dict(retained, gate=0.), rows, .05) == rows[0]
+    failed = NS(user_attrs=dict(phase_reason="writer_prune", rejected=[dict(retained, passes=1)]))
+    result = refine(rows, [*rows, failed], .05, session=s)
+    assert result and result[2] == "writer_prune"
+    assert result[0].get("attention_group") == direct.get("attention_group")
+
+
+def test_attention_only_remainder_can_compare_alternating_writers():
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sparrow_refine import _subsets
+
+    s = decoder(12, 8)
+    parent = next(p for p in inventory(s) if p["source"] == 8 and p["span"] == 4
+                  and p.get("branches") == "mixed" and not p.get("answer_boundary"))
+    writers = [w for w in parent["writers"] if not w[1]]
+    retained = dict(parent, writers=writers, subset=parent["writers"])
+    sparrow.validate(s, retained)
+    moves = list(_subsets(trial(0, retained, .8), s))
+    for p in moves:
+        sparrow.validate(s, p)
+        assert p["branches"] == "mixed" and p["subset"] == parent["writers"]
+    assert writers[::2] in [p["writers"] for p in moves]
+    assert writers[1::2] in [p["writers"] for p in moves]
+    assert [p["writers"][0] for p in moves if len(p["writers"]) == 1] == writers
+    assert not any(len(p["writers"]) == 1 for p in _subsets(trial(1, parent, .8), s))
+
+
+@pytest.mark.parametrize("size", [2, 24])
+def test_sampler_retries_keep_untested_full_window_after_subset(size):
+    from lucid2.search.sampler import proposals, sparrow_choices
+
+    plan = [window(i, [i, i-1, i-2], n) for n, i in enumerate(range(8, 8 + size))]
+    full = plan[0]
+    retained = dict(full, writers=full["writers"][2:], subset=full["writers"])
+    rows = observations([trial(0, retained, .9)] + [trial(i, plan[i], .5) for i in range(1, size)])
+    neighbor, windows = sparrow_choices(plan, rows, .05)
+    assert neighbor is None
+    sequence = list(windows)
+    assert sequence[0] == retained
+    assert full in sequence and plan[1] in sequence
+    retries = list(proposals(plan, rows, 17, max_kld=.05))
+    assert retries[0]["writers"] == retained["writers"]
+    assert any(p["writers"] == full["writers"] for p in retries)
+    assert len(retries) == 16
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_gate_comparison_tracks_retained_branches(slot):
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sparrow_refine import gate_pair
+
+    s = decoder(12, 8)
+    plan = [p for p in inventory(s) if not p.get("answer_boundary") and p["source"] == 8]
+    first = next(p for p in plan if p["span"] == 4 and p.get("branches") == "mixed")
+    comparison = dict(first, subset=first["writers"], gate=0.,
+                      writers=[w for w in first["writers"] if w[1] == slot])
+    same = next(p for p in plan if p["span"] == 2 and all(j == slot for _, j in p["writers"]))
+    mixed = next(p for p in plan if p["span"] == 2 and p.get("branches") == "mixed")
+    other = next(p for p in plan if p["span"] == 4 and all(j != slot for _, j in p["writers"]))
+    for p in (comparison, same, mixed, other):
+        sparrow.validate(s, p)
+    rows = observations([trial(0, comparison, .7, phase_reason="gate_pair"),
+                         trial(1, same, .95), trial(2, mixed, .8), trial(3, other, .5)])
+    assert gate_pair(rows, rows, .05, set()) == (dict(mixed, gate=0.), 2)
