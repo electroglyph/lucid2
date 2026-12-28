@@ -525,3 +525,45 @@ def test_doubled_feedback_gain_backtracks_in_one_attempt(monkeypatch):
     assert attrs["strength_probes"][-1]["mean_kl"] == .08
     assert 1 < p["strength"] < 2 and dict(p, strength=1.) == seed
     assert len(study.trials) == 3
+
+
+@pytest.mark.parametrize("token,field", [
+    (True, "strength_probes"), (False, "gate_probes"),
+    (True, "readout_probes"), (True, "composition_probes"),
+])
+@pytest.mark.parametrize("state", ["COMPLETE", "PRUNED"])
+def test_kl_miss_survives_budget_switch_and_resume(monkeypatch, tmp_path, token, field, state):
+    sparrow = [boundary(i, i + 6) for i in range(3)]
+    base = [dict(fit="regression", location=i, source=i+9, writers=[[9+i, 0]], strength=1.)
+            for i in range(3)]
+    monkeypatch.setattr(schedule, "locations", lambda *a, **kw: iter(sparrow + base))
+    path = str(tmp_path / "journal")
+
+    def storage():
+        return optuna.storages.JournalStorage(optuna.storages.journal.JournalFileBackend(path))
+
+    study = optuna.create_study(storage=storage(), directions=["maximize", "minimize"])
+    old = study.ask()
+    old.set_user_attr("sparrow_attempt", not token)
+    if field == "composition_probes":
+        old.set_user_attr("phase", "composition")
+    old.set_user_attr(field, [dict(digest="rounded", mean_kl=.1)])
+    if state == "COMPLETE":
+        old.set_user_attr("parameters", (base if token else sparrow)[0])
+        old.set_user_attr("mean_kl", .01)
+        old.set_user_attr("digest", "old")
+        study.tell(old, [.7, .01])
+    else:
+        study.tell(old, state=optuna.trial.TrialState.PRUNED)
+    study = optuna.load_study(study_name=study.study_name, storage=storage())
+    restored = []
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, sparrow_stats={},
+                 apply=lambda p: "rounded" if not p["location"] else "new",
+                 restore=lambda: restored.append(True))
+    t = study.ask()
+    t.set_user_attr("sparrow_attempt", token)
+    p = schedule.scheduler(session, None, 888, max_kld=.1, sparrow_trials=5)(
+        t, probe_kl=lambda _: pytest.fail("repeated KL measurement"))
+    assert p == (sparrow if token else base)[1]
+    assert restored and t.user_attrs["duplicates"] == 1
+    assert t.user_attrs["digest"] == "new" and len(study.trials) == 2

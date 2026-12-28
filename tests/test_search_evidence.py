@@ -338,3 +338,27 @@ def test_matched_panel_protocol_is_scoped_to_paired_sparrow_refinement():
                                        applied=True, composition=False, paired=paired)
             assert bool(protocol & (1 << 76)) == (paired and enabled)
             assert bool(protocol & (1 << 77)) == (paired and enabled)
+
+
+def test_shared_deployment_history_ignores_unfinished_and_feasible_probes():
+    from lucid2.search.kld import deployment_history
+
+    def entry(state, digest, kl):
+        return NS(state=NS(name=state), user_attrs=dict(
+            digest=state, gate_probes=[dict(digest=digest, mean_kl=kl)]))
+
+    rows = [entry("COMPLETE", "under", .049), entry("PRUNED", "at", .05),
+            entry("FAIL", "failed", .2), entry("RUNNING", "pending", .2)]
+    assert deployment_history(rows, .05) == ({"COMPLETE", "at"}, {"at": .05})
+    assert deployment_history(rows, None) == ({"COMPLETE"}, {})
+
+
+def test_shared_kl_protocol_only_affects_searches_with_additional_budgets():
+    from lucid2.search.study import _search_plan
+
+    for kl in (False, True):
+        for composition in (False, True):
+            for tokens in (0, 10):
+                protocol, _ = _search_plan(NS(), NS(sparrow_trials=tokens), kl=kl,
+                                           applied=True, composition=composition, paired=kl)
+                assert bool(protocol & (1 << 78)) == bool(kl and (composition or tokens))

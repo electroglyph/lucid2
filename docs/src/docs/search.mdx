@@ -27,7 +27,7 @@ For example, 30/32 beats a single rival at 24/32 and the optimistic average of 2
 
 For an unclipped edit with a strength parameter, Lucid2 can increase strength by the missed fraction, bounded by the square root of the KL limit divided by measured KL when KL is positive. Existing KL probes can reduce the step. Clipped regression uses an intermediate update limit instead. Specialized packed searches retain their own strength policy. Matched probes, memory checks and writer exploration still compete for refinement turns. An ordinary turn separates promotions within each budget. A failed comparison gives no further promotion to that parent. The usual sampler can still revisit it.
 
-Version 0.19.0 changed the paired and SPARROW study protocols. Versions 0.19.1 through 0.19.3 each change the plan identity for SPARROW searches with answer-boundary proposals. Versions 0.19.3 and 0.19.4 each changed the protocol for paired SPARROW refinement. Use a fresh directory for affected searches or resume with the original version. Synthetic tests check proposal choices and coverage. Short checkpoint runs cannot establish a general improvement.
+Version 0.19.0 changed the paired and SPARROW study protocols. Versions 0.19.1 through 0.19.3 each change the plan identity for SPARROW searches with answer-boundary proposals. Versions 0.19.3 and 0.19.4 each changed the protocol for paired SPARROW refinement. Version 0.19.5 changes the protocol for KL studies with SPARROW trials or paired composition support, even if the current refinement budget is zero. Use a fresh directory for affected searches or resume with the original version. Synthetic tests check proposal choices and coverage. Short checkpoint runs cannot establish a general improvement.
 
 ## Stock continuation protection
 
@@ -101,6 +101,8 @@ This example allows 600 screening attempts and up to 100 additional refinements.
 From 0.17.16, Lucid2 records the planned refinement trial number before opening the trial. If the process stops after the trial opens, resume charges the failed attempt to refinement even when the objective never started. An unopened trial consumes no budget.
 
 The scheduler runs the search that has spent the smaller fraction of its budget. SPARROW goes first on ties. For 300 base and 100 SPARROW attempts, each SPARROW attempt is followed by three base attempts. If base search stops early, remaining SPARROW attempts still run.
+
+Base search, SPARROW and additive refinement share rejected KL measurements for identical deployed weight digests. A probe at or above the KL cutoff can rule out the same weights in another search, including after resume. The scheduler can try another proposal or backtrack within the same attempt. Only completed and pruned trials supply this evidence. A rejected probe adds no compliance score and does not transfer a proposal history between budgets.
 
 Each search can probe an unscreened window that overlaps the other search’s best KL-eligible writer set. Similarity is the number of shared layer and slot pairs divided by the number of distinct pairs across both windows. Coverage probes preserve the planned fit. Between coverage turns, a stalled search can probe another fit when no local step is pending. Each receiving fit borrows at most once per leader trial. The receiving fit supplies all parameters. A previously rejected recipe is skipped before choosing the closest window, so the next overlap remains available. A probe leaves the coverage cursor in place.
 

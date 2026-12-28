@@ -183,6 +183,8 @@ def _composition_run(tmp_path, monkeypatch, crossover=False, *, folding=False):
                 writers=[[1, 0]],
                 moves=[[1, 0, "output", t.number, t.number + 1, 0.5]],
             )
+        if t.number == 0 and getattr(session, "screening_miss", None):
+            t.set_user_attr("strength_probes", [dict(strength=2., digest=session.screening_miss, mean_kl=.15)])
         t.set_user_attr("digest", session.apply(p))
         return p
 
@@ -2132,3 +2134,25 @@ def test_half_gain_for_leading_partial_overlap_precedes_extra_coverage():
     for site in (4, 6):
         trials[0].user_attrs["writer_stats"] = {f"{site}.1": {"skipped": True}}
         assert not any(p["composition"].get("partial_overlap") for p in proposals())
+
+
+def test_composition_reuses_screening_kl_miss_on_resume(tmp_path, monkeypatch):
+    from lucid2.search import study
+
+    session, run = _composition_run(tmp_path, monkeypatch)
+    apply = session.apply
+
+    def deploy(p):
+        digest = apply(p)
+        if "composition" in p and p["composition"]["gain"] == 1.:
+            return "rounded"
+        return digest
+
+    monkeypatch.setattr(session, "apply", deploy)
+    session.screening_miss = "rounded"
+    run(2, 0)
+    assert run(2, 1).number == 2
+    probes = study.ranking(tmp_path)["trials"][0]["composition_probes"]
+    assert probes[0] == dict(gain=1., digest="rounded", mean_kl=.15, reused=True)
+    assert probes[1]["gain"] == .5 and not probes[1].get("reused")
+    assert session.edit is None

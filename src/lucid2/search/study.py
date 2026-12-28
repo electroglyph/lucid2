@@ -325,6 +325,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
             bits.update(positions)
 
     enable(paired and getattr(propose, "sparrow_refinement", False), 76, 77)  # Coordinate-specific pilot panels.
+    enable(kl and (composition or getattr(propose, "sparrow_trials", 0)), 78)  # Shared KL misses.
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.
@@ -975,16 +976,7 @@ def run_study(
 
             history = study.get_trials(deepcopy=False)
             completed = [t for t in history if t.state == TrialState.COMPLETE]
-            seen = {t.user_attrs.get("digest") for t in completed}
-            rejected = {}
-            for t in history:
-                if t.state not in (TrialState.COMPLETE, TrialState.PRUNED):
-                    continue
-                for probe in t.user_attrs.get("composition_probes", ()):
-                    if "digest" in probe:
-                        seen.add(probe["digest"])
-                        if "mean_kl" in probe and not probe["mean_kl"] < limit:
-                            rejected[probe["digest"]] = probe["mean_kl"]
+            seen, rejected = kld.deployment_history(history, limit)
             choices = candidates(study, completed, session, scorer, seed, limit, finalists)
             remaining = islice(choices, refinement_trials - refined)
             for attempt, params in enumerate(remaining, 1):

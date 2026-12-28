@@ -9,6 +9,31 @@ from statistics import fmean, stdev
 MIN_GAIN = 2.0**-149
 
 
+def deployment_history(history, limit):
+    """Share exact deployed weights and rejected KL probes across search budgets."""
+    seen, misses = set(), {}
+    for trial in history:
+        state = trial.state.name
+        if state not in ("COMPLETE", "PRUNED"):
+            continue
+        attrs = trial.user_attrs
+        if state == "COMPLETE" and attrs.get("digest"):
+            seen.add(attrs["digest"])
+        if limit is None:
+            continue
+        for field in ("strength_probes", "readout_probes", "gate_probes", "composition_probes"):
+            for probe in attrs.get(field, ()):
+                digest = probe.get("digest")
+                if not digest:
+                    continue
+                if field == "composition_probes":
+                    seen.add(digest)
+                if "mean_kl" in probe and not probe["mean_kl"] < limit:
+                    misses[digest] = probe["mean_kl"]
+                    seen.add(digest)
+    return seen, misses
+
+
 def same_deployment(session, params, digest):
     """Check a smaller gain without running inference or leaving a live edit."""
     from lucid2.modifiers.shared_subspace_steering.projection import IneligibleFit

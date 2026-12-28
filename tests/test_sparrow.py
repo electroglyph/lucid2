@@ -312,7 +312,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         )
 
     assert identity(True)[0] ^ identity(False)[0] == sum(
-        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75)
+        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78)
     )
     assert "sparrow_plan" in identity(True)[1]
 

@@ -15,7 +15,7 @@ from .balance import (
     Observation, confidence, deployed_sites, fit_parameters, limited_writer, observations, relaxed_gate,
     screening_rank, uncertainty,
 )
-from .kld import MIN_GAIN, retry_scale, same_deployment
+from .kld import MIN_GAIN, deployment_history, retry_scale, same_deployment
 
 ROTATED_START_LIMIT = 0.45
 SPARROW_REFINEMENT = 6
@@ -1613,10 +1613,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         history = trial.study.get_trials(deepcopy=False)
         # Separate optimizer histories, but never rescore the same deployed
         # weights just because the fit or phase changed.
-        seen = {
-            t.user_attrs["digest"] for t in history
-            if t.state.name == "COMPLETE" and t.user_attrs.get("digest")
-        }
+        seen, misses = deployment_history(history, max_kld)
         screening = [
             t for t in history
             if t.user_attrs.get("phase") != "composition" and t.state.name in ("COMPLETE", "PRUNED", "FAIL")
@@ -1920,18 +1917,6 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             (ahead[0],) if ahead else (), options, pending if matched else (), rotations() if rotate else (),
             refinements(), plan, () if matched else pending, () if rotate else rotations(),
         )
-        # Rounding can map several gains to one over-limit deployment.
-        # Reuse its measured KL without treating it as a feasible endpoint.
-        misses = {}
-        if max_kld is not None:
-            misses = {
-                probe["digest"]: probe["mean_kl"]
-                for t in history
-                for field in ("strength_probes", "readout_probes", "gate_probes")
-                for probe in t.user_attrs.get(field, ())
-                if probe.get("digest") and probe["mean_kl"] >= max_kld
-            }
-            seen.update(misses)
         gate_history = []
         strength_history = []
         readout_history = []
