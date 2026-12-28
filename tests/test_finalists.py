@@ -564,3 +564,11 @@ def test_invalid_cached_decision_cannot_override_screening(tmp_path, operation, 
     journal.set_user_attr("screening_v2/2:0/0/2/2", {})
     with pytest.raises(ValueError, match="finalist"):
         run() if operation == "resume" else study.ranking(tmp_path)
+
+
+def test_imperfect_tied_leaders_keep_a_paired_comparison():
+    from lucid2.search.finalists import adaptive_pool
+
+    trials = [row(0, 31/32, .0356), row(1, 31/32, .0359), row(2, 30/32, .01)]
+    assert [t.number for t in adaptive_pool(trials, .05, 2, 32, ())] == [0, 1]
+    assert [t.number for t in adaptive_pool(trials, .05, 3, 32, ())] == [0, 1, 2]

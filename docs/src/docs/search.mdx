@@ -21,13 +21,13 @@ On adaptive base proposals, a fit with at least two eligible observations loses 
 
 ### Comparing a clear leader
 
-Version 0.18.2 reserves scheduled coverage and manual startup turns for their existing plans. During refinement, the base and SPARROW schedulers each consider their own completed trials under the KL limit. A direct edit with more than half and fewer than all rows matched can earn one extra comparison. It must beat every eligible rival on matches. Take the best remaining score per fit, including the runner-up in the leader’s own fit, and average these scores with one hypothetical perfect score. The leader must exceed that average. An isolated result or a tie earns no promotion.
+Version 0.19.0 reserves scheduled coverage and manual startup turns for their existing plans. During refinement, the base and SPARROW schedulers each consider their own completed trials under the KL limit. A direct edit with more than half and fewer than all rows matched can earn one extra comparison. It must beat every eligible rival on matches. Take the best remaining score per fit, including the runner-up in the leader’s own fit, and average these scores with one hypothetical perfect score. The leader must exceed that average. An isolated result or a tie earns no promotion.
 
 For example, 30/32 beats a single rival at 24/32 and the optimistic average of 28/32. A rival at 29/32 raises that average to 30.5/32, so ordinary scheduling continues. These comparisons guide proposals only. Screening, paired selection and export use the same measured scores as before.
 
 For an unclipped edit with a strength parameter, Lucid2 can increase strength by the missed fraction, bounded by the square root of the KL limit divided by measured KL when KL is positive. Existing KL probes can reduce the step. Clipped regression uses an intermediate update limit instead. Specialized packed searches retain their own strength policy. Matched probes, memory checks and writer exploration still compete for refinement turns. An ordinary turn separates promotions within each budget. A failed comparison gives no further promotion to that parent. The usual sampler can still revisit it.
 
-Use a fresh directory for KL studies with this release. Resume earlier KL studies with their original release. Synthetic tests check proposal choices and coverage. Short checkpoint runs cannot establish a general improvement.
+Use a fresh directory for paired or SPARROW studies with this release. Resume earlier studies with their original release. Synthetic tests check proposal choices and coverage. Short checkpoint runs cannot establish a general improvement.
 
 ## Stock continuation protection
 
@@ -115,6 +115,14 @@ From 0.17.27, use a fresh SPARROW study. With a KL limit, adaptive turns alterna
 - **Capped fits** can pause local strength and slide increases when all writers hit their feedback caps at both settings, match rates tie and the higher setting fails to reduce KL. The sampler can still vary these controls.
 
 From 0.17.2, when the tokenizer has a configured answer prefix, Lucid2 proposes an **answer boundary** fit alongside each ordinary non-temporal SPARROW window on supported decoders. The boundary proposal starts with one weighted ridge pass over the final valid token of every calibration prompt. The token gate uses the source layer’s residual contrast. The fit uses the primary template because alternate reasoning templates clear the answer prefix. Ordinary windows retain their reasoning modes. In single-stream windows with multiple writers, the fit starts with the shared residual direction and selects columns by each layer’s contrast and target activation. A matched proposal can use each layer’s own residual direction. It starts with a 7.5% column fraction, a one-gap slide, reference weight 64 and ridge 1. The initial relative norm budget of 0.6 is divided equally across selected writers, with the usual individual cap of 0.4. Each step subtracts the capped prediction in the writer’s own direction. From 0.17.4, the next layer fits the projection of the remaining movement onto its direction. The residual ratio includes movement outside the source direction. The search can vary the column fraction and window budget. The solver estimates the effect before storage rounding. Compliance and KL use the deployed weights.
+
+In 0.19.0, KL-guided refinement can also try **unmasked boundary feedback** in multi-writer single-stream windows. It uses all columns, individual writer caps, one pass, unit strength, equal reference weight and ridge 0.01. The initial SPARROW reference weight search range is 1 to 200. The optimizer keeps sparse and unmasked observations separate when tuning parameters.
+
+- `boundary_transfer` borrows the best eligible base edit’s deployed sites. The scheduler compares overlap by intersection over union and can try the closest window in each overlapping writer family. `boundary_feedback` uses the local leader’s sites.
+- `boundary_shift` moves the source and every writer one layer earlier or later at fixed settings when the catalog supports the same layout. Scheduled coverage keeps its turns. These comparisons use the configured SPARROW budget.
+- A clear SPARROW leader can earn a strength comparison while some active writers still have room. With a KL probe and measured KL below half the limit, a new unmasked seed can try twice the displacement. The probe backs off on overshoot. A repeated deployed digest receives no new screening score.
+
+For completed trials, check `phase_reason`, `parameters.answer_boundary` and `parameters.clip_feedback` in the journal or opt-in diagnostics. The model card describes the selected edit.
 
 From 0.17.8, adaptive sampling keeps the SPARROW boundary window limit at or below 0.6 and the active column fraction at or below 1.0, even when a leading edit reaches either ceiling.
 
@@ -399,7 +407,7 @@ Resume with the same limit and ordered controls. Before adding trials, Lucid2 ch
 
 New studies use `paired_v3`. The first round takes up to 20 distinct weight digests below the strict KL ceiling. Start with the highest screening match rate. If ties exceed the cap, base edits and compositions share slots using available pilot evidence. Spare slots transfer between groups. Lower KL and earlier trial number break remaining ties.
 
-When the cap is at least two, edits one screening match behind can compete if their KL is below the median of the distinct tied leaders. They fill spare slots in increasing KL order. If leaders fill the cap, one slot goes to the lowest-KL qualifying challenger. A single remaining candidate wins immediately. The decision records `clear_v1` with no paired rounds or finalist scores.
+When the cap is at least two, edits one screening match behind can compete if their KL is below the median of the distinct tied leaders. They fill spare slots in increasing KL order. If leaders fill the cap, one slot goes to the lowest-KL qualifying challenger unless that would separate two tied leaders below 100%. With two slots, those leaders compete head to head. Perfect screening ties retain the lower-KL challenge. A single remaining candidate wins immediately. The decision records `clear_v1` with no paired rounds or finalist scores.
 
 Each finalist is replayed and checked against its recorded digest. Lucid2 fills the configured batch size across passes for the same edit, then scores each full pass separately. With eight rows, ten passes and batch size 32, each edit needs three generation batches of 32, 32 and 16 rows. The journal records logical pass offsets and batch size. Resume can regenerate an overlapping batch to preserve random draws.
 

@@ -125,7 +125,7 @@ def space_for(fit, size, *, parallel=False, projections=(), guarded=False):
         space.update(
             strength=FloatDistribution(1.0, 3.5, log=True),
             gate=FloatDistribution(0., .6),
-            reference_weight=FloatDistribution(2.0, 200.0, log=True),
+            reference_weight=FloatDistribution(1.0, 200.0, log=True),
         )
     elif fit == "principal":
         space["strength"] = FloatDistribution(0.25, 2.0, log=True)

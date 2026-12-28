@@ -321,6 +321,8 @@ def _sparrow_lines(params, capture):
                      f"{len(params['subset'])} proposed sites before fitting.")
     if params.get("answer_boundary"):
         lines.append("- **Answer boundary** Fitted the last valid token of each calibration prompt.")
+    if params.get("answer_boundary") and params.get("clip_feedback"):
+        lines.append("- **Unmasked boundary feedback** Used all input columns with individual writer limits.")
     if "window_limit" in params:
         label = "Layer residual directions" if params.get("layer_axes") else "Shared residual direction"
         lines.append(f"- **{label}** Requested {params['column_fraction']:.2%} "

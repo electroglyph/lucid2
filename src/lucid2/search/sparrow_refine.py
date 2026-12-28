@@ -614,3 +614,72 @@ def refine(done, history, limit, *, session=None, plan=()):
                         continue
                 return q, t.number, kind
     return None
+
+
+def boundary_probe(plan, done, other, tried, limit):
+    """Compare adjacent windows or seed an unmasked solve on measured sites."""
+    windows = [w for w in plan if w.get("answer_boundary") and "window_limit" in w
+               and len(w["writers"]) > 1 and not w.get("temporal")]
+    if not windows:
+        return None
+
+    def leader(rows):
+        return max((t for t in rows if t.score > 0 and t.user_attrs["mean_kl"] < limit
+                    and "parent" not in t.user_attrs["parameters"] and deployed_sites(t.user_attrs)),
+                   key=screening_rank, default=None)
+
+    local = leader(done)
+    donor = leader(other)
+
+    # Use the receiving catalog for geometry. Never transplant another
+    # fit's directions, clipping policy or unsupported writer combinations.
+    def seed(anchor, reason, *, alternatives=False):
+        sites = deployed_sites(anchor.user_attrs)
+
+        def overlap(w):
+            target = set(map(tuple, w["writers"]))
+            return len(sites & target) / len(sites | target)
+
+        # One representative per writer family allows a mixed base edit
+        # to expose either branch separately without scanning every span.
+        representatives = {}
+        for w in windows:
+            score = overlap(w)
+            family = w.get("branches"), w.get("attention_group")
+            if score > representatives.get(family, (0,))[0]:
+                representatives[family] = score, w
+        ranked = sorted(representatives.values(), key=lambda pair: -pair[0])
+        for _, w in (ranked if alternatives else ranked[:1]):
+            q = dict(w, reference_weight=1., ridge=.01, clip_feedback=True, strength=1.)
+            for key in ("window_limit", "column_fraction", "layer_axes"):
+                q.pop(key, None)
+            if proposal_key(q) not in tried:
+                return q, anchor.number, reason
+
+    if donor and (not local or screening_rank(donor) > screening_rank(local)):
+        transfer = seed(donor, "boundary_transfer")
+        if transfer:
+            return transfer
+    if local and (len(done) == 1 or any(t.score < local.score for t in done)):
+        p = local.user_attrs["parameters"]
+        # Only move intact windows. Router and normalization support can
+        # differ even across adjacent blocks.
+        if p.get("answer_boundary") and not any(
+            k in p for k in ("subset", "protect_router", "post_norm", "companion")
+        ):
+            for w in windows:
+                delta = w["source"] - p["source"]
+                if abs(delta) != 1 or any(w.get(k) != p.get(k) for k in (
+                    "span", "branches", "attention_group", "storage_policy", "stream_probe"
+                )):
+                    continue
+                if w["writers"] != [[i + delta, j] for i, j in p["writers"]]:
+                    continue
+                q = dict(p, source=w["source"], writers=w["writers"], location=w["location"])
+                if proposal_key(q) not in tried:
+                    return q, local.number, "boundary_shift"
+
+        feedback = seed(local, "boundary_feedback")
+        if feedback:
+            return feedback
+    return seed(donor, "boundary_transfer", alternatives=True) if donor else None

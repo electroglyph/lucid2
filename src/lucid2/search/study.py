@@ -327,6 +327,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     enable(kl, 67)  # Boundary scheduling, adaptive gate checks and regression probes.
     enable(kl, 68)  # Local gate backtracking and remaining window coverage.
     enable(kl, 74)  # Evidence-based leader comparisons on refinement turns.
+    enable(paired or getattr(propose, "sparrow_plan", None), 75)  # Boundary probes and paired ties.
     enable(kl, 64, 65)  # Compliance-first selection, writer evidence and patience.
     enable(kl or getattr(propose, "sparrow_plan", None) or applied, 66)  # Window and GP proposals.
     enable(streams, 0)

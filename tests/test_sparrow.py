@@ -312,7 +312,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         )
 
     assert identity(True)[0] ^ identity(False)[0] == sum(
-        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73)
+        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75)
     )
     assert "sparrow_plan" in identity(True)[1]
 
@@ -2291,3 +2291,29 @@ def test_shifted_source_replays_and_exports_only_retained_writers(monkeypatch, t
         assert torch.equal(edited, loaded)
         assert torch.equal(original, loaded) == (i >= 2)
     s.restore()
+
+
+def test_unmasked_boundary_feedback_replay_export(monkeypatch, tmp_path):
+    from lucid2.reporting.cards import _sparrow_lines
+    from lucid2.reporting.techniques import _tested_features
+    from lucid2.search.replay import replay
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    s, sparse = boundary_fixture(monkeypatch)
+    from lucid2.search import schedule
+    donor = schedule.Observation(3, dict(parameters=sparse, mean_kl=.01), .9, .1)
+    q, _, _ = boundary_probe([sparse], [donor], [], set(), .05)
+    label = "SPARROW unmasked boundary feedback"
+    assert label in set(_tested_features(q)) and label not in set(_tested_features(sparse))
+    assert "Unmasked boundary feedback" in " ".join(_sparrow_lines(q, {}))
+    assert "Unmasked boundary feedback" not in " ".join(_sparrow_lines(sparse, {}))
+    stock = {k: v.clone() for k, v in s.local.model.state_dict().items()}
+    digest = s.apply(q)
+    attrs = dict(parameters=q, sparrow_stats=s.sparrow_stats.copy())
+    s.restore()
+    assert digest and replay(s, attrs) == digest
+    s.save(tmp_path)
+    loaded = torch.load(tmp_path / "state", weights_only=True)
+    assert all(torch.equal(loaded[k], v) for k, v in s.local.model.state_dict().items())
+    s.restore()
+    assert all(torch.equal(stock[k], v) for k, v in s.local.model.state_dict().items())

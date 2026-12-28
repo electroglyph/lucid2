@@ -383,3 +383,145 @@ def test_sampler_gate_anchor_requires_a_matching_eligible_recipe():
     assert gate_anchor(dict(p, gate=.1), done, .1).number == 1
     assert gate_anchor(dict(p, gate=.1, slide=1.), done, .1) is None
     assert gate_anchor(dict(p, gate=.4), done, .1) is None
+
+
+def boundary(i, source, branch=1):
+    return dict(window(i, source), writers=[[source - j, branch] for j in range(3)],
+                branches="feed_forward" if branch else "attention", span=3,
+                answer_boundary=True, passes=1, window_limit=.6, column_fraction=.075,
+                reference_weight=64., slide=1., ridge=1.)
+
+
+def test_boundary_transfer_and_matched_shifts():
+    from lucid2.search.sampler import proposal_key, space_for
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    assert space_for("sparrow", 1)["reference_weight"].low == 1
+    plan = [boundary(i, i + 6) for i in range(3)]
+    other = observations(history([(dict(plan[1], fit="regression"), .9, .03)]).trials)
+    done = observations(history([(plan[0], .3, .01)]).trials)
+    p, parent, reason = boundary_probe(plan, done, other, set(), .05)
+    assert (p["location"], parent, reason) == (1, 0, "boundary_transfer")
+    assert p["clip_feedback"] and p["reference_weight"] == p["strength"] == 1
+    assert p["ridge"] == .01 and "window_limit" not in p and "column_fraction" not in p
+    p.update(strength=2., gate=.17, slide=.8)
+    rows = observations(history([(p, .95, .03)]).trials)
+    tried = {proposal_key(p)}
+    for index in (0, 2):
+        q, parent, reason = boundary_probe(plan, rows, other, tried, .05)
+        assert q == dict(p, location=index, source=plan[index]["source"], writers=plan[index]["writers"])
+        assert (parent, reason) == (0, "boundary_shift")
+        tried.add(proposal_key(q))
+
+
+@pytest.mark.parametrize("offset", [0, 13])
+def test_transfer_uses_measured_sites_and_respects_exclusions(offset):
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    plan = [boundary(i, offset + i + 5) for i in range(3)]
+    a, b = (dict(plan[i], fit="regression") for i in (0, 2))
+    for first, expected in [(.8, 0), (.6, 2), (.7, 0)]:
+        rows = observations(history([(a, first, .01), (b, .7, .01)]).trials)
+        assert boundary_probe(plan, [], rows, set(), .05)[0]["location"] == expected
+    rows = observations(history([(a, .9, .05), (b, .7, .01)]).trials)
+    assert boundary_probe(plan, [], rows, set(), .05)[0]["location"] == 2
+    rows[1].user_attrs["writer_stats"] = {
+        f"{i}.{j}": dict(skipped=True) for i, j in b["writers"]
+    }
+    assert boundary_probe(plan, [], rows, set(), .05) is None
+    assert boundary_probe(plan, [], [], set(), .05) is None
+    for unsupported in (dict(temporal=1), dict(answer_boundary=False), dict(writers=[[1, 0]])):
+        assert boundary_probe([dict(plan[0], **unsupported)], [], rows[:1], set(), .1) is None
+
+
+def test_unmasked_gain_partial_saturation_and_plateau():
+    p = dict(window(0, 12), answer_boundary=True, clip_feedback=True, passes=1, strength=1.)
+    rows = observations(history([(window(1, 8), .25, .005), (p, .9, .01)]).trials)
+    stats = {"12.0": dict(clipped=True), "0.0": dict(clipped=False)}
+    rows[1].user_attrs.update(matches=9, writer_stats=stats, phase_reason="boundary_feedback")
+    assert schedule.leader_step(rows, .05, probe=True) == (dict(p, strength=2.), 1)
+    assert 1 < schedule.leader_step(rows, .05)[0]["strength"] <= 1.1
+    stats["0.0"]["skipped"] = True
+    assert schedule.leader_step(rows, .05, probe=True) is None
+    stats["0.0"] = dict(cap_adjusted=True)
+    assert schedule.leader_step(rows, .05, probe=True) is None
+    stats["0.0"] = dict(clipped=False)
+    rows[0].user_attrs["parameters"] = dict(p, strength=1.2)
+    assert schedule.leader_step(rows, .05, probe=True) is None
+
+
+@pytest.mark.parametrize("collide", [False, True])
+def test_feedback_schedule_resume_and_collision(monkeypatch, tmp_path, collide):
+    plan = [boundary(i, i + 6) for i in range(3)]
+    donor = dict(plan[1], fit="regression")
+    monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: iter(plan))
+    storage = optuna.storages.JournalStorage(
+        optuna.storages.journal.JournalFileBackend(str(tmp_path / "journal")))
+    study = optuna.create_study(storage=storage, directions=["maximize", "minimize"])
+    for p, score in [(donor, .9), (dict(plan[0], gate=0.), .25), (dict(plan[2], gate=0.), .2)]:
+        t = study.ask()
+        for k, v in dict(parameters=p, phase="startup", digest=str(p), mean_kl=.01).items():
+            t.set_user_attr(k, v)
+        study.tell(t, [score, .01])
+    restored = []
+
+    def apply(p):
+        return str(donor) if collide and p.get("clip_feedback") else str(p)
+
+    session = NS(sparrow_refinement=schedule.SPARROW_REFINEMENT, apply=apply,
+                 restore=lambda: restored.append(True), sparrow_stats={})
+    propose = schedule.scheduler(session, None, 888, max_kld=.05, sparrow_trials=4)
+    study = optuna.load_study(study_name=study.study_name, storage=storage)
+    t = study.ask()
+    p = propose(t)
+    assert t.user_attrs["cursor"] == 1 and len(study.trials) == 4
+    if collide:
+        assert restored and t.user_attrs["rejected"][0]["clip_feedback"]
+        assert t.user_attrs["phase_reason"] != "boundary_transfer"
+        return
+    assert t.user_attrs["phase_reason"] == "boundary_transfer"
+    assert t.user_attrs["window_source"] == 0 and p["location"] == 1
+    t.set_user_attr("parameters", p)
+    t.set_user_attr("mean_kl", .01)
+    study.tell(t, [.9, .01])
+    t = study.ask()
+    assert propose(t) == plan[1]  # Unmasked trial did not consume sparse coverage.
+    assert t.user_attrs["cursor"] == 2
+    assert t.user_attrs["phase_reason"] not in ("boundary_transfer", "boundary_shift")
+
+
+def test_mixed_donor_exposes_each_overlapping_branch_once():
+    from lucid2.search.sampler import proposal_key
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    ff, attn = boundary(0, 10), boundary(1, 10, 0)
+    mixed = dict(ff, branches="mixed", location=2, writers=ff["writers"] + attn["writers"])
+    donor = dict(mixed, fit="regression")
+    rows = observations(history([(donor, .8, .01)]).trials)
+    tried = set()
+    for index in (2, 0, 1):
+        p, _, _ = boundary_probe([ff, attn, mixed], [], rows, tried, .05)
+        assert p["location"] == index
+        tried.add(proposal_key(p))
+    assert boundary_probe([ff, attn, mixed], [], rows, tried, .05) is None
+
+
+def test_doubled_feedback_gain_backtracks_in_one_attempt(monkeypatch):
+    from lucid2.search.sparrow_refine import boundary_probe
+
+    plan = [dict(boundary(i, i + 6), gate=0.) for i in range(2)]
+    study = history([(plan[0], .25, .01)])
+    seed, _, _ = boundary_probe(plan[:1], observations(study.trials), [], set(), .1)
+    t = study.ask()
+    for k, v in dict(parameters=seed, phase="startup", phase_reason="boundary_feedback",
+                     digest=str(seed), matches=29, mean_kl=.02).items():
+        t.set_user_attr(k, v)
+    study.tell(t, [29 / 32, .02])
+    readings = iter([.15, .08])
+    p, attrs = next_edit(monkeypatch, study, plan[:1], probe_kl=lambda _: next(readings))
+    assert attrs["phase_reason"] == "leader_strength"
+    assert attrs["strength_parent"] == t.number
+    assert attrs["strength_probes"][0]["strength"] == 2.
+    assert attrs["strength_probes"][-1]["mean_kl"] == .08
+    assert 1 < p["strength"] < 2 and dict(p, strength=1.) == seed
+    assert len(study.trials) == 3

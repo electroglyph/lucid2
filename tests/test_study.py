@@ -1183,3 +1183,14 @@ def test_screening_objective_matches_recorded_draws(tmp_path, damage):
             ranking(tmp_path)
     else:
         assert ranking(tmp_path)["trials"][0]["score"] == .5
+
+
+@pytest.mark.parametrize("paired,sparrow", [(False, False), (True, False), (False, True), (True, True)])
+def test_boundary_and_finalist_protocol_scope(paired, sparrow):
+    from types import SimpleNamespace
+    from lucid2.search.study import _search_plan
+
+    proposal = SimpleNamespace(sparrow_plan="fixture" if sparrow else None, sparrow_trials=10)
+    protocol, _ = _search_plan(SimpleNamespace(), proposal, kl=True, applied=False,
+                               composition=False, paired=paired)
+    assert bool(protocol & (1 << 75)) == (paired or sparrow)

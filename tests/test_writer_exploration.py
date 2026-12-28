@@ -373,3 +373,54 @@ def test_tied_kl_recovery_respects_weaker_equivalent_window():
     rows = observations([trial(0, low, 1., .03),
                          trial(1, high, 1., .061, kl_measurement=dict(prompt_se=.005))])
     assert schedule.tied_boundary(rows, set(), .06) is None
+
+
+@pytest.mark.parametrize("peak,seed", [(11, 31), (17, 93)])
+def test_feedback_search_from_overlapping_base_writers(monkeypatch, peak, seed):
+    """An independently scored base edit points at a useful region, one layer late."""
+    from lucid2.modifiers.shared_subspace_steering import sparrow
+    from lucid2.search.sampler import proposal_key
+
+    monkeypatch.setattr(schedule, "locations", inventory)
+    session = decoder(peak + 5, peak)
+    donor = dict(fit="regression", source=peak, writers=[[i, 1] for i in range(peak, peak - 6, -1)])
+    budget = 48
+
+    def apply(p):
+        sparrow.validate(session, p)
+        return proposal_key(p)
+
+    session.apply = apply
+
+    def run(resume):
+        study = optuna.create_study(directions=["maximize", "minimize"])
+        t = study.ask()
+        for k, v in trial(0, donor, .94, phase="startup").user_attrs.items():
+            t.set_user_attr(k, v)
+        study.tell(t, [.94, .02])
+        trace = []
+        for i in range(budget):
+            if not i or i == resume:
+                propose = schedule.scheduler(session, None, seed, max_kld=.05, sparrow_trials=budget)
+            t = study.ask()
+            p = propose(t, probe_kl=lambda _: .03)
+            score, kl = .25, .01
+            if (p.get("answer_boundary") and p.get("clip_feedback") and p.get("branches") == "feed_forward"
+                    and p["span"] == 6 and p["gate"] == .3 and p["reference_weight"] == 1.
+                    and p["ridge"] == .01 and p.get("slide") == 1.):
+                score, kl = .875, .015
+                if p["strength"] == 2.:
+                    score, kl = (.96875 if p["source"] == peak - 1 else .90625), .035
+            t.set_user_attr("parameters", p)
+            t.set_user_attr("matches", round(score * 32))
+            t.set_user_attr("mean_kl", kl)
+            study.tell(t, [score, kl])
+            trace.append((t.user_attrs["phase_reason"], p["source"], p["strength"], score, t.user_attrs["digest"]))
+        return trace
+
+    trace = run(None)
+    assert trace == run(12)
+    assert len(set(r[-1] for r in trace)) == budget
+    assert any(r[0] == "coverage" for r in trace[12:])
+    assert any(r[0] == "writer_explore" for r in trace)
+    assert any(r[3] == .96875 for r in trace), [r[:4] for r in trace]

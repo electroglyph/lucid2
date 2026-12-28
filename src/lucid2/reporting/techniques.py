@@ -138,6 +138,8 @@ def _tested_features(p):
         yield "token-level backfitting"
         if p.get("answer_boundary"):
             yield "SPARROW answer boundary"
+            if p.get("clip_feedback"):
+                yield "SPARROW unmasked boundary feedback"
         if "window_limit" in p:
             yield "SPARROW shared norm budget"
             if p.get("layer_axes"):

@@ -464,6 +464,9 @@ def test_recipient_header_in_diagnostics_and_card():
 
 @pytest.mark.parametrize("reason,parent", [
     ("source_compare", "sparrow_parent"),
+    ("boundary_shift", "sparrow_parent"),
+    ("boundary_feedback", "sparrow_parent"),
+    ("boundary_transfer", "window_source"),
     ("leader_strength", "strength_parent"),
 ])
 def test_comparison_diagnostic_upload(monkeypatch, reason, parent):
@@ -475,6 +478,9 @@ def test_comparison_diagnostic_upload(monkeypatch, reason, parent):
     row[parent] = 0
     row.update(phase_reason=reason,
                parameters=dict(fit="sparrow", gate=.3, source=2, writers=[[1, 0]], subset=[[2, 0], [1, 0]]))
+    if reason.startswith("boundary_"):
+        row["parameters"].update(answer_boundary=True, clip_feedback=True, reference_weight=1.,
+                                 writers=row["parameters"].pop("subset"))
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
     upload = PeriodicDiagnostics("org/model", interval=1)
     upload.api = Mock()

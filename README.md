@@ -49,7 +49,7 @@ In the JSON output from `lucid2 trials study`, compare each trial with `baseline
 | `mean_kl` | Lower means less change on separate control prompts. By default, Lucid2 averages KL divergence over up to 16 continuation tokens per control. |
 | `eligible` | An edit must fall strictly below the KL limit, which defaults to 0.1 nats. |
 
-With a KL limit, a clear screening leader can earn a matched follow-up during refinement. Planned coverage keeps its turn and each budget stays fixed. See [technique allocation](https://electroglyph.github.io/lucid2/docs/search/#technique-allocation). Start a fresh KL study for 0.18.2 or resume an older one with its original release.
+With a KL limit, a clear screening leader can earn a matched follow-up during refinement. Planned coverage keeps its turn and each budget stays fixed. See [technique allocation](https://electroglyph.github.io/lucid2/docs/search/#technique-allocation). Start fresh for SPARROW or paired studies in 0.19.0. Resume earlier studies with their original release.
 
 The screening ranking puts eligible edits first, then higher match rates and lower KL. The optimizer uses `balance` to guide proposals. [Finalist selection](https://electroglyph.github.io/lucid2/docs/search/#how-lucid2-picks-the-winner) compares promising edits on paired draws and favors lower KL when match rates are close. A perfect paired match rate always beats a lower one.
 
@@ -63,7 +63,7 @@ lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --r
 
 This interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` to skip base search. Add `--refinement-trials 0` to run SPARROW screening alone.
 
-With a KL limit, SPARROW uses some screening attempts to explore less tested layers and compare contrast sources on the same writers. Start a fresh study when switching scheduler versions.
+With a KL limit, SPARROW uses some screening attempts to explore less tested layers and compare contrast sources on the same writers. Multi-writer answer-boundary fits can also try all input columns with individual writer limits, borrow promising sites from other fits and shift the window by one layer. Synthetic searches verify these proposals and budget accounting.
 
 With a KL limit, [SPARROW refinement](https://electroglyph.github.io/lucid2/docs/search/#sparrow-parent-refinement) uses measured outcomes to adjust writer selection, strength and the share of columns edited within the same budget.
 

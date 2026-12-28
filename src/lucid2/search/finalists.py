@@ -157,6 +157,10 @@ def adaptive_pool(trials, limit, count, draws, evidence):
         return leaders
     tied = shortlist(trials, limit, len(trials))
     best = tied[0].values[0]
+    # Preserve a head-to-head comparison before trading a screening hit for KL.
+    protected = min(2, len(leaders)) if best < 1 else 1
+    if count <= protected:
+        return leaders
     benchmark = median(t.values[1] for t in tied)
     seen = {t.user_attrs["digest"] for t in tied}
     near = sorted(

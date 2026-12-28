@@ -750,16 +750,34 @@ def clear_leader(done, limit):
     return leader
 
 
-def leader_step(done, limit):
-    """Spend at most the missing compliance fraction on a relative gain increase."""
+def leader_step(done, limit, *, probe=False):
+    """Take a local gain step or bracket a new feedback solve with a KL probe."""
     leader = clear_leader(done, limit)
     if leader is None:
         return None
     attrs = leader.user_attrs
     p = attrs["parameters"]
-    if "strength" not in p or _limited_writer(attrs):
+    if "strength" not in p:
         return None
+    if _limited_writer(attrs):
+        if p["fit"] != "sparrow":
+            return None
+        active = [w for w in attrs["writer_stats"].values() if not w.get("skipped")]
+        if all(w.get("clipped") or w.get("cap_adjusted") for w in active):
+            return None
     gain = 2 - leader.score
+    if p["fit"] == "sparrow":
+        from .sparrow_refine import stronger
+
+        bound = stronger(leader, done, limit)
+        if bound is None:
+            return None
+        # A measured unit step provides a first bracket. Probe the doubled
+        # displacement before generation and bisect any KL overshoot.
+        if (probe and attrs.get("phase_reason") in ("boundary_transfer", "boundary_feedback")
+                and attrs["mean_kl"] * 2 < limit):
+            return dict(p, strength=2 * p["strength"]), leader.number
+        gain = min(gain, bound / p["strength"])
     kl = attrs["mean_kl"]
     if kl > 0:
         gain = min(gain, sqrt(limit / kl))
@@ -1578,6 +1596,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         plan.sort(key=lambda p: (p["location"], not legacy and p["fit"] == "suppression"))
 
     token_plan = [p for p in plan if p["fit"] == "sparrow"]
+    sparse_locations = {p["location"] for p in token_plan if "window_limit" in p}
     normal_plan = [p for p in plan if p["fit"] != "sparrow"]
     token_budget = sparrow_trials if token_plan else 0
     source_order = ()
@@ -1620,8 +1639,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         cursor = max((t.user_attrs.get("cursor", 0) for t in history), default=0)
         # Matched neighbor probes can screen windows ahead of the coverage
         # cursor. Keep the original plan indices for replay and later tuning.
-        covered = {t.user_attrs["parameters"]["location"] for t in done
-                   if "subset" not in t.user_attrs["parameters"]} if token_phase else set()
+        covered = {
+            p["location"] for t in done for p in (t.user_attrs["parameters"],)
+            if "subset" not in p and (p["location"] not in sparse_locations or "window_limit" in p)
+        } if token_phase else set()
         while cursor < len(plan) and (
             plan[cursor]["location"] in covered or defer and plan[cursor]["fit"] == "suppression"
         ):
@@ -1760,7 +1781,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 )
             else:
                 if promote and memory is None:
-                    promoted = leader_step(done, max_kld)
+                    promoted = leader_step(done, max_kld, probe=probe_kl is not None)
                 step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore)
         variant = None
         if (token_phase and not planned and probe is None and step is None and memory is None
@@ -1870,7 +1891,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
         regression = None
         if promote and not token_phase and propose.update_limit:
             regression = regression_probe(done, plan, max_kld, tried)
-        if not regression and not gate and token_budget and (count or not options):
+        if not regression and not gate and token_budget and (count or not options or explore):
             other = observations([
                 t for t in screening if t.state.name == "COMPLETE"
                 and sparrow_attempt(t) != token_phase
@@ -1880,14 +1901,23 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                 targets = options[:preferred_count]
             if prefer_boundary and not count:
                 targets = [p for p in targets if not full_token(p)]
-            transfer = shared_window(
-                targets, done, other, max_kld, coverage=bool(count), tried=tried,
-            )
+            if count or not options:
+                transfer = shared_window(
+                    targets, done, other, max_kld, coverage=bool(count), tried=tried,
+                )
         exploration = None
         if explore and not planned and not gate:
-            from .sparrow_refine import explore_window
+            from .sparrow_refine import boundary_probe, explore_window
 
+            # Leave ordinary turns between boundary comparisons and preserve
+            # the planned cursor, including when a deployment collides.
             exploration = explore_window(session, token_plan, source_order, done, history, tried, max_kld)
+            recent = history[-isqrt(len(done)):]
+            comparisons = {"boundary_transfer", "boundary_feedback", "boundary_shift"}
+            if (sparse_locations and done and not local_move and not promoted
+                    and (not exploration or exploration[2] == "writer_explore")
+                    and not any(t.user_attrs.get("phase_reason") in comparisons for t in recent)):
+                exploration = boundary_probe(token_plan, done, other, tried, max_kld) or exploration
         ahead = gate or regression or exploration or transfer
         candidates = chain(
             (ahead[0],) if ahead else (), options, pending if matched else (), rotations() if rotate else (),
@@ -2091,7 +2121,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     reason = regression[2]
                 elif attempt < 0 and exploration:
                     _, parent, reason = exploration
-                    if parent is not None:
+                    if reason == "boundary_transfer":
+                        trial.set_user_attr("window_source", parent)
+                    elif parent is not None:
                         trial.set_user_attr("sparrow_parent", parent)
                 elif attempt < 0:
                     trial.set_user_attr("window_source", transfer[1])
