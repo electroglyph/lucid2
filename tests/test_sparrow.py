@@ -246,6 +246,9 @@ def test_search_and_reporting(monkeypatch):
     assert "Completed SPARROW norm budget comparisons** 1" in s3_card(
         row, [dict(row, phase_reason="window_limit", sparrow_parent=0)]
     )
+    assert "Completed leader strength comparisons" not in card
+    strength = dict(row, phase_reason="leader_strength", strength_parent=0)
+    assert "Completed leader strength comparisons** 1" in s3_card(row, [strength])
     assert "Completed regression update limit comparisons" not in card
     probe = dict(row, phase_reason="regression_limit", regression_parent=0,
                  parameters=dict(fit="regression", update_limit=.43))

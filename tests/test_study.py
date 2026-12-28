@@ -245,7 +245,7 @@ def test_kl_controls_are_ordered_and_replayable(tmp_path, capability):
     )
     journal = optuna.load_study(storage=storage, study_name="s3")
     # Earlier proposal policies can have identical bindings and scoring settings.
-    for bit in (68, 67, 66, 65):
+    for bit in (74, 68, 67, 66, 65):
         assert journal.user_attrs["protocol"] & (1 << bit)
         journal.set_user_attr("protocol", journal.user_attrs["protocol"] & ~(1 << bit))
         original = (tmp_path / "s3.journal").read_bytes()

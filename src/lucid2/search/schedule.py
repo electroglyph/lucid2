@@ -714,7 +714,7 @@ def _readout_retries(p, base, limit, probes, check):
         p = reduced(retry_scale(probes, scale, same_at))
 
 
-def _limited_regression(attrs):
+def _limited_writer(attrs):
     """A deployed writer can reach the cap during fitting or storage projection."""
     return any(
         (w.get("clipped") or w.get("cap_adjusted")) and not w.get("skipped")
@@ -722,8 +722,54 @@ def _limited_regression(attrs):
     )
 
 
+def clear_leader(done, limit):
+    """Give each competing fit one vote, even when sampled very unevenly."""
+    eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
+    leader = max(eligible, key=screening_rank, default=None)
+    if leader is None or not .5 < leader.score < 1:
+        return None
+    attrs = leader.user_attrs
+    p = attrs["parameters"]
+    if not attrs.get("matches") or "parent" in p or "companion" in p:
+        return None
+    rivals = {}
+    for t in eligible:
+        if t is leader:
+            continue
+        fit = t.user_attrs["parameters"]["fit"]
+        rivals[fit] = max(rivals.get(fit, 0), t.score)
+    # Include the runner-up from the same fit. One optimistic perfect
+    # observation keeps a weak or isolated result from claiming the turn.
+    if not rivals or leader.score <= max(rivals.values()):
+        return None
+    if leader.score <= (1 + sum(rivals.values())) / (1 + len(rivals)):
+        return None
+    if any(t.user_attrs.get(field) == leader.number for t in done
+           for field in ("strength_parent", "rejected_strength_parent", "regression_parent")):
+        return None
+    return leader
+
+
+def leader_step(done, limit):
+    """Spend at most the missing compliance fraction on a relative gain increase."""
+    leader = clear_leader(done, limit)
+    if leader is None:
+        return None
+    attrs = leader.user_attrs
+    p = attrs["parameters"]
+    if "strength" not in p or _limited_writer(attrs):
+        return None
+    gain = 2 - leader.score
+    kl = attrs["mean_kl"]
+    if kl > 0:
+        gain = min(gain, sqrt(limit / kl))
+    strength = p["strength"] * gain
+    if isfinite(strength) and strength > p["strength"]:
+        return dict(p, strength=strength), leader.number
+
+
 def regression_probe(done, plan, limit, tried):
-    """Refine a clipped screening leader within one match of perfect compliance."""
+    """Refine a clipped leader, reserving extended comparisons for near-perfect edits."""
     from .sampler import proposal_key
 
     eligible = (t for t in done if t.user_attrs["mean_kl"] < limit)
@@ -735,8 +781,11 @@ def regression_probe(done, plan, limit, tried):
     matches = attrs.get("matches", 0)
     if (p["fit"] != "regression" or "update_limit" not in p
             or "parent" in p or "companion" in p or not matches or leader.score <= 0
-            or round(matches / leader.score) - matches > 1
-            or not _limited_regression(attrs)):
+            or not _limited_writer(attrs)):
+        return None
+
+    extended = round(matches / leader.score) - matches <= 1
+    if not extended and clear_leader(done, limit) is not leader:
         return None
 
     def moves():
@@ -752,6 +801,10 @@ def regression_probe(done, plan, limit, tried):
         kl = attrs["mean_kl"]
         if kl > 0:
             upper = min(upper, cap * sqrt(limit / kl))
+        if not extended:
+            if upper > cap:
+                yield dict(p, update_limit=(upper + cap) / 2), "regression_limit"
+            return
         for bound in ((lower, upper) if leader.score == 1 else (upper, lower)):
             if bound != cap:
                 yield dict(p, update_limit=(bound + cap) / 2), "regression_limit"
@@ -814,7 +867,7 @@ def update_limit_probe(done, history, max_kld):
             and t.user_attrs["parameters"].get("update_limit") in (DEFAULT_UPDATE_LIMIT, ROTATED_START_LIMIT)
             and "parent" not in t.user_attrs["parameters"]
             and "companion" not in t.user_attrs["parameters"]
-            and _limited_regression(t.user_attrs)
+            and _limited_writer(t.user_attrs)
         ]
         if candidates:
             leader = max(candidates, key=lambda t: t.value)
@@ -1666,6 +1719,15 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
             )
             if local_move:
                 probe = local_move[0]
+        # Preserve planned coverage, matched probes and a regular turn between
+        # promotions. Rebuild all decisions from this budget's own observations.
+        promote = (
+            not planned and max_kld is not None and probe is None and bool(done)
+            and history[-1].state.name == "COMPLETE"
+            and "regression_parent" not in history[-1].user_attrs
+            and history[-1].user_attrs.get("phase_reason") != "leader_strength"
+        )
+        promoted = None
         if not planned and adaptive and probe is None and propose.update_limit:
             probe = update_limit_probe(done, history, max_kld)
         special, details = None, {}
@@ -1697,7 +1759,9 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                     seed=seed, coverage=propose.packed_coverage,
                 )
             else:
-                step, strength_parent = strength_step(done, max_kld, sparrow=explore)
+                if promote and memory is None:
+                    promoted = leader_step(done, max_kld)
+                step, strength_parent = promoted or strength_step(done, max_kld, sparrow=explore)
         variant = None
         if (token_phase and not planned and probe is None and step is None and memory is None
                 and history and history[-1].state.name == "COMPLETE"
@@ -1804,9 +1868,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
 
             gate = gate_pair(done, history, max_kld, tried)
         regression = None
-        if (not token_phase and max_kld is not None and propose.update_limit and done
-                and (startup is None or not planned)
-                and "regression_parent" not in history[-1].user_attrs):
+        if promote and not token_phase and propose.update_limit:
             regression = regression_probe(done, plan, max_kld, tried)
         if not regression and not gate and token_budget and (count or not options):
             other = observations([
@@ -2013,6 +2075,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
                         else f"rejected_{recovery}_parent"
                     )
                     trial.set_user_attr(name, strength_parent)
+                    if promoted and p is step:
+                        reason = "leader_strength"
                 if local_move and p is probe:
                     reason = local_move[2]
                     trial.set_user_attr("sparrow_parent", local_move[1])

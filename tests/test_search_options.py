@@ -1586,9 +1586,11 @@ def test_clipped_regression_leader_gets_matched_local_probes():
     p = windows[0]
     leader = record(0, p, matches=31, writer_stats={"0.0": {"clipped": True}})
     leader.values[0] = 31 / 32
-    q, attrs = ask(session, [leader], startup=None)
+    leader.user_attrs["cursor"] = 1
+    assert ask(session, [leader], startup=None)[0] == windows[1]
+    q, attrs = ask(session, [leader])
     assert attrs["phase_reason"] == "regression_limit" and attrs["regression_parent"] == 0
-    assert attrs["phase"] == "startup" and attrs["cursor"] == 0
+    assert attrs["phase"] == "refinement" and attrs["cursor"] == 1
     assert .4 < q["update_limit"] < .6 and dict(q, update_limit=.4) == p
     leader.user_attrs["rejected"] = [q]
     lower, _ = ask(session, [leader])
@@ -1636,3 +1638,117 @@ def test_regression_neighbor_skips_previously_screened_overlap():
         leader.user_attrs.setdefault("rejected", []).append(q)
     q, attrs = ask(session, rows)
     assert q == right and attrs["phase_reason"] == "regression_neighbor"
+
+
+def test_promote_clear_clipped_leader_only_between_coverage_turns():
+    s = fixture(codec=NS(project_refinement=lambda *_: None),
+                windows=[(1, [0, 1]), (2, [1, 2]), (3, [2, 3])])
+    p, other, unseen = schedule.locations(s)
+    leader = record(0, p, matches=30, cursor=1, writer_stats={"0.0": {"clipped": True}})
+    leader.values = [30 / 32, .084]
+    leader.user_attrs["mean_kl"] = .084
+    rival = record(1, other, matches=16, cursor=2, phase="startup")
+    history = [leader, rival]
+    assert ask(s, history, startup=3)[0] == unseen
+    q, attrs = ask(s, history)
+    assert attrs["regression_parent"] == 0 and attrs["cursor"] == 2
+    assert q == dict(p, update_limit=pytest.approx(.2 * (1 + (.1 / .084) ** .5)))
+    assert ask(s, history) == (q, attrs)
+    child = record(2, q, **{k: v for k, v in attrs.items() if k != "digest"})
+    history.extend([child, record(3, other, cursor=2)])
+    assert "regression_parent" not in ask(s, history)[1]
+
+
+@pytest.mark.parametrize("fit", ["joint", "oblique", "principal", "convolution", "regression", "sparrow"])
+def test_leader_strength_follows_evidence_and_stops_on_stall(fit):
+    p = dict(fit=fit, strength=1., source=0, writers=[[0, 0]], location=0)
+    rival = record(0, dict(p, source=1, location=1), matches=16)
+    leader = record(1, p, matches=30)
+    leader.values[0] = 30 / 32
+
+    def move(*rows):
+        return schedule.leader_step(schedule.observations([rival, leader, *rows]), .1)
+
+    q, parent = move()
+    assert parent == 1 and q == dict(p, strength=pytest.approx(1.0625))
+    assert move(record(2, q, strength_parent=1)) is None
+    assert move(record(2, q, rejected_strength_parent=1)) is None
+    rival.values[0] = leader.values[0]
+    assert move() is None
+    rival.values[0] = .5
+    leader.user_attrs["mean_kl"] = .1
+    assert move() is None
+
+
+def test_strength_promotion_keeps_coverage_and_falls_back_on_duplicate():
+    s = fixture(windows=[(i, [i]) for i in range(4)])
+    p, other, unseen, _ = schedule.locations(s)
+    leader = record(0, p, matches=29, cursor=1, phase="refinement")
+    leader.values[0] = 29 / 32
+    rival = record(1, other, matches=16, cursor=2, phase="startup")
+    history = [leader, rival]
+    q, attrs = ask(s, history, startup=None)
+    assert attrs["phase_reason"] == "leader_strength" and attrs["strength_parent"] == 0
+    assert attrs["cursor"] == 2
+    child = record(2, q, matches=30)
+    child.values[0] = 30 / 32
+    child.user_attrs.update(attrs)
+    assert ask(s, [*history, child], startup=None)[0] == unseen
+    assert ask(s, [*history, child])[1]["phase_reason"] != "leader_strength"
+    s.apply = lambda candidate: repr(p if candidate == q else candidate)
+    fallback, attrs = ask(s, history)
+    assert fallback != q and attrs["rejected_strength_parent"] == 0
+    assert attrs["phase_reason"] != "leader_strength"
+
+
+def test_clear_leader_counts_each_fit_once_and_requires_kl_headroom():
+    p = dict(fit="joint", strength=1., writers=[[0, 0]], source=0)
+    leader = record(0, p, matches=24)
+    leader.values[0] = .75
+    rivals = [record(i, dict(p, fit="principal", source=i)) for i in range(1, 6)]
+    rows = schedule.observations([leader, *rivals])
+    assert schedule.leader_step(rows, .1) is None
+    rivals[-1].user_attrs["parameters"]["fit"] = "regression"
+    leader.user_attrs["mean_kl"] = leader.values[1] = .099
+    rows = schedule.observations([leader, *rivals])
+    q, _ = schedule.leader_step(rows, .1)
+    assert q["strength"] == pytest.approx((.1 / .099) ** .5)
+    leader.user_attrs["writer_stats"] = {"0.0": {"clipped": True}}
+    assert schedule.leader_step(rows, .1) is None
+
+
+def test_interleaved_leader_comparison_preserves_budgets_and_resume(monkeypatch):
+    from copy import deepcopy
+
+    from lucid2.search.study import _next_sparrow
+
+    session = fixture(codec=NS(project_refinement=lambda *_: None), sparrow_stats={})
+    base = next(schedule.locations(session))
+    rival = dict(base, source=1, location=1)
+    tokens = [dict(fit="sparrow", source=i, writers=[[i, 0]], location=i, strength=1.)
+              for i in range(3)]
+    plan = [base, rival, *tokens]
+    monkeypatch.setattr(schedule, "locations", lambda *args, **kwargs: plan)
+    history = []
+    used = 0
+    for i, hits in enumerate([16, 30, 29, 16, 32]):
+        token = _next_sparrow(6, 3, i, used, False)
+        cursor = used if token else i - used
+        p = (tokens if token else plan)[cursor]
+        t = record(i, p, matches=hits, phase="startup", cursor=cursor + 1, sparrow_attempt=token)
+        t.values[0] = hits / 32
+        history.append(t)
+        used += token
+    # Even a perfect SPARROW result cannot become the base refinement parent.
+    history[1].user_attrs["writer_stats"] = {"0.0": {"clipped": True}}
+
+    def next_base(rows):
+        attrs = {"sparrow_attempt": _next_sparrow(6, 3, len(rows), used, False)}
+        trial = NS(number=len(rows), user_attrs=attrs, set_user_attr=attrs.__setitem__,
+                   study=NS(get_trials=lambda *, deepcopy: rows))
+        return schedule.scheduler(session, 2, 123, max_kld=.1, sparrow_trials=3)(trial), attrs
+
+    q, attrs = next_base(history)
+    assert used == 3 and not attrs["sparrow_attempt"]
+    assert next_base(deepcopy(history)) == (q, attrs)
+    assert attrs["regression_parent"] == 1 and q["update_limit"] > base["update_limit"]

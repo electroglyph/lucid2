@@ -188,7 +188,7 @@ def test_kl_protocol_identifies_new_selection_and_proposal_policy():
     def protocol(kl):
         return _search_plan(NS(), NS(), kl=kl, applied=True, composition=False, paired=True)[0]
 
-    for bit in (64, 65):
+    for bit in (64, 65, 74):
         assert protocol(True) & (1 << bit)
         assert not protocol(False) & (1 << bit)
 

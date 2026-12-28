@@ -462,13 +462,18 @@ def test_recipient_header_in_diagnostics_and_card():
         assert "PRIVATE_PREFIX_MARKER" not in card and "PRIVATE_PREFIX_MARKER" not in str(result)
 
 
-def test_source_comparison_diagnostic_upload(monkeypatch):
+@pytest.mark.parametrize("reason,parent", [
+    ("source_compare", "sparrow_parent"),
+    ("leader_strength", "strength_parent"),
+])
+def test_comparison_diagnostic_upload(monkeypatch, reason, parent):
     from unittest.mock import Mock
     from lucid2.infra.hub import PeriodicDiagnostics
 
     report = _diagnostic_fixture()
     row = report["trials"][1]
-    row.update(phase_reason="source_compare", sparrow_parent=0,
+    row[parent] = 0
+    row.update(phase_reason=reason,
                parameters=dict(fit="sparrow", gate=.3, source=2, writers=[[1, 0]], subset=[[2, 0], [1, 0]]))
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
     upload = PeriodicDiagnostics("org/model", interval=1)
@@ -477,5 +482,5 @@ def test_source_comparison_diagnostic_upload(monkeypatch):
     raw = upload.api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj
     assert b"private" not in raw
     saved = audit.expand(json.loads(raw))["trials"][1]
-    for field in ("phase_reason", "sparrow_parent", "parameters"):
+    for field in ("phase_reason", parent, "parameters"):
         assert saved[field] == row[field]

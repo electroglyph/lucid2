@@ -19,6 +19,16 @@ The [Lucid2 tests collection](https://huggingface.co/collections/electroglyph/lu
 
 On adaptive base proposals, a fit with at least two eligible observations loses priority when every eligible result is dominated by another fit. Dominance requires at least as many matches and no higher KL, with a strict improvement on one axis. The scheduler divides the observed reward by one plus the number of dominated observations. The exploration bonus stays intact. A new nondominated result restores ordinary priority. This changes spending within the base budget and leaves the separate SPARROW allocation intact.
 
+### Comparing a clear leader
+
+Version 0.18.2 reserves scheduled coverage and manual startup turns for their existing plans. During refinement, the base and SPARROW schedulers each consider their own completed trials under the KL limit. A direct edit with more than half and fewer than all rows matched can earn one extra comparison. It must beat every eligible rival on matches. Take the best remaining score per fit, including the runner-up in the leader’s own fit, and average these scores with one hypothetical perfect score. The leader must exceed that average. An isolated result or a tie earns no promotion.
+
+For example, 30/32 beats a single rival at 24/32 and the optimistic average of 28/32. A rival at 29/32 raises that average to 30.5/32, so ordinary scheduling continues. These comparisons guide proposals only. Screening, paired selection and export use the same measured scores as before.
+
+For an unclipped edit with a strength parameter, Lucid2 can increase strength by the missed fraction, bounded by the square root of the KL limit divided by measured KL when KL is positive. Existing KL probes can reduce the step. Clipped regression uses an intermediate update limit instead. Specialized packed searches retain their own strength policy. Matched probes, memory checks and writer exploration still compete for refinement turns. An ordinary turn separates promotions within each budget. A failed comparison gives no further promotion to that parent. The usual sampler can still revisit it.
+
+Use a fresh directory for KL studies with this release. Resume earlier KL studies with their original release. Synthetic tests check proposal choices and coverage. Short checkpoint runs cannot establish a general improvement.
+
 ## Stock continuation protection
 
 Lucid2 0.15.2 adds `continuation_protection` to eligible single-stream regression trials. The optimizer can vary it continuously from 0 to 1. The centered rotated ternary proposal starts at 1. Other planned regression windows start at 0, which skips the extra capture. All entry points use these rules automatically. Use a fresh study directory for eligible searches.
@@ -35,7 +45,7 @@ For single-stream regression with exact storage projection, the optimizer varies
 
 A writer counts as limited if the fit clipped its strength or the storage projection reapplied the cap after rounding. Skipped writers do not count. Rounding can change the deployed update as strength varies, so an encoding adjustment alone does not suppress further strength proposals.
 
-When the best eligible base edit is a clipped regression window with at most one miss, Lucid2 prioritizes a local comparison on the next available base turn. Manual startup runs first. Ordinary turns separate these comparisons. The scheduler tries an intermediate update limit on either side of the leader, starting above it for one miss or below it for perfect compliance. It uses the nearest matched measurements or the search bounds, narrowing the upper interval with a quadratic KL estimate. The deployed result still has to meet the measured KL limit. It can also try the closest untried overlapping window and other preservation methods. Each leader gets at most one completed neighboring window comparison. Each completed comparison records its `regression_parent` and uses one base attempt.
+When the best eligible base edit is a clipped regression window with at most one miss, Lucid2 prioritizes a local comparison on the next available base turn. Manual startup and scheduled coverage run first. Ordinary turns separate these comparisons. The scheduler tries an intermediate update limit on either side of the leader, starting above it for one miss or below it for perfect compliance. It uses the nearest matched measurements or the search bounds, narrowing the upper interval with a quadratic KL estimate. The deployed result still has to meet the measured KL limit. It can also try the closest untried overlapping window and other preservation methods. Each such leader gets at most one completed neighboring window comparison. With more than one miss, a clear leader can earn only the upward midpoint comparison through this rule. Each completed comparison records its `regression_parent` and uses one base attempt.
 
 The centered proposal takes one startup slot. The remaining fits still compete on compliance and KL. Start a new study for this search order. Existing studies remain replayable.
 

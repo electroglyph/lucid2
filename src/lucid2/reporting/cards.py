@@ -806,6 +806,8 @@ def _run_summary(row, table, trials=()):
                 if comparisons[reason]:
                     lines.append(f"- **Completed SPARROW {label} comparisons** {comparisons[reason]}")
         local = Counter(t.get("phase_reason") for t in trials)
+        if local["leader_strength"]:
+            lines.append(f"- **Completed leader strength comparisons** {local['leader_strength']}")
         for reason, label in (("regression_limit", "update limit"),
                               ("regression_neighbor", "neighboring window"),
                               ("regression_preservation", "preservation")):
