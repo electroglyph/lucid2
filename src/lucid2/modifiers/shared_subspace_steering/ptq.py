@@ -951,7 +951,7 @@ def load(path, settings):
         source = GGUF(path)
     except ValueError as exc:
         if not hasattr(gguf, "TQ1_0"):
-            raise ValueError(f"{exc}. For TQ1_0 install bonsai-ptq-trainer >= 0.6.1") from exc
+            raise ValueError(f"{exc}. For TQ1_0 install bonsai-ptq-trainer >= 0.7.0") from exc
         raise
     if source.meta.get("general.architecture") != "qwen35":
         raise ValueError("Unsupported GGUF architecture")

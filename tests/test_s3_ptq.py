@@ -244,7 +244,7 @@ def test_ptq_file_roundtrip_and_failed_export(tmp_path, group):
     from bonsai_trainer.gguf import GGUF
 
     if group == 256 and not hasattr(gguf, "TQ1_0"):
-        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.6.1")
+        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.7.0")
     kind = gguf.PTQ1_0 if group == 128 else gguf.TQ1_0
     from lucid2.edit.gguf_io import write_gguf
     from lucid2.modifiers.shared_subspace_steering.ptq import export, writer_names
@@ -496,7 +496,7 @@ def test_startup_and_explicit_packed_defaults_deploy_identical_bytes(paired, gro
 
     rng = torch.Generator().manual_seed(74)
     if group == 256 and not hasattr(pytest.importorskip("bonsai_trainer.gguf"), "TQ1_0"):
-        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.6.1")
+        pytest.skip("TQ1_0 requires bonsai-ptq-trainer 0.7.0")
     codes = torch.randint(-1, 2, (8, 2, group), generator=rng)
     scales = torch.full((8, 2), 0.125, dtype=torch.float16)
     blocks = codec.pack(codes, scales)

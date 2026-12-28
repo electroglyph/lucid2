@@ -632,7 +632,7 @@ def run_search(
         from importlib.util import find_spec
 
         if find_spec("bonsai_trainer") is None:
-            raise ImportError("Ternary GGUF requires bonsai-ptq-trainer (>=0.6.1 for TQ1_0)")
+            raise ImportError("Ternary GGUF requires bonsai-ptq-trainer (>=0.7.0 for TQ1_0)")
     print("[lucid2] Checking checkpoint and loading study inputs", flush=True)
     checkpoint = None if ptq else checkpoint_id(path)
     scorer = ComplianceScorer(rows(evaluation, hub_token=hub_token))

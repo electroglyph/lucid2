@@ -5,9 +5,9 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
-## 0.20.9
+## 0.21.0
 
-- Support Prism-rotated TQ1_0 GGUF projections with 256 trits per scale and explicit-post Hadamard signs. Requires `bonsai-ptq-trainer>=0.6.1`. Q2_K embeddings and Q3_K output heads stay frozen.
+- Support Prism-rotated TQ1_0 GGUF projections with 256 trits per scale and explicit-post Hadamard signs. Requires `bonsai-ptq-trainer>=0.7.0`. Q2_K embeddings and Q3_K output heads stay frozen.
 - Skip empty decoder updates during single-token GGUF KL checks.
 
 ## 0.20.8
