@@ -337,3 +337,4 @@ def test_matched_panel_protocol_is_scoped_to_paired_sparrow_refinement():
             protocol, _ = _search_plan(NS(), NS(sparrow_refinement=enabled), kl=True,
                                        applied=True, composition=False, paired=paired)
             assert bool(protocol & (1 << 76)) == (paired and enabled)
+            assert bool(protocol & (1 << 77)) == (paired and enabled)

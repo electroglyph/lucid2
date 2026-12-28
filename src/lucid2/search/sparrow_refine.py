@@ -421,6 +421,34 @@ def _subsets(t, session=None):
         yield subset([w for w in writers if w != site])
 
 
+def _matched_panels(rows, screening, measured, limit):
+    """Choose a common score panel independently for each matched coordinate."""
+    slides, strengths = {}, {}
+    for t in rows:
+        p = t.user_attrs["parameters"]
+        if p["fit"] != "sparrow" or "parent" in p:
+            continue
+        key = proposal_key({k: v for k, v in p.items() if k not in ("slide", "strength")})
+        slides.setdefault((key, p["strength"]), []).append(t)
+        if t.user_attrs["mean_kl"] < limit and _capped(t):
+            sites = frozenset(deployed_sites(t.user_attrs))
+            strengths.setdefault((key, p.get("slide"), sites), []).append(t)
+
+    def panels(groups):
+        result = {}
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            # A KL miss informs backtracking but cannot win or receive a pilot.
+            if any(r.number not in measured and r.user_attrs["mean_kl"] < limit for r in group):
+                group = [screening[r.number] for r in group]
+            for r in group:
+                result[r.number] = r, group
+        return result
+
+    return panels(slides), panels(strengths)
+
+
 def _slide(t, rows, limit):
     p = t.user_attrs["parameters"]
     if flat_gain(t, rows, limit):
@@ -601,22 +629,7 @@ def refine(done, history, limit, *, session=None, plan=()):
         # Discount repeatedly visited parents without forcing a sweep of weak fits.
         return -t.value / sqrt(1 + visits[t.number] / sqrt(len(rows))), t.number
 
-    # Priority can use individual pilot results. A matched comparison needs
-    # a common panel for every observation, including strength plateau checks.
-    slide_groups = {}
-    for t in rows:
-        p = t.user_attrs["parameters"]
-        if "parent" not in p:
-            key = proposal_key({k: v for k, v in p.items() if k not in ("slide", "strength")})
-            slide_groups.setdefault(key, []).append(t)
-    panels = {}
-    for group in slide_groups.values():
-        if not any("slide" in r.user_attrs["parameters"] for r in group):
-            continue
-        if not all(r.number in measured for r in group):
-            group = [screening[r.number] for r in group]
-        for r in group:
-            panels[r.number] = r, group
+    slides, strengths = _matched_panels(rows, screening, measured, limit)
 
     for t in sorted(rows, key=priority):
         p = t.user_attrs["parameters"]
@@ -629,9 +642,10 @@ def refine(done, history, limit, *, session=None, plan=()):
                     and child.score >= parent.score and (session is None or getattr(session, "memory", None))):
                 groups["memory_gain"].append((child, _memory(child, parent, limit)))
         elif t.user_attrs["mean_kl"] < limit:
-            if t.number in panels:
-                anchor, peers = panels[t.number]
-                if anchor.score > 0:
+            if t.number in slides:
+                anchor, peers = slides[t.number]
+                plateau = strengths.get(t.number)
+                if anchor.score > 0 and not (plateau and flat_gain(*plateau, limit)):
                     groups["slide_step"].append((anchor, _slide(anchor, peers, limit)))
             if t.score > 0:
                 groups["writer_prune"].append((t, _ordered_subsets(t, session, votes)))

@@ -207,3 +207,40 @@ def test_unrelated_screening_rows_do_not_suppress_paired_slide_evidence():
         dict(trial=0, matches=60, draws=100), dict(trial=1, matches=70, draws=100)]
     assert refine(rows, rows, .01)[1:] == (1, "slide_step")
     assert [r.score for r in rows] == [.9, .8, .7]
+
+
+def test_slide_pilot_winner_survives_unrelated_strength_and_kl_miss():
+    from lucid2.search.sparrow_refine import refine
+
+    a, b = obs(0, .9, slide=.5), obs(1, .8, slide=1.)
+    b.user_attrs["sparrow_pilot"] = [
+        dict(trial=0, matches=60, draws=100), dict(trial=1, matches=70, draws=100)]
+    for extra in (obs(2, .2, slide=.7, strength=2.), obs(2, .7, 1., slide=.7)):
+        rows = [a, b, extra]
+        assert refine(rows, rows, .01)[1:] == (1, "slide_step")
+    # An eligible competitor at the same strength still requires screening.
+    rows = [a, b, obs(2, .7, slide=.7)]
+    assert refine(rows, rows, .01)[1:] == (0, "slide_step")
+
+
+def test_paired_slide_preserves_screening_strength_plateau():
+    from lucid2.search.sparrow_refine import refine
+
+    a, b = capped(0, .9, .2, slide=.5), capped(1, .8, .2, slide=1.)
+    b.user_attrs["sparrow_pilot"] = [
+        dict(trial=0, matches=60, draws=100), dict(trial=1, matches=70, draws=100)]
+    stronger = capped(2, .8, .3, slide=1., strength=2.)
+    rows = [a, b, stronger]
+    assert refine(rows, rows, .01)[2] == "writer_prune"
+    # Once both strength settings have measured gains, the plateau clears.
+    b.user_attrs["sparrow_pilot"].append(dict(trial=2, matches=80, draws=100))
+    assert refine(rows, rows, .01)[1:] == (1, "slide_step")
+
+
+def test_failed_slide_stays_available_for_backtracking_with_pilot():
+    from lucid2.search.sparrow_refine import refine
+
+    rows = [obs(0, .8), obs(1, .95, 1., slide=1.)]
+    rows[1].user_attrs["sparrow_pilot"] = [dict(trial=0, matches=70, draws=100)]
+    q, parent, kind = refine(rows, rows, .01)
+    assert (q["slide"], parent, kind) == (.5, 0, "slide_step")
