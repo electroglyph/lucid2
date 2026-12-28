@@ -130,7 +130,7 @@ def decode(q, g, s, r, d, offset, bits):
             len(d),
             bits,
             WIDE=offset + out.numel() > 2**31,
-            num_warps=1 if torch.version.hip else 4,
+            num_warps=1 if torch.version.hip else 2,
         )
     return out
 
@@ -157,3 +157,46 @@ def matvec(x, q, g, s, r, d, bits):
             num_warps=4,
         )
     return partials.sum(-1).to(x.dtype).view(*x.shape[:-1], len(s))
+
+
+@triton.jit
+def _store_product(P, Bias, Y, count, width, stride, BLOCK: tl.constexpr):
+    pos = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    valid = pos < count
+    col = pos % width
+    values = tl.load(P + pos, mask=valid, other=0.0)
+    if Bias is not None:
+        values += tl.load(Bias + col, mask=valid, other=0.0).to(tl.float32)
+    tl.store(Y + (pos // width) * stride + col, values, mask=valid)
+
+
+def store_product(part, bias, output, start):
+    """Round once and scatter an FP32 product into its final BF16 columns."""
+    if (
+        not output.is_cuda
+        or not output.is_contiguous()
+        or output.is_neg()
+        or output.dtype != torch.bfloat16
+        or part.device != output.device
+        or part.dtype != torch.float32
+        or part.shape[:-1] != output.shape[:-1]
+        or start < 0
+        or start + part.size(-1) > output.size(-1)
+        or (bias is not None and (
+            bias.device != output.device or bias.shape != (part.size(-1),)
+        ))
+    ):
+        raise ValueError("Invalid rotated product destination or bias")
+    count = part.numel()
+    if not count:
+        return
+    with torch.cuda.device(output.device):
+        _store_product[(triton.cdiv(count, 512),)](
+            part.resolve_neg().contiguous(),
+            bias.resolve_neg().contiguous() if bias is not None else None,
+            output[..., start:],
+            count,
+            part.size(-1),
+            output.size(-1),
+            BLOCK=512,
+        )

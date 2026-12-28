@@ -158,6 +158,14 @@ def enable_cache(model, device):
         model._rotated_cache = cache.entries
 
 
+def _tile_rows(width, accelerated):
+    """Keep complete CUDA GEMM tiles aligned for any input batch shape."""
+    rows = max(1, (32 << 20 if accelerated else 2 << 20) // width)
+    if accelerated and not torch.version.hip and rows >= 128:
+        return rows - rows % 128
+    return rows
+
+
 def _fp32_product(x, matrix):
     """Keep BF16 tensor-core inputs and avoid BF16 rounding of partial sums."""
     with torch.autocast("cuda", enabled=False):
@@ -215,7 +223,7 @@ class RotatedLinear(nn.Linear):
         if not self.bits:
             q, g, s = self.parts(storage)
         # Bound both prefill and backward workspace independently of vocabulary.
-        step = max(1, (32 << 20 if fast else 2 << 20) // self.in_features)
+        step = _tile_rows(self.in_features, bool(fast))
         for start in range(0, self.out_features, step):
             rows = slice(start, start + step)
             if self.bits:
@@ -277,6 +285,18 @@ class RotatedLinear(nn.Linear):
                     result = part if result is None else result.add_(part)
                 else:
                     part = _fp32_product(x, w.T)
+                    if (
+                        self.backend
+                        and not torch.version.hip
+                        and w.size(0) != self.out_features
+                        and not part.requires_grad
+                        and (self.bias is None or not self.bias.requires_grad)
+                    ):
+                        if result is None:
+                            result = x.new_empty((*x.shape[:-1], self.out_features))
+                        bias = None if self.bias is None else self.bias[rows]
+                        self.backend.store_product(part, bias, result, rows.start)
+                        continue
                     if self.bias is not None:
                         part.add_(self.bias[rows])
                     chunks.append(part.to(x.dtype))
@@ -292,7 +312,7 @@ class RotatedLinear(nn.Linear):
                 chunks.append(
                     F.linear(x, w, None if self.bias is None else self.bias[rows])
                 )
-        if transpose:
+        if transpose or result is not None:
             return result.to(x.dtype)
         return chunks[0] if len(chunks) == 1 else torch.cat(chunks, -1)
 

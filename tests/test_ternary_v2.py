@@ -1184,3 +1184,42 @@ def test_rotated_archive_ignores_label(archive):
     assert not ternary.supports(archive)
     with pytest.raises(ValueError, match="rotated"):
         ternary_archive.load(archive, "cpu")
+
+
+@pytest.mark.parametrize("width", [512, 3584, 6656, 19968, 512 * 1024])
+def test_rotated_batch_tiles_align_within_workspace(width, monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
+
+    monkeypatch.setattr(torch.version, "hip", None)
+    step = tl._tile_rows(width, True)
+    assert 0 < step * width <= 32 << 20
+    if step >= 128:
+        assert step % 128 == 0
+        assert (step + 128) * width > 32 << 20
+    assert tl._tile_rows(width, False) == (2 << 20) // width
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA required")
+@pytest.mark.parametrize("bits", [0, 4, 8])
+def test_rotated_dynamic_batches_and_tail(bits, monkeypatch):
+    pytest.importorskip("triton")
+    from lucid2.modifiers.shared_subspace_steering import ternary_linear as tl
+
+    monkeypatch.setenv("LUCID2_TRITON_DECODE", "1")
+    monkeypatch.setattr(tl, "_tile_rows", lambda width, accelerated: 128)
+    layer = tl.RotatedLinear(
+        torch.nn.Linear(512, 263, bias=False, device="meta"), _parts(263, 512, bits), "cuda"
+    )
+    blocks = list(layer.blocks(getattr(layer, "s3_storage", None)))
+    for rows in (0, 3, 7, 32, 33, 160, 177):
+        x = torch.randn(rows, 1, 1024, device="cuda", dtype=torch.bfloat16)[..., ::2]
+        expected = torch.cat([tl._fp32_product(x, w.T).bfloat16() for _, w in blocks], -1)
+        assert torch.equal(layer(x), expected)
+    part = torch.randn(3, 7, device="cuda")
+    bias = torch.randn(14, device="cuda")[::2]
+    out = torch.zeros(3, 10, dtype=torch.bfloat16, device="cuda")
+    layer.backend.store_product(part, bias, out, 1)
+    assert torch.equal(out[:, 1:8], (part + bias).bfloat16())
+    assert not out[:, [0, 8, 9]].count_nonzero()
+    with pytest.raises(ValueError, match="destination"):
+        layer.backend.store_product(part, bias, out, 4)
