@@ -478,9 +478,15 @@ def regression_pilot(study, session, scorer, seed, limit, config):
     n = len(rows)
     if n < 2 or n & (n - 1):
         return []
-    if any(r["pool"] == n for t in history for r in t.user_attrs.get("regression_pilot", ())):
+    previous = [r for t in history for r in t.user_attrs.get("regression_pilot", ())]
+    if any(r["pool"] == n for r in previous):
         return []
-    pair = sorted(rows.values(), key=lambda t: (-t.values[0], t.values[1], t.number))[:2]
+    paired = {r["trial"]: r["matches"] / r["draws"] for r in previous}
+    ranked = sorted(rows.values(), key=lambda t: (-t.values[0], t.values[1], t.number))
+    incumbent = min((t for t in ranked if t.number in paired),
+                    key=lambda t: (-paired[t.number], t.values[1], t.number), default=None)
+    challengers = [t for t in ranked if t.number not in paired]
+    pair = [incumbent, challengers[0]] if incumbent and challengers else ranked[:2]
     result = select(study, pair, session, scorer, seed, limit,
                     Finalists(2, config.passes, config.passes), pilot=True, preselected=True)
     return [{**{k: r[k] for k in ("trial", "matches", "draws")}, "pool": n}

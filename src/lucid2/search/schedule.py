@@ -20,6 +20,7 @@ from .kld import MIN_GAIN, deployment_history, retry_scale, same_deployment
 ROTATED_START_LIMIT = 0.45
 SPARROW_REFINEMENT = 6
 BASE_EXHAUSTED = "No distinct base edit available"
+SPARROW_EXHAUSTED = "No distinct SPARROW edit available"
 
 
 def principal_locations(session):
@@ -1974,8 +1975,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
             gate = gate_pair(done, history, max_kld, tried)
         regression = None
         if promote and not token_phase and propose.regression_search and memory is None and not packed:
-            evidence = next((t.user_attrs["regression_pilot"] for t in reversed([*local, trial])
-                             if getattr(t, "user_attrs", {}).get("regression_pilot")), ())
+            evidence = [r for t in [*local, trial]
+                        for r in getattr(t, "user_attrs", {}).get("regression_pilot", ())]
             regression = regression_probe(done, plan, max_kld, tried,
                                           modes=getattr(session, "regression_modes", ()), evidence=evidence)
         if not regression and not gate and token_budget and (count or not options or explore):
@@ -2236,7 +2237,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
         if token_phase and strength_history:
             trial.set_user_attr("rejected_strength_parent", strength_parent)
         trial.set_user_attr("cursor", cursor + count)
-        reason = "No distinct SPARROW edit available" if token_phase else BASE_EXHAUSTED
+        reason = SPARROW_EXHAUSTED if token_phase else BASE_EXHAUSTED
         trial.set_user_attr("skip_reason", reason)
         return None
 

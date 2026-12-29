@@ -1024,6 +1024,8 @@ class Session:
         for i, j in p["writers"]:
             parts = [self.x[i, j], *(x[i] for _, x in modes)]
             inputs[i, j] = torch.cat([t[:n] for t in parts] + [t[n:] for t in parts])
+        if any(not t.isfinite().all() for t in chain(good.values(), bad.values(), inputs.values())):
+            raise IneligibleFit("Nonfinite pooled regression calibration")
         source = p["source"]
         delta = good[source].mean(0) - bad[source].mean(0)
         primary = self.g[source].mean(0) - self.b[source].mean(0)

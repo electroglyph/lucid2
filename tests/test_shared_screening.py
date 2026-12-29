@@ -107,3 +107,21 @@ def test_reporting_distinguishes_pooled_fit_from_primary():
         assert any("Primary, low, high" in line for line in lines) == enabled
         techniques = dict(trial_techniques({"parameters": params}))
         assert ("pooled reasoning regression" in techniques.values()) == enabled
+
+
+def test_growing_regression_pool_tests_fresh_challenger(monkeypatch):
+    rows = [row(i, hits=32 if i == 0 else 31) for i in range(4)]
+    rows[2].user_attrs["regression_pilot"] = [
+        dict(pool=2, trial=0, matches=78, draws=96), dict(pool=2, trial=1, matches=95, draws=96)
+    ]
+    study = NS(get_trials=lambda **kwargs: rows)
+
+    def select(study, pair, *args, **kwargs):
+        assert [t.number for t in pair] == [1, 2]
+        return dict(rounds=[dict(results=[dict(trial=i, matches=m, draws=96)
+                                         for i, m in ((1, 95), (2, 96))])])
+
+    monkeypatch.setattr("lucid2.search.finalists.select", select)
+    result = regression_pilot(study, None, NS(prompts=range(32)), 1, .05, Finalists(4, 3, 6))
+    evidence = rows[2].user_attrs["regression_pilot"] + result
+    assert regression_probe(observations(rows), [], .05, set(), evidence=evidence)[1] == 2

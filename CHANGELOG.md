@@ -5,6 +5,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.11
+
+- Recover interrupted shared screening allocations and stop retrying exhausted searches.
+- Compare the paired regression leader with a fresh challenger as the pool grows.
+- Skip pooled regression fits with nonfinite calibration data.
+
 ## 0.21.10
 
 - With `--sparrow`, eligible fits share the screening budget adaptively. Explicit SPARROW counts remain additive.

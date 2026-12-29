@@ -1313,3 +1313,41 @@ def test_regression_pilot_reuses_paired_draws_and_restores(tmp_path, monkeypatch
         pilot = next(t["regression_pilot"] for t in history if t["trial"] == 2)
         assert [(r["trial"], r["draws"]) for r in pilot] == [(0, 2), (1, 2)]
         assert len(calls) == len(set(calls)) == 4
+
+
+@pytest.mark.parametrize("completed, expected", [(1, False), (2, True)])
+def test_shared_recovers_unmarked_attempt_before_next_allocation(tmp_path, completed, expected):
+    from lucid2.search.study import _open_study
+
+    def propose(t):
+        return {"n": 0}
+
+    propose.shared_screening = True
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 0
+    audit_study(tmp_path, propose=propose, budget=completed)
+    study = _open_study(tmp_path)
+    study.ask()
+    audit_study(tmp_path, propose=propose, budget=completed + 2)
+    assert study.trials[completed].user_attrs["sparrow_attempt"] is expected
+
+
+def test_shared_exhaustion_stops_repeated_empty_attempts(tmp_path):
+    from lucid2.search.schedule import BASE_EXHAUSTED
+
+    seen = []
+
+    def propose(t):
+        token = t.user_attrs["sparrow_attempt"]
+        seen.append(token)
+        if token or len(seen) >= 4:
+            t.set_user_attr("skip_reason", "No distinct SPARROW edit available" if token else BASE_EXHAUSTED)
+            return None
+        return {"n": t.number}
+
+    propose.shared_screening = True
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 0
+    for _ in range(2):
+        audit_study(tmp_path, propose=propose, budget=20)
+        assert seen == [True, False, False, False]

@@ -20,7 +20,7 @@ from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select, valid_hits, validate_selection
 from .manifest import snapshot
-from .schedule import BASE_EXHAUSTED, SPARROW_REFINEMENT, shared_turn, sparrow_attempt, storage_policy
+from .schedule import BASE_EXHAUSTED, SPARROW_EXHAUSTED, SPARROW_REFINEMENT, shared_turn, sparrow_attempt, storage_policy
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -38,10 +38,11 @@ BUDGET_PRESETS = {
 }
 
 
-def _base_exhausted(trials):
+def _exhausted(trials, *, token=False):
     for t in reversed(trials):
-        if t.user_attrs.get("phase") != "composition" and not sparrow_attempt(t):
-            return t.state.name == "PRUNED" and t.user_attrs.get("skip_reason") == BASE_EXHAUSTED
+        if t.user_attrs.get("phase") != "composition" and sparrow_attempt(t) == token:
+            reason = SPARROW_EXHAUSTED if token else BASE_EXHAUSTED
+            return t.state.name == "PRUNED" and t.user_attrs.get("skip_reason") == reason
     return False
 
 
@@ -56,6 +57,7 @@ def _resume_attempts(history, attrs, base_budget, token_budget, refinement_budge
     """Charge opened attempts to their original phases before changing the journal."""
     from optuna.trial import TrialState
 
+    shared = attrs.get("projection_bindings", {}).get("shared_screening", False)
     base = tokens = refined = completed_base = 0
     interrupted = []
     for trial in history:
@@ -71,12 +73,19 @@ def _resume_attempts(history, attrs, base_budget, token_budget, refinement_budge
                 if trial.number == attrs.get("refinement_trial"):
                     composition = True
                     marker = ("phase", "composition")
+                elif shared and "sparrow_attempt" not in data:
+                    prior = history[:trial.number]
+                    stopped = attrs.get("early_stop", {}).get("completed") == completed_base
+                    allocation = stopped or _exhausted(prior) or (
+                        not _exhausted(prior, token=True) and shared_turn(prior, attrs.get("max_kld"))
+                    )
+                    marker = ("sparrow_attempt", allocation)
                 elif token_budget and "sparrow_attempt" not in data:
                     stopped = attrs.get("early_stop", {}).get("completed") == completed_base
                     token = _next_sparrow(
                         attrs.get("budget", base_budget + token_budget), token_budget,
                         base + tokens, tokens,
-                        stopped or _base_exhausted(history[:trial.number]),
+                        stopped or _exhausted(history[:trial.number]),
                     )
                     marker = ("sparrow_attempt", token)
             interrupted.append((trial, marker))
@@ -86,7 +95,7 @@ def _resume_attempts(history, attrs, base_budget, token_budget, refinement_budge
             tokens += 1
         else:
             base += 1
-            completed_base += trial.state == TrialState.COMPLETE
+            completed_base += trial.state == TrialState.COMPLETE and not sparrow_attempt(trial)
 
     for name, limit, spent in (
         ("base", base_budget, base),
@@ -373,8 +382,8 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
 
     shared = getattr(propose, "shared_screening", False)
     tokens = shared or getattr(propose, "sparrow_trials", 0)
-    enable(shared, 91)
-    enable(getattr(propose, "regression_search", False), 92)
+    enable(shared, 91, 93)
+    enable(getattr(propose, "regression_search", False), 92, 94)
     enable(paired and getattr(propose, "sparrow_refinement", False), 76, 77)  # Coordinate-specific pilot panels.
     enable(kl and (composition or tokens), 78)  # Shared KL misses.
     enable(kl or getattr(propose, "principal_plan", None), 80)  # Allocation and Principal comparisons.
@@ -580,7 +589,7 @@ def run_study(
             trial.set_user_attr("phase", "composition")
         elif shared or token_budget:
             if shared:
-                token = base_stopped or shared_turn(study.get_trials(deepcopy=False), limit)
+                token = base_stopped or (not token_stopped and shared_turn(study.get_trials(deepcopy=False), limit))
             else:
                 token = _next_sparrow(budget, token_budget, started + attempts, token_used, base_stopped)
             trial.set_user_attr("sparrow_attempt", token)
@@ -874,7 +883,8 @@ def run_study(
             for t in attempts_so_far
         )
         token_used = sum(map(sparrow_attempt, attempts_so_far))
-        exhausted = budget <= previous_budget and _base_exhausted(attempts_so_far)
+        exhausted = budget <= previous_budget and _exhausted(attempts_so_far)
+        token_stopped = shared and budget <= previous_budget and _exhausted(attempts_so_far, token=True)
         del attempts_so_far
         measure_kl = None
         if applied:
@@ -949,14 +959,16 @@ def run_study(
             attempts = 0
 
             def progress(study, t):
-                nonlocal previous, attempts, base_stopped
+                nonlocal previous, attempts, base_stopped, token_stopped
                 attempts += 1
                 if t.state == TrialState.COMPLETE:
                     screening.append(screening_row(t))
                     if not sparrow_attempt(t):
                         base_rows.append(screening[-1])
                         base_stopped = started + attempts < budget and stopped()
-                stop_now = not shared and base_stopped and token_used >= token_budget
+                if shared and t.state == TrialState.PRUNED and t.user_attrs.get("skip_reason") == SPARROW_EXHAUSTED:
+                    token_stopped = True
+                stop_now = base_stopped and (token_stopped if shared else token_used >= token_budget)
                 if stop_now:
                     study.stop()
                 if t.state == TrialState.COMPLETE and applied:
@@ -1035,7 +1047,7 @@ def run_study(
                     check_ram(session, ram_limit_gib)
 
             base_stopped = exhausted or stopped()
-            if shared or not base_stopped or token_used < token_budget:
+            if not base_stopped or (not token_stopped if shared else token_used < token_budget):
                 check_ram(session, ram_limit_gib)
                 # A previous process may have stopped before opening the planned trial.
                 if attrs.get("refinement_trial") == len(study.get_trials(deepcopy=False)):

@@ -312,7 +312,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         )
 
     assert identity(True)[0] ^ identity(False)[0] == sum(
-        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85, 87, 91)
+        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85, 87, 91, 93)
     )
     assert "sparrow_plan" in identity(True)[1]
 
@@ -2470,3 +2470,19 @@ def test_regression_mode_discovery_and_cancellation(monkeypatch):
     with pytest.raises(IneligibleFit, match="pooled regression contrast"):
         s.apply(dict(p, regression_modes=["low"]))
     assert not s.original
+
+
+@pytest.mark.parametrize("bad_input", [True, False])
+def test_invalid_alternate_mode_is_ineligible_without_touching_stock(monkeypatch, bad_input):
+    s = fixture(monkeypatch)
+    p = next(p for p in locations(s) if p["fit"] == "regression")
+    planes = {i: torch.cat([s.g[i], s.b[i]]) for i in s.g}
+    features = {i: s.x[i, 0].clone() for i in s.writers}
+    i = p["writers"][0][0] if bad_input else next(i for i in planes if i != p["source"])
+    (features if bad_input else planes)[i][0, 0] = float("nan")
+    s.regression_modes = {"extra": (planes, features)}
+    with pytest.raises(IneligibleFit, match="Nonfinite pooled"):
+        s.apply(dict(p, regression_modes=["extra"]))
+    assert not s.original
+    assert s.apply(p)
+    s.restore()
