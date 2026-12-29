@@ -129,6 +129,7 @@ def calibrate(session, rows, capture, *, writers=None):
     session.oblique_sites = {}
     session.oblique = False
     session.modes = {}
+    session.regression_modes = {}
     session.joint_cache = {}
     session.mode_traces = {}
     if not any(writers.values()):
@@ -191,14 +192,22 @@ def _calibrate_modes(session, rows, capture, writers, batches):
                 continue
             print(f"[lucid2] Calibrating additional reasoning mode {label}", flush=True)
             trace = []
-            planes = capture(
+            captured = capture(
                 local, writers, rows, trace=trace, trace_split=len(session.good)
-            )[0]
+            )
+            planes = captured[0]
             if [k for k, *_ in trace] != [k for k, *_ in session.trace]:
                 continue
             seen.append(ids)
             session.mode_traces[label] = trace
             n = len(session.good)
+            if (getattr(session, "measured_regression", False) and not session.injection
+                    and len(captured) == 4 and not captured[3] and hasattr(session, "visits") and not session.visits
+                    and planes.keys() == session.g.keys()
+                    and all(t.shape == (len(rows), *session.g[i].shape[1:]) for i, t in planes.items())
+                    and all((i, 0) in captured[1] and captured[1][i, 0].shape == session.x[i, 0].shape
+                            for i in session.writers)):
+                session.regression_modes[label] = planes, {i: captured[1][i, 0] for i in session.writers}
             session.modes[label] = {
                 i: (x[:n].float().mean(0), x[n:].float().mean(0))
                 for i, x in planes.items()

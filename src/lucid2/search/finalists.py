@@ -462,3 +462,26 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
         finalists=[winner] + [r for r in ranked if r is not winner],
         rounds=rounds,
     )
+
+
+def regression_pilot(study, session, scorer, seed, limit, config):
+    """Compare near-perfect distinct edits when the pool doubles."""
+    history = study.get_trials(deepcopy=False)
+    rows = {}
+    for t in history:
+        a = t.user_attrs
+        p = a.get("parameters", {})
+        if (t.state.name == "COMPLETE" and a.get("phase") != "composition"
+                and p.get("fit") == "regression" and "parent" not in p and "companion" not in p
+                and t.values[1] < limit and t.values[0] > 0 and a["matches"] >= len(scorer.prompts) - 1):
+            rows.setdefault(a["digest"], t)
+    n = len(rows)
+    if n < 2 or n & (n - 1):
+        return []
+    if any(r["pool"] == n for t in history for r in t.user_attrs.get("regression_pilot", ())):
+        return []
+    pair = sorted(rows.values(), key=lambda t: (-t.values[0], t.values[1], t.number))[:2]
+    result = select(study, pair, session, scorer, seed, limit,
+                    Finalists(2, config.passes, config.passes), pilot=True, preselected=True)
+    return [{**{k: r[k] for k in ("trial", "matches", "draws")}, "pool": n}
+            for r in result["rounds"][0]["results"]]

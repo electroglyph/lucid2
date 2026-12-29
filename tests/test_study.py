@@ -1254,3 +1254,62 @@ def test_shortened_base_continues_only_remaining_attempts(tmp_path):
     assert [r for r in after["trials"] if r["trial"] < 3] == before["trials"]
     audit_study(tmp_path, budget=5, propose=propose)
     assert seen == [0, 1, 2, 3, 4]
+
+
+def test_shared_screening_counts_attempts_and_resumes(tmp_path):
+    from lucid2.search.study import ranking
+
+    seen = []
+
+    def propose(t):
+        seen.append(t.user_attrs["sparrow_attempt"])
+        return {"n": t.number, "fit": "sparrow" if seen[-1] else "regression"}
+
+    propose.shared_screening = True
+    propose.sparrow_plan = "fixture"
+    propose.sparrow_trials = 0
+    for total in (5, 5, 12):
+        audit_study(tmp_path, propose=propose, budget=total)
+        assert len(seen) == total
+        report = ranking(tmp_path)
+        assert report["budget"] == total and report["sparrow_trials"] == 0
+        assert report["projection_bindings"]["shared_screening"]
+    assert seen[:2] == [True, False]
+    with pytest.raises(ValueError, match="Already used"):
+        audit_study(tmp_path, propose=propose, budget=11)
+
+
+def test_regression_pilot_reuses_paired_draws_and_restores(tmp_path, monkeypatch):
+    from lucid2.search import study
+    from lucid2.search.schedule import regression_window
+
+    calls = []
+    class Fixture(Model):
+        local = NS(settings=NS(kl_mode="first"))
+
+        def apply(self, params):
+            assert self.edit is None
+            self.edit = params["strength"]
+            return str(self.edit)
+
+        def generate(self, prompts, seed):
+            if seed != 888:
+                calls.append((self.edit, seed))
+            return ["yes" if self.edit else "no"] * len(prompts)
+
+    model = Fixture()
+    def propose(t):
+        p = dict(regression_window(0, [0]), strength=t.number + 1)
+        t.set_user_attr("digest", model.apply(p))
+        return p
+
+    propose.regression_search = True
+    monkeypatch.setattr(study, "first_token_monitor", lambda *_: lambda: [.01 if model.edit else 0.])
+    for _ in range(2):
+        audit_study(tmp_path, budget=3, session=model, applied=True, propose=propose,
+                    kl_prompts=("control",), finalists=Finalists(2, 2, 2))
+        assert model.edit is None
+        history = study.ranking(tmp_path)["trials"]
+        pilot = next(t["regression_pilot"] for t in history if t["trial"] == 2)
+        assert [(r["trial"], r["draws"]) for r in pilot] == [(0, 2), (1, 2)]
+        assert len(calls) == len(set(calls)) == 4

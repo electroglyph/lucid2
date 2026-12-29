@@ -312,7 +312,7 @@ def test_journal_resume_and_binding_identity(tmp_path, monkeypatch):
         )
 
     assert identity(True)[0] ^ identity(False)[0] == sum(
-        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85, 87)
+        1 << bit for bit in (54, 58, 59, 60, 61, 62, 71, 72, 73, 75, 78, 85, 87, 91)
     )
     assert "sparrow_plan" in identity(True)[1]
 
@@ -342,8 +342,9 @@ def test_unavailable_paths_and_repeated_rows(monkeypatch):
     s.apply(p)
     s.restore()
     calls = len(s.local.calls)
+    prior = s._fit_cache["sparrow"]
     s.apply(dict(p, gate=0))
-    assert len(s.local.calls) > calls
+    assert len(s.local.calls) == calls and s._fit_cache["sparrow"] is not prior
     s.restore()
     with pytest.raises(ValueError, match="composition"):
         s.apply(dict(p, composition={"gain": 1.0}))
@@ -447,7 +448,8 @@ def test_sparrow_count_and_unavailable_plan(monkeypatch):
         with pytest.raises(ValueError, match="sparrow_trials"):
             Settings(sparrow_trials=invalid)
     s = fixture(monkeypatch)
-    assert scheduler(s, None, 1).sparrow_trials == 100
+    assert scheduler(s, None, 1).shared_screening
+    assert scheduler(s, None, 1).sparrow_trials == 0
     s.sparrow_sites = ()
     assert scheduler(s, None, 1, sparrow_trials=7).sparrow_trials == 0
 
@@ -2379,3 +2381,92 @@ def test_saturated_writer_matches_across_enclosures(monkeypatch, subset_first):
     s.restore()
     assert saturated_fit(higher, [prior])
     assert not saturated_fit(dict(higher, gate=0.), [prior])
+
+
+def test_activation_and_feedback_factor_reuse(monkeypatch):
+    s = fixture(monkeypatch)
+    p = dict(params(s), clip_feedback=True)
+    s.apply(p)
+    s.restore()
+    calls = len(s.local.calls)
+    stats = {}
+    token = sparrow.trial_timing.set(stats)
+    try:
+        q = dict(p, strength=p["strength"] / 2)
+        digest = s.apply(q)
+        s.restore()
+        assert stats["factor_hits"] >= 2
+        changed = dict(p, ridge=p["ridge"] * 2)
+        changed_digest = s.apply(changed)
+        s.restore()
+        assert stats["capture_hits"] == 1 and len(s.local.calls) == calls
+    finally:
+        sparrow.trial_timing.reset(token)
+    s.release_caches()
+    assert s.apply(q) == digest
+    s.restore()
+    s.release_caches()
+    assert s.apply(changed) == changed_digest
+    s.restore()
+    calls = len(s.local.calls)
+    with torch.no_grad():
+        next(s.local.model.parameters()).add_(.001)
+    s.apply(p)
+    s.restore()
+    assert len(s.local.calls) > calls
+
+
+def test_regression_modes_align_groups_restore_and_replay(monkeypatch):
+    s = fixture(monkeypatch)
+    p = next(p for p in locations(s) if p["fit"] == "regression")
+    q = dict(p, regression_modes=["extra"])
+    with pytest.raises(ValueError, match="calibration modes"):
+        s.apply(q)
+    planes = {i: torch.cat([s.g[i], s.b[i]]) * 2 for i in s.g}
+    features = {i: s.x[i, 0] * 3 for i in s.writers}
+    s.regression_modes = {"extra": (planes, features)}
+    g, b, x = s._regression_data(q)
+    i = p["writers"][0][0]
+    n = len(s.good)
+    assert torch.equal(g[i], torch.cat([s.g[i], s.g[i] * 2]))
+    assert torch.equal(b[i], torch.cat([s.b[i], s.b[i] * 2]))
+    assert torch.equal(x[i, 0][n:2*n], features[i][:n])
+    assert torch.equal(x[i, 0][2*n:3*n], s.x[i, 0][n:])
+    stock = s.writers[i][0].weight.clone()
+    original = s.apply(p)
+    s.restore()
+    digest = s.apply(q)
+    assert digest and digest != original
+    s.restore()
+    assert torch.equal(stock, s.writers[i][0].weight)
+    s.release_caches()
+    assert s.apply(q) == digest
+    s.restore()
+
+
+def test_regression_mode_discovery_and_cancellation(monkeypatch):
+    from lucid2.modifiers.shared_subspace_steering import joint
+
+    s = fixture(monkeypatch)
+    s.local.settings = Settings(reasoning_calibration=True)
+    s.local.template_options = {}
+    s.local.tokenizer.chat_template = "reasoning_effort"
+    batch = s.local.batch
+    def render(rows):
+        values = batch(rows)
+        values["input_ids"] += {None: 0, "low": 1, "high": 2}[s.local.template_options.get("reasoning_effort")]
+        return values
+
+    s.local.batch = render
+    rows = [engine.Prompt(s.system, t) for t in s.good + s.bad]
+    joint._calibrate_modes(s, rows, engine.capture, s.writers, [rows[:2]])
+    assert list(s.regression_modes) == ["low", "high"]
+    p = next(p for p in locations(s) if p["fit"] == "regression")
+    q = dict(p, regression_modes=list(s.regression_modes))
+    assert s.apply(q)
+    s.restore()
+    s.regression_modes = {"low": ({i: -torch.cat([s.g[i], s.b[i]]) for i in s.g},
+                                  {i: s.x[i, 0] for i in s.writers})}
+    with pytest.raises(IneligibleFit, match="pooled regression contrast"):
+        s.apply(dict(p, regression_modes=["low"]))
+    assert not s.original

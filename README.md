@@ -61,7 +61,7 @@ The screening ranking puts eligible edits first, then higher match rates and low
 lucid2 run ./model --work-dir sparrow-study --sparrow-trials 100 --trials 45 --refinement-trials 20
 ```
 
-This interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` to skip base search. Add `--refinement-trials 0` to run SPARROW screening alone.
+Use `--sparrow` alone to share the screening budget adaptively. The explicit count above interleaves 100 SPARROW attempts with 45 base attempts, then allows up to 20 refinements. Use `--trials 0` to skip base search. Add `--refinement-trials 0` to run SPARROW screening alone.
 
 With a KL limit, SPARROW uses some screening attempts to explore less tested layers and compare contrast sources on the same writers. Multi-writer answer-boundary fits can also try all input columns with individual writer limits, borrow promising sites from other fits and shift the window by one layer. Synthetic searches verify these proposals and budget accounting.
 

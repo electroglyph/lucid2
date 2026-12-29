@@ -39,6 +39,8 @@ def export_manifest(report, trial):
         row["settings"]["batch_size"] = trial["batch_size"]
     if "screening_max_kld" in report:
         row["screening_max_kld"] = report["screening_max_kld"]
+    if report.get("projection_bindings", {}).get("shared_screening"):
+        row["shared_screening"] = True
     if report.get("sparrow_trials"):
         row["sparrow_trials"] = report["sparrow_trials"]
     if selection and selection["winner"] == row["trial"] and report.get("validation"):

@@ -22,6 +22,30 @@ CACHE_BYTES = 1 << 30
 trial_timing = ContextVar("sparrow_trial_timing", default=None)
 
 
+def _hit(field):
+    timing = trial_timing.get()
+    if timing is not None:
+        timing[field] = timing.get(field, 0) + 1
+
+
+def _capture_cached(session, key, group, axis, collect):
+    """Reuse the last verified decoder capture for equal or smaller writer sets."""
+    stock = getattr(session, "_capture_stock", None)
+    if not stock or None in stock.values():
+        return collect()
+    previous = getattr(session, "_token_group", None)
+    if previous is not None:
+        old_key, writers, old_axis, data = previous
+        if key == old_key and writers.issuperset(group) and torch.equal(old_axis, axis):
+            _hit("capture_hits")
+            return data.copy()
+    session._token_group = None
+    data = collect()
+    if sum(v.nbytes for v in data.values()) <= CACHE_BYTES:
+        session._token_group = key, frozenset(group), axis.clone(), data.copy()
+    return data
+
+
 def _timed(field, fn, *args, **kwargs):
     timing = trial_timing.get()
     if timing is None:
@@ -815,7 +839,7 @@ def ridge(z, y, weights, penalty, factor=None):
 
 def backfit(
     shift, reference, inputs, p, *, scale=None, deployed=None, turns=None,
-    contributions=None, directions=None,
+    contributions=None, directions=None, reusable=None,
 ):
     """Express every stream's residual in the span of the target stream axes."""
     weights = torch.ones(len(reference), dtype=torch.float64)
@@ -827,8 +851,8 @@ def backfit(
     residual = None
     # Each pass changes only the RHS. Retain small Cholesky factors within
     # this solve and recompute larger ones as needed.
-    systems = {}
-    remaining = CACHE_BYTES
+    systems = {} if reusable is None else reusable
+    remaining = CACHE_BYTES - sum(t.nbytes for t in systems.values())
     for step in range(p["passes"]):
         for layer, slot in p["writers"]:
             i = writer_key(layer, slot)
@@ -857,8 +881,11 @@ def backfit(
             try:
                 if p.get("benign_null"):
                     z = remove_reference(z, reference, p["benign_null"])
-                factor, chol = ridge(z, y, w, p["ridge"], systems.pop(i, None))
-                if step + 1 < p["passes"] and chol.nbytes <= remaining:
+                cached = systems.get(i)
+                if cached is not None:
+                    _hit("factor_hits")
+                factor, chol = ridge(z, y, w, p["ridge"], cached)
+                if cached is None and (reusable is not None or step + 1 < p["passes"]) and chol.nbytes <= remaining:
                     systems[i] = chol
                     remaining -= chol.nbytes
                 del chol
@@ -1069,6 +1096,8 @@ def prepare(session, p, cache):
         session, "_boundary_key", None
     )
     if cache.get("sparrow_capture") != capture_key:
+        cache.pop("sparrow_capture", None)
+        cache.pop("systems", None)
         cache.pop("token_inputs", None)
         cache.pop("temporal_paths", None)
         cache.pop("stream_maps", None)
@@ -1135,7 +1164,12 @@ def prepare(session, p, cache):
             key = key, "boundary_layers"
         if gated:
             key = key, "sigmoid", gated
-        return capture_group(session, key, group, axis, lambda: capture(group))
+        def collect_group():
+            return capture_group(session, key, group, axis, lambda: capture(group))
+
+        if paths:
+            return collect_group()
+        return _capture_cached(session, key, group, axis, collect_group)
 
     def capture(group):
         parts = []
@@ -1304,6 +1338,7 @@ def prepare(session, p, cache):
             scale=scale if feedback and not encoded_feedback else None,
             deployed=deployed if encoded_feedback else None,
             turns=turns, contributions=contributions, directions=directions,
+            reusable=cache.setdefault("systems", {}) if feedback and "token_inputs" in cache else None,
         )
         if limited:
             # Deploy exactly the scaled factors

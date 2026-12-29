@@ -484,8 +484,8 @@ def _check_plan(settings, session, propose, base_trials, resumed):
         elif resumed:
             warn_option(f"Resuming packed schedule {revision}. This study keeps its original search policy. "
                         "Use a fresh work directory for schedule 2 and bidirectional source comparisons.")
-    if settings.sparrow and not getattr(propose, "sparrow_trials", 0):
-        requested = settings.sparrow_trials or 100
+    if settings.sparrow and not (getattr(propose, "sparrow_trials", 0) or getattr(propose, "shared_screening", False)):
+        requested = settings.sparrow_trials or base_trials
         reason = "no eligible windows in the search plan"
         if not (getattr(session, "sparrow_sites", ()) or getattr(session, "sparrow_ff_sites", ())):
             reason = "no measured token-aligned attention or feed-forward writers"
@@ -619,7 +619,7 @@ def run_search(
             reasoning_calibration=recorded.get("reasoning_calibration", settings.reasoning_calibration),
             **{k: recorded.get(k, v) for k, v in SAMPLING.items()},
         )
-    validate_trial_count(n_trials, sparrow=settings.sparrow)
+    validate_trial_count(n_trials, sparrow=bool(settings.sparrow_trials) or trial is not None)
     if trial is not None and previous.get("kl_policy"):
         settings = replace(settings, **previous["kl_policy"])
     if settings.startup is None and previous:
@@ -878,7 +878,7 @@ def run_search(
         propose = scheduler(
             session, settings.startup, settings.seed, max_kld=max_kld,
             legacy=bool(saved.get("study") and not saved.get("protocol", 0) & (1 << LOCAL_FIRST_BIT)),
-            sparrow_trials=settings.sparrow_trials if settings.sparrow_trials is not None else 100,
+            sparrow_trials=settings.sparrow_trials if settings.sparrow else 0,
         )
         if saved.get("study") and getattr(propose, "packed_coverage", False):
             propose.packed_coverage = bindings.get("packed_coverage", 0)

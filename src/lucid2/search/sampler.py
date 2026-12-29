@@ -820,6 +820,11 @@ def proposals(
                 if windows else full_space
             )
             rows = history[fit]
+            if fit == "regression" and not windows:
+                # Pooled and pruned fits can earn turns but their coordinates
+                # do not describe the catalog window fitted by this GP.
+                rows = [t for t in rows if not (p := t.user_attrs["parameters"]).get("regression_modes")
+                        and p["writers"] == choices[p["location"]]["writers"]]
             if fit == "sparrow":
                 family = token_family(base)
                 rows = [t for t in rows if token_family(t.user_attrs["parameters"]) == family]

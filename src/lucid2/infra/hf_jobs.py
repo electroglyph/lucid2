@@ -155,7 +155,7 @@ class HFJobSpec:
         )
         resolve_budget(
             self.budget, self.n_trials, self.refinement_trials,
-            self.early_stop_patience, self.min_improvement, sparrow=settings.sparrow,
+            self.early_stop_patience, self.min_improvement, sparrow=bool(settings.sparrow_trials),
         )
         Finalists.resolve(
             count=self.finalist_count, tolerance=self.finalist_tolerance, passes=self.final_passes, maximum=self.max_final_passes

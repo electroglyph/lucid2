@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Journal-driven allocation and regression probes on synthetic scores."""
+
+from types import SimpleNamespace as NS
+
+import pytest
+pytest.importorskip("optuna")
+pytest.importorskip("torch")
+
+from lucid2.search.balance import observations
+from lucid2.search.finalists import Finalists, regression_pilot
+from lucid2.search.sampler import proposal_key
+from lucid2.search.schedule import regression_probe, regression_window, shared_turn
+
+
+def row(number, token=False, hits=32, kl=.01):
+    p = dict(regression_window(3, [1, 2, 3]), location=0, strength=1 + number)
+    if token:
+        p["fit"] = "sparrow"
+    attrs = dict(parameters=p, mean_kl=kl, matches=hits, sparrow_attempt=token, digest=str(number))
+    return NS(number=number, state=NS(name="COMPLETE"), values=[hits / 32, kl], user_attrs=attrs)
+
+
+@pytest.mark.parametrize("productive", [True, False])
+def test_equal_budget_reacts_to_scores_and_retains_exploration(productive):
+    history = []
+    for i in range(100):
+        token = shared_turn(history, .05)
+        assert shared_turn(history.copy(), .05) == token
+        history.append(row(i, token, 32 if token == productive else 0))
+    count = sum(t.user_attrs["sparrow_attempt"] == productive for t in history)
+    assert 50 < count <= 90
+    assert len({t.user_attrs["digest"] for t in history}) == 100
+
+
+def test_shared_excludes_compositions_and_charges_pruning_and_kl_misses():
+    rows = [row(0, True, kl=.05), row(1, False, hits=18)]
+    assert not shared_turn(rows, .05)
+    assert shared_turn(rows, None)
+    rows[0].state.name = "PRUNED"
+    rows[0].values = None
+    assert not shared_turn(rows, None)
+    rows[1].user_attrs["phase"] = "composition"
+    assert not shared_turn(rows, None)
+
+
+def test_unclipped_regression_exhausts_distinct_local_changes():
+    from lucid2.modifiers.shared_subspace_steering.geometry import window_amounts
+
+    history = observations([row(0)])
+    plan = [dict(regression_window(3, [2, 3]), location=1)]
+    tried = set()
+    seen = {}
+    while result := regression_probe(history, plan, .05, tried, modes=["alternate"]):
+        q, parent, reason = result
+        key = proposal_key(q)
+        assert key not in tried and parent == 0
+        assert window_amounts(q)
+        tried.add(key)
+        seen.setdefault(reason, []).append(q)
+        assert len(tried) < 20
+    assert {q["rank"] for q in seen["regression_rank"]} == {1, 2, 8}
+    assert {q["ridge"] for q in seen["regression_ridge"]} == {.1, 10}
+    assert {q["preservation"] for q in seen["regression_preservation"]} == {"projected", "adaptive"}
+    assert {tuple(i for i, _ in q["writers"]) for q in seen["regression_remove"]} == {(1, 2), (1, 3), (2, 3)}
+    assert seen["regression_modes"][0]["regression_modes"] == ["alternate"]
+    assert seen["regression_neighbor"][0]["location"] == 1
+    assert "regression_limit" not in seen
+    assert regression_probe(observations([row(0, kl=.05)]), plan, .05, set()) is None
+
+
+def test_paired_result_changes_regression_parent_only(monkeypatch):
+    rows = [row(0), row(1, hits=31), row(2, kl=.05), row(3, True)]
+    study = NS(get_trials=lambda **kwargs: rows)
+    scorer = NS(prompts=range(32))
+    config = Finalists(4, 3, 6)
+    def select(study, pair, session, scorer, seed, limit, first, **kwargs):
+        assert pair == rows[:2] and first == Finalists(2, 3, 3)
+        assert kwargs == dict(pilot=True, preselected=True)
+        return dict(rounds=[dict(results=[dict(trial=i, matches=m, draws=96)
+                                         for i, m in enumerate((82, 95))])])
+
+    monkeypatch.setattr("lucid2.search.finalists.select", select)
+    def pilot():
+        return regression_pilot(study, None, scorer, 1, .05, config)
+
+    rows[1].user_attrs["digest"] = "0"
+    assert not pilot()
+    rows[1].user_attrs["digest"] = "1"
+    result = pilot()
+    rows[-1].user_attrs["regression_pilot"] = result
+    assert not pilot()
+    history = observations(rows[:2])
+    assert regression_probe(history, [], .05, set())[1] == 0
+    assert regression_probe(history, [], .05, set(), evidence=result)[1] == 1
+    assert rows[0].values == [1., .01]
+
+
+def test_reporting_distinguishes_pooled_fit_from_primary():
+    from lucid2.reporting.cards import _window_lines
+    from lucid2.reporting.techniques import trial_techniques
+
+    p = row(0).user_attrs["parameters"]
+    pooled = dict(p, regression_modes=["low", "high"])
+    for params, enabled in ((p, False), (pooled, True)):
+        lines = _window_lines(params, False)
+        assert any("Primary, low, high" in line for line in lines) == enabled
+        techniques = dict(trial_techniques({"parameters": params}))
+        assert ("pooled reasoning regression" in techniques.values()) == enabled

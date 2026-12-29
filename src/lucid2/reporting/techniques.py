@@ -262,6 +262,8 @@ def trial_techniques(trial):
         yield "Additional techniques", "packed window expansion"
     elif trial.get("packed_action") == "projection":
         yield "Additional techniques", "packed projection comparison"
+    if p.get("regression_modes"):
+        yield "Additional techniques", "pooled reasoning regression"
     if p.get("axis_modes"):
         yield "Additional techniques", "SPARROW shared reasoning axis"
     if "fold" in p.get("composition", {}):

@@ -479,6 +479,7 @@ def payload(report):
         "variant_parent",
         "sparrow_parent",
         "sparrow_pilot",
+        "regression_pilot",
         "direction_probe",
         "endpoint_parent",
         "protection_parent",
@@ -549,6 +550,8 @@ def payload(report):
     for key in (
         "sparrow_plan",
         "sparrow_schedule",
+        "shared_screening",
+        "regression_modes",
         "sparrow_refinement",
         "local_first",
         "packed_coverage",

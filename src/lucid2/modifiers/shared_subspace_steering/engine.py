@@ -24,7 +24,7 @@ from .geometry import (
     writer_geometry,
 )
 from .layout import WRITER_PATHS
-from .projection import tensor_layout, tensor_stamp
+from .projection import IneligibleFit, tensor_layout, tensor_stamp
 from .properties import attention_streams, feed_forward, stream_count, writer_input
 from .ridge import apply_prepared_ridge, build_leak_span, prepare_s_ridge
 from .streams import (
@@ -671,6 +671,7 @@ class Session:
         """Drop only recomputable state between restored trials."""
         self._fit_versions = {}
         self._fit_cache = {}
+        self._token_group = None
         self.ridge_cache.clear()
         self._ridge_stock.clear()
         self._continuations = None
@@ -725,8 +726,12 @@ class Session:
         if self.original:
             raise RuntimeError("Restore stock weights before editing")
         model = getattr(getattr(self, "local", None), "model", None)
-        if getattr(self, "_boundary_key", None) or getattr(self, "sparrow_cache", None) is not None or (
-            p.get("continuation_protection") and isinstance(model, torch.nn.Module)
+        uses_decoder = p.get("fit") == "sparrow" or p.get("continuation_protection")
+        if (
+            (uses_decoder and isinstance(model, torch.nn.Module))
+            or getattr(self, "_token_group", None) is not None
+            or getattr(self, "_boundary_key", None)
+            or getattr(self, "sparrow_cache", None) is not None
         ):
             # A persistent checkpoint key cannot detect an in-process mutation.
             # Only restore() may advance the expected stock version of a writer.
@@ -735,6 +740,7 @@ class Session:
                 for t in chain(model.parameters(), model.buffers())
             }
             if None in current.values() or current != getattr(self, "_capture_stock", current):
+                self._token_group = None
                 self._boundary_key = None
                 self.sparrow_cache = None
                 self._continuations = None
@@ -761,6 +767,11 @@ class Session:
             or not MIN_UPDATE_LIMIT <= limit <= MAX_UPDATE_LIMIT
         ):
             raise ValueError("Invalid regression update limit")
+        if "regression_modes" in p and (
+            fit != "regression" or not p["regression_modes"] or self.injection
+            or getattr(self, "visits", {}) or p["regression_modes"] != list(getattr(self, "regression_modes", {}))
+        ):
+            raise ValueError("Unsupported regression calibration modes")
         if "continuation_protection" in p:
             from .continuation import eligible
 
@@ -999,11 +1010,34 @@ class Session:
         if p.get("protect_read") and not protected:
             raise IneligibleFit("No eligible projected recurrent readout")
 
-    def regression(self, i, x, targets_, basis, p, *, guards=None):
+    def _regression_data(self, p):
+        """Align residuals and writer inputs with all reference rows first."""
+        if not p.get("regression_modes"):
+            return self.g, self.b, self.x
+        n = len(self.good)
+        modes = [self.regression_modes[label] for label in p["regression_modes"]]
+        good = {i: torch.cat([g, *(planes[i][:n].float() for planes, _ in modes)])
+                for i, g in self.g.items()}
+        bad = {i: torch.cat([b, *(planes[i][n:].float() for planes, _ in modes)])
+               for i, b in self.b.items()}
+        inputs = {}
+        for i, j in p["writers"]:
+            parts = [self.x[i, j], *(x[i] for _, x in modes)]
+            inputs[i, j] = torch.cat([t[:n] for t in parts] + [t[n:] for t in parts])
+        source = p["source"]
+        delta = good[source].mean(0) - bad[source].mean(0)
+        primary = self.g[source].mean(0) - self.b[source].mean(0)
+        if (not torch.isfinite(delta).all() or delta.norm() <= 1e-10
+                or delta.norm() <= torch.finfo(delta.dtype).eps * primary.norm()):
+            raise IneligibleFit("No pooled regression contrast at source")
+        return good, bad, inputs
+
+    def regression(self, i, x, targets_, basis, p, *, guards=None, groups=None):
         from .geometry import local_displacement, mix_local
         from .projection import adaptive_protect
 
-        n = len(self.good)
+        good, bad = groups if groups is not None else (self.g, self.b)
+        n = len(good[i])
         basis = basis.to(x.device)
         stream_fit = self.injection and (
             p.get("guard") or p.get("input_fit", "displacement") != "displacement"
@@ -1042,7 +1076,7 @@ class Session:
         if stream_fit:
             return basis, protect(x[:n], coeff, p), None
         if p.get("local_fraction"):
-            axis, local_request = local_displacement(self.g[i], self.b[i])
+            axis, local_request = local_displacement(good[i], bad[i])
             local = regression_coefficients(x, align(local_request.to(x.device)), n, p)
             basis, coeff = mix_local(
                 basis, coeff, axis.to(x.device), local, p["local_fraction"]
@@ -1141,6 +1175,10 @@ class Session:
         """Include the reference and contrast inputs used by this fit."""
         yield from self.g.values()
         yield from self.b.values()
+        for label in p.get("regression_modes", ()):
+            planes, inputs = self.regression_modes[label]
+            yield from planes.values()
+            yield from inputs.values()
         for label in p.get("axis_modes", ()):
             yield from self.modes[label][p["source"]]
         if p["fit"] in ("regression", "sparrow"):
@@ -1253,6 +1291,7 @@ class Session:
                 fits, metrics = cache["regression"]
                 sequential = False
             else:
+                good, bad, inputs = self._regression_data(p)
                 if self.injection:
                     window = [i for i, j in p["writers"]]
                     mix = window_injection(self.injection, window, self.retention)
@@ -1267,8 +1306,8 @@ class Session:
                     )
                 else:
                     _, basis, targets_ = shared_targets(
-                        self.g,
-                        self.b,
+                        good,
+                        bad,
                         p["rank"],
                         p["source"],
                         geometry=p.get("geometry", "centroid"),
@@ -1279,17 +1318,17 @@ class Session:
                 fits, metrics = {}, {}
                 for i, j in p["writers"]:
                     w = self.writers[i][j].weight
-                    x = self.x[i, j].to(w.device).float()
+                    x = inputs[i, j].to(w.device).float()
                     if self.injection:
                         targets_ = allocated[i]
-                    fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p)
+                    fit_basis, coeff, _ = self.regression(i, x, targets_, basis, p, groups=(good, bad))
                     fits[i] = fit_basis, coeff
                     metrics[i] = writer_geometry(
                         fit_basis,
                         coeff,
                         w,
-                        x[len(self.good) :],
-                        self.b[i],
+                        x[len(good[i]) :],
+                        bad[i],
                         mix[i][len(self.good) :] if self.injection else None,
                     )
                     if sequential and not p.get("normalize"):

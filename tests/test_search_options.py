@@ -1603,7 +1603,8 @@ def test_clipped_regression_leader_gets_matched_local_probes():
     assert attrs["phase_reason"] == "regression_preservation"
     assert protected == dict(p, preservation="projected")
     leader.user_attrs["writer_stats"]["0.0"]["clipped"] = False
-    assert "regression_parent" not in ask(session, [leader])[1]
+    # Unclipped windows can now refine preservation without changing the cap.
+    assert ask(session, [leader])[0] == protected
 
 
 def test_regression_probe_respects_perfect_ties_spacing_and_eligibility():

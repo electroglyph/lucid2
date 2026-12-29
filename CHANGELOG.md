@@ -5,6 +5,12 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.10
+
+- With `--sparrow`, eligible fits share the screening budget adaptively. Explicit SPARROW counts remain additive.
+- Near-perfect regression edits can trigger paired comparisons, neighboring windows, writer removal, rank and ridge probes, and pooled calibration across compatible reasoning modes.
+- Reuse bounded SPARROW activations and ridge factors across compatible proposals. Diagnostics include cache hits.
+
 ## 0.21.9
 
 - Resume a journal with a different batch size. Lucid2 keeps completed trials and decisions, separates unfinished paired draws by batch size and verifies exports with the winning trial’s screening batch size.

@@ -20,7 +20,7 @@ from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select, valid_hits, validate_selection
 from .manifest import snapshot
-from .schedule import BASE_EXHAUSTED, SPARROW_REFINEMENT, sparrow_attempt, storage_policy
+from .schedule import BASE_EXHAUSTED, SPARROW_REFINEMENT, shared_turn, sparrow_attempt, storage_policy
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -103,7 +103,7 @@ def validate_trial_count(value, *, sparrow=False):
     if type(value) is not int or value < 0:
         raise ValueError("Base trial budget (n_trials) must be a nonnegative integer")
     if value == 0 and not sparrow:
-        raise ValueError("Zero base trials require an enabled, eligible SPARROW search")
+        raise ValueError("Zero base trials require an enabled, eligible SPARROW search with a positive sparrow_trials count")
 
 
 def validate_refinement(refinement_trials, early_stop_patience, min_improvement):
@@ -371,22 +371,26 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         if active:
             bits.update(positions)
 
+    shared = getattr(propose, "shared_screening", False)
+    tokens = shared or getattr(propose, "sparrow_trials", 0)
+    enable(shared, 91)
+    enable(getattr(propose, "regression_search", False), 92)
     enable(paired and getattr(propose, "sparrow_refinement", False), 76, 77)  # Coordinate-specific pilot panels.
-    enable(kl and (composition or getattr(propose, "sparrow_trials", 0)), 78)  # Shared KL misses.
+    enable(kl and (composition or tokens), 78)  # Shared KL misses.
     enable(kl or getattr(propose, "principal_plan", None), 80)  # Allocation and Principal comparisons.
     enable(getattr(propose, "principal_plan", None) or getattr(propose, "sparrow_refinement", 0),
            81)  # Stock direction identity and matched SPARROW comparisons.
-    enable(getattr(propose, "principal_plan", None) or getattr(propose, "sparrow_trials", 0),
+    enable(getattr(propose, "principal_plan", None) or tokens,
            82)  # Recipe identity, omission rotation and neighbor feedback.
-    enable(getattr(propose, "principal_plan", None) or getattr(propose, "sparrow_trials", 0),
+    enable(getattr(propose, "principal_plan", None) or tokens,
            83)  # Match retained fits across catalog windows.
-    enable(getattr(propose, "sparrow_trials", 0) or (kl and getattr(propose, "principal_plan", None)),
+    enable(tokens or (kl and getattr(propose, "principal_plan", None)),
            84)  # Skip blocked comparisons and retain gate evidence from pruned attempts.
-    enable(getattr(propose, "sparrow_trials", 0), 85)  # Retained branches and full-window retries.
-    enable(kl and getattr(propose, "sparrow_trials", 0) and (
+    enable(tokens, 85)  # Retained branches and full-window retries.
+    enable(kl and tokens and (
         composition or getattr(propose, "sparrow_refinement", 0) == SPARROW_REFINEMENT
     ), 86)  # Rebind matched windows and group pilot edits by deployed branches.
-    enable(getattr(propose, "sparrow_trials", 0), 87)  # Strength plateaus and measured KL bounds.
+    enable(tokens, 87)  # Strength plateaus and measured KL bounds.
     enable(kl and packed and getattr(session, "packed_limits", ()), 89)  # Packed displacement search.
     enable(kl and packed and getattr(session, "packed_limits", ()), 90)  # Packed writer selection.
     enable(kl or memory, 88)  # Skip rejected KL and memory proposals across attempts.
@@ -451,6 +455,10 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
         bindings["continuation_protection"] = 1
     if getattr(propose, "centered_regression", None):
         bindings["centered_regression"] = propose.centered_regression
+    if shared:
+        bindings["shared_screening"] = True
+    if getattr(propose, "regression_search", False) and getattr(session, "regression_modes", None):
+        bindings["regression_modes"] = list(session.regression_modes)
     if getattr(propose, "sparrow_plan", None):
         bindings["sparrow_schedule"] = getattr(session, "sparrow_protocol", 5)
         bindings["sparrow_plan"] = propose.sparrow_plan
@@ -509,6 +517,7 @@ def run_study(
 
     if not identity:
         raise ValueError("A study identity is required")
+    shared = getattr(propose, "shared_screening", False)
     token_budget = getattr(propose, "sparrow_trials", 0)
     if budget is not None:
         validate_trial_count(budget, sparrow=token_budget > 0)
@@ -569,8 +578,11 @@ def run_study(
         nonlocal audit_start, token_used, base_stopped
         if refinement is not None:
             trial.set_user_attr("phase", "composition")
-        elif token_budget:
-            token = _next_sparrow(budget, token_budget, started + attempts, token_used, base_stopped)
+        elif shared or token_budget:
+            if shared:
+                token = base_stopped or shared_turn(study.get_trials(deepcopy=False), limit)
+            else:
+                token = _next_sparrow(budget, token_budget, started + attempts, token_used, base_stopped)
             trial.set_user_attr("sparrow_attempt", token)
             token_used += token
             if token and finalists and getattr(propose, "sparrow_refinement", False):
@@ -581,6 +593,13 @@ def run_study(
                 evidence = pilot(study, rows, session, scorer, seed, limit, finalists)
                 if evidence:
                     trial.set_user_attr("sparrow_pilot", evidence)
+        if (refinement is None and applied and finalists and finalists.count >= 2
+                and not trial.user_attrs.get("sparrow_attempt") and getattr(propose, "regression_search", False)):
+            from .finalists import regression_pilot
+
+            evidence = regression_pilot(study, session, scorer, seed, limit, finalists)
+            if evidence:
+                trial.set_user_attr("regression_pilot", evidence)
         if diagnostics is not None and audit_start is None:
             # Number starts by journal trial, including prior refinement attempts.
             audit_start = trial.number
@@ -595,7 +614,7 @@ def run_study(
             audit.TrialAudit(session, audit_start) if diagnostics is not None else None
         )
         timing_token = None
-        if trace and token_budget:
+        if trace and (shared or token_budget):
             from ..modifiers.shared_subspace_steering.sparrow import trial_timing
 
             timings = {}
@@ -937,7 +956,7 @@ def run_study(
                     if not sparrow_attempt(t):
                         base_rows.append(screening[-1])
                         base_stopped = started + attempts < budget and stopped()
-                stop_now = base_stopped and token_used >= token_budget
+                stop_now = not shared and base_stopped and token_used >= token_budget
                 if stop_now:
                     study.stop()
                 if t.state == TrialState.COMPLETE and applied:
@@ -1016,7 +1035,7 @@ def run_study(
                     check_ram(session, ram_limit_gib)
 
             base_stopped = exhausted or stopped()
-            if not base_stopped or token_used < token_budget:
+            if shared or not base_stopped or token_used < token_budget:
                 check_ram(session, ram_limit_gib)
                 # A previous process may have stopped before opening the planned trial.
                 if attrs.get("refinement_trial") == len(study.get_trials(deepcopy=False)):
@@ -1090,8 +1109,8 @@ def run_study(
         measure_kl = None
         completed = study.get_trials(states=(TrialState.COMPLETE,))
 
-        if token_budget and not any(sparrow_attempt(t) for t in completed):
-            warn_option(f"No SPARROW trial completed from {token_used}/{token_budget} attempts. "
+        if (token_budget or (shared and token_used)) and not any(sparrow_attempt(t) for t in completed):
+            warn_option(f"No SPARROW trial completed from {token_used}/{token_budget or token_used} attempts. "
                         "Check the trial journal for skipped or failed fits.")
         if refinement_trials and getattr(session, "refinement_pool", None) is not None:
             from .composition import _fold_candidates
@@ -1157,7 +1176,7 @@ def run_study(
 
                 check_seed = seed + (finalists.maximum + 2) * len(scorer.prompts)
                 validation = verify(session, completed, result, kl_prompts, check_seed)
-                if token_budget and getattr(session, "modes", None):
+                if (shared or token_budget or getattr(session, "regression_modes", None)) and getattr(session, "modes", None):
                     from .verification import mode_checks
 
                     validation["reasoning_modes"] = mode_checks(session, winner, scorer, check_seed)

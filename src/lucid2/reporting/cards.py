@@ -259,6 +259,8 @@ def _stock_lines(p, active):
 def _window_lines(params, packed):
     fit = params["fit"]
     lines = _correction_lines(params)
+    if params.get("regression_modes"):
+        lines.append("- **Pooled regression calibration** Primary, " + ", ".join(params["regression_modes"]))
     redirect = params.get("projection") == "attention_redirect"
     params = _reported_window(params)
     for key, label in (
@@ -794,12 +796,14 @@ def _run_summary(row, table, trials=()):
         lines.append(
             f"- **Methods tested** {', '.join(fits)} ({len(trials)} screened)."
         )
-        if row.get("sparrow_trials"):
+        if row.get("sparrow_trials") or row.get("shared_screening"):
             completed = sum(
                 p["fit"] == "sparrow" and "composition" not in p
                 for p in (t["parameters"] for t in trials)
             )
             lines.append(
+                f"- **Shared screening** {completed} completed SPARROW trials within {row['budget']} total attempts."
+                if row.get("shared_screening") else
                 f"- **SPARROW budget** {row['sparrow_trials']} attempts allocated for screening, "
                 f"{completed} completed before additive refinement."
             )
@@ -828,6 +832,10 @@ def _run_summary(row, table, trials=()):
         if local["leader_strength"]:
             lines.append(f"- **Completed leader strength comparisons** {local['leader_strength']}")
         for reason, label in (("regression_limit", "update limit"),
+                              ("regression_modes", "pooled mode"),
+                              ("regression_remove", "writer removal"),
+                              ("regression_rank", "rank"),
+                              ("regression_ridge", "ridge"),
                               ("regression_neighbor", "neighboring window"),
                               ("regression_preservation", "preservation")):
             if local[reason]:
@@ -848,7 +856,7 @@ def _run_summary(row, table, trials=()):
             lines.append(f"- **{label}** {', '.join(sorted(counts))}.")
         if modes and any(
             (p["fit"] in ("joint", "oblique") and p.get("modes"))
-            or p.get("axis_modes") for p in screened
+            or p.get("axis_modes") or p.get("regression_modes") for p in screened
         ):
             lines.append(
                 "- **Reasoning calibration** Projection trials tested additional modes "

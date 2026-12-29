@@ -785,27 +785,56 @@ def leader_step(done, limit, *, probe=False, attempts=None):
         return dict(p, strength=strength), leader.number
 
 
-def regression_probe(done, plan, limit, tried):
-    """Refine a clipped leader, reserving extended comparisons for near-perfect edits."""
+def shared_turn(history, limit):
+    """Compare productive attempts with a growing exploration floor for both searches."""
+    rows = [t for t in history if t.state.name in ("COMPLETE", "FAIL", "PRUNED")
+            and t.user_attrs.get("phase") != "composition"]
+    rewards = {True: [], False: []}
+    completed = [t for t in rows if t.state.name == "COMPLETE"]
+    values = {t.number: t.value for t in observations(completed)} if limit is not None else {}
+    for t in rows:
+        reward = 0.
+        if t.state.name == "COMPLETE":
+            if limit is None:
+                reward = t.values[0]
+            elif t.values[1] < limit:
+                reward = values[t.number]
+        rewards[sparrow_attempt(t)].append(reward)
+    floor = isqrt(len(rows) + 1)
+    if min(map(len, rewards.values())) < floor:
+        return len(rewards[True]) <= len(rewards[False])
+    return max(rewards, key=lambda k: (confidence(rewards[k], len(rows)), -len(rewards[k])))
+
+
+def regression_probe(done, plan, limit, tried, *, modes=(), evidence=()):
+    """Refine near-perfect windows and compare limits for clear clipped leaders."""
     from .sampler import proposal_key
 
-    eligible = (t for t in done if t.user_attrs["mean_kl"] < limit)
+    eligible = [t for t in done if t.user_attrs["mean_kl"] < limit]
     leader = max(eligible, key=screening_rank, default=None)
     if leader is None:
         return None
+    paired = {r["trial"]: r["matches"] / r["draws"] for r in evidence}
+    if leader.number in paired:
+        leader = max((t for t in eligible if t.number in paired),
+                     key=lambda t: (paired[t.number], -t.user_attrs["mean_kl"]))
     attrs = leader.user_attrs
     p = attrs["parameters"]
     matches = attrs.get("matches", 0)
-    if (p["fit"] != "regression" or "update_limit" not in p
+    if (p["fit"] != "regression" or ("center" not in p and "update_limit" not in p)
             or "parent" in p or "companion" in p or not matches or leader.score <= 0
-            or not limited_writer(attrs)):
+            or not deployed_sites(attrs)):
         return None
 
     extended = round(matches / leader.score) - matches <= 1
     if not extended and clear_leader(done, limit) is not leader:
         return None
 
-    def moves():
+    clipped = "update_limit" in p and limited_writer(attrs)
+    if not extended and not clipped:
+        return None
+
+    def limits():
         cap = p["update_limit"]
         # Prefer measured matching caps over the outer search bounds.
         bounds = [MIN_UPDATE_LIMIT, MAX_UPDATE_LIMIT]
@@ -835,15 +864,20 @@ def regression_probe(done, plan, limit, tried):
             if target != cap:
                 yield dict(p, update_limit=target), "regression_limit"
 
+    def moves():
+        if clipped:
+            yield from limits()
+        if not extended:
+            return
+        if modes and not p.get("regression_modes"):
+            yield dict(p, regression_modes=list(modes)), "regression_modes"
         sites = set(map(tuple, p["writers"]))
         nearby = []
         for window in plan:
-            if borrowed:
-                break
-            if window["fit"] != "regression" or "update_limit" not in window:
+            if window["fit"] != "regression" or "center" not in window:
                 continue
             other = set(map(tuple, window["writers"]))
-            if sites & other and sites != other:
+            if sites & other and sites != other and (not borrowed or len(sites ^ other) == 1):
                 nearby.append((len(sites ^ other), window["location"], window))
         # A closer window may already have been screened or rejected.
         for _, _, window in sorted(nearby):
@@ -859,6 +893,24 @@ def regression_probe(done, plan, limit, tried):
         for mode in ("projected", "adaptive", "balanced"):
             if mode != p["preservation"]:
                 yield dict(p, preservation=mode), "regression_preservation"
+
+        for rank in sorted((1, 2, 4, 8), key=lambda r: abs(r - p["rank"])):
+            if rank != p["rank"]:
+                yield dict(p, rank=rank), "regression_rank"
+        for ridge in (p["ridge"] / 10, p["ridge"] * 10):
+            if .001 <= ridge <= 100:
+                yield dict(p, ridge=ridge), "regression_ridge"
+        for removed in p["writers"] if len(sites) > 1 else ():
+            kept = [w for w in p["writers"] if w != removed]
+            center = min((i for i, _ in kept), key=lambda i: abs(i - p["center"]))
+            q = dict(p, writers=kept, center=center)
+            if len(kept) == 1:
+                q.pop("decay", None)
+            if center == max(i for i, _ in kept):
+                q.pop("edge", None)
+            else:
+                q.setdefault("edge", 1.)
+            yield q, "regression_remove"
 
     # A rejected or losing midpoint must not generate an endless bisection.
     explored = set()
@@ -1604,7 +1656,7 @@ def validate_sparrow_refinement(policy):
         raise ValueError("Unsupported SPARROW refinement policy. Choose a fresh study directory.")
 
 
-def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legacy=False):
+def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, legacy=False):
     from .sampler import proposal_key as signature
 
     plan = list(locations(session, legacy=legacy))
@@ -1629,7 +1681,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     token_plan = [p for p in plan if p["fit"] == "sparrow"]
     sparse_locations = {p["location"] for p in token_plan if "window_limit" in p}
     normal_plan = [p for p in plan if p["fit"] != "sparrow"]
-    token_budget = sparrow_trials if token_plan else 0
+    shared = bool(token_plan and sparrow_trials is None)
+    token_budget = bool(token_plan and (shared or sparrow_trials))
     source_order = ()
     if token_budget and max_kld and getattr(session, "sparrow_refinement", 0) == SPARROW_REFINEMENT:
         if getattr(session, "g", None) and getattr(session, "b", None):
@@ -1920,8 +1973,11 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
 
             gate = gate_pair(done, history, max_kld, tried)
         regression = None
-        if promote and not token_phase and propose.update_limit:
-            regression = regression_probe(done, plan, max_kld, tried)
+        if promote and not token_phase and propose.regression_search and memory is None and not packed:
+            evidence = next((t.user_attrs["regression_pilot"] for t in reversed([*local, trial])
+                             if getattr(t, "user_attrs", {}).get("regression_pilot")), ())
+            regression = regression_probe(done, plan, max_kld, tried,
+                                          modes=getattr(session, "regression_modes", ()), evidence=evidence)
         if not regression and not gate and token_budget and (count or not options or explore):
             other = observations([
                 t for t in screening if t.state.name == "COMPLETE"
@@ -2193,7 +2249,10 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=100, legac
     propose.residual_fit = any(p.get("residual_fit") for p in plan)
     propose.continuation = any("continuation_protection" in p for p in plan)
     propose.update_limit = any("update_limit" in p for p in plan)
-    propose.sparrow_trials = token_budget
+    propose.shared_screening = shared
+    propose.sparrow_trials = (sparrow_trials or 0) if token_plan else 0
+    propose.regression_search = bool(max_kld and not packed and not getattr(session, "injection", None)
+                                     and any(p["fit"] == "regression" for p in normal_plan))
     propose.sparrow_refinement = getattr(session, "sparrow_refinement", 0) if token_budget and max_kld else 0
     validate_sparrow_refinement(propose.sparrow_refinement)
     propose.plan_counts = dict(Counter(p["fit"] for p in plan))
