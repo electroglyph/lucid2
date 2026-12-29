@@ -125,3 +125,47 @@ def test_growing_regression_pool_tests_fresh_challenger(monkeypatch):
     result = regression_pilot(study, None, NS(prompts=range(32)), 1, .05, Finalists(4, 3, 6))
     evidence = rows[2].user_attrs["regression_pilot"] + result
     assert regression_probe(observations(rows), [], .05, set(), evidence=evidence)[1] == 2
+
+
+@pytest.mark.parametrize("next_round", [False, True])
+def test_regression_pilots_do_not_revive_a_loser_after_batch_change(monkeypatch, next_round):
+    rows = [row(i, hits=32 if i == 0 else 31) for i in range(8)]
+    # The incumbent beat trial 0 before resume. On fresh paired draws
+    # trial 2 beat the incumbent, with both below trial 0's stale score.
+    first = [dict(pool=2, trial=i, matches=m, draws=96) for i, m in [(0, 93), (1, 95)]]
+    second = [dict(pool=4, trial=i, matches=m, draws=96) for i, m in [(1, 83), (2, 89)]]
+    rows[2].user_attrs["regression_pilot"] = first
+    rows[4].user_attrs["regression_pilot"] = second
+    if not next_round:
+        assert regression_probe(observations(rows), [], .05, set(), evidence=first + second)[1] == 2
+        return
+
+    def select(study, pair, *args, **kwargs):
+        assert [t.number for t in pair] == [2, 3]
+        return dict(rounds=[dict(results=[])])
+
+    monkeypatch.setattr("lucid2.search.finalists.select", select)
+    study = NS(get_trials=lambda **kwargs: rows)
+    regression_pilot(study, None, NS(prompts=range(32)), 1, .05, Finalists(4, 3, 6))
+
+
+def test_regression_panel_ties_and_unpaired_screening_leader():
+    rows = [row(0, kl=.02), row(1, kl=.01), row(2, kl=.005)]
+    evidence = [dict(pool=2, trial=i, matches=90, draws=96) for i in (1, 0)]
+
+    def parent(history):
+        return regression_probe(observations(history), [], .05, set(), evidence=evidence)[1]
+
+    assert parent(rows[:2]) == 1
+    assert parent(rows) == 2
+    rows[0] = row(0, kl=.01)
+    assert parent(rows[:2]) == 0
+
+
+@pytest.mark.parametrize("paired, regression", [(False, True), (True, False), (True, True)])
+def test_panel_protocol_is_scoped_to_paired_regression(paired, regression):
+    from lucid2.search.study import _search_plan
+
+    protocol, _ = _search_plan(NS(), NS(regression_search=regression),
+                               kl=True, applied=True, composition=False, paired=paired)
+    assert bool(protocol & (1 << 95)) == (paired and regression)

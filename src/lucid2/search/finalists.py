@@ -8,6 +8,7 @@ from statistics import median, stdev
 from time import monotonic
 
 from lucid2.progress import duration
+from .balance import regression_incumbent
 from .replay import replay
 
 
@@ -481,12 +482,13 @@ def regression_pilot(study, session, scorer, seed, limit, config):
     previous = [r for t in history for r in t.user_attrs.get("regression_pilot", ())]
     if any(r["pool"] == n for r in previous):
         return []
-    paired = {r["trial"]: r["matches"] / r["draws"] for r in previous}
+    paired = {r["trial"] for r in previous}
     ranked = sorted(rows.values(), key=lambda t: (-t.values[0], t.values[1], t.number))
-    incumbent = min((t for t in ranked if t.number in paired),
-                    key=lambda t: (-paired[t.number], t.values[1], t.number), default=None)
+    incumbent = regression_incumbent(previous, {t.number: t.values[1] for t in ranked})
     challengers = [t for t in ranked if t.number not in paired]
-    pair = [incumbent, challengers[0]] if incumbent and challengers else ranked[:2]
+    pair = ranked[:2]
+    if incumbent is not None and challengers:
+        pair = [next(t for t in ranked if t.number == incumbent), challengers[0]]
     result = select(study, pair, session, scorer, seed, limit,
                     Finalists(2, config.passes, config.passes), pilot=True, preselected=True)
     return [{**{k: r[k] for k in ("trial", "matches", "draws")}, "pool": n}

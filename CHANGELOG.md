@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.12
+
+- Use the latest paired regression result to select the incumbent and refinement parent. Earlier losses stay recorded when a resumed run uses a different batch size.
+
 ## 0.21.11
 
 - Recover interrupted shared screening allocations and stop retrying exhausted searches.

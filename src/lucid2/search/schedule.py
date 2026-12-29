@@ -13,7 +13,7 @@ from ..modifiers.shared_subspace_steering import (
 )
 from .balance import (
     Observation, confidence, deployed_sites, fit_parameters, full_token, limited_writer, observations, relaxed_gate,
-    screening_rank, uncertainty,
+    regression_incumbent, screening_rank, uncertainty,
 )
 from .kld import MIN_GAIN, deployment_history, retry_scale, same_deployment
 
@@ -815,10 +815,10 @@ def regression_probe(done, plan, limit, tried, *, modes=(), evidence=()):
     leader = max(eligible, key=screening_rank, default=None)
     if leader is None:
         return None
-    paired = {r["trial"]: r["matches"] / r["draws"] for r in evidence}
-    if leader.number in paired:
-        leader = max((t for t in eligible if t.number in paired),
-                     key=lambda t: (paired[t.number], -t.user_attrs["mean_kl"]))
+    if any(r["trial"] == leader.number for r in evidence):
+        incumbent = regression_incumbent(evidence, {t.number: t.user_attrs["mean_kl"] for t in eligible})
+        if incumbent is not None:
+            leader = next(t for t in eligible if t.number == incumbent)
     attrs = leader.user_attrs
     p = attrs["parameters"]
     matches = attrs.get("matches", 0)

@@ -32,6 +32,16 @@ def observations(trials):
     ]
 
 
+def regression_incumbent(evidence, eligible):
+    """Carry forward the winner of the latest paired panel across batch changes."""
+    if not evidence:
+        return None
+    pool = evidence[-1]["pool"]
+    scores = {r["trial"]: r["matches"] / r["draws"] for r in evidence if r["pool"] == pool}
+    return min((number for number in scores if number in eligible),
+               key=lambda number: (-scores[number], eligible[number], number), default=None)
+
+
 def screening_rank(trial):
     """Order eligible observations by matches, then lower KL. Keep the first exact tie."""
     score = trial.score if isinstance(trial, Observation) else trial.value

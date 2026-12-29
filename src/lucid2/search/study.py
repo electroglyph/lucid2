@@ -383,6 +383,7 @@ def _search_plan(session, propose, *, kl, applied, composition, paired):
     shared = getattr(propose, "shared_screening", False)
     tokens = shared or getattr(propose, "sparrow_trials", 0)
     enable(shared, 91, 93)
+    enable(paired and getattr(propose, "regression_search", False), 95)
     enable(getattr(propose, "regression_search", False), 92, 94)
     enable(paired and getattr(propose, "sparrow_refinement", False), 76, 77)  # Coordinate-specific pilot panels.
     enable(kl and (composition or tokens), 78)  # Shared KL misses.
