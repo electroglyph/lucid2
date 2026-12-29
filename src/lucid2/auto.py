@@ -100,6 +100,7 @@ def realign(
 ) -> RealignResult:
     """Rescore distinct KL-eligible finalists with fresh paired generation seeds.
 
+    Set settings.batch_size to change the execution batch size on resume.
     resume_only requires an existing journal. Upload retries must match the original request.
     On resume, n_trials and refinement_trials can be reduced to the attempts
     already used in each phase. Keep sparrow_trials unchanged.

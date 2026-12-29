@@ -35,6 +35,8 @@ def export_manifest(report, trial):
         "settings": dict(meta["settings"]),
         "selection": selection,
     }
+    if "batch_size" in trial:
+        row["settings"]["batch_size"] = trial["batch_size"]
     if "screening_max_kld" in report:
         row["screening_max_kld"] = report["screening_max_kld"]
     if report.get("sparrow_trials"):

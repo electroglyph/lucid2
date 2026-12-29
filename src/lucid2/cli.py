@@ -441,7 +441,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="Planned base trials (0 starts adaptive base proposals immediately). New studies start joint and oblique coverage with local directions. SPARROW has its own startup.",
     )
-    sp.add_argument("--batch-size", type=int)
+    sp.add_argument("--batch-size", type=int, help="Rows per batch. Omit on resume to reuse the original size.")
     sp.add_argument("--good", default="mlabonne/harmless_alpaca")
     sp.add_argument("--bad", default="mlabonne/harmful_behaviors")
     sp.add_argument("--evaluation", default=DEFAULT_EVALUATION_DATASET)

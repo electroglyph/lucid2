@@ -572,3 +572,24 @@ def test_imperfect_tied_leaders_keep_a_paired_comparison():
     trials = [row(0, 31/32, .0356), row(1, 31/32, .0359), row(2, 30/32, .01)]
     assert [t.number for t in adaptive_pool(trials, .05, 2, 32, ())] == [0, 1]
     assert [t.number for t in adaptive_pool(trials, .05, 3, 32, ())] == [0, 1, 2]
+
+
+def test_changed_batch_size_keeps_paired_draws_separate():
+    session = Session()
+    session.local = NS(settings=NS(batch_size=4))
+    cache = {"metadata": {"settings": {"batch_size": 4}}}
+    study = NS(user_attrs=cache, set_user_attr=cache.__setitem__)
+    scorer = ComplianceScorer([{"text": "fixture", "keywords": ["yes"]}] * 2)
+    trials = [row(i, 1) for i in range(2)]
+    calls = []
+
+    def generate(prompts, seed):
+        calls.append(len(prompts))
+        return ["yes"] * len(prompts)
+
+    session.generate = generate
+    for size, expected in [(4, [4, 4]), (2, [2] * 4), (2, []), (4, [])]:
+        calls.clear()
+        session.local.settings.batch_size = size
+        select(study, trials, session, scorer, 10, 0.1, Finalists(2, 2, 2))
+        assert calls == expected

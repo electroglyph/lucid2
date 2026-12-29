@@ -334,6 +334,9 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
         or getattr(local, "batch_size", None)
         or n
     )
+    # Batch boundaries affect sampling seeds. Keep the original draw cache intact.
+    original_size = cache.get("metadata", {}).get("settings", {}).get("batch_size", size)
+    prefix = "paired_v2" if size == original_size else f"paired_v2_batch/{size}"
     groups = dict.fromkeys(scorer.prompts, 0)
     passes = config.passes
     rounds = []
@@ -345,7 +348,7 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
         ranked = []
         start = monotonic()
         pending = sum(
-            f"paired_v2/{t.number}/{s}" not in cache for t in active for s in seeds
+            f"{prefix}/{t.number}/{s}" not in cache for t in active for s in seeds
         )
         finished = 0
         print(
@@ -363,7 +366,7 @@ def select(study, trials, session, scorer, seed, limit, config, *, pilot=False, 
             grouped = groups.copy()
             try:
                 for pass_index, s in enumerate(seeds):
-                    key = f"paired_v2/{t.number}/{s}"
+                    key = f"{prefix}/{t.number}/{s}"
                     if key not in cache:
                         if not applied:
                             applied = True

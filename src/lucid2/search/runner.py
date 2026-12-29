@@ -684,6 +684,9 @@ def run_search(
         trim_heap()
         if settings.batch_size is None:
             size = metadata.get("settings", {}).get("batch_size")
+            if trial is not None:
+                selected = next((r for r in previous["trials"] if r["trial"] == trial), {})
+                size = selected.get("batch_size", size)
             if size is None:
                 device = loaded.model.final_norm.device if ptq else loaded.model.device
                 size = auto_batch_size(device, len(scorer.prompts))
@@ -887,6 +890,11 @@ def run_search(
                 warn_option("refinement_pool unused because refinement_trials=0 disables answer folding.")
             if not n_trials and early_stop_patience:
                 warn_option("early_stop_patience disabled because it applies only to base trials and n_trials=0.")
+        # Keep the original fingerprint while using the requested execution size.
+        # The SPARROW cache above still keys captures by their actual batch size.
+        original_batch = metadata.get("settings", {}).get("batch_size")
+        if original_batch is not None:
+            identity["settings"]["batch_size"] = original_batch
         run_study(
             work,
             identity=identity,
@@ -1028,7 +1036,9 @@ def run_search(
                     generate = type(session).generate_loaded
                     del propose, session, loaded
                     gc.collect()
-                    verify_export(stage, settings, ptq, native, scorer, row, generate, checks, clock=clock)
+                    # Reproduce the winner's original sampling boundaries on reload.
+                    verification = replace(settings, batch_size=row["settings"]["batch_size"])
+                    verify_export(stage, verification, ptq, native, scorer, row, generate, checks, clock=clock)
                     if checks is not None:
                         checks.update(trial=row["trial"], generation=row["verification"])
                         data = audit.payload(report)

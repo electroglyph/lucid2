@@ -164,6 +164,31 @@ def test_study_rollback_replay_and_cli(tmp_path, monkeypatch):
     assert main(["restore-study", str(first.archive_path), "--work-dir", str(local)]) == 0
     assert ranking(local) == ranking(work)
     assert ranking(work)["metadata"]["settings"]["batch_size"] == 8
+    # Explicit overrides change execution, while auto still uses the journal default.
+    override_work = tmp_path / "batch-change"
+    override_args = dict(kwargs, work_dir=override_work, archive=False, refinement_trials=0)
+    realign(path, n_trials=1, settings=S3Settings(batch_size=320), **override_args)
+    original = ranking(override_work)
+    changed = realign(
+        path, n_trials=2, resume_only=True, settings=S3Settings(batch_size=160),
+        output=tmp_path / "smaller-batch", **override_args,
+    )
+    resumed = ranking(override_work)
+    assert original["study"] == resumed["study"]
+    assert resumed["metadata"]["settings"]["batch_size"] == 320
+    assert resumed["attempts"] == 2
+    assert next(r for r in resumed["trials"] if r["trial"] == 1)["batch_size"] == 160
+    assert changed.artifact["settings"]["batch_size"] == (320 if changed.selected_trial == 0 else 160)
+    assert resumed["selection"]["batch_size"] == 160
+    replayed = realign(
+        path, trial=1, settings=S3Settings(batch_size=320),
+        output=tmp_path / "larger-batch", **override_args,
+    )
+    assert replayed.artifact["settings"]["batch_size"] == 160
+    assert replayed.artifact["verification"]["rows"] == 1
+    with pytest.raises(ValueError, match="Incompatible S³ study"):
+        realign(path, n_trials=3, settings=S3Settings(batch_size=160, seed=9), **override_args)
+
     # A different amount of free memory must not change seeded generation.
     monkeypatch.setattr("lucid2.search.runner.auto_batch_size", lambda *_: 2)
     assert first.artifact["holdout"]["stock"]["draws"] == 8

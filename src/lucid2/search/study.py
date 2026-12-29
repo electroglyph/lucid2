@@ -653,6 +653,8 @@ def run_study(
             from lucid2 import __version__
 
             trial.set_user_attr("lucid2_version", __version__)
+            if execution_batch != original_batch:
+                trial.set_user_attr("batch_size", execution_batch)
             trial.set_user_attr("parameters", parameters)
             if not applied:
                 session.apply(parameters)
@@ -824,6 +826,10 @@ def run_study(
             (target / path.name).replace(path)
             study = _open_study(directory, sampler=sampler)
             attrs = study.user_attrs
+        original_batch = attrs.get("metadata", {}).get("settings", {}).get("batch_size")
+        execution_batch = (metadata or {}).get("settings", {}).get("batch_size", original_batch)
+        if original_batch is None:
+            original_batch = execution_batch
         study._lucid2_journal = path
         for trial, marker in interrupted:
             if marker:

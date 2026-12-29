@@ -5,6 +5,10 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.9
+
+- Resume a journal with a different batch size. Lucid2 keeps completed trials and decisions, separates unfinished paired draws by batch size and verifies exports with the winning trial’s screening batch size.
+
 ## 0.21.8
 
 - Resumed studies can lower base and additive refinement totals to the attempts already used in each phase. Interrupted attempts retain their original allocation. Paired finalist selection is unchanged.
