@@ -786,6 +786,57 @@ def leader_step(done, limit, *, probe=False, attempts=None):
         return dict(p, strength=strength), leader.number
 
 
+def screening_seconds(t):
+    """Optuna timestamps survive resume independently of opt-in diagnostics."""
+    if t.state.name not in ("COMPLETE", "PRUNED") or t.user_attrs.get("phase") == "composition":
+        return None
+    duration = getattr(t, "duration", None)
+    if duration is not None and (seconds := duration.total_seconds()) > 0:
+        return seconds
+    return None
+
+
+def _relative_cost(rows, group):
+    """Estimate the cost ratio, discounting one cold start or pilot per group."""
+    samples = {True: [], False: []}
+    for t in rows:
+        if (seconds := screening_seconds(t)) is not None:
+            samples[group(t)].append(seconds)
+    if min(map(len, samples.values())) < 2:
+        return 1.
+    for times in samples.values():
+        times.remove(max(times))
+    yes, no = samples[True], samples[False]
+    return (sum(yes) / len(yes)) / (sum(no) / len(no))
+
+
+def _space_captures(history, limit):
+    """Space stalled full-token attempts with cheaper answer-boundary trials."""
+    rows = [t for t in history if t.state.name == "COMPLETE"
+            and "parent" not in (p := t.user_attrs["parameters"])
+            and (p.get("answer_boundary") or full_token(p))]
+
+    def full(t):
+        return full_token(t.user_attrs["parameters"])
+
+    ratio = _relative_cost(rows, full)
+    if ratio < 2:
+        return False
+    best = (0., 0.)
+    misses = gap = 0
+    for t in rows:
+        if not full(t):
+            gap += 1
+            continue
+        gap = 0
+        score = (t.values[0], -t.values[1])
+        if t.values[1] < limit and score > best:
+            best, misses = score, 0
+        else:
+            misses += 1
+    return gap < min(misses, int(sqrt(ratio)), isqrt(len(rows)))
+
+
 def shared_turn(history, limit):
     """Compare productive attempts with a growing exploration floor for both searches."""
     rows = [t for t in history if t.state.name in ("COMPLETE", "FAIL", "PRUNED")
@@ -804,6 +855,12 @@ def shared_turn(history, limit):
     floor = isqrt(len(rows) + 1)
     if min(map(len, rewards.values())) < floor:
         return len(rewards[True]) <= len(rewards[False])
+    ratio = _relative_cost(completed, sparrow_attempt)
+    if ratio >= 2 or ratio <= .5:
+        # Keep the uncertainty bonus intact so a slower search can recover.
+        slow = ratio > 1
+        penalty = sqrt(ratio if slow else 1 / ratio)
+        rewards[slow] = [reward / penalty for reward in rewards[slow]]
     return max(rewards, key=lambda k: (confidence(rewards[k], len(rows)), -len(rewards[k])))
 
 
@@ -2043,6 +2100,17 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
         indexed = enumerate(candidates, start=-1 if ahead else 0)
         if defer:
             indexed = suppression_last(indexed, count)
+        if explore and _space_captures(history, max_kld):
+            # Offer one fresh cheap window before a full capture. Keep the
+            # original sequence intact for collisions and exhausted coverage.
+            first = next(indexed, None)
+            if first is not None:
+                indexed = chain((first,), indexed)
+                if full_token(first[1]):
+                    cheap = next((p for p in plan[cursor:] if p.get("answer_boundary")
+                                  and p["location"] not in covered and signature(p) not in tried), None)
+                    if cheap is not None:
+                        indexed = chain(((-2, cheap),), indexed)
         for attempt, p in indexed:
             if covered and 0 <= attempt < count and p["location"] in covered:
                 continue
@@ -2062,7 +2130,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
                 continue
             direction_probe = p is current_rotation
             gate_parent = None
-            if attempt < 0 and gate:
+            if attempt == -1 and gate:
                 gate_parent = parents[gate[1]]
             elif explore and variant and p is variant[0]:
                 anchor = parents[variant[1]]
@@ -2199,6 +2267,8 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
                 if gate_parent is not None:
                     trial.set_user_attr("sparrow_parent", gate_parent.number)
                     reason = "gate_pair"
+                elif attempt == -2:
+                    reason = "cost_boundary"
                 elif attempt < 0 and regression:
                     trial.set_user_attr("regression_parent", regression[1])
                     reason = regression[2]
@@ -2220,7 +2290,7 @@ def scheduler(session, startup, seed, *, max_kld=None, sparrow_trials=None, lega
                 if direction_probe:
                     trial.set_user_attr("direction_probe", True)
                 # Out-of-order coverage is tracked by location on the next turn.
-                advance = 0 if preferred_count < count else min(count, attempt + 1)
+                advance = 0 if attempt < 0 or preferred_count < count else min(count, attempt + 1)
                 trial.set_user_attr("cursor", cursor + advance)
                 trial.set_user_attr("digest", digest)
                 record_attempts(rejected[:-1])

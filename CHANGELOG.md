@@ -5,6 +5,11 @@
 
 This history starts with 0.15.0. For current settings, see the [search guide](https://electroglyph.github.io/lucid2/docs/search/).
 
+## 0.21.13
+
+- Factor measured screening costs into adaptive allocation and space out slow, stalled full-token SPARROW probes with fresh answer-boundary windows.
+- Include earlier screening durations in the resumed search ETA. Scoring, finalist ranking and configured budgets stay unchanged.
+
 ## 0.21.12
 
 - Use the latest paired regression result to select the incumbent and refinement parent. Earlier losses stay recorded when a resumed run uses a different batch size.

@@ -20,7 +20,10 @@ from .balance import observations
 from .convergence import summary, plateau
 from .finalists import Finalists, decision_id, select, valid_hits, validate_selection
 from .manifest import snapshot
-from .schedule import BASE_EXHAUSTED, SPARROW_EXHAUSTED, SPARROW_REFINEMENT, shared_turn, sparrow_attempt, storage_policy
+from .schedule import (
+    BASE_EXHAUSTED, SPARROW_EXHAUSTED, SPARROW_REFINEMENT, screening_seconds,
+    shared_turn, sparrow_attempt, storage_policy,
+)
 from . import audit, holdout, kld
 
 if TYPE_CHECKING:
@@ -886,6 +889,8 @@ def run_study(
         token_used = sum(map(sparrow_attempt, attempts_so_far))
         exhausted = budget <= previous_budget and _exhausted(attempts_so_far)
         token_stopped = shared and budget <= previous_budget and _exhausted(attempts_so_far, token=True)
+        prior_times = [seconds for t in attempts_so_far if (seconds := screening_seconds(t)) is not None]
+        prior_seconds = sum(prior_times)
         del attempts_so_far
         measure_kl = None
         if applied:
@@ -976,7 +981,8 @@ def run_study(
                     now = monotonic()
                     elapsed = now - start
                     used = started + attempts
-                    eta = 0 if stop_now else elapsed / attempts * (budget - used)
+                    seconds_per_attempt = (prior_seconds + elapsed) / (len(prior_times) + attempts)
+                    eta = 0 if stop_now else seconds_per_attempt * (budget - used)
                     stats = summary(screening, limit, metadata or {})
                     stats["frontier_size"] = len(stats.pop("frontier"))
                     since = stats["since_improvement"]

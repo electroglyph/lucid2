@@ -463,6 +463,7 @@ def test_recipient_header_in_diagnostics_and_card():
 
 
 @pytest.mark.parametrize("reason,parent", [
+    ("cost_boundary", None),
     ("source_compare", "sparrow_parent"),
     ("pass_compare", "sparrow_parent"),
     ("boundary_shift", "sparrow_parent"),
@@ -476,10 +477,11 @@ def test_comparison_diagnostic_upload(monkeypatch, reason, parent):
 
     report = _diagnostic_fixture()
     row = report["trials"][1]
-    row[parent] = 0
+    if parent:
+        row[parent] = 0
     row.update(phase_reason=reason,
                parameters=dict(fit="sparrow", gate=.3, source=2, writers=[[1, 0]], subset=[[2, 0], [1, 0]]))
-    if reason.startswith("boundary_"):
+    if reason.startswith("boundary_") or reason == "cost_boundary":
         row["parameters"].update(answer_boundary=True, clip_feedback=True, reference_weight=1.,
                                  writers=row["parameters"].pop("subset"))
     monkeypatch.setattr("lucid2.search.study._ranking", lambda _: report)
@@ -489,5 +491,5 @@ def test_comparison_diagnostic_upload(monkeypatch, reason, parent):
     raw = upload.api.create_commit.call_args.kwargs["operations"][0].path_or_fileobj
     assert b"private" not in raw
     saved = audit.expand(json.loads(raw))["trials"][1]
-    for field in ("phase_reason", parent, "parameters"):
+    for field in filter(None, ("phase_reason", parent, "parameters")):
         assert saved[field] == row[field]

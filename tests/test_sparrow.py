@@ -232,7 +232,8 @@ def test_search_and_reporting(monkeypatch):
     assert "3 attempts allocated for screening, 1 completed" in card
     assert "Distinct SPARROW windows screened** 1" in card
     assert "**Gate** disabled" in card
-    for reason, label in (("writer_explore", "writer probes"),
+    for reason, label in (("cost_boundary", "cost-aware boundary probes"),
+                          ("writer_explore", "writer probes"),
                           ("writer_neighbor", "neighbor probes"),
                           ("source_compare", "fixed-writer source comparisons")):
         heading = f"Completed SPARROW {label}**"

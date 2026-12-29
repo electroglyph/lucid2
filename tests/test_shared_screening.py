@@ -169,3 +169,61 @@ def test_panel_protocol_is_scoped_to_paired_regression(paired, regression):
     protocol, _ = _search_plan(NS(), NS(regression_search=regression),
                                kl=True, applied=True, composition=False, paired=paired)
     assert bool(protocol & (1 << 95)) == (paired and regression)
+
+
+@pytest.mark.parametrize("slow", [True, False])
+def test_shared_cost_preserves_exploration_and_ignores_one_outlier(slow):
+    from datetime import timedelta
+
+    rows = [row(i, token=i % 2 == 0, hits=32 if (i % 2 == 0) == slow else 24)
+            for i in range(12)]
+    for t in rows:
+        t.duration = timedelta(seconds=30)
+    expensive = [t for t in rows if t.user_attrs["sparrow_attempt"] == slow]
+    expensive[0].duration = timedelta(seconds=900)
+    assert shared_turn(rows, .05) == slow
+    for t in expensive:
+        t.duration = timedelta(seconds=450)
+    assert shared_turn(rows, .05) != slow
+    for i in range(12, 100):
+        t = row(i, token=not slow)
+        t.duration = timedelta(seconds=30)
+        rows.append(t)
+    assert shared_turn(rows, .05) == slow
+
+
+def test_screening_time_excludes_interruptions_and_composition():
+    from datetime import timedelta
+    from lucid2.search.schedule import screening_seconds
+
+    t = row(0)
+    assert screening_seconds(t) is None
+    t.duration = timedelta(seconds=-1)
+    assert screening_seconds(t) is None
+    t.duration = timedelta(seconds=90)
+    assert screening_seconds(t) == 90
+    t.state.name = "FAIL"
+    assert screening_seconds(t) is None
+    t.state.name = "PRUNED"
+    assert screening_seconds(t) == 90
+    t.user_attrs["phase"] = "composition"
+    assert screening_seconds(t) is None
+
+
+def test_capture_spacing_expires_and_respects_kl():
+    from datetime import timedelta
+    from lucid2.search.schedule import _space_captures
+
+    def timed(i, boundary, hits, kl=.01):
+        t = row(i, True, hits, kl)
+        t.user_attrs["parameters"]["answer_boundary"] = boundary
+        t.duration = timedelta(seconds=30 if boundary else 480)
+        return t
+
+    rows = [timed(0, True, 20), timed(1, True, 22), timed(2, False, 25), timed(3, False, 30, .05)]
+    assert _space_captures(rows, .05)
+    assert not _space_captures(rows + [timed(4, True, 20)], .05)
+    assert not _space_captures(rows + [timed(4, False, 26)], .05)
+    for t in rows:
+        t.duration = timedelta(seconds=30)
+    assert not _space_captures(rows, .05)

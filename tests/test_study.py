@@ -348,13 +348,15 @@ def test_kl_limit_excludes_boundary_and_preserves_scores(tmp_path, monkeypatch):
     assert model.edit is None
 
 
-def test_progress_times_new_trials_only_and_keeps_resumed_leader(
+def test_progress_uses_history_for_eta_and_session_clock_for_elapsed(
     tmp_path, monkeypatch, capsys
 ):
     from lucid2.gui.server import parse_trial_line
     from lucid2.search import study
 
     model = Model()
+    from datetime import timedelta
+    monkeypatch.setattr(optuna.trial.FrozenTrial, "duration", property(lambda t: timedelta(seconds=40)))
     clock = iter([0, 40, 1000, 1010, 1030])
     monkeypatch.setattr(study, "monotonic", lambda: next(clock), raising=False)
 
@@ -376,11 +378,11 @@ def test_progress_times_new_trials_only_and_keeps_resumed_leader(
         )
     lines = capsys.readouterr().out.splitlines()
     rows = [parse_trial_line(line) for line in lines if line.startswith("[s3] ")]
-    assert [row["eta_seconds"] for row in rows] == [0, 10, 0]
+    assert [row["eta_seconds"] for row in rows] == [0, 25, 0]
     assert rows[-1]["elapsed_seconds"] == 30
     assert rows[-1]["trial_seconds"] == 20
     assert rows[-1]["best_trial"] == 0
-    assert any("2/3" in line and "ETA 10s" in line for line in lines)
+    assert any("2/3" in line and "ETA 25s" in line for line in lines)
 
 
 def test_early_stop_is_opt_in_and_resumable(tmp_path):

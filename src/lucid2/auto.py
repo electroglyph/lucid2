@@ -105,7 +105,7 @@ def realign(
     On resume, n_trials and refinement_trials can be reduced to the attempts
     already used in each phase. Keep sparrow_trials unchanged.
     n_trials is the base budget. n_startup_trials overrides settings.startup within it.
-    SPARROW shares n_trials adaptively when enabled. An explicit positive sparrow_trials
+    SPARROW shares n_trials using observed rewards and trial durations when enabled. An explicit positive sparrow_trials
     adds a fixed number of attempts and overrides settings.sparrow_trials and the switch. Zero disables SPARROW.
     Use n_trials=0 to skip base search with an explicit positive SPARROW count and eligible writers. Set refinement_trials=0
     to skip the separate additive phase, which defaults to 20 attempts.

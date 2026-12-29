@@ -741,3 +741,20 @@ def test_memory_reason_describes_actual_deployment(monkeypatch, collision):
     chosen = schedule.scheduler(s, None, 888, max_kld=.1)(t)
     assert chosen == (fallback if collision else dict(p, parent=0, read=1., write=0., balance=0.))
     assert (t.user_attrs["phase_reason"] == "memory") == ("parent" in chosen)
+
+
+def test_slow_stalled_capture_defers_gate_without_losing_fallback(monkeypatch):
+    from datetime import timedelta
+
+    plan = [window(i, i + 10) for i in range(3)]
+    plan += [dict(window(i, i + 10), answer_boundary=True, passes=1) for i in range(3, 6)]
+    rows = [(plan[i], score, .003) for i, score in [(3,.4), (4,.3), (0,.8), (1,.2)]]
+    study = history(rows)
+    monkeypatch.setattr(optuna.trial.FrozenTrial, "duration", property(
+        lambda t: timedelta(seconds=30 if t.user_attrs["parameters"].get("answer_boundary") else 450)))
+    p, attrs = next_edit(monkeypatch, study, plan)
+    assert p == plan[5] and attrs["phase_reason"] == "cost_boundary"
+    assert "sparrow_parent" not in attrs and attrs["cursor"] == 2
+    gate = dict(plan[0], gate=0.)
+    assert next_edit(monkeypatch, history(rows), plan, apply=lambda p: str(p) if p == gate else None)[0] == gate
+    assert next_edit(monkeypatch, history(rows[:-1] + [(plan[1], .9, .003)]), plan)[0] == dict(plan[1], gate=0.)
